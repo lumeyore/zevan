@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 报告安全漏洞
+    url: https://github.com/lumeyore/zevan/security/advisories/new
+    about: 安全问题请私密报告，不要创建公开 Issue
+  - name: 贡献指南
+    url: https://github.com/lumeyore/zevan/blob/master/docs/CONTRIBUTING.md
+    about: 提交 PR 前请先了解贡献范围与流程

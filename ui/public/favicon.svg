@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="zevan-bg" x1="32" y1="0" x2="32" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#27292e" />
+      <stop offset="1" stop-color="#111214" />
+    </linearGradient>
+    <linearGradient id="zevan-rim" x1="32" y1="0.6" x2="32" y2="63.4" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.28" />
+      <stop offset="0.22" stop-color="#ffffff" stop-opacity="0.12" />
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.12" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14.5" fill="url(#zevan-bg)" />
+  <rect x="0.6" y="0.6" width="62.8" height="62.8" rx="13.9" stroke="url(#zevan-rim)" stroke-width="1.2" />
+  <path d="M13 17C13 14.8 14.8 13 17 13H23.5V51H17C14.8 51 13 49.2 13 47V17Z" fill="#ffffff" />
+  <path d="M28 13H47C49.2 13 51 14.8 51 17V23.5L36.5 38H28V13Z" fill="#ffffff" />
+  <path d="M51 30.5V47C51 49.2 49.2 51 47 51H30.5L51 30.5Z" fill="#d4d6dc" />
+</svg>

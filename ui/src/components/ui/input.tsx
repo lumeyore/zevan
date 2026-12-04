@@ -1,0 +1,90 @@
+import * as React from 'react';
+import { cn } from '@/lib/utils';
+
+export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
+  // 激活错误态红框
+  error?: boolean;
+}
+
+export const Input = React.forwardRef<HTMLInputElement, InputProps>(
+  ({ className, type, error, 'aria-invalid': ariaInvalid, ...props }, ref) => {
+    return (
+      <input
+        type={type}
+        aria-invalid={error ? true : ariaInvalid}
+        className={cn(
+          'flex h-8 w-full rounded-[8px] border border-border-strong bg-card-subtle px-2.5 py-1 text-[0.78125rem] text-foreground transition-colors placeholder:font-sans placeholder:text-ink-3/95 focus-visible:border-ring/50 focus-visible:bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/20 disabled:cursor-not-allowed disabled:opacity-50',
+          error &&
+            'border-destructive/75 focus-visible:border-destructive focus-visible:ring-destructive/20',
+          className,
+        )}
+        ref={ref}
+        {...props}
+      />
+    );
+  },
+);
+Input.displayName = 'Input';
+
+export interface TextareaProps extends React.TextareaHTMLAttributes<HTMLTextAreaElement> {
+  // 激活错误态红框
+  error?: boolean;
+}
+
+export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
+  ({ className, error, 'aria-invalid': ariaInvalid, ...props }, ref) => {
+    return (
+      <textarea
+        aria-invalid={error ? true : ariaInvalid}
+        className={cn(
+          'flex min-h-[4.75rem] w-full rounded-[8px] border border-border-strong bg-card-subtle px-2.5 py-2 text-[0.75rem] font-mono text-foreground transition-colors placeholder:font-sans placeholder:text-ink-3/95 focus-visible:border-ring/50 focus-visible:bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/20 disabled:cursor-not-allowed disabled:opacity-50',
+          error &&
+            'border-destructive/75 focus-visible:border-destructive focus-visible:ring-destructive/20',
+          className,
+        )}
+        ref={ref}
+        {...props}
+      />
+    );
+  },
+);
+Textarea.displayName = 'Textarea';
+
+export interface LabelProps extends React.LabelHTMLAttributes<HTMLLabelElement> {
+  // 渲染必填星号标识
+  required?: boolean;
+}
+
+export function Label({ className, required, children, ...props }: LabelProps) {
+  return (
+    // biome-ignore lint/a11y/noLabelWithoutControl: 通用表单标签封装，调用方通过 htmlFor 或嵌套控件关联输入项
+    <label
+      className={cn('block text-[0.75rem] font-medium text-ink-2 select-none', className)}
+      {...props}
+    >
+      {children}
+      {required && (
+        <span aria-hidden="true" className="ml-0.5 text-destructive">
+          *
+        </span>
+      )}
+    </label>
+  );
+}
+
+export interface FieldErrorProps {
+  // 行内校验错误文案
+  message?: string | null;
+  // 附加类名
+  className?: string;
+}
+
+/** 渲染输入框下方的行内错误文案 */
+export function FieldError({ message, className }: FieldErrorProps) {
+  if (!message) return null;
+  return (
+    <p role="alert" className={cn('text-[0.6875rem] leading-snug text-destructive', className)}>
+      {message}
+    </p>
+  );
+}

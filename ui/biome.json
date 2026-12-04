@@ -1,0 +1,125 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
+  "vcs": {
+    "enabled": true,
+    "clientKind": "git",
+    "root": "..",
+    "useIgnoreFile": true
+  },
+  "files": {
+    "includes": [
+      "**",
+      "!!**/dist",
+      "!!**/node_modules",
+      "!!**/*.tsbuildinfo",
+      "!!**/public/favicon.svg"
+    ]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 100,
+    "lineEnding": "lf"
+  },
+  "linter": {
+    "enabled": true,
+    "domains": {
+      "react": "recommended"
+    },
+    "rules": {
+      "preset": "recommended",
+      "style": {
+        "noRestrictedGlobals": {
+          "level": "error",
+          "options": {
+            "deniedGlobals": {
+              "fetch": "请统一通过 @/lib/api 访问网关接口，禁止组件直接调用 fetch",
+              "EventSource": "请统一通过 @/lib/api 的 subscribeGatewayEvents 订阅事件流"
+            }
+          }
+        }
+      },
+      "nursery": {
+        "noJsRestrictedProperties": {
+          "level": "error",
+          "options": {
+            "entries": [
+              {
+                "object": "window",
+                "property": "fetch",
+                "message": "请统一通过 @/lib/api 访问网关接口，禁止组件直接调用 fetch"
+              },
+              {
+                "object": "globalThis",
+                "property": "fetch",
+                "message": "请统一通过 @/lib/api 访问网关接口，禁止组件直接调用 fetch"
+              },
+              {
+                "object": "self",
+                "property": "fetch",
+                "message": "请统一通过 @/lib/api 访问网关接口，禁止组件直接调用 fetch"
+              },
+              {
+                "object": "window",
+                "property": "EventSource",
+                "message": "请统一通过 @/lib/api 的 subscribeGatewayEvents 订阅事件流"
+              },
+              {
+                "object": "globalThis",
+                "property": "EventSource",
+                "message": "请统一通过 @/lib/api 的 subscribeGatewayEvents 订阅事件流"
+              },
+              {
+                "object": "self",
+                "property": "EventSource",
+                "message": "请统一通过 @/lib/api 的 subscribeGatewayEvents 订阅事件流"
+              }
+            ]
+          }
+        }
+      },
+      "a11y": {
+        "noStaticElementInteractions": "off",
+        "useKeyWithClickEvents": "off",
+        "useSemanticElements": "off"
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["**/src/lib/api.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedGlobals": "off"
+          },
+          "nursery": {
+            "noJsRestrictedProperties": "off"
+          }
+        }
+      }
+    }
+  ],
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "single",
+      "jsxQuoteStyle": "double",
+      "semicolons": "always",
+      "trailingCommas": "all"
+    }
+  },
+  "css": {
+    "parser": {
+      "tailwindDirectives": true
+    }
+  },
+  "assist": {
+    "enabled": true,
+    "actions": {
+      "source": {
+        "organizeImports": "on"
+      }
+    }
+  }
+}

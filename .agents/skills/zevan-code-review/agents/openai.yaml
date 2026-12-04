@@ -1,0 +1,7 @@
+interface:
+  display_name: "Zevan 代码审查"
+  short_description: "核对 Zevan 的契约、安全与分层规则，对代码改动做分级审查"
+  default_prompt: "Use $zevan-code-review to 审查当前工作区或分支的改动，并输出分级问题清单。"
+
+policy:
+  allow_implicit_invocation: false

@@ -1,0 +1,16 @@
+# 约束 zevan-import 纯只读、不起子进程与网络
+allow-unwrap-in-tests = true
+disallowed-methods = [
+    { path = "std::fs::write", reason = "zevan-import 必须保持纯只读，禁止写盘" },
+    { path = "std::fs::File::create", reason = "zevan-import 必须保持纯只读，禁止创建文件" },
+    { path = "std::fs::OpenOptions::open", reason = "zevan-import 必须保持纯只读，仅允许 fs::read*" },
+    { path = "std::fs::create_dir", reason = "zevan-import 必须保持纯只读，禁止创建目录" },
+    { path = "std::fs::create_dir_all", reason = "zevan-import 必须保持纯只读，禁止创建目录" },
+    { path = "std::fs::remove_file", reason = "zevan-import 必须保持纯只读，禁止删除文件" },
+    { path = "std::fs::remove_dir_all", reason = "zevan-import 必须保持纯只读，禁止删除目录" },
+    { path = "std::fs::rename", reason = "zevan-import 必须保持纯只读，禁止重命名文件" },
+    { path = "std::fs::copy", reason = "zevan-import 必须保持纯只读，禁止复制文件" },
+    { path = "std::process::Command::new", reason = "zevan-import 禁止拉起子进程" },
+    { path = "std::net::TcpStream::connect", reason = "zevan-import 禁止发起网络连接" },
+    { path = "std::net::UdpSocket::bind", reason = "zevan-import 禁止发起网络连接" },
+]

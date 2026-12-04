@@ -1,0 +1,37 @@
+# Lefthook Git 钩子配置，跨平台支持 Windows / Linux / macOS
+# 安装命令：pnpm --dir ui run hooks:install
+lefthook: node ui/node_modules/lefthook/bin/index.js
+glob_matcher: doublestar
+
+pre-commit:
+  parallel: true
+  jobs:
+    - name: frontend-biome
+      root: ui/
+      glob: "**/*.{ts,tsx,js,jsx,mjs,cjs,json,css,html}"
+      exclude:
+        - "ui/dist/**"
+        - "dist/**"
+        - "ui/public/favicon.svg"
+        - "public/favicon.svg"
+      run: pnpm exec biome check --error-on-warnings --no-errors-on-unmatched {staged_files}
+    - name: rust-fmt
+      glob: "**/*.rs"
+      run: cargo fmt --all -- --check
+    - name: git-whitespace
+      run: git diff --cached --check
+
+commit-msg:
+  jobs:
+    - name: conventional-commit-msg
+      run: node scripts/check-commit-msg.mjs {1}
+
+pre-push:
+  parallel: true
+  jobs:
+    - name: rust-clippy
+      glob: "{Cargo.toml,Cargo.lock,rustfmt.toml,crates/**,apps/**}"
+      run: cargo clippy --workspace --all-targets --locked -- -D warnings
+    - name: frontend-typecheck
+      glob: "ui/**"
+      run: pnpm --dir ui run typecheck

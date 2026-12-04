@@ -1,0 +1,43 @@
+name: 功能建议
+description: 提出新功能或行为调整的建议
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢建议。是否纳入规划会综合考虑项目范围、实际需求与长期维护成本。
+        提交前请阅读贡献指南中的「贡献范围」，并搜索是否已有相同建议；已有建议可以直接点 👍 表态。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 遇到的问题与使用场景
+      description: 你在什么场景下遇到了什么问题？现在是如何绕过的？
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的解决方式
+      description: 可选。描述你设想的行为，不必涉及实现细节
+    validations:
+      required: false
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 考虑过的替代方案
+    validations:
+      required: false
+
+  - type: dropdown
+    id: contribute
+    attributes:
+      label: 是否愿意参与实现
+      description: 新功能 PR 是否合入将由维护者综合评估决定
+      options:
+        - 仅提出建议
+        - 愿意提交 PR 实现
+    validations:
+      required: true

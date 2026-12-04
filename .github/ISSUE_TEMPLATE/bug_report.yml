@@ -1,0 +1,75 @@
+name: Bug 报告
+description: 报告可复现的错误或异常行为
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。提交前请先搜索是否已有相同 Issue。
+        安全漏洞请不要在此提交，请通过仓库 Security 页面私密报告。
+        粘贴配置或日志前，请删除令牌、`Authorization` 请求头、密钥与本机路径中的个人信息。
+
+  - type: input
+    id: version
+    attributes:
+      label: Zevan 版本
+      description: 版本号或提交哈希
+      placeholder: 0.1.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: 运行方式
+      options:
+        - 桌面端（zevan-desktop）
+        - 命令行（zevan）
+    validations:
+      required: true
+
+  - type: input
+    id: client
+    attributes:
+      label: AI 客户端与接入方式
+      description: 客户端名称、版本，以及使用 `/gateway` 自动路由还是 `/gateway?project=<id>`
+      placeholder: Claude Code 2.x，/gateway 自动路由
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 尽量提供最小复现步骤
+      placeholder: |
+        1. 添加一个 stdio 上游……
+        2. 在客户端调用工具……
+        3. 出现错误……
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期行为与实际行为
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志
+      description: 日志默认位于数据目录 `~/.zevan/logs/`，请先脱敏
+      render: text

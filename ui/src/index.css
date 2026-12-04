@@ -1,0 +1,287 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:is(.dark *));
+
+/* ============================================================
+   精密冷感风格亮色与暗色 Token，视觉参考 Linear 与 OrbStack
+   默认基准正文 14px，换算 `--zv-root-size = 14/13*16px ≈ 17.2308px`
+   ============================================================ */
+:root {
+  --zv-root-size: 17.2308px;
+  --zv-sidebar-width: 12.75rem;
+  --zv-header-height: 2.75rem;
+  --zv-font-sans:
+    "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", -apple-system,
+    BlinkMacSystemFont, sans-serif;
+  --default-font-family: var(--zv-font-sans);
+  --frame: #ebecee;
+  --background: #ffffff;
+  --foreground: #111214;
+  --ink-2: #3f444e;
+  --ink-3: #5c6270;
+  --sidebar: transparent;
+  --sidebar-foreground: #3f444e;
+  --sidebar-hover: rgba(24, 24, 27, 0.08);
+  --sidebar-active: #ffffff;
+  --sidebar-active-fg: #111214;
+  --nav-shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 0 0 1px rgba(15, 23, 42, 0.05);
+  --canvas-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 0 0 1px rgba(15, 23, 42, 0.06);
+  --card: #ffffff;
+  --card-subtle: #f6f7f8;
+  --surface-hover: #f0f1f4;
+  --card-foreground: #111214;
+  --popover: #ffffff;
+  --popover-foreground: #111214;
+  --primary: #18181b;
+  --primary-foreground: #ffffff;
+  --secondary: #eef0f3;
+  --secondary-foreground: #3f444e;
+  --muted: #eef0f3;
+  --muted-foreground: #5c6270;
+  --accent: #f0f1f4;
+  --accent-foreground: #111214;
+  --accent-indicator: #10b981;
+  --status: #10b981;
+  --status-soft: rgba(16, 185, 129, 0.12);
+  --status-ink: #047857;
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --border: rgba(17, 18, 20, 0.09);
+  --border-strong: rgba(17, 18, 20, 0.16);
+  --input: rgba(17, 18, 20, 0.16);
+  --ring: #18181b;
+  --radius: 0.625rem;
+  --neon: oklch(72% 0.14 165);
+  --success: #10b981;
+  --warning: #d97706;
+  --glass-bg: rgb(255 255 255 / 0.84);
+  --glass-border: rgba(17, 18, 20, 0.09);
+  --glass-strong-bg: rgb(255 255 255 / 0.94);
+  --glass-thin-bg: rgb(255 255 255 / 0.7);
+}
+
+.dark {
+  --frame: #0c0d10;
+  --background: #141519;
+  --foreground: #f3f4f6;
+  --ink-2: #b4bac6;
+  --ink-3: #8f97a8;
+  --sidebar: transparent;
+  --sidebar-foreground: #b4bac6;
+  --sidebar-hover: rgba(255, 255, 255, 0.085);
+  --sidebar-active: rgba(255, 255, 255, 0.12);
+  --sidebar-active-fg: #f3f4f6;
+  --nav-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --canvas-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --card: #141519;
+  --card-subtle: #1b1d23;
+  --surface-hover: #23262f;
+  --card-foreground: #f3f4f6;
+  --popover: #1b1d23;
+  --popover-foreground: #f3f4f6;
+  --primary: #f4f4f5;
+  --primary-foreground: #0c0d10;
+  --secondary: rgba(255, 255, 255, 0.075);
+  --secondary-foreground: #b4bac6;
+  --muted: rgba(255, 255, 255, 0.075);
+  --muted-foreground: #8f97a8;
+  --accent: #23262f;
+  --accent-foreground: #f3f4f6;
+  --accent-indicator: #34d399;
+  --status: #34d399;
+  --status-soft: rgba(52, 211, 153, 0.14);
+  --status-ink: #6ee7b7;
+  --destructive: #ef4444;
+  --destructive-foreground: #ffffff;
+  --border: rgba(255, 255, 255, 0.085);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --input: rgba(255, 255, 255, 0.15);
+  --ring: #a1a1aa;
+  --neon: oklch(78% 0.15 165);
+  --success: #34d399;
+  --warning: #fbbf24;
+  --glass-bg: rgb(20 21 25 / 0.85);
+  --glass-border: rgba(255, 255, 255, 0.09);
+  --glass-strong-bg: rgb(20 21 25 / 0.94);
+  --glass-thin-bg: rgb(20 21 25 / 0.7);
+}
+
+@theme inline {
+  --color-frame: var(--frame);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-hover: var(--sidebar-hover);
+  --color-sidebar-active: var(--sidebar-active);
+  --color-sidebar-active-fg: var(--sidebar-active-fg);
+  --color-card: var(--card);
+  --color-card-subtle: var(--card-subtle);
+  --color-surface-hover: var(--surface-hover);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent-indicator: var(--accent-indicator);
+  --color-status: var(--status);
+  --color-status-soft: var(--status-soft);
+  --color-status-ink: var(--status-ink);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-neon: var(--neon);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-glass-thin-bg: var(--glass-thin-bg);
+  --color-glass-strong-bg: var(--glass-strong-bg);
+  --color-glass-border: var(--glass-border);
+  --color-glass-bg: var(--glass-bg);
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --font-sans: var(--zv-font-sans);
+  --font-mono:
+    "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Consolas, "Microsoft YaHei UI",
+    "PingFang SC", monospace;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+  /* 根字号仅由 `--zv-root-size` 驱动，不在 html 覆写 rem */
+  html {
+    height: 100%;
+    overflow: hidden;
+    font-size: var(--zv-root-size, 17.2308px);
+    font-family: var(--zv-font-sans);
+    background-color: var(--frame);
+    color: var(--foreground);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+    background-color: var(--frame);
+    color: var(--foreground);
+    font-family: var(--zv-font-sans);
+    font-size: 0.8125rem;
+    line-height: 1.5;
+  }
+  button,
+  input,
+  select,
+  textarea {
+    font-family: inherit;
+    font-feature-settings: inherit;
+  }
+}
+
+/* 主题切换瞬间冻结全站单元素 CSS 过渡 */
+html.theme-switching,
+html.theme-switching *,
+html.theme-switching *::before,
+html.theme-switching *::after {
+  /* biome-ignore lint/complexity/noImportantStyles: 主题切换瞬间强制冻结全站过渡，防止表单控件慢半拍 */
+  transition: none !important;
+}
+
+/* View Transitions API 圆形扩散主题切换层配置 */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+::view-transition-old(root) {
+  z-index: 1;
+}
+::view-transition-new(root) {
+  z-index: 9999;
+}
+
+/* 桌面端细滚动条 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--ink-3) 38%, transparent);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--ink-3) 60%, transparent);
+}
+
+@utility scrollbar-hide {
+  &::-webkit-scrollbar {
+    display: none;
+  }
+  scrollbar-width: none;
+}
+
+@utility glass {
+  background: var(--glass-bg);
+  backdrop-filter: blur(16px);
+  border: 1px solid var(--glass-border);
+}
+
+@utility press {
+  transition: transform 140ms var(--ease-out);
+  &:active {
+    transform: scale(0.975);
+  }
+}
+
+/* 自定义 2D 悬浮色盘样式适配 */
+.zv-color-popover .react-colorful {
+  width: 100%;
+  height: auto;
+}
+
+.zv-color-popover .react-colorful__saturation {
+  height: 144px;
+  border-radius: 7px;
+  border-bottom: none;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.1);
+}
+
+.zv-color-popover .react-colorful__hue {
+  margin-top: 12px;
+  margin-left: var(--zv-hue-offset, 34px);
+  height: 12px;
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.1);
+}
+
+.zv-color-popover .react-colorful__pointer {
+  width: 16px;
+  height: 16px;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.36);
+}
+
+.zv-color-popover .react-colorful__hue-pointer {
+  width: 14px;
+  height: 14px;
+}

@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "port-conflict",
+  "description": "Minimal local capabilities for startup port conflict diagnostic window",
+  "windows": ["port-conflict"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-close",
+    "core:window:allow-set-focus",
+    "allow-get-port-conflict-info",
+    "allow-retry-gateway-port",
+    "allow-save-new-gateway-port",
+    "allow-copy-conflict-process-info",
+    "allow-quit-port-conflict-app"
+  ]
+}

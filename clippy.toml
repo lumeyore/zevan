@@ -1,0 +1,2 @@
+# 单测允许 unwrap/expect，生产代码按 workspace.lints 拦截
+allow-unwrap-in-tests = true

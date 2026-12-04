@@ -1,0 +1,580 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ClientSetupStatus, PreviewClientResult, previewClientSetup } from '@/lib/api';
+import {
+  CLIENT_APPLY_SUCCESS_BUTTON_CLASS,
+  CLIENT_APPLY_SUCCESS_CLOSE_DELAY_MS,
+  type ClientApplyFlowState,
+  createClientApplyFlowController,
+  createClientApplyRecheckController,
+  createInitialClientApplyFlowState,
+  INITIAL_CLIENT_APPLY_FLOW_STATE,
+  isClientApplyResultUnchanged,
+  isClientApplySubmitDisabled,
+  OVERFLOW_CLIENT_PANEL_CLASS,
+  prepareClientApplyDialogState,
+  UNCHANGED_CLIENT_APPLY_FLOW_STATE,
+} from '@/pages/tokens-page';
+
+function createMockClientStatus(overrides: Partial<ClientSetupStatus> = {}): ClientSetupStatus {
+  const defaultPath = overrides.defaultPath ?? '/mock/.claude.json';
+  return {
+    client: 'claude-code',
+    supported: true,
+    defaultPath,
+    candidatePaths: [defaultPath],
+    fileExists: true,
+    zevanConfigured: true,
+    reusableOldMcps: [],
+    pathStates: [
+      {
+        path: defaultPath,
+        fileExists: true,
+        zevanConfigured: true,
+        reusableOldMcps: [],
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('tokens-page client one-click apply dialog flow', () => {
+  it('transitions idle -> loading -> success, prevents duplicate submits, and auto-closes after 600ms', async () => {
+    vi.useFakeTimers();
+
+    const states: ClientApplyFlowState[] = [];
+    const controller = createClientApplyFlowController((next) => states.push(next));
+    const deferred = createDeferred<{ unchanged: boolean }>();
+    const execute = vi.fn(() => deferred.promise);
+    const onSuccess = vi.fn();
+    const onError = vi.fn();
+    const onAutoClose = vi.fn();
+
+    expect(controller.getState()).toEqual(INITIAL_CLIENT_APPLY_FLOW_STATE);
+    expect(isClientApplySubmitDisabled('idle')).toBe(false);
+
+    const submitPromise = controller.submit({
+      execute,
+      onSuccess,
+      onError,
+      onAutoClose,
+    });
+
+    expect(controller.getState()).toEqual({
+      applyState: 'loading',
+      applyPhase: 'writing',
+      lastResultUnchanged: false,
+    });
+    expect(isClientApplySubmitDisabled(controller.getState().applyState)).toBe(true);
+
+    // 提交中再次触发不会发起重复请求
+    await controller.submit({ execute, onSuccess, onError, onAutoClose });
+    expect(execute).toHaveBeenCalledTimes(1);
+
+    deferred.resolve({ unchanged: false });
+    await submitPromise;
+
+    expect(controller.getState()).toEqual({
+      applyState: 'success',
+      applyPhase: 'done',
+      lastResultUnchanged: false,
+    });
+    expect(isClientApplySubmitDisabled(controller.getState().applyState)).toBe(true);
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+    expect(onAutoClose).not.toHaveBeenCalled();
+
+    // 成功态停留期间再次触发不会重复提交
+    await controller.submit({ execute, onSuccess, onError, onAutoClose });
+    expect(execute).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(CLIENT_APPLY_SUCCESS_CLOSE_DELAY_MS - 1);
+    expect(controller.getState().applyState).toBe('success');
+    expect(onAutoClose).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1);
+    expect(onAutoClose).toHaveBeenCalledTimes(1);
+    expect(controller.getState()).toEqual(INITIAL_CLIENT_APPLY_FLOW_STATE);
+    expect(states.map((s) => s.applyState)).toEqual(['loading', 'success', 'idle']);
+  });
+
+  it('stays open without auto-closing when apply result indicates unchanged config', async () => {
+    vi.useFakeTimers();
+
+    expect(isClientApplyResultUnchanged({ unchanged: true })).toBe(true);
+    expect(isClientApplyResultUnchanged({ unchanged: false })).toBe(false);
+    expect(isClientApplyResultUnchanged({ unchanged: undefined })).toBe(false);
+    expect(isClientApplyResultUnchanged({})).toBe(false);
+
+    const states: ClientApplyFlowState[] = [];
+    const controller = createClientApplyFlowController((next) => states.push(next));
+    const execute = vi.fn(async () => ({ unchanged: true }));
+    const onSuccess = vi.fn();
+    const onError = vi.fn();
+    const onAutoClose = vi.fn();
+
+    await controller.submit({
+      execute,
+      onSuccess,
+      onError,
+      onAutoClose,
+    });
+
+    expect(controller.getState()).toEqual({
+      applyState: 'idle',
+      applyPhase: 'unchanged',
+      lastResultUnchanged: true,
+    });
+    expect(
+      isClientApplySubmitDisabled(
+        controller.getState().applyState,
+        controller.getState().applyPhase,
+      ),
+    ).toBe(true);
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+
+    // 停留远超 600ms 仍保持打开且不触发自动关闭
+    vi.advanceTimersByTime(CLIENT_APPLY_SUCCESS_CLOSE_DELAY_MS * 5);
+    expect(onAutoClose).not.toHaveBeenCalled();
+    expect(controller.getState()).toEqual({
+      applyState: 'idle',
+      applyPhase: 'unchanged',
+      lastResultUnchanged: true,
+    });
+
+    // 已是最新态下再次点击不会重复发请求
+    await controller.submit({ execute, onSuccess, onError, onAutoClose });
+    expect(execute).toHaveBeenCalledTimes(1);
+
+    // 切换配置路径或手动关闭触发 cancel 后恢复初始可提交态
+    controller.cancel();
+    expect(controller.getState()).toEqual(INITIAL_CLIENT_APPLY_FLOW_STATE);
+    expect(isClientApplySubmitDisabled('idle', 'idle')).toBe(false);
+    expect(states.map((s) => s.applyPhase)).toEqual(['writing', 'unchanged', 'idle']);
+  });
+
+  it('uses soft light-green theme tokens with clear disabled opacity for success button', () => {
+    expect(CLIENT_APPLY_SUCCESS_BUTTON_CLASS).not.toContain('bg-emerald-600');
+    expect(CLIENT_APPLY_SUCCESS_BUTTON_CLASS).not.toContain('text-white');
+    expect(CLIENT_APPLY_SUCCESS_BUTTON_CLASS).toContain('bg-emerald-50');
+    expect(CLIENT_APPLY_SUCCESS_BUTTON_CLASS).toContain('text-emerald-700');
+    expect(CLIENT_APPLY_SUCCESS_BUTTON_CLASS).toContain('border-emerald-200');
+    expect(CLIENT_APPLY_SUCCESS_BUTTON_CLASS).toContain('dark:bg-emerald-500/15');
+    expect(CLIENT_APPLY_SUCCESS_BUTTON_CLASS).toContain('dark:text-emerald-300');
+    expect(CLIENT_APPLY_SUCCESS_BUTTON_CLASS).toContain('dark:border-emerald-500/30');
+    expect(CLIENT_APPLY_SUCCESS_BUTTON_CLASS).toContain('disabled:opacity-100');
+  });
+
+  it('widens overflow client preset panel to prevent label truncation on 3-column grid', () => {
+    expect(OVERFLOW_CLIENT_PANEL_CLASS).toContain('w-[372px]');
+    expect(OVERFLOW_CLIENT_PANEL_CLASS).toContain('max-w-[calc(100vw-2rem)]');
+    expect(OVERFLOW_CLIENT_PANEL_CLASS).not.toContain('w-[336px]');
+  });
+
+  it('clears the auto-close timer on manual close so a reopened modal is not closed early', async () => {
+    vi.useFakeTimers();
+
+    const controller = createClientApplyFlowController(() => {});
+    const onSuccess = vi.fn();
+    const onError = vi.fn();
+    const onAutoClose = vi.fn();
+
+    await controller.submit({
+      execute: async () => ({ unchanged: false }),
+      onSuccess,
+      onError,
+      onAutoClose,
+    });
+
+    expect(controller.getState()).toEqual({
+      applyState: 'success',
+      applyPhase: 'done',
+      lastResultUnchanged: false,
+    });
+
+    // 用户在 600ms 窗口内手动关闭弹窗
+    vi.advanceTimersByTime(250);
+    controller.cancel();
+    expect(controller.getState()).toEqual(INITIAL_CLIENT_APPLY_FLOW_STATE);
+
+    // 即使随后超过原定 600ms，迟到定时器也已清理且不会误关新弹窗
+    vi.advanceTimersByTime(CLIENT_APPLY_SUCCESS_CLOSE_DELAY_MS * 2);
+    expect(onAutoClose).not.toHaveBeenCalled();
+    expect(controller.getState()).toEqual(INITIAL_CLIENT_APPLY_FLOW_STATE);
+  });
+
+  it('clears pending timer and ignores in-flight completion on unmount dispose', async () => {
+    vi.useFakeTimers();
+
+    const onStateChange = vi.fn();
+    const controller = createClientApplyFlowController(onStateChange);
+    const onSuccess = vi.fn();
+    const onError = vi.fn();
+    const onAutoClose = vi.fn();
+
+    await controller.submit({
+      execute: async () => ({ unchanged: false }),
+      onSuccess,
+      onError,
+      onAutoClose,
+    });
+
+    const changeCountBeforeDispose = onStateChange.mock.calls.length;
+    controller.dispose();
+    vi.advanceTimersByTime(CLIENT_APPLY_SUCCESS_CLOSE_DELAY_MS * 2);
+
+    expect(onAutoClose).not.toHaveBeenCalled();
+    expect(onStateChange).toHaveBeenCalledTimes(changeCountBeforeDispose);
+
+    // 验证提交中卸载时迟到的接口响应被丢弃
+    const onStateChange2 = vi.fn();
+    const controller2 = createClientApplyFlowController(onStateChange2);
+    const pending = createDeferred<{ unchanged: boolean }>();
+    const onSuccess2 = vi.fn();
+    const onAutoClose2 = vi.fn();
+
+    const submitTask = controller2.submit({
+      execute: () => pending.promise,
+      onSuccess: onSuccess2,
+      onError: vi.fn(),
+      onAutoClose: onAutoClose2,
+    });
+    controller2.dispose();
+    pending.resolve({ unchanged: false });
+    await submitTask;
+    vi.advanceTimersByTime(CLIENT_APPLY_SUCCESS_CLOSE_DELAY_MS * 2);
+
+    expect(onSuccess2).not.toHaveBeenCalled();
+    expect(onAutoClose2).not.toHaveBeenCalled();
+  });
+
+  it('restores idle state without closing on write error and supports clean retry', async () => {
+    vi.useFakeTimers();
+
+    const states: ClientApplyFlowState[] = [];
+    const controller = createClientApplyFlowController((next) => states.push(next));
+    const onSuccess = vi.fn();
+    const onError = vi.fn();
+    const onAutoClose = vi.fn();
+
+    await controller.submit({
+      execute: async () => {
+        throw new Error('permission denied');
+      },
+      onSuccess,
+      onError,
+      onAutoClose,
+    });
+
+    expect(controller.getState()).toEqual(INITIAL_CLIENT_APPLY_FLOW_STATE);
+    expect(isClientApplySubmitDisabled(controller.getState().applyState)).toBe(false);
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(CLIENT_APPLY_SUCCESS_CLOSE_DELAY_MS * 3);
+    expect(onAutoClose).not.toHaveBeenCalled();
+
+    // 失败恢复后支持直接重试并走完成功关闭流程
+    await controller.submit({
+      execute: async () => ({ unchanged: false }),
+      onSuccess,
+      onError,
+      onAutoClose,
+    });
+
+    expect(controller.getState().applyState).toBe('success');
+    vi.advanceTimersByTime(CLIENT_APPLY_SUCCESS_CLOSE_DELAY_MS);
+    expect(onAutoClose).toHaveBeenCalledTimes(1);
+    expect(states.map((s) => s.applyState)).toEqual([
+      'loading',
+      'idle',
+      'loading',
+      'success',
+      'idle',
+    ]);
+  });
+
+  it('starts directly in unchanged phase without passing through idle when preview reports upToDate=true', async () => {
+    const status = createMockClientStatus();
+    const previewFn = vi.fn(
+      async (): Promise<PreviewClientResult> => ({
+        ok: true,
+        client: 'claude-code',
+        targetPath: '/mock/.claude.json',
+        fileExists: true,
+        zevanConfigured: true,
+        upToDate: true,
+        reusableOldMcps: [],
+      }),
+    );
+
+    const prepared = await prepareClientApplyDialogState({
+      clientId: 'claude-code',
+      token: { id: 'tok_claude', name: 'Claude Code' },
+      status,
+      previewFn,
+    });
+
+    expect(previewFn).toHaveBeenCalledTimes(1);
+    expect(prepared.initialFlowState).toEqual(UNCHANGED_CLIENT_APPLY_FLOW_STATE);
+    expect(prepared.initialFlowState.applyPhase).toBe('unchanged');
+
+    // 以首帧确定态初始化控制器后全程不经过 idle 态
+    const states: ClientApplyFlowState[] = [];
+    const controller = createClientApplyFlowController(
+      (next) => states.push(next),
+      CLIENT_APPLY_SUCCESS_CLOSE_DELAY_MS,
+      prepared.initialFlowState,
+    );
+    expect(controller.getState()).toEqual(UNCHANGED_CLIENT_APPLY_FLOW_STATE);
+    expect(
+      isClientApplySubmitDisabled(
+        controller.getState().applyState,
+        controller.getState().applyPhase,
+      ),
+    ).toBe(true);
+    expect(states).toEqual([]);
+
+    const execute = vi.fn(async () => ({ unchanged: false }));
+    await controller.submit({
+      execute,
+      onSuccess: vi.fn(),
+      onError: vi.fn(),
+      onAutoClose: vi.fn(),
+    });
+    expect(execute).not.toHaveBeenCalled();
+    expect(states).toEqual([]);
+  });
+
+  it('starts directly in idle phase when preview reports upToDate=false or fails', async () => {
+    const status = createMockClientStatus({
+      fileExists: false,
+      zevanConfigured: false,
+      pathStates: [
+        {
+          path: '/mock/.claude.json',
+          fileExists: false,
+          zevanConfigured: false,
+          reusableOldMcps: [],
+        },
+      ],
+    });
+    const previewFn = vi.fn(
+      async (): Promise<PreviewClientResult> => ({
+        ok: true,
+        client: 'claude-code',
+        targetPath: '/mock/.claude.json',
+        fileExists: false,
+        zevanConfigured: false,
+        upToDate: false,
+        reusableOldMcps: [],
+      }),
+    );
+
+    const prepared = await prepareClientApplyDialogState({
+      clientId: 'claude-code',
+      token: { id: 'tok_claude', name: 'Claude Code' },
+      status,
+      previewFn,
+    });
+
+    expect(prepared.initialFlowState).toEqual(INITIAL_CLIENT_APPLY_FLOW_STATE);
+    expect(prepared.initialFlowState.applyPhase).toBe('idle');
+    expect(
+      isClientApplySubmitDisabled(
+        prepared.initialFlowState.applyState,
+        prepared.initialFlowState.applyPhase,
+      ),
+    ).toBe(false);
+
+    // 预检报错时安全降级为可写入初始态且通知错误
+    const onError = vi.fn();
+    const fallback = await prepareClientApplyDialogState({
+      clientId: 'claude-code',
+      token: { id: 'tok_claude', name: 'Claude Code' },
+      status,
+      previewFn: vi.fn(async () => {
+        throw new Error('disk read error');
+      }),
+      onError,
+    });
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(fallback.initialPreview).toBeNull();
+    expect(fallback.initialFlowState).toEqual(INITIAL_CLIENT_APPLY_FLOW_STATE);
+  });
+
+  it('re-aligns preview when real disk reusableOldMcps differs from cached status', async () => {
+    const status = createMockClientStatus({
+      reusableOldMcps: [],
+      pathStates: [
+        {
+          path: '/mock/.claude.json',
+          fileExists: true,
+          zevanConfigured: true,
+          reusableOldMcps: [],
+        },
+      ],
+    });
+    const previewFn = vi
+      .fn<typeof previewClientSetup>()
+      .mockResolvedValueOnce({
+        ok: true,
+        client: 'claude-code',
+        targetPath: '/mock/.claude.json',
+        fileExists: true,
+        zevanConfigured: true,
+        upToDate: true,
+        reusableOldMcps: ['github'],
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        client: 'claude-code',
+        targetPath: '/mock/.claude.json',
+        fileExists: true,
+        zevanConfigured: true,
+        upToDate: false,
+        reusableOldMcps: ['github'],
+      });
+
+    const prepared = await prepareClientApplyDialogState({
+      clientId: 'claude-code',
+      token: { id: 'tok_claude', name: 'Claude Code' },
+      status,
+      previewFn,
+    });
+
+    expect(previewFn).toHaveBeenCalledTimes(2);
+    expect(previewFn).toHaveBeenNthCalledWith(2, 'claude-code', {
+      tokenId: 'tok_claude',
+      targetPath: '/mock/.claude.json',
+      archiveUpstreams: ['github'],
+    });
+    expect(prepared.initialCheckedArchive).toEqual({ github: true });
+    expect(prepared.initialFlowState.applyPhase).toBe('idle');
+  });
+
+  it('ignores stale recheck responses when path or archive toggles trigger concurrent previews', async () => {
+    const phases: string[] = [];
+    const flow = createClientApplyFlowController(
+      (next) => phases.push(next.applyPhase),
+      CLIENT_APPLY_SUCCESS_CLOSE_DELAY_MS,
+      createInitialClientApplyFlowState(true),
+    );
+    const recheck = createClientApplyRecheckController();
+
+    const firstReq = createDeferred<PreviewClientResult>();
+    const secondReq = createDeferred<PreviewClientResult>();
+    const appliedResults: boolean[] = [];
+
+    const firstTask = recheck.recheck(
+      () => firstReq.promise,
+      (res) => {
+        appliedResults.push(res.upToDate);
+        flow.syncUpToDate(res.upToDate);
+      },
+    );
+    const secondTask = recheck.recheck(
+      () => secondReq.promise,
+      (res) => {
+        appliedResults.push(res.upToDate);
+        flow.syncUpToDate(res.upToDate);
+      },
+    );
+
+    // 较新的重检先返回未最新，切换为可写入状态
+    secondReq.resolve({
+      ok: true,
+      client: 'trae',
+      targetPath: '/mock/Trae CN/User/mcp.json',
+      fileExists: true,
+      zevanConfigured: true,
+      upToDate: false,
+      reusableOldMcps: ['github'],
+    });
+    expect(await secondTask).toBe(true);
+    expect(flow.getState().applyPhase).toBe('idle');
+
+    // 过期的旧重检晚到且返回已是最新，必须被丢弃
+    firstReq.resolve({
+      ok: true,
+      client: 'trae',
+      targetPath: '/mock/Trae/User/mcp.json',
+      fileExists: true,
+      zevanConfigured: true,
+      upToDate: true,
+      reusableOldMcps: [],
+    });
+    expect(await firstTask).toBe(false);
+    expect(appliedResults).toEqual([false]);
+    expect(flow.getState().applyPhase).toBe('idle');
+
+    // 过期重检异常同样不得污染最新预检结果
+    const staleErrReq = createDeferred<PreviewClientResult>();
+    const freshOkReq = createDeferred<PreviewClientResult>();
+    const onStaleError = vi.fn();
+
+    const thirdTask = recheck.recheck(
+      () => staleErrReq.promise,
+      (res) => flow.syncUpToDate(res.upToDate),
+      onStaleError,
+    );
+    const fourthTask = recheck.recheck(
+      () => freshOkReq.promise,
+      (res) => flow.syncUpToDate(res.upToDate),
+    );
+
+    freshOkReq.resolve({
+      ok: true,
+      client: 'trae',
+      targetPath: '/mock/Trae CN/User/mcp.json',
+      fileExists: true,
+      zevanConfigured: true,
+      upToDate: true,
+      reusableOldMcps: [],
+    });
+    expect(await fourthTask).toBe(true);
+    expect(flow.getState().applyPhase).toBe('unchanged');
+
+    staleErrReq.reject(new Error('stale failure'));
+    expect(await thirdTask).toBe(false);
+    expect(onStaleError).not.toHaveBeenCalled();
+    expect(flow.getState().applyPhase).toBe('unchanged');
+    expect(phases).toEqual(['idle', 'unchanged']);
+
+    // 写入进行中忽略外部状态同步
+    flow.syncUpToDate(false);
+    const pendingWrite = createDeferred<{ unchanged: boolean }>();
+    const writeTask = flow.submit({
+      execute: () => pendingWrite.promise,
+      onSuccess: vi.fn(),
+      onError: vi.fn(),
+      onAutoClose: vi.fn(),
+    });
+    expect(flow.getState().applyPhase).toBe('writing');
+    flow.syncUpToDate(true);
+    expect(flow.getState().applyPhase).toBe('writing');
+
+    pendingWrite.resolve({ unchanged: false });
+    await writeTask;
+    expect(flow.getState().applyPhase).toBe('done');
+    flow.syncUpToDate(true);
+    expect(flow.getState().applyPhase).toBe('done');
+    flow.dispose();
+    recheck.dispose();
+  });
+});

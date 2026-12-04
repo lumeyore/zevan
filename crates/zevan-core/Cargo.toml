@@ -1,0 +1,58 @@
+[package]
+name = "zevan-core"
+description = "Local MCP gateway core with project-scoped routing, upstream lifecycle management, and embedded Web UI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[[bin]]
+name = "zevan"
+path = "src/bin/zevan.rs"
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+futures.workspace = true
+http.workspace = true
+indexmap.workspace = true
+mime_guess.workspace = true
+notify.workspace = true
+parking_lot.workspace = true
+process-wrap.workspace = true
+rand.workspace = true
+zevan-import = { path = "../zevan-import" }
+reqwest.workspace = true
+rmcp.workspace = true
+rusqlite.workspace = true
+rust-embed.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sse-stream.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+toml_edit.workspace = true
+tower.workspace = true
+tracing.workspace = true
+tracing-appender.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+uuid.workspace = true
+which.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio-stream.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+winreg.workspace = true
+
+[lints]
+workspace = true

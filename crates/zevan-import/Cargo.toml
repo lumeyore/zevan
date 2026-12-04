@@ -1,0 +1,21 @@
+[package]
+name = "zevan-import"
+description = "Read-only scanner and normalizer for local AI agent MCP configuration files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+dirs.workspace = true
+indexmap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+toml.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

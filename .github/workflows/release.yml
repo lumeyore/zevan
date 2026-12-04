@@ -1,0 +1,374 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.2.0). Leave empty to derive from Cargo.toml.'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare Release Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag and version
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+          import tomllib
+
+          event_name = os.environ.get("EVENT_NAME", "")
+          ref_name = os.environ.get("REF_NAME", "").strip()
+          input_tag = os.environ.get("INPUT_TAG", "").strip()
+
+          if event_name == "push":
+              tag = ref_name
+          elif input_tag:
+              tag = input_tag
+          else:
+              cargo_data = tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))
+              raw_version = (
+                  cargo_data.get("workspace", {}).get("package", {}).get("version")
+                  or cargo_data.get("package", {}).get("version")
+              )
+              if not isinstance(raw_version, str) or not raw_version.strip():
+                  raise SystemExit("Unable to resolve version from Cargo.toml")
+              tag = f"v{raw_version.strip()}"
+
+          if any(ch in tag for ch in ("\r", "\n")):
+              raise SystemExit(f"Invalid release tag: {tag!r}")
+
+          version = tag.lstrip("vV")
+          if not tag or not version or not re.fullmatch(r"[0-9A-Za-z._+-]+", version):
+              raise SystemExit(f"Invalid resolved version from tag {tag!r}: {version!r}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8", newline="\n") as fh:
+              fh.write(f"tag={tag}\n")
+              fh.write(f"version={version}\n")
+
+          print(f"Release tag: {tag} (version: {version})")
+          PY
+
+  build-windows:
+    name: Build (${{ matrix.name }})
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            arch_label: x64
+            updater_platform: windows-x86_64
+          - name: Windows ARM64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            arch_label: arm64
+            updater_platform: windows-aarch64
+    env:
+      ZEVAN_UPDATER_PUBKEY: ${{ vars.ZEVAN_UPDATER_PUBKEY || secrets.ZEVAN_UPDATER_PUBKEY }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Install and build frontend bundle
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          pnpm --dir ui install --frozen-lockfile
+          pnpm --dir ui run build
+
+      - name: Build Tauri NSIS installer
+        shell: pwsh
+        working-directory: apps/zevan-desktop
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $target = "${{ matrix.target }}"
+          $hasSigningKey = -not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)
+          $hasPubkey = -not [string]::IsNullOrWhiteSpace($env:ZEVAN_UPDATER_PUBKEY)
+          if ($hasSigningKey -and $hasPubkey) {
+            $overridePath = Join-Path $env:RUNNER_TEMP "tauri-updater-pubkey.json"
+            $overrideJson = @{
+              plugins = @{
+                updater = @{
+                  pubkey = $env:ZEVAN_UPDATER_PUBKEY.Trim()
+                }
+              }
+            } | ConvertTo-Json -Depth 4 -Compress
+            [System.IO.File]::WriteAllText(
+              $overridePath,
+              $overrideJson,
+              [System.Text.UTF8Encoding]::new($false)
+            )
+            npx --yes @tauri-apps/cli@^2 build --target $target --bundles nsis --config $overridePath
+          } else {
+            if (-not $hasSigningKey) {
+              Write-Warning "TAURI_SIGNING_PRIVATE_KEY is not configured; building unsigned NSIS installer."
+            } else {
+              Write-Warning "ZEVAN_UPDATER_PUBKEY is not configured; building unsigned NSIS installer."
+            }
+            $overridePath = Join-Path $env:RUNNER_TEMP "tauri-unsigned.json"
+            [System.IO.File]::WriteAllText(
+              $overridePath,
+              '{"bundle":{"createUpdaterArtifacts":false}}',
+              [System.Text.UTF8Encoding]::new($false)
+            )
+            npx --yes @tauri-apps/cli@^2 build --target $target --bundles nsis --config $overridePath
+          }
+
+      - name: Stage NSIS installer and updater metadata
+        shell: pwsh
+        run: |
+          $target = "${{ matrix.target }}"
+          $archLabel = "${{ matrix.arch_label }}"
+          $targetArch = ($target -split '-')[0]
+          $updaterPlatform = "${{ matrix.updater_platform }}"
+          $tag = "${{ needs.prepare.outputs.tag }}"
+          $repo = "${{ github.repository }}"
+
+          $nsisDir = "target/$target/release/bundle/nsis"
+          $installers = @(Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" -File)
+          if ($installers.Count -ne 1) {
+            throw "Expected exactly one *-setup.exe under $nsisDir, found $($installers.Count)"
+          }
+          $exe = $installers[0]
+
+          $archPattern = "(?i)(?:^|[_-])($([regex]::Escape($archLabel))|$([regex]::Escape($targetArch)))(?:[_-]|$)"
+          if ($exe.Name -match $archPattern) {
+            $stagedExeName = $exe.Name
+          } else {
+            $stagedExeName = $exe.Name -replace '(?i)-setup\.exe$', "_$archLabel-setup.exe"
+          }
+
+          New-Item -ItemType Directory -Force -Path release-stage/assets, release-stage/meta | Out-Null
+          Copy-Item $exe.FullName -Destination (Join-Path "release-stage/assets" $stagedExeName)
+
+          $sigPath = "$($exe.FullName).sig"
+          if (Test-Path $sigPath) {
+            $sigFile = Get-Item $sigPath
+            $stagedSigName = "$stagedExeName.sig"
+            Copy-Item $sigFile.FullName -Destination (Join-Path "release-stage/assets" $stagedSigName)
+
+            $signature = (Get-Content -Raw -Encoding utf8 $sigFile.FullName).Trim()
+            if ([string]::IsNullOrWhiteSpace($signature)) {
+              throw "Signature file is empty: $($sigFile.FullName)"
+            }
+
+            $meta = [ordered]@{
+              platform  = $updaterPlatform
+              url       = "https://github.com/$repo/releases/download/$tag/$([System.Uri]::EscapeDataString($stagedExeName))"
+              signature = $signature
+              size      = [int64]$exe.Length
+            }
+            $metaJson = ($meta | ConvertTo-Json -Depth 4) -replace "`r`n", "`n"
+            [System.IO.File]::WriteAllText(
+              (Join-Path (Get-Location) "release-stage/meta/$updaterPlatform.json"),
+              $metaJson + "`n",
+              [System.Text.UTF8Encoding]::new($false)
+            )
+          } else {
+            Write-Host "No .sig file generated for $updaterPlatform; skipping updater metadata."
+          }
+
+      - name: Upload architecture bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle-${{ matrix.arch_label }}
+          path: release-stage/
+          if-no-files-found: error
+
+  publish-release:
+    name: Assemble & Publish Release
+    needs: [prepare, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Windows architecture bundles
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-bundle-*
+          merge-multiple: true
+          path: release-stage
+
+      - name: Verify artifacts, assemble latest.json and generate SHA256SUMS
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import datetime
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import re
+
+          tag = os.environ["TAG"]
+          version = os.environ["VERSION"]
+
+          assets_dir = pathlib.Path("release-stage/assets")
+          meta_dir = pathlib.Path("release-stage/meta")
+
+          if not assets_dir.is_dir():
+              raise SystemExit("Missing merged assets directory: release-stage/assets")
+
+          setup_files = sorted(p.name for p in assets_dir.glob("*-setup.exe"))
+          x64_installers = [n for n in setup_files if re.search(r"(?i)(?:^|[_-])(x64|x86_64)(?:[_-]|$)", n)]
+          arm64_installers = [n for n in setup_files if re.search(r"(?i)(?:^|[_-])(arm64|aarch64)(?:[_-]|$)", n)]
+          if len(x64_installers) != 1:
+              raise SystemExit(f"Expected exactly 1 x64 NSIS installer, found: {x64_installers}")
+          if len(arm64_installers) != 1:
+              raise SystemExit(f"Expected exactly 1 arm64 NSIS installer, found: {arm64_installers}")
+
+          changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          escaped_ver = re.escape(version)
+          pattern = rf"(?ms)^## \[{escaped_ver}\][^\r\n]*\r?\n(.*?)(?=^## \[|\Z)"
+          match = re.search(pattern, changelog)
+          notes = match.group(1).strip() if match else f"Zevan {tag}"
+          notes = notes.replace("\r\n", "\n")
+          pathlib.Path("release-notes.md").write_text(notes + "\n", encoding="utf-8", newline="\n")
+
+          expected_platforms = ["windows-x86_64", "windows-aarch64"]
+          meta_files = sorted(meta_dir.glob("*.json")) if meta_dir.is_dir() else []
+          if not meta_files:
+              print("::warning::No updater metadata generated for any architecture; skipping latest.json.")
+          else:
+              found_by_platform = {}
+              for mf in meta_files:
+                  data = json.loads(mf.read_text(encoding="utf-8"))
+                  platform = data.get("platform")
+                  url = data.get("url")
+                  signature = data.get("signature")
+                  size = data.get("size")
+                  if not isinstance(platform, str) or platform not in expected_platforms:
+                      raise SystemExit(f"Unexpected updater platform in {mf}: {platform!r}")
+                  if not isinstance(url, str) or not url.startswith("https://"):
+                      raise SystemExit(f"Invalid updater url in {mf}: {url!r}")
+                  if not isinstance(signature, str) or not signature.strip():
+                      raise SystemExit(f"Empty updater signature in {mf}")
+                  if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
+                      raise SystemExit(f"Invalid updater size in {mf}: {size!r}")
+                  found_by_platform[platform] = {
+                      "signature": signature.strip(),
+                      "url": url,
+                      "size": size,
+                  }
+
+              missing_platforms = [p for p in expected_platforms if p not in found_by_platform]
+              if missing_platforms:
+                  raise SystemExit(
+                      f"Incomplete updater signatures: missing platforms {missing_platforms}; "
+                      "refusing to publish partial latest.json"
+                  )
+
+              manifest = {
+                  "version": version,
+                  "notes": notes,
+                  "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  "platforms": {p: found_by_platform[p] for p in expected_platforms},
+              }
+              latest_json = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+              (assets_dir / "latest.json").write_text(latest_json, encoding="utf-8", newline="\n")
+
+          checksum_lines = []
+          for asset in sorted((p for p in assets_dir.iterdir() if p.is_file() and p.name != "SHA256SUMS.txt"), key=lambda p: p.name):
+              digest = hashlib.sha256()
+              with asset.open("rb") as fh:
+                  for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                      digest.update(chunk)
+              checksum_lines.append(f"{digest.hexdigest()}  {asset.name}")
+
+          (assets_dir / "SHA256SUMS.txt").write_text(
+              "\n".join(checksum_lines) + "\n",
+              encoding="utf-8",
+              newline="\n",
+          )
+          print("Assembled release assets:")
+          for line in checksum_lines:
+              print(f"  {line}")
+          PY
+
+      - name: Upload combined release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: zevan-${{ needs.prepare.outputs.tag }}-windows-all
+          path: release-stage/assets/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(release-stage/assets/*)
+          if [[ ${#assets[@]} -eq 0 ]]; then
+            echo "No release assets found to publish" >&2
+            exit 1
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "Zevan $TAG" --notes-file release-notes.md
+            gh release upload "$TAG" "${assets[@]}" --clobber
+          else
+            gh release create "$TAG" "${assets[@]}" --title "Zevan $TAG" --notes-file release-notes.md
+          fi

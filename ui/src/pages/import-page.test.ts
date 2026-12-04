@@ -1,0 +1,521 @@
+import { describe, expect, it } from 'vitest';
+import type { ImportCandidate, UpstreamSummary } from '@/lib/api';
+import { validateProjectId } from '@/lib/format';
+import {
+  buildImportCardGroups,
+  buildImportNormalizeTooltip,
+  buildSideBySideConfigComparison,
+  detectDuplicateSelectedKeys,
+  type EditableImportCardState,
+  extractImportClientName,
+  findManagedUpstream,
+  formatRedactedImportEndpoint,
+  formatVariantClientsLabel,
+  formatVariantPathSummary,
+  redactImportText,
+  resolveImportCardPrimaryBadge,
+  shortenImportPath,
+} from '@/pages/import-page';
+
+function makeCandidate(overrides: Partial<ImportCandidate>): ImportCandidate {
+  return {
+    rawName: 'postgres-dev',
+    suggestedName: 'postgres-dev',
+    suggestedScope: 'acme-api',
+    sourceLabel: 'Claude Code (.mcp.json)',
+    sourcePath: '/workspace/acme-api/.mcp.json',
+    transport: 'stdio',
+    command: 'npx',
+    args: ['-y', '@example/postgres-mcp', 'postgresql://app:test_secret_123@127.0.0.1:5432/acme'],
+    env: {},
+    headers: {},
+    suggestedShare: 'session',
+    enabled: true,
+    fingerprint: 'fp_pg_1',
+    warnings: [],
+    ...overrides,
+  };
+}
+
+function makeExistingUpstream(overrides: Partial<UpstreamSummary>): UpstreamSummary {
+  return {
+    scope: 'global',
+    name: 'openviking',
+    transport: 'http',
+    share: 'global',
+    enabled: true,
+    status: 'ready',
+    exposedTools: 6,
+    totalTools: 6,
+    runningInstances: 0,
+    calls7d: 0,
+    failed7d: 0,
+    definition: {
+      transport: 'http',
+      url: 'https://ov.example.com/mcp',
+      headers: {
+        Authorization: '••••••••',
+        'X-Profile': 'prod',
+      },
+    },
+    ...overrides,
+  };
+}
+
+describe('import-page deduplication, mtime preselection, diff redaction and collision guard', () => {
+  it('merges identical fingerprints into a single merged card and preserves single cards', () => {
+    const candidates: ImportCandidate[] = [
+      makeCandidate({
+        suggestedScope: 'global',
+        suggestedName: 'github-mcp',
+        transport: 'http',
+        command: undefined,
+        args: [],
+        url: 'https://mcp.example.com/github',
+        sourceLabel: 'Claude Code (用户级)',
+        sourcePath: '/Users/<user>/.claude.json',
+        fingerprint: 'fp_gh_same',
+      }),
+      makeCandidate({
+        suggestedScope: 'global',
+        suggestedName: 'github-mcp',
+        transport: 'http',
+        command: undefined,
+        args: [],
+        url: 'https://mcp.example.com/github',
+        sourceLabel: 'Codex (用户级)',
+        sourcePath: '/Users/<user>/.codex/config.toml',
+        fingerprint: 'fp_gh_same',
+      }),
+      makeCandidate({
+        suggestedScope: 'acme-api',
+        suggestedName: 'figma-mcp',
+        transport: 'http',
+        command: undefined,
+        args: [],
+        url: 'https://mcp.example.com/figma',
+        sourceLabel: 'Cursor (.cursor/mcp.json)',
+        sourcePath: '/workspace/acme-api/.cursor/mcp.json',
+        fingerprint: 'fp_figma_only',
+      }),
+    ];
+
+    const groups = buildImportCardGroups(candidates, []);
+    expect(groups).toHaveLength(2);
+    expect(groups[0]?.kind).toBe('merged');
+    expect(groups[0]?.rawCount).toBe(2);
+    expect(groups[0]?.variants).toHaveLength(1);
+    expect(groups[0]?.variants[0]?.sources).toHaveLength(2);
+
+    expect(groups[1]?.kind).toBe('single');
+    expect(groups[1]?.rawCount).toBe(1);
+  });
+
+  it('orders conflict variants by latest sourceModifiedAt and preselects the newest source', () => {
+    const olderCursor = makeCandidate({
+      sourceLabel: 'Cursor (.cursor/mcp.json)',
+      sourcePath: '/workspace/acme-api/.cursor/mcp.json',
+      args: ['-y', '@example/postgres-mcp', 'postgresql://dev:old_pw@127.0.0.1:5432/dev'],
+      fingerprint: 'fp_old',
+      sourceModifiedAt: 1_700_000_000_000,
+    });
+    const newerClaude = makeCandidate({
+      sourceLabel: 'Claude Code (.mcp.json)',
+      sourcePath: '/workspace/acme-api/.mcp.json',
+      args: ['-y', '@example/postgres-mcp', 'postgresql://app:new_pw@127.0.0.1:5432/acme'],
+      fingerprint: 'fp_new',
+      sourceModifiedAt: 1_700_086_400_000,
+    });
+
+    const groups = buildImportCardGroups([olderCursor, newerClaude], []);
+    expect(groups).toHaveLength(1);
+    const [conflict] = groups;
+    if (!conflict) throw new Error('expected conflict group');
+    expect(conflict.kind).toBe('conflict');
+    expect(conflict.defaultVariantIndex).toBe(0);
+    expect(conflict.variants).toHaveLength(2);
+    expect(conflict.variants[0]?.fingerprint).toBe('fp_new');
+    expect(conflict.variants[0]?.representative.sourceLabel).toBe('Claude Code (.mcp.json)');
+    expect(conflict.variants[1]?.fingerprint).toBe('fp_old');
+  });
+
+  it('detects existing managed upstreams and computes redacted diffs without leaking secrets', () => {
+    const existingItem = makeExistingUpstream({});
+    const existing = [existingItem];
+    const scannedManaged = makeCandidate({
+      suggestedScope: 'Global',
+      suggestedName: 'openviking',
+      transport: 'http',
+      command: undefined,
+      args: [],
+      url: 'https://ov.example.com/mcp',
+      headers: {
+        Authorization: 'Bearer zv_secret_live_token_999999',
+        'X-Profile': 'staging',
+      },
+      fingerprint: 'fp_ov_scan',
+    });
+
+    const groups = buildImportCardGroups([scannedManaged], existing);
+    expect(groups[0]?.initialManagedUpstream?.name).toBe('openviking');
+    expect(findManagedUpstream('global', 'OpenViking', existing)?.name).toBe('openviking');
+
+    const comparison = buildSideBySideConfigComparison([existingItem.definition, scannedManaged], {
+      normalizeAllSecretsToMask: true,
+    });
+    const serialized = JSON.stringify(comparison);
+    expect(serialized).not.toContain('zv_secret_live_token_999999');
+    const diffFields = comparison.filter((r) => r.differs);
+    expect(diffFields).toHaveLength(1);
+    expect(diffFields[0]).toEqual({
+      key: 'headers.X-Profile',
+      values: ['prod', 'staging'],
+      differs: true,
+    });
+
+    expect(
+      redactImportText(
+        'npx @example/pg postgresql://app:my_pass_123@127.0.0.1/acme --token=abc123',
+      ),
+    ).toBe('npx @example/pg postgresql://app:••••••••@127.0.0.1/acme --token=••••••••');
+  });
+
+  it('redacts space-separated CLI secret flags, -H Authorization headers and preserves templates in endpoint and comparison', () => {
+    const candidate = makeCandidate({
+      transport: 'stdio',
+      command: 'npx',
+      args: [
+        '-y',
+        'mcp-remote',
+        'https://mcp.example.com/sse?token=test_q_tok',
+        '--token',
+        'test_space_tok',
+        '--api-key',
+        'test_space_apikey',
+        '-p',
+        'test_short_pw',
+        '-H',
+        'Authorization: Bearer test_hdr_bearer',
+        '--token',
+        `\${env:KEEP_TOK}`,
+        '-H',
+        `Authorization: Bearer \${env:KEEP_AUTH}`,
+      ],
+      env: {
+        DATABASE_URL: 'postgres://app:test_env_pw@127.0.0.1:5432/core',
+      },
+      headers: {
+        Cookie: 'sid=test_cookie_val',
+      },
+    });
+
+    const endpoint = formatRedactedImportEndpoint(candidate);
+    expect(endpoint).toBe(
+      `npx -y mcp-remote https://mcp.example.com/sse?token=•••••••• --token •••••••• --api-key •••••••• -p •••••••• -H Authorization: Bearer •••••••• --token \${env:KEEP_TOK} -H Authorization: Bearer \${env:KEEP_AUTH}`,
+    );
+    for (const secret of [
+      'test_q_tok',
+      'test_space_tok',
+      'test_space_apikey',
+      'test_short_pw',
+      'test_hdr_bearer',
+    ]) {
+      expect(endpoint).not.toContain(secret);
+    }
+
+    const rows = buildSideBySideConfigComparison([candidate], {
+      normalizeAllSecretsToMask: true,
+    });
+    const byKey = new Map(rows.map((r) => [r.key, r]));
+    expect(byKey.get('args')?.values[0]).toBe(
+      `-y mcp-remote https://mcp.example.com/sse?token=•••••••• --token •••••••• --api-key •••••••• -p •••••••• -H Authorization: Bearer •••••••• --token \${env:KEEP_TOK} -H Authorization: Bearer \${env:KEEP_AUTH}`,
+    );
+    expect(byKey.get('env.DATABASE_URL')?.values[0]).toBe(
+      'postgres://app:••••••••@127.0.0.1:5432/core',
+    );
+    expect(byKey.get('headers.Cookie')?.values[0]).toBe('••••••••');
+    expect(JSON.stringify(rows)).not.toContain('test_env_pw');
+    expect(JSON.stringify(rows)).not.toContain('test_cookie_val');
+  });
+
+  it('flags duplicate (scope, name) across selected rows and ignores unselected rows', () => {
+    const groups = buildImportCardGroups([
+      makeCandidate({ suggestedScope: 'acme-api', suggestedName: 'db-main', fingerprint: 'fp1' }),
+      makeCandidate({ suggestedScope: 'acme-api', suggestedName: 'db-ro', fingerprint: 'fp2' }),
+      makeCandidate({ suggestedScope: 'global', suggestedName: 'db-main', fingerprint: 'fp3' }),
+    ]);
+    const [g0, g1, g2] = groups;
+    if (!g0 || !g1 || !g2) throw new Error('expected three groups');
+
+    const rows: Record<string, EditableImportCardState> = {
+      [g0.id]: {
+        selected: true,
+        scope: 'acme-api',
+        name: 'postgres-shared',
+        share: 'session',
+        chosenVariantIndex: 0,
+        editOpen: false,
+        diffOpen: false,
+        diffTab: 'conflict',
+        testState: 'idle',
+      },
+      [g1.id]: {
+        selected: true,
+        scope: 'ACME-API',
+        name: 'postgres-shared',
+        share: 'session',
+        chosenVariantIndex: 0,
+        editOpen: false,
+        diffOpen: false,
+        diffTab: 'conflict',
+        testState: 'idle',
+      },
+      [g2.id]: {
+        selected: false,
+        scope: 'acme-api',
+        name: 'postgres-shared',
+        share: 'session',
+        chosenVariantIndex: 0,
+        editOpen: false,
+        diffOpen: false,
+        diffTab: 'conflict',
+        testState: 'idle',
+      },
+    };
+
+    const dupes = detectDuplicateSelectedKeys(groups, rows, [{ id: 'acme-api' }]);
+    expect(dupes.has(g0.id)).toBe(true);
+    expect(dupes.has(g1.id)).toBe(true);
+    expect(dupes.has(g2.id)).toBe(false);
+  });
+
+  it('extracts client display names and shortens home directory paths cleanly', () => {
+    expect(extractImportClientName('Claude Code (.mcp.json)')).toBe('Claude Code');
+    expect(extractImportClientName('Codex (用户级)')).toBe('Codex');
+    expect(shortenImportPath('C:\\Users\\<user>\\.claude.json')).toBe('~/.claude.json');
+    expect(shortenImportPath('/home/<user>/.codex/config.toml')).toBe('~/.codex/config.toml');
+  });
+
+  it('builds aligned side-by-side comparison fields with highlights and redaction', () => {
+    const existingItem = makeExistingUpstream({});
+    const incoming = makeCandidate({
+      transport: 'http',
+      command: undefined,
+      args: [],
+      url: 'https://ov.example.com/mcp',
+      headers: {
+        Authorization: 'Bearer zv_secret_live_token_999999',
+        'X-Profile': 'staging',
+        'X-Region': 'cn',
+      },
+    });
+
+    const rows = buildSideBySideConfigComparison([existingItem.definition, incoming], {
+      normalizeAllSecretsToMask: true,
+    });
+    const byKey = new Map(rows.map((r) => [r.key, r]));
+
+    expect(byKey.get('transport')).toEqual({
+      key: 'transport',
+      values: ['http', 'http'],
+      differs: false,
+    });
+    expect(byKey.get('url')).toEqual({
+      key: 'url',
+      values: ['https://ov.example.com/mcp', 'https://ov.example.com/mcp'],
+      differs: false,
+    });
+    expect(byKey.get('headers.Authorization')).toEqual({
+      key: 'headers.Authorization',
+      values: ['••••••••', '••••••••'],
+      differs: false,
+    });
+    expect(byKey.get('headers.X-Profile')).toEqual({
+      key: 'headers.X-Profile',
+      values: ['prod', 'staging'],
+      differs: true,
+    });
+    expect(byKey.get('headers.X-Region')).toEqual({
+      key: 'headers.X-Region',
+      values: [null, 'cn'],
+      differs: true,
+    });
+    expect(JSON.stringify(rows)).not.toContain('zv_secret_live_token_999999');
+  });
+
+  it('expands full client names and path summaries instead of hiding counts behind +1', () => {
+    const twoSources = [
+      { sourceLabel: 'Codex (用户级)', sourcePath: 'C:\\Users\\<user>\\.codex\\config.toml' },
+      { sourceLabel: 'Cursor (.cursor/mcp.json)', sourcePath: '/workspace/app/.cursor/mcp.json' },
+    ];
+    expect(formatVariantClientsLabel(twoSources).label).toBe('Codex / Cursor');
+    expect(formatVariantPathSummary(twoSources).label).toBe('~/.codex/config.toml 等 2 处相同');
+
+    const fourSources = [
+      ...twoSources,
+      { sourceLabel: 'Claude Code (.mcp.json)', sourcePath: '/workspace/app/.mcp.json' },
+      { sourceLabel: 'Windsurf (用户级)', sourcePath: '/Users/<user>/.codeium/mcp.json' },
+    ];
+    const fourLabel = formatVariantClientsLabel(fourSources);
+    expect(fourLabel.label).toBe('Codex / Cursor / Claude Code 等 4 端');
+    expect(fourLabel.title).toContain('Windsurf');
+  });
+
+  it('picks at most one meaningful card badge and builds compact normalization tooltips', () => {
+    const managed = makeExistingUpstream({});
+    expect(
+      resolveImportCardPrimaryBadge({
+        isConflict: true,
+        variantCount: 2,
+        managedUpstream: managed,
+        kind: 'conflict',
+        rawCount: 2,
+      }),
+    ).toEqual({ label: '2 端差异', variant: 'warning' });
+
+    expect(
+      resolveImportCardPrimaryBadge({
+        isConflict: false,
+        variantCount: 1,
+        managedUpstream: managed,
+        kind: 'merged',
+        rawCount: 3,
+      }),
+    ).toEqual({ label: '已托管', variant: 'secondary' });
+
+    expect(
+      resolveImportCardPrimaryBadge({
+        isConflict: false,
+        variantCount: 1,
+        managedUpstream: null,
+        kind: 'merged',
+        rawCount: 3,
+      }),
+    ).toEqual({ label: '合并 3 端定义', variant: 'secondary' });
+
+    expect(
+      resolveImportCardPrimaryBadge({
+        isConflict: false,
+        variantCount: 1,
+        managedUpstream: null,
+        kind: 'single',
+        rawCount: 1,
+      }),
+    ).toBeNull();
+
+    expect(
+      buildImportNormalizeTooltip({
+        rawName: 'My_DB.Server',
+        suggestedName: 'my-db-server',
+        warnings: ['包含特殊字符已规整'],
+      }),
+    ).toBe('名称已规整：My_DB.Server → my-db-server\n包含特殊字符已规整');
+    expect(
+      buildImportNormalizeTooltip({
+        rawName: 'github-mcp',
+        suggestedName: 'github-mcp',
+        warnings: [],
+      }),
+    ).toBeNull();
+  });
+
+  it('redacts all secret keys and quoted or multiline values when normalizeAllSecretsToMask is false', () => {
+    const left = makeCandidate({
+      transport: 'http',
+      command: undefined,
+      args: [],
+      url: 'https://api.example.com/mcp',
+      env: {
+        OPENAI_KEY: 'sk-proj-leftsecret123456',
+        API_CREDENTIAL: 'cred-"left_quoted"_9876',
+        HMAC_SIG: 'sig_left_line1\nsig_left_line2',
+        DB_PWD: 'left_db_pwd_987654',
+        GH_PAT: 'pat_left_secret_5555',
+        AUTH_JWT: 'eyJhbGciOiJIUzI1NiJ9.leftpayload.leftsig',
+      },
+      headers: {
+        Cookie: 'theme=dark; JSESSIONID=raw_left_cookie_9999',
+        Authorization: 'Bearer zv_ent_left_token_1234',
+      },
+    });
+    const right = makeCandidate({
+      transport: 'http',
+      command: undefined,
+      args: [],
+      url: 'https://api.example.com/mcp',
+      env: {
+        OPENAI_KEY: 'sk-proj-rightsecret654321',
+        API_CREDENTIAL: 'cred-"right_quoted"_4321',
+        HMAC_SIG: 'sig_right_line1\nsig_right_line2',
+        DB_PWD: 'right_db_pwd_112233',
+        GH_PAT: 'pat_right_secret_8888',
+        AUTH_JWT: 'eyJhbGciOiJIUzI1NiJ9.rightpayload.rightsig',
+      },
+      headers: {
+        Cookie: 'theme=light; JSESSIONID=raw_right_cookie_7777',
+        Authorization: 'Bearer zv_ent_right_token_5678',
+      },
+    });
+
+    const rows = buildSideBySideConfigComparison([left, right], {
+      normalizeAllSecretsToMask: false,
+    });
+    const byKey = new Map(rows.map((r) => [r.key, r]));
+    expect(byKey.get('env.OPENAI_KEY')?.values).toEqual([
+      'sk-pro••••••••••••3456',
+      'sk-pro••••••••••••4321',
+    ]);
+    expect(byKey.get('env.HMAC_SIG')?.values).toEqual(['••••••••', '••••••••']);
+    expect(byKey.get('headers.Authorization')?.values).toEqual([
+      'Bearer zv_ent••••••••••••1234',
+      'Bearer zv_ent••••••••••••5678',
+    ]);
+
+    const serialized = JSON.stringify(rows);
+    for (const secret of [
+      'leftsecret123456',
+      'rightsecret654321',
+      'left_quoted',
+      'right_quoted',
+      'sig_left_line1',
+      'sig_left_line2',
+      'sig_right_line1',
+      'sig_right_line2',
+      'left_db_pwd_987654',
+      'right_db_pwd_112233',
+      'pat_left_secret_5555',
+      'pat_right_secret_8888',
+      'leftpayload',
+      'rightpayload',
+      'raw_left_cookie_9999',
+      'raw_right_cookie_7777',
+      'zv_ent_left_token_1234',
+      'zv_ent_right_token_5678',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+  });
+
+  it('redacts Windows drive-letter command lines without misclassifying them as headers', () => {
+    expect(redactImportText('C:\\tools\\mcp.exe --token my_secret')).toBe(
+      'C:\\tools\\mcp.exe --token ••••••••',
+    );
+    expect(redactImportText('D:\\bin\\server.exe --api-key=raw_win_key -p raw_win_pw')).toBe(
+      'D:\\bin\\server.exe --api-key=•••••••• -p ••••••••',
+    );
+    expect(redactImportText('"C:\\Program Files\\mcp.exe" --token "my secret value"')).toBe(
+      '"C:\\Program Files\\mcp.exe" --token ••••••••',
+    );
+    expect(redactImportText('Authorization: Bearer raw_hdr_secret')).toBe(
+      'Authorization: Bearer ••••••••',
+    );
+  });
+
+  it('rejects reserved global and __global__ project IDs case-insensitively', () => {
+    expect(validateProjectId('global')).toContain('保留名称');
+    expect(validateProjectId('Global')).toContain('保留名称');
+    expect(validateProjectId('__global__')).toContain('__global__');
+    expect(validateProjectId('__GLOBAL__')).toContain('__global__');
+    expect(validateProjectId('my_project-01')).toBeNull();
+  });
+});

@@ -1,0 +1,170 @@
+'use client';
+
+import { AnimatePresence, type HTMLMotionProps, motion, useReducedMotion } from 'motion/react';
+import {
+  forwardRef,
+  type PointerEvent,
+  type ReactNode,
+  useCallback,
+  useRef,
+  useState,
+} from 'react';
+import { EASE_OUT, SPRING_PRESS } from '@/lib/ease';
+import { cn } from '@/lib/utils';
+
+export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'outline';
+export type ButtonSize = 'sm' | 'md' | 'lg' | 'icon';
+
+export interface ButtonProps extends Omit<HTMLMotionProps<'button'>, 'children'> {
+  /** Visual style: filled, card, ghost or outline. Default: "primary" */
+  variant?: ButtonVariant;
+  /** Height and padding; "icon" is a square icon-only button. Default: "md" */
+  size?: ButtonSize;
+  /** Scale while pressed. Default 0.97: subtle, so the press reads as feedback, not a squash. */
+  pressScale?: number;
+  /** Spawn a Material-style ripple from the press point. Off by default. */
+  ripple?: boolean;
+  children?: ReactNode;
+}
+
+export interface ButtonLinkProps extends Omit<HTMLMotionProps<'a'>, 'children'> {
+  /** Visual style: filled, card, ghost or outline. Default: "primary" */
+  variant?: ButtonVariant;
+  /** Height and padding; "icon" is a square icon-only link. Default: "md" */
+  size?: ButtonSize;
+  /** Scale while pressed. Default 0.97. */
+  pressScale?: number;
+  children?: ReactNode;
+}
+
+type Ripple = { id: number; x: number; y: number; size: number };
+
+const VARIANT_CLASS: Record<ButtonVariant, string> = {
+  primary: 'bg-primary text-primary-foreground border border-transparent hover:opacity-90',
+  secondary:
+    'border border-border bg-secondary text-ink-2 hover:bg-surface-hover hover:text-foreground',
+  ghost: 'text-ink-2 hover:text-foreground hover:bg-surface-hover',
+  outline: 'border border-border-strong bg-card text-foreground hover:bg-surface-hover',
+};
+
+const SIZE_CLASS: Record<ButtonSize, string> = {
+  sm: 'h-[1.875rem] px-3 text-[0.78125rem] gap-1.5 rounded-[8px]',
+  md: 'h-8 px-3 text-[0.78125rem] gap-1.5 rounded-[8px]',
+  lg: 'h-9 px-4 text-[0.8125rem] gap-2 rounded-[8px]',
+  icon: 'size-7 rounded-[8px]',
+};
+
+export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
+  {
+    variant = 'primary',
+    size = 'md',
+    pressScale = 0.97,
+    ripple = false,
+    className,
+    children,
+    onPointerDown,
+    onClick,
+    ...rest
+  },
+  ref,
+) {
+  const reduce = useReducedMotion();
+  const [ripples, setRipples] = useState<Ripple[]>([]);
+  const nextId = useRef(0);
+
+  const handlePointerDown = useCallback(
+    (event: PointerEvent<HTMLButtonElement>) => {
+      if (ripple && !reduce) {
+        const rect = event.currentTarget.getBoundingClientRect();
+        const size = Math.max(rect.width, rect.height) * 2;
+        const id = nextId.current++;
+        setRipples((prev) => [
+          ...prev,
+          {
+            id,
+            x: event.clientX - rect.left,
+            y: event.clientY - rect.top,
+            size,
+          },
+        ]);
+      }
+      onPointerDown?.(event);
+    },
+    [ripple, reduce, onPointerDown],
+  );
+
+  return (
+    // Hover changes colour only: a hover scale blurs the label, and buttons
+    // are hovered far too often for movement to earn its place.
+    <motion.button
+      ref={ref}
+      type="button"
+      whileTap={reduce ? undefined : { scale: pressScale }}
+      transition={SPRING_PRESS}
+      onPointerDown={handlePointerDown}
+      onClick={onClick}
+      className={cn(
+        'inline-flex items-center justify-center whitespace-nowrap font-medium select-none cursor-pointer',
+        'transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35',
+        'disabled:pointer-events-none disabled:opacity-45',
+        ripple && 'relative overflow-hidden',
+        VARIANT_CLASS[variant],
+        SIZE_CLASS[size],
+        className,
+      )}
+      {...rest}
+    >
+      {ripple && !reduce ? (
+        <span className="pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit]">
+          <AnimatePresence>
+            {ripples.map((r) => (
+              <motion.span
+                key={r.id}
+                className="absolute rounded-full bg-current"
+                style={{
+                  left: r.x,
+                  top: r.y,
+                  width: r.size,
+                  height: r.size,
+                  x: '-50%',
+                  y: '-50%',
+                }}
+                initial={{ scale: 0.05, opacity: 0.3 }}
+                animate={{ scale: 1, opacity: 0 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.8, ease: EASE_OUT }}
+                onAnimationComplete={() => setRipples((prev) => prev.filter((x) => x.id !== r.id))}
+              />
+            ))}
+          </AnimatePresence>
+        </span>
+      ) : null}
+      {children}
+    </motion.button>
+  );
+});
+
+export const ButtonLink = forwardRef<HTMLAnchorElement, ButtonLinkProps>(function ButtonLink(
+  { variant = 'primary', size = 'md', pressScale = 0.97, className, children, ...rest },
+  ref,
+) {
+  const reduce = useReducedMotion();
+
+  return (
+    <motion.a
+      ref={ref}
+      whileTap={reduce ? undefined : { scale: pressScale }}
+      transition={SPRING_PRESS}
+      className={cn(
+        'inline-flex items-center justify-center font-medium select-none',
+        'transition-colors',
+        VARIANT_CLASS[variant],
+        SIZE_CLASS[size],
+        className,
+      )}
+      {...rest}
+    >
+      {children}
+    </motion.a>
+  );
+});

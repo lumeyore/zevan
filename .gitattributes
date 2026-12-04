@@ -1,0 +1,8 @@
+# 文本文件统一以 LF 入库与检出：Biome 配置为 lineEnding=lf，
+# 若 Windows 下 core.autocrlf=true 检出为 CRLF，前端 lint 会整体报格式错误。
+* text=auto eol=lf
+
+# 二进制资源禁止换行符转换
+*.png binary
+*.ico binary
+*.woff2 binary
