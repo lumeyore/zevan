@@ -15,6 +15,8 @@
 
 <a href="#界面预览">界面预览</a> · <a href="#安装">安装</a> · <a href="#支持的客户端">支持的客户端</a> · <a href="#安全">安全</a> · <a href="#兼容性">兼容性</a>
 
+<img src="docs/images/overview-light.png" alt="总览 · 实时路由与托管状态" />
+
 </div>
 
 ---
