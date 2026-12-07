@@ -169,6 +169,13 @@ jobs:
           git diff --exit-code ui/src/lib/generated/
           test -z "$(git status --porcelain ui/src/lib/generated/)"
 
+  cargo-deny:
+    name: Cargo Deny (Advisories / Licenses / Bans)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
       - name: Run cargo-deny
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
@@ -176,7 +183,7 @@ jobs:
 
   build-windows:
     name: Build (${{ matrix.name }})
-    needs: [prepare, verify]
+    needs: [prepare, verify, cargo-deny]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -355,7 +362,7 @@ jobs:
 
   build-macos:
     name: Build (${{ matrix.name }})
-    needs: [prepare, verify]
+    needs: [prepare, verify, cargo-deny]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -526,7 +533,7 @@ jobs:
 
   build-linux:
     name: Build (${{ matrix.name }})
-    needs: [prepare, verify]
+    needs: [prepare, verify, cargo-deny]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
