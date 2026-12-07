@@ -23,28 +23,28 @@
     "@radix-ui/react-dialog": "^1.1.14",
     "@radix-ui/react-slot": "^1.2.3",
     "@radix-ui/react-switch": "^1.2.5",
-    "@tanstack/react-virtual": "^3.14.28",
+    "@tanstack/react-virtual": "^3.14.32",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "diff": "^9.0.0",
     "motion": "^14.14.0",
     "react": "^19.1.0",
-    "react-colorful": "^5.8.2",
+    "react-colorful": "^5.9.0",
     "react-dom": "^19.1.0",
-    "tailwind-merge": "^3.3.1"
+    "tailwind-merge": "^3.7.3"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.9",
+    "@biomejs/biome": "^2.6.10",
     "@tailwindcss/vite": "^4.1.11",
     "@tauri-apps/cli": "^2.13.0",
-    "@types/node": "^24.0.0",
+    "@types/node": "^26.6.11",
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
-    "@vitejs/plugin-react": "^4.6.0",
+    "@vitejs/plugin-react": "^6.3.1",
     "lefthook": "^2.2.4",
     "tailwindcss": "^4.1.11",
-    "typescript": "~5.8.3",
-    "vite": "^6.3.5",
+    "typescript": "~7.0.2",
+    "vite": "^8.4.1",
     "vitest": "^5.1.2"
   }
 }
