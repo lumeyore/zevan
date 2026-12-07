@@ -3,7 +3,12 @@
 //! 先 `GET` 订阅 SSE 读取 `event: endpoint` 地址
 //! 后续 JSON-RPC 消息 `POST` 至该地址并经事件流收包
 
-use std::{collections::BTreeMap, future::Future, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    future::Future,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use futures::StreamExt;
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
@@ -21,8 +26,24 @@ use url::Url;
 
 use crate::redact::redact_error_text;
 
+/// 返回进程内共享 HTTP 客户端，复用连接池与 TLS 根证书
+pub(crate) fn shared_http_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .pool_idle_timeout(Duration::from_secs(60))
+                .pool_max_idle_per_host(4)
+                .connect_timeout(Duration::from_secs(15))
+                .build()
+                .map_err(|e| redact_error_text(&e.to_string()))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
 #[derive(Debug, Error)]
-pub enum LegacySseError {
+pub(crate) enum LegacySseError {
     #[error("SSE URL 非法: {0}")]
     InvalidUrl(String),
     #[error("SSE 请求头非法: {0}")]
@@ -42,7 +63,7 @@ enum EndpointState {
     Failed(String),
 }
 
-pub struct LegacySseClientTransport {
+pub(crate) struct LegacySseClientTransport {
     client: reqwest::Client,
     headers: Arc<HeaderMap>,
     endpoint_rx: watch::Receiver<EndpointState>,
@@ -53,7 +74,7 @@ pub struct LegacySseClientTransport {
 
 impl LegacySseClientTransport {
     /// 建立旧版 HTTP+SSE 连接并限制底层连接超时
-    pub fn connect_with_timeout(
+    pub(crate) fn connect_with_timeout(
         raw_url: &str,
         custom_headers: &BTreeMap<String, String>,
         connect_timeout: Duration,
@@ -74,10 +95,9 @@ impl LegacySseClientTransport {
             header_map.insert(name, val);
         }
         let headers = Arc::new(header_map);
-        let client = reqwest::Client::builder()
-            .connect_timeout(connect_timeout)
-            .build()
-            .map_err(|e| LegacySseError::Connect(redact_error_text(&e.to_string())))?;
+        let client = shared_http_client()
+            .map_err(LegacySseError::Connect)?
+            .clone();
 
         let (endpoint_tx, endpoint_rx) = watch::channel(EndpointState::Pending);
         let (inbound_tx, inbound_rx) = mpsc::channel::<RxJsonRpcMessage<RoleClient>>(64);
@@ -98,11 +118,18 @@ impl LegacySseClientTransport {
 
             let resp = tokio::select! {
                 _ = task_ct.cancelled() => return,
-                r = req.send() => match r {
-                    Ok(resp) => resp,
-                    Err(e) => {
+                r = tokio::time::timeout(connect_timeout, req.send()) => match r {
+                    Ok(Ok(resp)) => resp,
+                    Ok(Err(e)) => {
                         let _ = endpoint_tx
                             .send(EndpointState::Failed(redact_error_text(&e.to_string())));
+                        return;
+                    }
+                    Err(_) => {
+                        let _ = endpoint_tx.send(EndpointState::Failed(format!(
+                            "SSE 连接超时（>{}s）",
+                            connect_timeout.as_secs().max(1)
+                        )));
                         return;
                     }
                 }

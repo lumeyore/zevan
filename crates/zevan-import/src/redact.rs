@@ -188,7 +188,7 @@ fn try_redact_header_value(raw: &str, mask: &str, preserve_template: bool) -> Op
 }
 
 /// 脱敏单个位置参数中的连接串、请求头、DSN 或裸令牌
-fn redact_positional_value(raw: &str, mask: &str, preserve_template: bool) -> String {
+pub(crate) fn redact_positional_value(raw: &str, mask: &str, preserve_template: bool) -> String {
     if looks_like_uri_with_scheme(raw) {
         return redact_url_with(raw, mask, false, preserve_template);
     }
@@ -685,39 +685,17 @@ fn redact_url_userinfo_with(
 
 /// 判断字符是否为自由文本中网址或凭据的终止边界
 fn is_text_token_delimiter(ch: char) -> bool {
-    ch.is_whitespace()
-        || ch.is_control()
-        || matches!(
-            ch,
-            '"' | '\''
-                | '`'
-                | '<'
-                | '>'
-                | '('
-                | ')'
-                | '['
-                | ']'
-                | '{'
-                | '}'
-                | '，'
-                | '。'
-                | '；'
-                | '：'
-                | '）'
-                | '（'
-                | '】'
-                | '【'
-                | '》'
-                | '《'
-                | '”'
-                | '“'
-                | '’'
-                | '‘'
-        )
+    const DELIMS: &str = "\"'`<>()[]{}，。；：）（】【》《”“’‘";
+    ch.is_whitespace() || ch.is_control() || DELIMS.contains(ch)
 }
 
 /// 脱敏文本中内嵌的各类协议连接地址与查询值
-fn redact_embedded_urls(raw: &str) -> String {
+pub(crate) fn redact_embedded_urls_with(
+    raw: &str,
+    mask: &str,
+    strip_all_query: bool,
+    preserve_template: bool,
+) -> String {
     let bytes = raw.as_bytes();
     let mut out = String::with_capacity(raw.len());
     let mut cursor = 0usize;
@@ -771,9 +749,9 @@ fn redact_embedded_urls(raw: &str) -> String {
         }
         out.push_str(&redact_url_with(
             &raw[url_start..end],
-            REDACTED_PLACEHOLDER,
-            true,
-            false,
+            mask,
+            strip_all_query,
+            preserve_template,
         ));
         cursor = end;
         search_from = end;
@@ -796,7 +774,11 @@ fn is_credential_value_char(ch: char) -> bool {
 }
 
 /// 脱敏文本中的 Bearer 令牌与常见密钥前缀
-fn redact_bearer_and_token_prefixes_with(raw: &str, mask: &str, preserve_template: bool) -> String {
+pub(crate) fn redact_bearer_and_token_prefixes_with(
+    raw: &str,
+    mask: &str,
+    preserve_template: bool,
+) -> String {
     let bytes = raw.as_bytes();
     let mut out = String::with_capacity(raw.len());
     let mut cursor = 0usize;
@@ -927,25 +909,7 @@ fn match_known_secret_token(rest: &str) -> Option<usize> {
 
 /// 判断日志、错误行或 JSON 载荷中的键名是否涉密
 pub fn is_sensitive_payload_key(raw_key: &str) -> bool {
-    let mut normalized = String::with_capacity(raw_key.len() + 4);
-    let mut prev_is_lower_or_digit = false;
-    for ch in raw_key.chars() {
-        if ch == '-' || ch == '.' {
-            normalized.push('_');
-            prev_is_lower_or_digit = false;
-        } else if ch.is_ascii_uppercase() {
-            if prev_is_lower_or_digit {
-                normalized.push('_');
-            }
-            normalized.push(ch.to_ascii_lowercase());
-            prev_is_lower_or_digit = false;
-        } else {
-            normalized.push(ch.to_ascii_lowercase());
-            prev_is_lower_or_digit = ch.is_ascii_lowercase() || ch.is_ascii_digit();
-        }
-    }
-
-    const EXACT_OR_SUB: &[&str] = &[
+    const SUBS: &[&str] = &[
         "api_key",
         "apikey",
         "password",
@@ -956,36 +920,67 @@ pub fn is_sensitive_payload_key(raw_key: &str) -> bool {
         "credential",
         "private_key",
     ];
-    if EXACT_OR_SUB.iter().any(|kw| normalized.contains(kw)) {
-        return true;
+    const SAFE_SUFFIX: &[&str] = &["_tokens", "token_count", "token_limit", "tokens_used"];
+    let mut stack = [0u8; 128];
+    let use_stack = raw_key.is_ascii() && raw_key.len() <= 64;
+    let mut heap = if use_stack {
+        String::new()
+    } else {
+        String::with_capacity(raw_key.len() + 4)
+    };
+    let (mut len, mut prev) = (0usize, false);
+    let mut push = |c: char| {
+        if use_stack {
+            stack[len] = c as u8;
+            len += 1;
+        } else {
+            heap.push(c);
+        }
+    };
+    for ch in raw_key.chars() {
+        let sep = matches!(ch, '-' | '.');
+        if !sep && prev && ch.is_ascii_uppercase() {
+            push('_');
+        }
+        push(if sep { '_' } else { ch.to_ascii_lowercase() });
+        prev = !sep && (ch.is_ascii_lowercase() || ch.is_ascii_digit());
     }
-    if normalized
-        .split('_')
-        .any(|seg| matches!(seg, "pwd" | "pat" | "jwt"))
-    {
-        return true;
-    }
-    if normalized.contains("token") {
-        let is_non_secret = normalized == "tokens"
-            || normalized.ends_with("_tokens")
-            || normalized.ends_with("token_count")
-            || normalized.ends_with("token_limit")
-            || normalized.ends_with("tokens_used")
-            || normalized == "progress_token";
-        return !is_non_secret;
-    }
-    false
+    let n = if use_stack {
+        std::str::from_utf8(&stack[..len]).unwrap_or("")
+    } else {
+        &heap
+    };
+    SUBS.iter().any(|kw| n.contains(kw))
+        || n.split('_').any(|seg| matches!(seg, "pwd" | "pat" | "jwt"))
+        || (n.contains("token")
+            && !matches!(n, "tokens" | "progress_token")
+            && !SAFE_SUFFIX.iter().any(|s| n.ends_with(s)))
 }
 
 /// 判断键名是否为 Cookie 请求或响应头
 fn is_cookie_header_key(raw_key: &str) -> bool {
-    raw_key.eq_ignore_ascii_case("cookie")
-        || raw_key.eq_ignore_ascii_case("set-cookie")
-        || raw_key.eq_ignore_ascii_case("set_cookie")
+    ["cookie", "set-cookie", "set_cookie"]
+        .iter()
+        .any(|k| raw_key.eq_ignore_ascii_case(k))
+}
+
+/// 返回以指定认证前缀起始时的值起始字节偏移
+fn auth_scheme_offset(s: &str, schemes: &[&str]) -> usize {
+    for &p in schemes {
+        if s.len() > p.len() && starts_with_ignore_ascii_case(s, p) {
+            let tail = &s[p.len()..];
+            return p.len() + (tail.len() - tail.trim_start_matches(' ').len());
+        }
+    }
+    0
 }
 
 /// 脱敏行内键值赋值、请求头与命令行标志参数值
-fn redact_inline_key_values(raw: &str) -> String {
+pub(crate) fn redact_inline_key_values_with(
+    raw: &str,
+    mask: &str,
+    preserve_template: bool,
+) -> String {
     let bytes = raw.as_bytes();
     let mut out = String::with_capacity(raw.len());
     let mut cursor = 0usize;
@@ -1017,13 +1012,14 @@ fn redact_inline_key_values(raw: &str) -> String {
                 if val_start < bytes.len()
                     && bytes[val_start] != b'-'
                     && !raw[val_start..].starts_with(REDACTED_PLACEHOLDER)
+                    && !raw[val_start..].starts_with(mask)
                     && let Some((val_end, inner_start, inner_end)) =
                         scan_assigned_value(raw, val_start)
                     && inner_end > inner_start
                     && !raw[inner_start..inner_end].starts_with("${")
                 {
                     out.push_str(&raw[cursor..inner_start]);
-                    out.push_str(REDACTED_PLACEHOLDER);
+                    out.push_str(mask);
                     cursor = inner_end;
                     i = val_end;
                     continue;
@@ -1053,75 +1049,72 @@ fn redact_inline_key_values(raw: &str) -> String {
             let key_str = &raw[key_start..key_end];
             let mut after_key = key_end;
             let quote_matched = match quote_char {
-                Some(q) => {
-                    if after_key < bytes.len() && bytes[after_key] == q {
-                        after_key += 1;
-                        true
-                    } else {
-                        false
-                    }
+                Some(q) if after_key < bytes.len() && bytes[after_key] == q => {
+                    after_key += 1;
+                    true
                 }
+                Some(_) => false,
                 None => true,
             };
 
-            if quote_matched && is_sensitive_payload_key(key_str) {
+            if quote_matched {
                 while after_key < bytes.len() && matches!(bytes[after_key], b' ' | b'\t') {
                     after_key += 1;
                 }
                 if after_key < bytes.len() && matches!(bytes[after_key], b'=' | b':') {
                     let sep = bytes[after_key];
-                    // 跳过 `scheme://` 结构
+                    // 先校验分隔符且跳过 `scheme://` 再判断敏感键名
                     let is_scheme = sep == b':' && raw[after_key + 1..].starts_with("//");
-                    if !is_scheme {
+                    if !is_scheme && is_sensitive_payload_key(key_str) {
                         let mut val_start = after_key + 1;
                         while val_start < bytes.len() && matches!(bytes[val_start], b' ' | b'\t') {
                             val_start += 1;
                         }
                         if key_str.eq_ignore_ascii_case("authorization") {
-                            for prefix in ["basic ", "token ", "digest "] {
-                                if raw[val_start..].len() > prefix.len()
-                                    && starts_with_ignore_ascii_case(&raw[val_start..], prefix)
-                                {
-                                    val_start += prefix.len();
-                                    while val_start < bytes.len() && bytes[val_start] == b' ' {
-                                        val_start += 1;
-                                    }
-                                    break;
-                                }
-                            }
+                            val_start += auth_scheme_offset(
+                                &raw[val_start..],
+                                &["basic ", "token ", "digest "],
+                            );
                         }
                         if raw[val_start..].starts_with(REDACTED_PLACEHOLDER) {
                             i = val_start + REDACTED_PLACEHOLDER.len();
                             continue;
                         }
-                        // 仅当 Bearer 后随已脱敏占位或模板引用时跳过
                         if starts_with_ignore_ascii_case(&raw[val_start..], "bearer ") {
-                            let after_bearer = raw[val_start + 7..].trim_start_matches(' ');
-                            let after_quote = after_bearer.trim_start_matches(['"', '\'']);
+                            let after_quote =
+                                raw[val_start + 7..].trim_start_matches([' ', '"', '\'']);
                             if after_quote.starts_with(REDACTED_PLACEHOLDER)
+                                || after_quote.starts_with(mask)
                                 || after_quote.starts_with("${")
                             {
                                 i = val_start;
                                 continue;
                             }
-                            val_start += 7;
-                            while val_start < bytes.len() && bytes[val_start] == b' ' {
-                                val_start += 1;
-                            }
+                            val_start += auth_scheme_offset(&raw[val_start..], &["bearer "]);
                         }
                         let scanned = if is_cookie_header_key(key_str) {
                             scan_cookie_assigned_value(raw, val_start)
                         } else {
                             scan_assigned_value(raw, val_start)
                         };
-                        if let Some((val_end, inner_start, inner_end)) = scanned {
+                        if let Some((val_end, mut inner_start, inner_end)) = scanned {
+                            if preserve_template || key_str.eq_ignore_ascii_case("authorization") {
+                                inner_start += auth_scheme_offset(
+                                    &raw[inner_start..inner_end],
+                                    &["bearer ", "basic ", "token ", "digest "],
+                                );
+                            }
                             let val_slice = &raw[inner_start..inner_end];
-                            if !val_slice.is_empty()
-                                && val_slice != REDACTED_PLACEHOLDER
-                                && !val_slice.starts_with("${")
-                            {
+                            let skip = val_slice.is_empty()
+                                || val_slice == REDACTED_PLACEHOLDER
+                                || val_slice == mask
+                                || val_slice.starts_with("${")
+                                || (preserve_template
+                                    && (val_slice.contains("${")
+                                        || looks_like_uri_with_scheme(val_slice)));
+                            if !skip {
                                 out.push_str(&raw[cursor..inner_start]);
-                                out.push_str(REDACTED_PLACEHOLDER);
+                                out.push_str(mask);
                                 cursor = inner_end;
                                 i = val_end;
                                 continue;
@@ -1129,6 +1122,11 @@ fn redact_inline_key_values(raw: &str) -> String {
                         }
                     }
                 }
+            }
+            // 未触发脱敏且无前置引号时整词步进，保留引号内部键值扫描
+            if quote_char.is_none() {
+                i = key_end;
+                continue;
             }
         }
 
@@ -1190,7 +1188,7 @@ fn scan_assigned_value(raw: &str, val_start: usize) -> Option<(usize, usize, usi
 
     let mut end = val_start;
     for (off, ch) in raw[val_start..].char_indices() {
-        if is_text_token_delimiter(ch) || matches!(ch, ',' | ';' | '&') {
+        if is_text_token_delimiter(ch) || matches!(ch, ',' | ';' | '&' | '#') {
             break;
         }
         end = val_start + off + ch.len_utf8();
@@ -1203,10 +1201,10 @@ pub fn redact_error_text(raw: &str) -> String {
     if raw.is_empty() {
         return String::new();
     }
-    let after_urls = redact_embedded_urls(raw);
+    let after_urls = redact_embedded_urls_with(raw, REDACTED_PLACEHOLDER, true, false);
     let after_tokens =
         redact_bearer_and_token_prefixes_with(&after_urls, REDACTED_PLACEHOLDER, false);
-    redact_inline_key_values(&after_tokens)
+    redact_inline_key_values_with(&after_tokens, REDACTED_PLACEHOLDER, false)
 }
 
 #[cfg(test)]

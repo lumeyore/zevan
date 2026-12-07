@@ -20,9 +20,10 @@ use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler,
     model::{
         CallToolRequestParams, CallToolResponse, CallToolResult, ClientJsonRpcMessage,
-        ContentBlock, DiscoverResult, GetExtensions, Implementation, InitializeRequestParams,
-        InitializeResult, ListToolsResult, PaginatedRequestParams, ProtocolVersion, ResultType,
-        ServerCapabilities, ServerConfig, ServerJsonRpcMessage, SubscriptionFilter,
+        ContentBlock, DiscoverResult, GetExtensions, GetPromptRequestParams, GetPromptResponse,
+        Implementation, InitializeRequestParams, InitializeResult, ListToolsResult,
+        PaginatedRequestParams, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse,
+        ResultType, ServerCapabilities, ServerConfig, ServerJsonRpcMessage, SubscriptionFilter,
     },
     service::{NotificationContext, RequestContext, SubscriptionContext},
     transport::streamable_http_server::{
@@ -37,46 +38,49 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     config::ConfigSnapshot,
+    error::ZevanError,
+    mcp_routing::{resolve_auto_call_target, validate_tool_target_in_snapshot},
     naming::{
         AUTO_CALL_TOOL, AUTO_USE_PROJECT_TOOL, SessionView, ToolTarget, build_auto_session_view,
-        build_session_view_for_mode, diagnose_blocked_tool, format_auto_project_tools_summary,
+        build_session_view_for_context, diagnose_blocked_tool, format_auto_project_tools_summary,
+        is_visible_to_agent, resolve_auto_mode_upstreams, resolve_effective_upstreams,
     },
-    redact::redact_error_text,
+    redact::{prepare_payload_for_storage, redact_error_text},
     state::{
-        AutoProjectSwitchParams, GatewayEvent, GatewayState, build_client_id,
-        canonical_client_identity, notify_tool_list_changed,
+        AutoProjectSwitchParams, GatewayEvent, GatewayState, SessionContext, SessionRegistration,
+        build_client_id, canonical_client_identity, notify_tool_list_changed,
     },
-    store::{CallStatus, NewCallRecord, PreparedPayload, prepare_payload_for_storage},
-    upstream::{CallUpstreamParams, UpstreamCallOutcome, build_instance_key},
+    store::{CallStatus, OwnedCallRecord, PreparedPayload},
+    upstream::{CallUpstreamParams, PeerForwardTarget, UpstreamCallOutcome, build_instance_key},
 };
 
 /// 网关内置元工具归属服务名
-pub const BUILTIN_GATEWAY_UPSTREAM: &str = "zevan";
+pub(crate) const BUILTIN_GATEWAY_UPSTREAM: &str = "zevan";
 
 /// 注入到 `initialize` 请求扩展中的真实会话 ID
 #[derive(Debug, Clone)]
-pub struct CurrentSessionId(pub String);
+pub(crate) struct CurrentSessionId(pub String);
 
 /// 鉴权通过时命中的入口令牌名称
 #[derive(Debug, Clone)]
-pub struct MatchedTokenName(pub String);
+pub(crate) struct MatchedTokenName(pub String);
 
 /// 匹配入口令牌显式绑定的 agent 名称
 #[derive(Debug, Clone)]
-pub struct BoundTokenAgent(pub String);
+pub(crate) struct BoundTokenAgent(pub String);
 
 /// 匹配入口令牌显式选择的预设客户端类型
 #[derive(Debug, Clone)]
-pub struct BoundTokenClientKind(pub String);
+pub(crate) struct BoundTokenClientKind(pub String);
 
 /// 包装 `LocalSessionManager` 以追踪会话创建、活跃、SSE 断连与 DELETE 关闭
-pub struct TrackingSessionManager {
+pub(crate) struct TrackingSessionManager {
     inner: Arc<LocalSessionManager>,
     state: Arc<GatewayState>,
 }
 
 impl TrackingSessionManager {
-    pub fn new(inner: Arc<LocalSessionManager>, state: Arc<GatewayState>) -> Self {
+    pub(crate) fn new(inner: Arc<LocalSessionManager>, state: Arc<GatewayState>) -> Self {
         Self { inner, state }
     }
 }
@@ -205,12 +209,12 @@ impl Drop for SubscriptionSessionGuard {
 
 /// 面向各客户端的 MCP 服务端处理器
 #[derive(Clone)]
-pub struct ZevanMcpHandler {
+pub(crate) struct ZevanMcpHandler {
     state: Arc<GatewayState>,
 }
 
 impl ZevanMcpHandler {
-    pub fn new(state: Arc<GatewayState>) -> Self {
+    pub(crate) fn new(state: Arc<GatewayState>) -> Self {
         Self { state }
     }
 
@@ -264,7 +268,6 @@ impl ZevanMcpHandler {
             && let Some((existing_sid, active_project, existing_view)) =
                 self.state.find_active_auto_session(canonical_name)
         {
-            self.state.touch_session(&existing_sid);
             return (existing_sid, active_project, existing_view);
         }
 
@@ -289,34 +292,30 @@ impl ZevanMcpHandler {
             )
         );
 
-        // 计算工具视图
-        let visibility_agent = snap.config.data.resolve_client_visibility_id(
-            scope.client_kind.as_deref(),
-            scope.bound_agent.as_deref(),
-            scope.token_name.as_deref(),
-            (!scope.raw_client_name.trim().is_empty()).then_some(scope.raw_client_name.as_str()),
-        );
-        let view = Arc::new(build_session_view_for_mode(
-            snap,
-            &self.state.store,
-            effective_project.as_deref(),
-            &visibility_agent,
-            scope.auto_mode,
-        ));
-        // 登记或续期内联会话
-        let created_new = self.state.touch_or_register_inline_session_with_mode(
-            effective_project.clone(),
-            scope.auto_mode,
-            scope.client_identity.clone(),
-            scope.token_name.clone(),
-            scope.client_kind.clone(),
-            scope.raw_client_name.clone(),
-            scope.raw_client_version.clone(),
-            view.clone(),
-        );
+        let build_lazy_view = || {
+            let visibility_agent = snap.config.data.resolve_client_visibility_id(
+                scope.client_kind.as_deref(),
+                scope.bound_agent.as_deref(),
+                scope.token_name.as_deref(),
+                (!scope.raw_client_name.trim().is_empty())
+                    .then_some(scope.raw_client_name.as_str()),
+            );
+            Arc::new(build_session_view_for_context(
+                snap,
+                &self.state.store,
+                effective_project.as_deref(),
+                &visibility_agent,
+                scope.auto_mode,
+            ))
+        };
+        let reg = scope.to_registration(String::new(), effective_project.clone());
+        let (created_new, cached_view) = self
+            .state
+            .touch_or_register_inline_session(reg, build_lazy_view);
         if created_new && let Some(ref pid) = effective_project {
             self.state.spawn_project_http_probes_if_needed(pid);
         }
+        let view = cached_view.unwrap_or_else(build_lazy_view);
         (inline_id, effective_project, view)
     }
 
@@ -332,7 +331,7 @@ impl ZevanMcpHandler {
             Some(map) => serde_json::Value::Object(map.clone()),
             None => serde_json::Value::Object(serde_json::Map::new()),
         };
-        prepare_payload_for_storage(&req_val)
+        prepare_payload_for_storage(req_val)
     }
 
     /// 预处理调用响应出参脱敏载荷
@@ -345,7 +344,7 @@ impl ZevanMcpHandler {
         }
         serde_json::to_value(res)
             .ok()
-            .and_then(|v| prepare_payload_for_storage(&v))
+            .and_then(prepare_payload_for_storage)
     }
 
     /// 落库策略拦截记录并广播事件
@@ -365,20 +364,25 @@ impl ZevanMcpHandler {
     ) {
         let prepared_req =
             Self::prepare_request_payload(snap.config.data.record_call_payloads, arguments);
-        let _ = self.state.store.record_call(&NewCallRecord {
-            session_id,
-            project: project.unwrap_or(""),
-            agent,
-            upstream,
-            tool,
+        let (request_json, request_bytes, request_truncated) = match prepared_req {
+            Some(p) => (Some(p.json), Some(p.original_bytes), p.truncated),
+            None => (None, None, false),
+        };
+        let _ = self.state.store.enqueue_call(OwnedCallRecord {
+            ts: 0,
+            session_id: session_id.to_string(),
+            project: project.unwrap_or("").to_string(),
+            agent: agent.to_string(),
+            upstream: upstream.to_string(),
+            tool: tool.to_string(),
             duration_ms: started.elapsed().as_millis() as i64,
             status: CallStatus::Blocked,
-            error: Some(reason),
-            request_json: prepared_req.as_ref().map(|p| p.json.as_str()),
+            error: Some(redact_error_text(reason)),
+            request_json,
             response_json: None,
-            request_bytes: prepared_req.as_ref().map(|p| p.original_bytes),
+            request_bytes,
             response_bytes: None,
-            request_truncated: prepared_req.as_ref().is_some_and(|p| p.truncated),
+            request_truncated,
             response_truncated: false,
         });
 
@@ -414,21 +418,30 @@ impl ZevanMcpHandler {
         let prepared_req = Self::prepare_request_payload(record_payloads, arguments);
         let prepared_resp =
             result.and_then(|res| Self::prepare_result_payload(record_payloads, res));
-        let _ = self.state.store.record_call(&NewCallRecord {
-            session_id,
-            project: project.unwrap_or(""),
-            agent,
-            upstream: BUILTIN_GATEWAY_UPSTREAM,
-            tool,
+        let (request_json, request_bytes, request_truncated) = match prepared_req {
+            Some(p) => (Some(p.json), Some(p.original_bytes), p.truncated),
+            None => (None, None, false),
+        };
+        let (response_json, response_bytes, response_truncated) = match prepared_resp {
+            Some(p) => (Some(p.json), Some(p.original_bytes), p.truncated),
+            None => (None, None, false),
+        };
+        let _ = self.state.store.enqueue_call(OwnedCallRecord {
+            ts: 0,
+            session_id: session_id.to_string(),
+            project: project.unwrap_or("").to_string(),
+            agent: agent.to_string(),
+            upstream: BUILTIN_GATEWAY_UPSTREAM.to_string(),
+            tool: tool.to_string(),
             duration_ms: started.elapsed().as_millis() as i64,
             status,
-            error,
-            request_json: prepared_req.as_ref().map(|p| p.json.as_str()),
-            response_json: prepared_resp.as_ref().map(|p| p.json.as_str()),
-            request_bytes: prepared_req.as_ref().map(|p| p.original_bytes),
-            response_bytes: prepared_resp.as_ref().map(|p| p.original_bytes),
-            request_truncated: prepared_req.as_ref().is_some_and(|p| p.truncated),
-            response_truncated: prepared_resp.as_ref().is_some_and(|p| p.truncated),
+            error: error.map(redact_error_text),
+            request_json,
+            response_json,
+            request_bytes,
+            response_bytes,
+            request_truncated,
+            response_truncated,
         });
     }
 
@@ -743,21 +756,28 @@ impl ZevanMcpHandler {
             }
         }
 
-        // 查找工具：优先对外名，次选无歧义原名
-        let target_opt: Option<ToolTarget> = if let Some(exact) = view.mapping.get(raw_tool) {
-            Some(exact.clone())
+        let client_hint = if raw_client_name.trim().is_empty() {
+            agent.as_str()
         } else {
-            let matches: Vec<(&String, &ToolTarget)> = view
-                .mapping
-                .iter()
-                .filter(|(_, t)| t.original_name == raw_tool)
-                .collect();
-            if matches.len() > 1 {
-                let candidates: Vec<&str> = matches.iter().map(|(name, _)| name.as_str()).collect();
-                let err_msg = format!(
-                    "工具名 `{raw_tool}` 存在歧义，请使用完整对外工具名：{}",
-                    candidates.join(", ")
-                );
+            raw_client_name.as_str()
+        };
+        let visibility_agent = snap.config.data.resolve_client_visibility_id(
+            client_kind.as_deref(),
+            None,
+            token_id.as_deref(),
+            Some(client_hint),
+        );
+
+        let target_opt = match resolve_auto_call_target(
+            snap,
+            &self.state.store,
+            &view,
+            project_opt.as_deref(),
+            &visibility_agent,
+            raw_tool,
+        ) {
+            Ok(target) => target,
+            Err(err_msg) => {
                 let res = CallToolResult::error(vec![ContentBlock::text(err_msg.clone())]);
                 self.record_builtin_call(
                     snap,
@@ -773,21 +793,9 @@ impl ZevanMcpHandler {
                 );
                 return Ok(Self::complete_tool_result(res));
             }
-            matches.into_iter().next().map(|(_, t)| t.clone())
         };
 
         let Some(target) = target_opt else {
-            let client_hint = if raw_client_name.trim().is_empty() {
-                agent.as_str()
-            } else {
-                raw_client_name.as_str()
-            };
-            let visibility_agent = snap.config.data.resolve_client_visibility_id(
-                client_kind.as_deref(),
-                None,
-                token_id.as_deref(),
-                Some(client_hint),
-            );
             let diag = diagnose_blocked_tool(
                 snap,
                 &self.state.store,
@@ -809,16 +817,23 @@ impl ZevanMcpHandler {
                 &diag.reason,
                 Some(&args_map),
             );
-            return Ok(Self::complete_tool_result(CallToolResult::error(vec![
-                ContentBlock::text(format!(
+            let user_msg = if diag.reason.contains("已覆写重命名为") {
+                diag.reason
+            } else {
+                format!(
                     "未找到或无权调用工具 `{raw_tool}`（请确认所属项目已激活且服务/工具处于启用状态）。"
-                )),
+                )
+            };
+            return Ok(Self::complete_tool_result(CallToolResult::error(vec![
+                ContentBlock::text(user_msg),
             ])));
         };
 
-        // 工具属项目但未绑定时，先于 CallStarted 补齐同步
+        // 工具属项目且目标上游仍启用时，先于 CallStarted 补齐项目同步
+        let t_proj = Some(target.defined_in.as_str());
         if target.defined_in != "global"
-            && project_opt.as_deref() != Some(target.defined_in.as_str())
+            && project_opt.as_deref() != t_proj
+            && validate_tool_target_in_snapshot(snap, &target, &visibility_agent).is_ok()
         {
             self.switch_auto_session_project(
                 snap,
@@ -838,6 +853,7 @@ impl ZevanMcpHandler {
             session_id,
             project_opt,
             agent,
+            &visibility_agent,
             token_id,
             &target,
             target_arguments,
@@ -846,7 +862,7 @@ impl ZevanMcpHandler {
         .await
     }
 
-    /// 执行上游工具调用并处理超时、补齐字段与落库
+    /// 执行上游工具调用并处理实时安全校验、超时、补齐字段与落库
     #[allow(clippy::too_many_arguments)]
     async fn execute_upstream_tool_call(
         &self,
@@ -855,6 +871,7 @@ impl ZevanMcpHandler {
         session_id: String,
         session_project: Option<String>,
         agent: String,
+        visibility_agent: &str,
         token_id: Option<String>,
         target: &ToolTarget,
         arguments: Option<rmcp::model::JsonObject>,
@@ -869,23 +886,25 @@ impl ZevanMcpHandler {
         let canonical_name = canonical_client_identity(token_id.as_deref(), &agent).to_string();
         let client_id = build_client_id(&canonical_name, target_project);
 
-        let Some((def, _)) = snap.find_upstream(&target.defined_in, &target.upstream) else {
-            let reason = format!("上游 `{}` 配置已移除", target.upstream);
-            self.record_blocked_call(
-                snap,
-                started,
-                &session_id,
-                target_project,
-                &agent,
-                token_id,
-                &target.upstream,
-                &target.original_name,
-                &reason,
-                arguments.as_ref(),
-            );
-            return Ok(Self::complete_tool_result(CallToolResult::error(vec![
-                ContentBlock::text(reason),
-            ])));
+        let def = match validate_tool_target_in_snapshot(snap, target, visibility_agent) {
+            Ok(def) => def,
+            Err(reason) => {
+                self.record_blocked_call(
+                    snap,
+                    started,
+                    &session_id,
+                    target_project,
+                    &agent,
+                    token_id,
+                    &target.upstream,
+                    &target.original_name,
+                    &reason,
+                    arguments.as_ref(),
+                );
+                return Ok(Self::complete_tool_result(CallToolResult::error(vec![
+                    ContentBlock::text(reason),
+                ])));
+            }
         };
 
         // 模板展开优先用上游归属项目
@@ -915,17 +934,10 @@ impl ZevanMcpHandler {
         });
 
         let record_payloads = snap.config.data.record_call_payloads;
-        let prepared_request = if record_payloads {
-            let req_val = match arguments.as_ref() {
-                Some(map) => serde_json::Value::Object(map.clone()),
-                None => serde_json::Value::Object(serde_json::Map::new()),
-            };
-            prepare_payload_for_storage(&req_val)
-        } else {
-            None
-        };
+        let prepared_request = Self::prepare_request_payload(record_payloads, arguments.as_ref());
 
         let progress_token = context.meta.get_progress_token();
+        let idle_timeout = self.state.effective_call_idle_timeout(snap);
         let outcome = self
             .state
             .upstream_pool
@@ -941,6 +953,7 @@ impl ZevanMcpHandler {
                 progress_token,
                 downstream_peer: Some(context.peer.clone()),
                 cancel_token: context.ct.clone(),
+                idle_timeout,
             })
             .await;
 
@@ -970,7 +983,7 @@ impl ZevanMcpHandler {
                 let prepared_response = if record_payloads {
                     serde_json::to_value(&res)
                         .ok()
-                        .and_then(|v| prepare_payload_for_storage(&v))
+                        .and_then(prepare_payload_for_storage)
                 } else {
                     None
                 };
@@ -1011,6 +1024,20 @@ impl ZevanMcpHandler {
                 );
                 Err(McpError::internal_error("request cancelled", None))
             }
+            UpstreamCallOutcome::TimedOut(timeout) => {
+                let err_msg = format!(
+                    "UPSTREAM_TIMEOUT: 上游在 {}ms 内未返回结果或进度",
+                    timeout.as_millis()
+                );
+                self.finish_tool_call(
+                    &finish_meta,
+                    CallStatus::Failed,
+                    false,
+                    Some(&err_msg),
+                    None,
+                );
+                Err(McpError::internal_error(err_msg, None))
+            }
         }
     }
 }
@@ -1049,18 +1076,19 @@ impl ZevanMcpHandler {
         error: Option<&str>,
         prepared_response: Option<&PreparedPayload>,
     ) {
-        // 写入调用日志
-        let _ = self.state.store.record_call(&NewCallRecord {
-            session_id: meta.session_id,
-            project: meta.project,
-            agent: meta.agent,
-            upstream: meta.upstream,
-            tool: meta.tool,
+        // 写入调用日志异步队列，避免热路径阻塞工作线程
+        let _ = self.state.store.enqueue_call(OwnedCallRecord {
+            ts: 0,
+            session_id: meta.session_id.to_string(),
+            project: meta.project.to_string(),
+            agent: meta.agent.to_string(),
+            upstream: meta.upstream.to_string(),
+            tool: meta.tool.to_string(),
             duration_ms: meta.duration_ms,
             status,
-            error,
-            request_json: meta.prepared_request.map(|p| p.json.as_str()),
-            response_json: prepared_response.map(|p| p.json.as_str()),
+            error: error.map(redact_error_text),
+            request_json: meta.prepared_request.map(|p| p.json.clone()),
+            response_json: prepared_response.map(|p| p.json.clone()),
             request_bytes: meta.prepared_request.map(|p| p.original_bytes),
             response_bytes: prepared_response.map(|p| p.original_bytes),
             request_truncated: meta.prepared_request.is_some_and(|p| p.truncated),
@@ -1133,7 +1161,7 @@ impl ServerHandler for ZevanMcpHandler {
             scope.token_name.as_deref(),
             (!scope.raw_client_name.trim().is_empty()).then_some(scope.raw_client_name.as_str()),
         );
-        let view = build_session_view_for_mode(
+        let view = build_session_view_for_context(
             &snap,
             &self.state.store,
             scope.project.as_deref(),
@@ -1142,18 +1170,9 @@ impl ServerHandler for ZevanMcpHandler {
         );
         let session_id = format!("sub-{}", uuid::Uuid::new_v4());
         let probe_project = scope.project.clone();
-        self.state.register_subscription_session(
-            session_id.clone(),
-            scope.project,
-            scope.auto_mode,
-            scope.client_identity,
-            scope.token_name,
-            scope.client_kind,
-            scope.raw_client_name,
-            scope.raw_client_version,
-            context.sink().clone(),
-            view,
-        );
+        let sub_reg = scope.to_registration(session_id.clone(), probe_project.clone());
+        self.state
+            .register_persistent(sub_reg, Some(context.sink().clone()), view);
         if let Some(ref pid) = probe_project {
             self.state.spawn_project_http_probes_if_needed(pid);
         }
@@ -1203,7 +1222,7 @@ impl ServerHandler for ZevanMcpHandler {
             .or_else(|| extract_session_id_from_context(&context))
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
 
-        let view = build_session_view_for_mode(
+        let view = build_session_view_for_context(
             &snap,
             &self.state.store,
             req_scope.project.as_deref(),
@@ -1213,15 +1232,16 @@ impl ServerHandler for ZevanMcpHandler {
         let instructions = view.instructions.clone();
 
         let probe_project = req_scope.project.clone();
-        self.state.register_session(
-            session_id,
+        let sess_ctx = SessionContext::new(
             req_scope.project,
             req_scope.auto_mode,
             client_identity,
             req_scope.token_name,
             req_scope.client_kind,
-            client_name,
-            client_version,
+        );
+        self.state.register_persistent(
+            SessionRegistration::new(session_id, sess_ctx, client_name, client_version),
+            None,
             view,
         );
         if let Some(ref pid) = probe_project {
@@ -1249,19 +1269,60 @@ impl ServerHandler for ZevanMcpHandler {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        if let Some(sid) = extract_session_id_from_context(&context) {
-            self.state.touch_session(&sid);
-            if let Some(view) = self.state.sessions.read().get(&sid).map(|s| s.view.clone()) {
-                return Ok(ListToolsResult::with_all_items(view.tools.clone()));
-            }
+        let snap = self.state.current_snapshot();
+        if let Some(sid) = extract_session_id_from_context(&context)
+            && let Some(view) = self.state.with_session_touched(&sid, |s| s.view.clone())
+        {
+            return Ok(ListToolsResult::with_all_items(view.tools.clone()));
         }
 
         // 处理无会话状态请求
-        let snap = self.state.current_snapshot();
         let scope = extract_stateless_scope(&context);
         self.ensure_registered_project(&snap, scope.project.as_deref(), None)?;
         let (_, _, view) = self.activate_inline_view(&snap, &scope);
         Ok(ListToolsResult::with_all_items(view.tools.clone()))
+    }
+
+    async fn read_resource(
+        &self,
+        mut request: ReadResourceRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, McpError> {
+        let (upstream_name, forwarded_uri) = parse_scoped_resource_uri(&request.uri)?;
+        request.uri = forwarded_uri;
+        let res = self
+            .forward_upstream_rpc(
+                &context,
+                &upstream_name,
+                "资源",
+                ForwardRpcOp::ReadResource(request),
+            )
+            .await?;
+        let ForwardRpcResult::ReadResource(inner) = res else {
+            return Err(McpError::internal_error("非预期资源响应类型", None));
+        };
+        Ok(ReadResourceResponse::Complete(inner))
+    }
+
+    async fn get_prompt(
+        &self,
+        mut request: GetPromptRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, McpError> {
+        let (upstream_name, forwarded_name) = parse_scoped_prompt_name(&request.name)?;
+        request.name = forwarded_name;
+        let res = self
+            .forward_upstream_rpc(
+                &context,
+                &upstream_name,
+                "提示词",
+                ForwardRpcOp::GetPrompt(request),
+            )
+            .await?;
+        let ForwardRpcResult::GetPrompt(inner) = res else {
+            return Err(McpError::internal_error("非预期提示词响应类型", None));
+        };
+        Ok(GetPromptResponse::Complete(inner))
     }
 
     async fn call_tool(
@@ -1275,8 +1336,7 @@ impl ServerHandler for ZevanMcpHandler {
         // 解析会话与工具视图
         let req_sid = extract_session_id_from_context(&context);
         let found_session = req_sid.as_deref().and_then(|sid| {
-            self.state.touch_session(sid);
-            self.state.sessions.read().get(sid).map(|s| {
+            self.state.with_session_touched(sid, |s| {
                 (
                     sid.to_string(),
                     s.project.clone(),
@@ -1377,18 +1437,19 @@ impl ServerHandler for ZevanMcpHandler {
             }
         }
 
+        let client_hint = if raw_client_name.trim().is_empty() {
+            agent.as_str()
+        } else {
+            raw_client_name.as_str()
+        };
+        let visibility_agent = snap.config.data.resolve_client_visibility_id(
+            client_kind.as_deref(),
+            None,
+            token_id.as_deref(),
+            Some(client_hint),
+        );
+
         let Some(target) = view.mapping.get(exposed_name).cloned() else {
-            let client_hint = if raw_client_name.trim().is_empty() {
-                agent.as_str()
-            } else {
-                raw_client_name.as_str()
-            };
-            let visibility_agent = snap.config.data.resolve_client_visibility_id(
-                client_kind.as_deref(),
-                None,
-                token_id.as_deref(),
-                Some(client_hint),
-            );
             let diag = diagnose_blocked_tool(
                 &snap,
                 &self.state.store,
@@ -1410,16 +1471,20 @@ impl ServerHandler for ZevanMcpHandler {
                 &diag.reason,
                 request.arguments.as_ref(),
             );
-            return Err(McpError::invalid_params(
-                format!("未找到工具 `{exposed_name}`"),
-                None,
-            ));
+            let err_msg = if diag.reason.contains("已覆写重命名为") {
+                diag.reason
+            } else {
+                format!("未找到工具 `{exposed_name}`")
+            };
+            return Err(McpError::invalid_params(err_msg, None));
         };
 
-        // auto 模式直调项目工具时先于 CallStarted 同步项目
+        // auto 模式直调项目工具且目标上游仍启用时，先于 CallStarted 同步项目
+        let t_proj = Some(target.defined_in.as_str());
         if auto_mode
             && target.defined_in != "global"
-            && project_opt.as_deref() != Some(target.defined_in.as_str())
+            && project_opt.as_deref() != t_proj
+            && validate_tool_target_in_snapshot(&snap, &target, &visibility_agent).is_ok()
         {
             self.switch_auto_session_project(
                 &snap,
@@ -1439,6 +1504,7 @@ impl ServerHandler for ZevanMcpHandler {
             session_id,
             project_opt,
             agent,
+            &visibility_agent,
             token_id,
             &target,
             request.arguments,
@@ -1448,7 +1514,194 @@ impl ServerHandler for ZevanMcpHandler {
     }
 }
 
-pub fn build_mcp_service(
+impl ZevanMcpHandler {
+    /// 解析资源或提示词透传请求所属会话上下文
+    fn resolve_request_session_context(
+        &self,
+        snap: &ConfigSnapshot,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<(String, Option<String>, bool, String, String), McpError> {
+        if let Some(sid) = extract_session_id_from_context(context)
+            && let Some(resolved) = self.state.with_session_touched(&sid, |sess| {
+                let client_hint = if sess.client_name.trim().is_empty() {
+                    sess.agent.as_str()
+                } else {
+                    sess.client_name.as_str()
+                };
+                let visibility_agent = snap.config.data.resolve_client_visibility_id(
+                    sess.client_kind.as_deref(),
+                    None,
+                    sess.token_name.as_deref(),
+                    Some(client_hint),
+                );
+                (
+                    sid.clone(),
+                    sess.project.clone(),
+                    sess.auto_mode,
+                    sess.agent.clone(),
+                    visibility_agent,
+                )
+            })
+        {
+            return Ok(resolved);
+        }
+        let scope = extract_stateless_scope(context);
+        self.ensure_registered_project(snap, scope.project.as_deref(), None)?;
+        let visibility_agent = snap.config.data.resolve_client_visibility_id(
+            scope.client_kind.as_deref(),
+            scope.bound_agent.as_deref(),
+            scope.token_name.as_deref(),
+            (!scope.raw_client_name.trim().is_empty()).then_some(scope.raw_client_name.as_str()),
+        );
+        let (sid, active_proj, _) = self.activate_inline_view(snap, &scope);
+        Ok((
+            sid,
+            active_proj,
+            scope.auto_mode,
+            scope.client_identity,
+            visibility_agent,
+        ))
+    }
+
+    /// 校验会话权限、定位可见上游并执行共用进度与超时链路的 RPC 透传
+    async fn forward_upstream_rpc(
+        &self,
+        context: &RequestContext<RoleServer>,
+        upstream_name: &str,
+        resource_label: &str,
+        op: ForwardRpcOp,
+    ) -> Result<ForwardRpcResult, McpError> {
+        let snap = self.state.current_snapshot();
+        let (session_id, project_opt, auto_mode, agent, visibility_agent) =
+            self.resolve_request_session_context(&snap, context)?;
+
+        let (defined_in, def) = resolve_visible_upstream_for_session(
+            &snap,
+            project_opt.as_deref(),
+            auto_mode,
+            &visibility_agent,
+            upstream_name,
+        )
+        .ok_or_else(|| {
+            McpError::invalid_params(
+                format!("未找到或无权访问{resource_label}所属服务 `{upstream_name}`"),
+                None,
+            )
+        })?;
+
+        let runtime_project = if defined_in == "global" {
+            project_opt.as_deref()
+        } else {
+            Some(defined_in.as_str())
+        };
+        let project_root = runtime_project
+            .and_then(|pid| snap.projects.get(pid))
+            .map(|p| p.data.root.as_str());
+        let target = PeerForwardTarget {
+            key: build_instance_key(
+                def.effective_share(),
+                upstream_name,
+                runtime_project,
+                &session_id,
+            ),
+            defined_in: &defined_in,
+            def,
+            project: runtime_project,
+            project_root,
+            agent: &agent,
+            progress_token: context.meta.get_progress_token(),
+            downstream_peer: Some(context.peer.clone()),
+            cancel_token: context.ct.clone(),
+            idle_timeout: self.state.effective_call_idle_timeout(&snap),
+        };
+        let res = match op {
+            ForwardRpcOp::ReadResource(req) => self
+                .state
+                .upstream_pool
+                .read_resource(target, req)
+                .await
+                .map(ForwardRpcResult::ReadResource),
+            ForwardRpcOp::GetPrompt(req) => self
+                .state
+                .upstream_pool
+                .get_prompt(target, req)
+                .await
+                .map(ForwardRpcResult::GetPrompt),
+        };
+        res.map_err(|e| McpError::internal_error(e, None))
+    }
+}
+
+enum ForwardRpcOp {
+    ReadResource(ReadResourceRequestParams),
+    GetPrompt(GetPromptRequestParams),
+}
+
+enum ForwardRpcResult {
+    ReadResource(rmcp::model::ReadResourceResult),
+    GetPrompt(rmcp::model::GetPromptResult),
+}
+
+/// 解析 `<upstream>::<uri>` 或 `zevan://<upstream>/<uri>` 格式的资源地址
+fn parse_scoped_resource_uri(raw_uri: &str) -> Result<(String, String), McpError> {
+    if let Some((upstream, inner_uri)) = raw_uri.split_once("::")
+        && !upstream.trim().is_empty()
+        && !inner_uri.trim().is_empty()
+    {
+        return Ok((upstream.trim().to_string(), inner_uri.to_string()));
+    }
+    if let Some(rest) = raw_uri.strip_prefix("zevan://")
+        && let Some((upstream, inner_uri)) = rest.split_once('/')
+        && !upstream.trim().is_empty()
+        && !inner_uri.trim().is_empty()
+    {
+        return Ok((upstream.trim().to_string(), inner_uri.to_string()));
+    }
+    Err(McpError::invalid_params(
+        format!(
+            "资源 URI `{raw_uri}` 缺少目标服务前缀（支持 `<service>::<uri>` 或 `zevan://<service>/<uri>`）"
+        ),
+        None,
+    ))
+}
+
+/// 解析 `<upstream>__<prompt>` 或 `<upstream>::<prompt>` 格式的提示词名称
+fn parse_scoped_prompt_name(raw_name: &str) -> Result<(String, String), McpError> {
+    for sep in ["__", "::"] {
+        if let Some((upstream, prompt)) = raw_name.split_once(sep)
+            && !upstream.trim().is_empty()
+            && !prompt.trim().is_empty()
+        {
+            return Ok((upstream.trim().to_string(), prompt.to_string()));
+        }
+    }
+    Err(McpError::invalid_params(
+        format!("提示词名称 `{raw_name}` 缺少目标服务前缀（支持 `<service>__<prompt>`）"),
+        None,
+    ))
+}
+
+/// 按会话作用域与客户端可见性定位上游定义
+fn resolve_visible_upstream_for_session<'a>(
+    snap: &'a ConfigSnapshot,
+    project_id: Option<&str>,
+    auto_mode: bool,
+    visibility_agent: &str,
+    upstream_name: &str,
+) -> Option<(String, &'a crate::config::UpstreamDef)> {
+    let upstreams = if auto_mode {
+        resolve_auto_mode_upstreams(snap, project_id)
+    } else {
+        resolve_effective_upstreams(snap, project_id)
+    };
+    let (defined_in, def) = upstreams.get(upstream_name)?;
+    if !def.enabled || !is_visible_to_agent(&def.agents, visibility_agent) {
+        return None;
+    }
+    Some((defined_in.clone(), *def))
+}
+
+pub(crate) fn build_mcp_service(
     state: Arc<GatewayState>,
     shutdown_ct: CancellationToken,
 ) -> StreamableHttpService<ZevanMcpHandler, TrackingSessionManager> {
@@ -1481,7 +1734,7 @@ pub fn build_mcp_service(
 }
 
 /// 全局 Host 与 Origin 安全校验中间件
-pub async fn host_and_origin_guard(
+pub(crate) async fn host_and_origin_guard(
     State(state): State<Arc<GatewayState>>,
     req: Request<Body>,
     next: Next,
@@ -1491,7 +1744,7 @@ pub async fn host_and_origin_guard(
 
     if let Err(detail) = verify_host_and_origin(req.headers(), req.uri(), expected_port) {
         let _ = state.store.record_rejected("origin_or_host", &detail);
-        return (StatusCode::FORBIDDEN, detail).into_response();
+        return ZevanError::Forbidden(detail).into_response();
     }
 
     next.run(req).await
@@ -1528,7 +1781,7 @@ impl<S> Drop for GatewayStreamDropGuard<S> {
 }
 
 /// `/gateway` 入口令牌鉴权、脱敏日志与连接追踪中间件
-pub async fn mcp_auth_guard(
+pub(crate) async fn mcp_auth_guard(
     State(state): State<Arc<GatewayState>>,
     mut req: Request<Body>,
     next: Next,
@@ -1545,12 +1798,7 @@ pub async fn mcp_auth_guard(
             .into_response();
     };
 
-    let matched = snap
-        .config
-        .data
-        .entry_tokens
-        .iter()
-        .find(|t| t.token == token);
+    let matched = find_matching_entry_token(&snap.config.data.entry_tokens, token);
 
     let Some(entry) = matched else {
         let _ = state.store.record_rejected("entry_token", "入口令牌不匹配");
@@ -1587,18 +1835,18 @@ pub async fn mcp_auth_guard(
 
     let method = req.method().clone();
     let project = extract_query_param(req.uri(), "project");
+    let req_session_id = req
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
     // 未指定 project 时启用自动项目路由
     let auto_mode = project.is_none();
     let req_mcp_method = req
         .headers()
         .get("mcp-method")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-    let req_session_id = req
-        .headers()
-        .get("mcp-session-id")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1661,7 +1909,7 @@ pub async fn mcp_auth_guard(
     if is_long_stream {
         let stream_id = format!("gw-stream-{}", uuid::Uuid::new_v4());
         let probe_project = project.clone();
-        state.register_gateway_stream_with_mode(
+        state.register_gateway_stream(
             stream_id.clone(),
             project,
             auto_mode,
@@ -1685,20 +1933,20 @@ pub async fn mcp_auth_guard(
         });
     }
 
-    state.record_gateway_http_request(
+    let http_ctx = SessionContext::new(
         project,
         auto_mode,
         client_identity,
         Some(token_name),
         bound_client_kind,
-        effective_session_id.as_deref(),
     );
+    state.record_gateway_http_request(http_ctx, effective_session_id.as_deref());
 
     resp
 }
 
 /// `/api/v1` 管理令牌鉴权中间件，拒绝入口令牌
-pub async fn admin_auth_guard(
+pub(crate) async fn admin_auth_guard(
     State(state): State<Arc<GatewayState>>,
     req: Request<Body>,
     next: Next,
@@ -1706,26 +1954,18 @@ pub async fn admin_auth_guard(
     let snap = state.current_snapshot();
     let Some(token) = extract_bearer_token(req.headers()) else {
         let _ = state.store.record_rejected("admin_token", "缺少管理令牌");
-        return (
-            StatusCode::UNAUTHORIZED,
-            "Unauthorized: missing admin token",
-        )
-            .into_response();
+        return ZevanError::Unauthorized("缺少管理令牌".into()).into_response();
     };
 
-    if token != snap.config.data.admin_token {
+    if !constant_time_token_eq(token, &snap.config.data.admin_token) {
         let _ = state.store.record_rejected("admin_token", "管理令牌不匹配");
-        return (
-            StatusCode::UNAUTHORIZED,
-            "Unauthorized: invalid admin token",
-        )
-            .into_response();
+        return ZevanError::Unauthorized("管理令牌无效".into()).into_response();
     }
 
     next.run(req).await
 }
 
-pub fn parse_listen_port(listen: &str) -> u16 {
+pub(crate) fn parse_listen_port(listen: &str) -> u16 {
     listen
         .parse::<std::net::SocketAddr>()
         .map(|a| a.port())
@@ -1887,6 +2127,25 @@ struct StatelessScope {
     raw_client_version: String,
 }
 
+impl StatelessScope {
+    /// 构造会话登记参数
+    fn to_registration(&self, id: String, project: Option<String>) -> SessionRegistration {
+        let ctx = SessionContext::new(
+            project,
+            self.auto_mode,
+            self.client_identity.clone(),
+            self.token_name.clone(),
+            self.client_kind.clone(),
+        );
+        SessionRegistration::new(
+            id,
+            ctx,
+            self.raw_client_name.clone(),
+            self.raw_client_version.clone(),
+        )
+    }
+}
+
 /// 提取无会话请求作用域
 fn extract_stateless_scope(context: &RequestContext<RoleServer>) -> StatelessScope {
     let req_scope = extract_request_token_scope(context);
@@ -1916,7 +2175,7 @@ fn extract_stateless_scope(context: &RequestContext<RoleServer>) -> StatelessSco
     }
 }
 
-pub fn extract_query_param(uri: &Uri, key: &str) -> Option<String> {
+pub(crate) fn extract_query_param(uri: &Uri, key: &str) -> Option<String> {
     let query = uri.query()?;
     url::form_urlencoded::parse(query.as_bytes())
         .find(|(k, _)| k == key)
@@ -1935,5 +2194,71 @@ fn extract_tool_error_text(res: &CallToolResult) -> String {
         "tool returned isError=true".into()
     } else {
         parts.join("\n")
+    }
+}
+
+/// 以常量时间比较两个令牌字符串
+fn constant_time_token_eq(provided: &str, expected: &str) -> bool {
+    use subtle::ConstantTimeEq;
+    bool::from(provided.as_bytes().ct_eq(expected.as_bytes()))
+}
+
+/// 遍历全部已配置入口令牌并按常量时间匹配，不提前退出
+fn find_matching_entry_token<'a>(
+    tokens: &'a [crate::config::EntryToken],
+    provided: &str,
+) -> Option<&'a crate::config::EntryToken> {
+    let mut matched = None;
+    for entry in tokens {
+        if constant_time_token_eq(provided, &entry.token) {
+            matched = Some(entry);
+        }
+    }
+    matched
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::EntryToken;
+
+    #[test]
+    fn constant_time_token_comparison_matches_valid_and_rejects_invalid() {
+        assert!(constant_time_token_eq(
+            "zv_adm_demo_1234",
+            "zv_adm_demo_1234"
+        ));
+        assert!(!constant_time_token_eq(
+            "zv_adm_demo_1235",
+            "zv_adm_demo_1234"
+        ));
+        assert!(!constant_time_token_eq("zv_adm_demo", "zv_adm_demo_1234"));
+        assert!(!constant_time_token_eq("", "zv_adm_demo_1234"));
+
+        let tokens = vec![
+            EntryToken {
+                name: "first".into(),
+                token: "zv_ent_first_1111".into(),
+                agent: None,
+                client_kind: None,
+                color: None,
+            },
+            EntryToken {
+                name: "second".into(),
+                token: "zv_ent_second_2222".into(),
+                agent: None,
+                client_kind: None,
+                color: None,
+            },
+        ];
+        assert_eq!(
+            find_matching_entry_token(&tokens, "zv_ent_first_1111").map(|t| t.name.as_str()),
+            Some("first")
+        );
+        assert_eq!(
+            find_matching_entry_token(&tokens, "zv_ent_second_2222").map(|t| t.name.as_str()),
+            Some("second")
+        );
+        assert!(find_matching_entry_token(&tokens, "zv_ent_wrong_3333").is_none());
     }
 }

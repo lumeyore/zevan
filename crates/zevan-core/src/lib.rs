@@ -1,26 +1,59 @@
-pub mod api;
-pub mod backup;
-pub mod client_setup;
-pub mod config;
-pub mod desktop;
-pub mod error;
-pub mod mcp_server;
-pub mod naming;
-pub mod redact;
-pub mod sse_client;
-pub mod state;
-pub mod store;
-pub mod upstream;
+pub(crate) mod api;
+pub(crate) mod backup;
+pub(crate) mod client_setup;
+pub(crate) mod client_setup_dto;
+pub(crate) mod config;
+pub(crate) mod config_io;
+pub(crate) mod desktop;
+pub(crate) mod docker;
+pub(crate) mod error;
+pub(crate) mod managed;
+pub(crate) mod mcp_routing;
+pub(crate) mod mcp_server;
+pub(crate) mod naming;
+pub(crate) mod naming_prompt;
+pub(crate) mod process_memory;
+pub(crate) mod redact;
+pub(crate) mod secret;
+pub(crate) mod service_log;
+pub(crate) mod sse_client;
+pub(crate) mod state;
+pub(crate) mod store;
+pub(crate) mod tool_overrides;
+pub(crate) mod upstream;
+pub(crate) mod upstream_log;
+pub(crate) mod upstream_transport;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use tokio::net::TcpListener;
 pub use tokio_util::sync::CancellationToken;
 
-pub use crate::state::{
-    DEFAULT_OFFLINE_RECHECK_INTERVALS_SEC, OfflineRecheckBackoff, RecheckOfflineStats,
+pub use crate::api::dto::UpstreamStatus;
+pub use crate::config::{
+    AgentVisibilityRules, AppConfig, ConfigSnapshot, DataPaths, DockerManagedMode, EntryToken,
+    GlobalManifest, ManagedDockerConfig, ManagedRuntimeKind, ManagedUpstreamConfig,
+    OverrideScopeType, ProjectManifest, ShareScope, SleepPolicy, ToolFilterRules,
+    ToolOverrideRecord, TransportKind, UpstreamDef, save_versioned_json, token_suffix,
 };
-use crate::{config::DataPaths, error::ZevanResult, state::GatewayState};
+pub use crate::desktop::{
+    UpstreamReadinessSummary, format_tray_status_summary, heal_autostart_if_needed,
+    should_start_minimized,
+};
+pub use crate::docker::{DockerClient, DockerCreateSpec};
+pub use crate::error::{ErrorCode, ZevanError, ZevanResult};
+pub use crate::managed::{LifecycleState, ManagedRuntimeManager, ServiceLogStore};
+pub use crate::naming::{SessionView, build_session_view_for_context};
+pub use crate::process_memory::trim_current_process_working_set;
+pub use crate::secret::SecretToken;
+pub use crate::state::{
+    AutoProjectSwitchParams, DEFAULT_OFFLINE_RECHECK_INTERVALS_SEC, DEFAULT_RECONCILE_DEBOUNCE,
+    GatewayEvent, GatewayState, OfflineRecheckBackoff, RecheckOfflineStats,
+};
+pub use crate::store::{CallStatus, CatalogEntry, NewCallRecord, ZevanStore};
+pub use crate::tool_overrides::{estimate_schema_value_tokens, validate_tool_override_conflicts};
+pub use crate::upstream::SharedUpstreamPool;
+pub use zevan_import::redact::redact_error_text;
 
 /// 启动异步探测 HTTP/SSE 上游的默认超时秒数
 pub const DEFAULT_STARTUP_PROBE_TIMEOUT_SEC: u64 = 5;
@@ -36,6 +69,8 @@ pub struct GatewayStartOptions {
     pub offline_recheck: bool,
     /// 后台静默复检的退避调度配置
     pub offline_recheck_backoff: OfflineRecheckBackoff,
+    /// 配置与目录变更会话重算防抖时长，None 使用默认 3 秒
+    pub reconcile_debounce: Option<Duration>,
 }
 
 impl Default for GatewayStartOptions {
@@ -45,6 +80,7 @@ impl Default for GatewayStartOptions {
             startup_probe_timeout_sec: DEFAULT_STARTUP_PROBE_TIMEOUT_SEC,
             offline_recheck: true,
             offline_recheck_backoff: OfflineRecheckBackoff::default(),
+            reconcile_debounce: None,
         }
     }
 }
@@ -67,7 +103,7 @@ const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 impl RunningGateway {
     pub async fn shutdown(self) {
         self.shutdown_ct.cancel();
-        self.state.upstream_pool.stop_all();
+        self.state.upstream_pool.stop_all_graceful().await;
         if let Some(probe_handle) = self.startup_probe_handle {
             let _ = probe_handle.await;
         }
@@ -82,6 +118,12 @@ impl RunningGateway {
             tracing::warn!("HTTP 服务优雅关闭超时，中止监听任务");
             join_handle.abort();
             let _ = join_handle.await;
+        }
+        if let Err(err) = self.state.store.flush_call_audit() {
+            tracing::warn!("关停时刷写调用审计队列失败: {err}");
+        }
+        if let Err(err) = self.state.store.flush_rejected() {
+            tracing::warn!("关停时刷写被拒请求聚合计数失败: {err}");
         }
     }
 
@@ -111,9 +153,15 @@ pub async fn start_gateway_with_options(
     let snap = state.current_snapshot();
     state.set_bound_port(local_addr.port());
     state.set_project_activation_probe_enabled(options.startup_probe);
+    state.set_reconcile_debounce(
+        options
+            .reconcile_debounce
+            .unwrap_or(DEFAULT_RECONCILE_DEBOUNCE),
+    );
 
     let shutdown_ct = state.shutdown_ct.clone();
     state.spawn_background_tasks(shutdown_ct.clone());
+    state.spawn_always_on_managed_services();
 
     let app = api::build_full_router(state.clone(), shutdown_ct.clone());
     let server_ct = shutdown_ct.clone();
@@ -143,7 +191,7 @@ pub async fn start_gateway_with_options(
     let admin_ui_url = format!(
         "http://127.0.0.1:{}/ui/#token={}",
         local_addr.port(),
-        snap.config.data.admin_token
+        snap.config.data.admin_token.expose()
     );
     let mcp_entry_url = format!("http://127.0.0.1:{}/gateway", local_addr.port());
 

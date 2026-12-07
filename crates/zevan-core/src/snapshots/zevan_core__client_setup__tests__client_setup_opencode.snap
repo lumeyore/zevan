@@ -1,0 +1,22 @@
+---
+source: crates/zevan-core/src/client_setup.rs
+---
+{
+  "theme": "dark",
+  "mcp": {
+    "keep-local": {
+      "command": "uvx",
+      "args": [
+        "keep-mcp"
+      ]
+    },
+    "zevan": {
+      "type": "remote",
+      "url": "http://127.0.0.1:18765/gateway",
+      "headers": {
+        "Authorization": "Bearer zv_ent_snapshot_test_0001"
+      },
+      "enabled": true
+    }
+  }
+}

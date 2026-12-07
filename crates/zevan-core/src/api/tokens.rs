@@ -8,7 +8,6 @@ use axum::{
     response::IntoResponse,
 };
 use serde::Deserialize;
-use serde_json::json;
 
 use crate::{
     config::{
@@ -19,48 +18,51 @@ use crate::{
     state::GatewayState,
 };
 
-use super::{RevisionQuery, save_and_reload_config};
+use super::{RevisionQuery, dto, save_and_reload_config};
 
 /// 查询访问令牌列表
 pub(super) async fn list_tokens(
     State(state): State<Arc<GatewayState>>,
 ) -> ZevanResult<impl IntoResponse> {
     let snap = state.current_snapshot();
-    let entry_tokens: Vec<serde_json::Value> = snap
+    let entry_tokens: Vec<dto::EntryTokenDetail> = snap
         .config
         .data
         .entry_tokens
         .iter()
         .enumerate()
-        .map(|(idx, tk)| {
-            json!({
-                "id": tk.name,
-                "name": tk.name,
-                "token": tk.token,
-                "suffix": token_suffix(&tk.token),
-                "agent": tk.agent,
-                "clientKind": tk.client_kind,
-                "color": tk.effective_color(idx),
-            })
+        .map(|(idx, tk)| dto::EntryTokenDetail {
+            id: tk.name.clone(),
+            name: tk.name.clone(),
+            token: tk.token.clone(),
+            suffix: token_suffix(&tk.token),
+            agent: tk.agent.clone(),
+            client_kind: tk.client_kind.clone(),
+            color: tk.effective_color(idx),
         })
         .collect();
 
-    Ok(Json(json!({
-        "revision": snap.config.revision,
-        "listen": snap.config.data.listen,
-        "mcpBaseUrl": state.effective_mcp_base_url(&snap),
-        "adminToken": snap.config.data.admin_token,
-        "entryTokens": entry_tokens,
-    })))
+    Ok(Json(dto::TokensResponse {
+        revision: snap.config.revision.clone(),
+        listen: snap.config.data.listen.clone(),
+        mcp_base_url: state.effective_mcp_base_url(&snap),
+        admin_token: snap.config.data.admin_token.clone(),
+        entry_tokens,
+    }))
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub(super) struct CreateEntryTokenPayload {
     name: String,
+    #[cfg_attr(test, ts(optional = nullable))]
     agent: Option<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
     client_kind: Option<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
     color: Option<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
     revision: Option<String>,
 }
 
@@ -118,27 +120,32 @@ pub(super) async fn create_entry_token(
     cfg.entry_tokens.push(created);
     let rev = save_and_reload_config(&state, payload.revision.as_deref(), &cfg).await?;
 
-    Ok(Json(json!({
-        "ok": true,
-        "revision": rev,
-        "item": {
-            "id": clean_name,
-            "name": clean_name,
-            "token": token_val,
-            "suffix": suffix,
-            "agent": clean_agent,
-            "clientKind": clean_client_kind,
-            "color": resolved_color,
-        }
-    })))
+    Ok(Json(dto::CreateEntryTokenResponse {
+        ok: true,
+        revision: rev,
+        item: dto::EntryTokenDetail {
+            id: clean_name.clone(),
+            name: clean_name,
+            token: token_val,
+            suffix,
+            agent: clean_agent,
+            client_kind: clean_client_kind,
+            color: resolved_color,
+        },
+    }))
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub(super) struct UpdateEntryTokenPayload {
+    #[cfg_attr(test, ts(optional = nullable))]
     color: Option<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
     agent: Option<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
     client_kind: Option<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
     revision: Option<String>,
 }
 
@@ -188,18 +195,18 @@ pub(super) async fn update_entry_token(
     let rev = save_and_reload_config(&state, payload.revision.as_deref(), &cfg).await?;
 
     let updated = &cfg.entry_tokens[target_idx];
-    Ok(Json(json!({
-        "ok": true,
-        "revision": rev,
-        "item": {
-            "id": updated.name,
-            "name": updated.name,
-            "suffix": token_suffix(&updated.token),
-            "agent": updated.agent,
-            "clientKind": updated.client_kind,
-            "color": updated.effective_color(target_idx),
-        }
-    })))
+    Ok(Json(dto::UpdateEntryTokenResponse {
+        ok: true,
+        revision: rev,
+        item: dto::UpdatedEntryTokenItem {
+            id: updated.name.clone(),
+            name: updated.name.clone(),
+            suffix: token_suffix(&updated.token),
+            agent: updated.agent.clone(),
+            client_kind: updated.client_kind.clone(),
+            color: updated.effective_color(target_idx),
+        },
+    }))
 }
 
 /// 删除入口令牌
@@ -218,7 +225,10 @@ pub(super) async fn delete_entry_token(
     }
 
     let rev = save_and_reload_config(&state, q.revision.as_deref(), &cfg).await?;
-    Ok(Json(json!({ "ok": true, "revision": rev })))
+    Ok(Json(dto::DeleteEntryTokenResponse {
+        ok: true,
+        revision: rev,
+    }))
 }
 
 #[cfg(test)]

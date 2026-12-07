@@ -1,13 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default desktop capabilities for zevan frameless window and local UI origin",
+  "description": "Default desktop capabilities for zevan frameless window",
   "windows": ["main"],
-  "remote": {
-    "urls": [
-      "http://127.0.0.1:*/*"
-    ]
-  },
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",
@@ -28,6 +23,7 @@
     "allow-install-downloaded-update",
     "allow-open-external-url",
     "allow-list-system-fonts",
-    "allow-pick-directory"
+    "allow-pick-directory",
+    "allow-pick-compose-files"
   ]
 }

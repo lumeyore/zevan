@@ -11,9 +11,7 @@ use axum::{
     extract::{Query, State},
     response::IntoResponse,
 };
-use indexmap::IndexMap;
 use serde::Deserialize;
-use serde_json::json;
 use zevan_import::{ScanRequest, scan_configs};
 
 use crate::{
@@ -25,6 +23,8 @@ use crate::{
     error::{ZevanError, ZevanResult},
     state::GatewayState,
 };
+
+use super::dto;
 
 #[derive(Deserialize)]
 pub(super) struct BackupExportQuery {
@@ -65,16 +65,20 @@ pub(super) async fn backup_import(
         crate::backup::execute_backup_import(&state.paths, &snap, &payload.backup, payload.mode)?;
 
     // 清理新项目拦截残留
-    for pid in &outcome.projects.added {
-        let _ = state
-            .store
-            .clear_rejected("unregistered_project", Some(pid));
+    if !outcome.projects.added.is_empty() {
+        let added = outcome.projects.added.clone();
+        let _ = super::run_store_read(&state.store, move |store| {
+            for pid in &added {
+                let _ = store.clear_rejected("unregistered_project", Some(pid));
+            }
+            Ok(())
+        })
+        .await;
     }
 
-    // 重载快照并单次重算在线会话视图
-    state
-        .reload_from_disk_with_recovered(&outcome.changed_upstreams)
-        .await?;
+    // 重载快照、拉起常驻托管服务并单次重算在线会话视图
+    state.reload_from_disk().await?;
+    state.spawn_always_on_managed_services();
 
     // 派发启用远程服务探测
     let mut probed_count = 0usize;
@@ -98,13 +102,16 @@ pub(super) async fn backup_import(
 
 /// 本机配置扫描请求参数
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ImportScanPayload {
     // 扫描用户级全局配置开关
     #[serde(default = "default_include_user_files")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
     include_user_files: bool,
     // 待扫描项目根目录列表
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
     project_roots: Vec<PathBuf>,
 }
 
@@ -113,28 +120,36 @@ fn default_include_user_files() -> bool {
 }
 
 /// 扫描本机已有客户端配置
-pub(super) async fn import_scan(Json(payload): Json<ImportScanPayload>) -> impl IntoResponse {
+pub(super) async fn import_scan(
+    Json(payload): Json<ImportScanPayload>,
+) -> ZevanResult<impl IntoResponse> {
     let req = ScanRequest {
         include_user_files: payload.include_user_files,
         user_home: None,
         app_data_dir: None,
         project_roots: payload.project_roots,
     };
-    let result = scan_configs(&req);
-    Json(result)
+    let result = tokio::task::spawn_blocking(move || scan_configs(&req))
+        .await
+        .map_err(|err| ZevanError::Internal(format!("配置扫描任务异常中止: {err}")))?;
+    Ok(Json(result))
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
-struct ImportApplyItem {
+pub(super) struct ImportApplyItem {
     scope: String,
+    #[cfg_attr(test, ts(optional = nullable))]
     project_root: Option<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
     project_name: Option<String>,
     name: String,
     definition: UpstreamDef,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ImportApplyPayload {
     items: Vec<ImportApplyItem>,
@@ -146,12 +161,12 @@ pub(super) async fn import_apply(
     Json(payload): Json<ImportApplyPayload>,
 ) -> ZevanResult<impl IntoResponse> {
     if payload.items.is_empty() {
-        return Ok(Json(json!({
-            "ok": true,
-            "imported": 0,
-            "created": 0,
-            "updated": 0,
-        })));
+        return Ok(Json(dto::ImportApplyResponse {
+            ok: true,
+            imported: 0,
+            created: 0,
+            updated: 0,
+        }));
     }
 
     let snap = state.current_snapshot();
@@ -245,11 +260,7 @@ pub(super) async fn import_apply(
                     ProjectManifest {
                         name: display,
                         root,
-                        description: None,
-                        note: None,
-                        color: None,
-                        disabled_tools: Vec::new(),
-                        upstreams: IndexMap::new(),
+                        ..ProjectManifest::default()
                     }
                 });
             if proj.upstreams.contains_key(name) {
@@ -281,7 +292,8 @@ pub(super) async fn import_apply(
         }
     }
 
-    // 落盘前统一预检已有文件修订号与新建项目冲突
+    // 落盘前校验只读版本保护与已有文件修订号冲突
+    snap.ensure_writable()?;
     precheck_manifest_revisions(
         &state.paths,
         &snap,
@@ -324,12 +336,12 @@ pub(super) async fn import_apply(
         state.spawn_upstream_auto_probe(scope, name);
     }
     let imported = created + updated;
-    Ok(Json(json!({
-        "ok": true,
-        "imported": imported,
-        "created": created,
-        "updated": updated,
-    })))
+    Ok(Json(dto::ImportApplyResponse {
+        ok: true,
+        imported,
+        created,
+        updated,
+    }))
 }
 
 #[cfg(test)]

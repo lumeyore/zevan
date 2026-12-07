@@ -1,27 +1,382 @@
 //! SQLite 持久化层，管理 `catalog`、`sessions`、`calls` 与 `rejected` 表
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use chrono::Utc;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use rmcp::model::{Implementation, Tool};
-use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value as SqlValue};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, params, params_from_iter, types::Value as SqlValue,
+};
+use rusqlite_migration::{M, Migrations};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ZevanError, ZevanResult};
 
+mod calls;
+mod catalog_canon;
+use calls::{
+    CallAuditQueue, CompiledCallWhere, collect_normalized_terms, map_call_record_row,
+    query_status_counts, resolve_total_from_status_counts,
+};
+pub(crate) use calls::{CallFilter, CallPage, CallStatusCounts, OwnedCallRecord};
+pub(crate) use catalog_canon::{canonicalize_tool_in_place, canonicalize_tools};
+
 const MAX_ERROR_BYTES: usize = 1024;
-pub const MAX_CALL_PAYLOAD_BYTES: usize = 32 * 1024;
-pub const PAYLOAD_REDACTED_VALUE: &str = "[REDACTED]";
-pub const DEFAULT_CALL_PAGE_SIZE: usize = 20;
-pub const MAX_CALL_PAGE_SIZE: usize = 100;
+pub(crate) const MAX_CALL_PAYLOAD_BYTES: usize = 32 * 1024;
+pub(crate) const DEFAULT_CALL_PAGE_SIZE: usize = 20;
+pub(crate) const MAX_CALL_PAGE_SIZE: usize = 100;
 /// 调用记录查询单次允许的最大绑定变量总数
-pub const MAX_CALL_FILTER_BIND_PARAMS: usize = 500;
+pub(crate) const MAX_CALL_FILTER_BIND_PARAMS: usize = 500;
+pub(crate) const CURRENT_DB_VERSION: usize = 3;
+pub(crate) const REJECTED_DETAIL_MAX_BYTES: usize = 128;
+pub(crate) const REJECTED_AGGREGATOR_MAX_KEYS: usize = 256;
+pub(crate) const REJECTED_OVERFLOW_DETAIL: &str = "other";
+const PRUNE_BATCH_SIZE: i64 = 1000;
+
+const MIGRATION_V1: &str = "
+CREATE TABLE IF NOT EXISTS calls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    session_id TEXT NOT NULL,
+    project TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    upstream TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    error TEXT,
+    request_json TEXT,
+    response_json TEXT,
+    request_bytes INTEGER,
+    response_bytes INTEGER,
+    request_truncated INTEGER NOT NULL DEFAULT 0,
+    response_truncated INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    client_name TEXT NOT NULL,
+    client_version TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER,
+    end_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at DESC);
+CREATE TABLE IF NOT EXISTS catalog (
+    fingerprint TEXT NOT NULL,
+    upstream TEXT NOT NULL,
+    project TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL,
+    server_info TEXT,
+    instructions TEXT,
+    tools TEXT NOT NULL,
+    PRIMARY KEY (upstream, project, fingerprint)
+);
+CREATE TABLE IF NOT EXISTS rejected (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    detail TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rejected_ts ON rejected(ts DESC);
+";
+
+const MIGRATION_V2: &str = "
+DROP INDEX IF EXISTS idx_calls_ts;
+DROP INDEX IF EXISTS idx_calls_project;
+DROP INDEX IF EXISTS idx_calls_upstream;
+CREATE INDEX IF NOT EXISTS idx_calls_ts_id ON calls(ts DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_calls_project_nc ON calls(project COLLATE NOCASE, ts DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_calls_upstream_nc ON calls(upstream COLLATE NOCASE, ts DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_calls_agent_nc ON calls(agent COLLATE NOCASE, ts DESC, id DESC);
+ALTER TABLE rejected ADD COLUMN count INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE rejected ADD COLUMN last_ts INTEGER;
+UPDATE rejected SET last_ts = ts WHERE last_ts IS NULL;
+";
+
+const MIGRATION_V3: &str = "
+CREATE INDEX IF NOT EXISTS idx_calls_agent_project_ts ON calls(agent, project, ts DESC);
+CREATE INDEX IF NOT EXISTS idx_calls_ts_proj_up_tool_status ON calls(ts, project, upstream, tool, status);
+";
+
+const DB_MIGRATIONS: &[M<'static>] = &[
+    M::up(MIGRATION_V1),
+    M::up(MIGRATION_V2),
+    M::up(MIGRATION_V3),
+];
+
+const _: () = assert!(DB_MIGRATIONS.len() == CURRENT_DB_VERSION);
+
+type CatalogCacheKey = (String, String, String);
+pub(crate) type SchemaTokenEstimator = fn(&Tool) -> usize;
+
+/// 内存缓存的上游目录与预计算 Schema Token
+#[derive(Debug, Clone)]
+pub struct CachedCatalog {
+    /// 目录原始条目
+    pub entry: CatalogEntry,
+    /// 各工具 `inputSchema` 预计算 Token 数
+    pub schema_tokens: Vec<usize>,
+}
+
+impl CachedCatalog {
+    /// 从目录条目与预计算 Token 构造缓存条目
+    fn from_entry(entry: CatalogEntry, schema_tokens: Vec<usize>) -> Self {
+        Self {
+            entry,
+            schema_tokens,
+        }
+    }
+}
+
+/// 内存聚合的单条拒绝请求计数条目
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RejectedAggregateEntry {
+    pub kind: String,
+    pub detail: String,
+    pub count: u64,
+    pub first_ts: i64,
+    pub last_ts: i64,
+}
+
+#[derive(Debug, Clone)]
+struct RejectedBucket {
+    count: u64,
+    first_ts: i64,
+    last_ts: i64,
+}
+
+/// 被拒请求内存聚合器
+#[derive(Default)]
+pub(crate) struct RejectedAggregator {
+    buckets: Mutex<HashMap<(String, String), RejectedBucket>>,
+}
+
+impl RejectedAggregator {
+    /// 记录一次被拒请求并按上限归并
+    pub(crate) fn record(&self, kind: &str, detail: &str) {
+        self.record_at(kind, detail, Utc::now().timestamp());
+    }
+
+    /// 按给定时间戳记录被拒请求
+    pub(crate) fn record_at(&self, kind: &str, detail: &str, ts: i64) {
+        let norm_detail = normalize_rejected_detail(kind, detail);
+        let key = (kind.to_string(), norm_detail);
+        let mut map = self.buckets.lock();
+        if let Some(b) = map.get_mut(&key) {
+            b.count = b.count.saturating_add(1);
+            b.first_ts = b.first_ts.min(ts);
+            b.last_ts = b.last_ts.max(ts);
+            return;
+        }
+        if map.len() < REJECTED_AGGREGATOR_MAX_KEYS.saturating_sub(1) {
+            map.insert(
+                key,
+                RejectedBucket {
+                    count: 1,
+                    first_ts: ts,
+                    last_ts: ts,
+                },
+            );
+            return;
+        }
+        let overflow_key = (kind.to_string(), REJECTED_OVERFLOW_DETAIL.to_string());
+        if let Some(b) = map.get_mut(&overflow_key) {
+            b.count = b.count.saturating_add(1);
+            b.first_ts = b.first_ts.min(ts);
+            b.last_ts = b.last_ts.max(ts);
+            return;
+        }
+        if map.len() < REJECTED_AGGREGATOR_MAX_KEYS {
+            map.insert(
+                overflow_key,
+                RejectedBucket {
+                    count: 1,
+                    first_ts: ts,
+                    last_ts: ts,
+                },
+            );
+            return;
+        }
+        let global_other = (
+            REJECTED_OVERFLOW_DETAIL.to_string(),
+            REJECTED_OVERFLOW_DETAIL.to_string(),
+        );
+        if let Some(b) = map.get_mut(&global_other) {
+            b.count = b.count.saturating_add(1);
+            b.first_ts = b.first_ts.min(ts);
+            b.last_ts = b.last_ts.max(ts);
+            return;
+        }
+        // 将单一溢出键折叠进全局 other 键以保持键数不超 256
+        let existing_other = map
+            .keys()
+            .find(|(_, d)| d == REJECTED_OVERFLOW_DETAIL)
+            .cloned();
+        let merged = if let Some(prev_key) = existing_other
+            && let Some(prev) = map.remove(&prev_key)
+        {
+            RejectedBucket {
+                count: prev.count.saturating_add(1),
+                first_ts: prev.first_ts.min(ts),
+                last_ts: prev.last_ts.max(ts),
+            }
+        } else {
+            RejectedBucket {
+                count: 1,
+                first_ts: ts,
+                last_ts: ts,
+            }
+        };
+        map.insert(global_other, merged);
+    }
+
+    /// 取出全部待落盘聚合条目并清空聚合表
+    pub(crate) fn drain_entries(&self) -> Vec<RejectedAggregateEntry> {
+        let mut map = self.buckets.lock();
+        map.drain()
+            .map(|((kind, detail), b)| RejectedAggregateEntry {
+                kind,
+                detail,
+                count: b.count,
+                first_ts: b.first_ts,
+                last_ts: b.last_ts,
+            })
+            .collect()
+    }
+
+    /// 读取尚未落盘的聚合条目快照
+    pub(crate) fn snapshot_entries(
+        &self,
+        kind_filter: Option<&str>,
+    ) -> Vec<RejectedAggregateEntry> {
+        let map = self.buckets.lock();
+        map.iter()
+            .filter(|((k, _), _)| kind_filter.is_none_or(|f| k == f))
+            .map(|((kind, detail), b)| RejectedAggregateEntry {
+                kind: kind.clone(),
+                detail: detail.clone(),
+                count: b.count,
+                first_ts: b.first_ts,
+                last_ts: b.last_ts,
+            })
+            .collect()
+    }
+
+    /// 清除匹配类型的待落盘聚合条目
+    pub(crate) fn clear(&self, kind: &str, detail: Option<&str>) {
+        let mut map = self.buckets.lock();
+        match detail {
+            Some(d) => {
+                let norm = normalize_rejected_detail(kind, d);
+                map.remove(&(kind.to_string(), norm));
+            }
+            None => {
+                map.retain(|(k, _), _| k != kind);
+            }
+        }
+    }
+
+    /// 返回当前内存中缓存的聚合键数量
+    pub(crate) fn len(&self) -> usize {
+        self.buckets.lock().len()
+    }
+}
+
+/// 归一化拒绝详情，Origin 与 Host 仅保留 scheme 与 host 并截断至 128 字节
+pub(crate) fn normalize_rejected_detail(kind: &str, raw: &str) -> String {
+    let trimmed = raw.trim();
+    if kind == "origin_or_host" {
+        let normalized = normalize_origin_or_host_value(trimmed);
+        return truncate_utf8_bytes(&normalized, REJECTED_DETAIL_MAX_BYTES).0;
+    }
+    truncate_utf8_bytes(trimmed, REJECTED_DETAIL_MAX_BYTES).0
+}
+
+fn normalize_origin_or_host_value(raw: &str) -> String {
+    let candidate = raw
+        .strip_prefix("拒绝跨源 Origin 请求:")
+        .or_else(|| raw.strip_prefix("拒绝非本机 Host 请求头:"))
+        .or_else(|| raw.strip_prefix("拒绝非本机 Authority:"))
+        .map(str::trim);
+    let Some(val) = candidate else {
+        return extract_scheme_and_host(raw).unwrap_or_else(|| raw.to_string());
+    };
+    if val.is_empty() {
+        return REJECTED_OVERFLOW_DETAIL.to_string();
+    }
+    if let Some(norm) = extract_scheme_and_host(val) {
+        return norm;
+    }
+    extract_host_only(val)
+}
+
+fn extract_scheme_and_host(val: &str) -> Option<String> {
+    let (scheme, rest) = val.split_once("://")?;
+    if scheme.is_empty()
+        || !scheme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    let host = strip_port_from_host(host_port);
+    if host.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{}://{}",
+        scheme.to_ascii_lowercase(),
+        host.to_ascii_lowercase()
+    ))
+}
+
+fn extract_host_only(val: &str) -> String {
+    let authority = val.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    let host = strip_port_from_host(host_port);
+    if host.is_empty() {
+        REJECTED_OVERFLOW_DETAIL.to_string()
+    } else {
+        host.to_ascii_lowercase()
+    }
+}
+
+fn strip_port_from_host(host_port: &str) -> &str {
+    if let Some(after_bracket) = host_port.strip_prefix('[') {
+        if let Some(end) = after_bracket.find(']') {
+            return &host_port[..=end + 1];
+        }
+        return host_port;
+    }
+    host_port.split(':').next().unwrap_or("")
+}
 
 pub struct ZevanStore {
-    conn: Mutex<Connection>,
+    write_conn: Option<Mutex<Connection>>,
+    read_conn: Mutex<Connection>,
+    db_schema_version: u32,
+    read_only_notice: Option<String>,
+    rejected_aggregator: RejectedAggregator,
+    call_audit_queue: CallAuditQueue,
+    catalog_cache: RwLock<HashMap<CatalogCacheKey, Option<Arc<CachedCatalog>>>>,
+    catalog_rev: AtomicU64,
+    schema_token_estimator: SchemaTokenEstimator,
     #[cfg(test)]
-    catalog_upsert_count: std::sync::atomic::AtomicU64,
+    catalog_upsert_count: AtomicU64,
+    #[cfg(test)]
+    catalog_db_read_count: AtomicU64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,7 +415,7 @@ impl CallStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CallRecord {
+pub(crate) struct CallRecord {
     pub id: i64,
     pub ts: i64,
     pub session_id: String,
@@ -95,7 +450,7 @@ pub struct CallDetailRecord {
 }
 
 #[derive(Debug, Clone)]
-pub struct PreparedPayload {
+pub(crate) struct PreparedPayload {
     pub json: String,
     pub original_bytes: i64,
     pub truncated: bool,
@@ -119,185 +474,8 @@ pub struct NewCallRecord<'a> {
     pub response_truncated: bool,
 }
 
-#[cfg(test)]
-impl<'a> NewCallRecord<'a> {
-    /// 构造测试用调用记录基线
-    pub(crate) fn for_test(status: CallStatus) -> Self {
-        Self {
-            session_id: "",
-            project: "",
-            agent: "",
-            upstream: "",
-            tool: "",
-            duration_ms: 0,
-            status,
-            error: None,
-            request_json: None,
-            response_json: None,
-            request_bytes: None,
-            response_bytes: None,
-            request_truncated: false,
-            response_truncated: false,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct CallFilter {
-    /// 是否包含全局作用域调用记录
-    pub include_global: bool,
-    /// 多选具名项目 ID 列表
-    pub projects: Vec<String>,
-    /// 多选客户端匹配值列表
-    pub clients: Vec<String>,
-    /// 多选上游服务名列表，支持 `zevan`
-    pub upstreams: Vec<String>,
-    pub status: Option<String>,
-    pub since: Option<i64>,
-    pub until: Option<i64>,
-    pub page: Option<usize>,
-    pub page_size: Option<usize>,
-    pub limit: Option<usize>,
-    /// 排除的项目 ID 列表
-    pub excluded_projects: Vec<String>,
-}
-
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CallPage {
-    pub items: Vec<CallRecord>,
-    pub total: u64,
-    pub page: usize,
-    pub page_size: usize,
-    pub total_pages: usize,
-}
-
-/// 收集非空去重小写筛选词
-fn collect_normalized_terms(items: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    for raw in items {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            let lower = trimmed.to_lowercase();
-            if !out.contains(&lower) {
-                out.push(lower);
-            }
-        }
-    }
-    out
-}
-
-/// 编译后的参数化 `calls` 查询条件与绑定值
-struct CompiledCallWhere {
-    sql: String,
-    params: Vec<SqlValue>,
-}
-
-impl CompiledCallWhere {
-    /// 从多选筛选器编译参数化 SQL 子句并校验绑定变量上限
-    fn from_filter(filter: &CallFilter) -> ZevanResult<Self> {
-        let mut clauses: Vec<String> = Vec::new();
-        let mut params: Vec<SqlValue> = Vec::new();
-
-        let named_projects = collect_normalized_terms(&filter.projects);
-        match (filter.include_global, named_projects.is_empty()) {
-            (true, true) => {
-                clauses.push("(project = '' OR project IS NULL)".to_string());
-            }
-            (false, false) => {
-                let placeholders = Self::push_text_in(&mut params, &named_projects);
-                clauses.push(format!("LOWER(project) IN ({placeholders})"));
-            }
-            (true, false) => {
-                let placeholders = Self::push_text_in(&mut params, &named_projects);
-                clauses.push(format!(
-                    "((project = '' OR project IS NULL) OR LOWER(project) IN ({placeholders}))"
-                ));
-            }
-            (false, true) => {}
-        }
-
-        let excluded_projects = collect_normalized_terms(&filter.excluded_projects);
-        if !excluded_projects.is_empty() {
-            let placeholders = Self::push_text_in(&mut params, &excluded_projects);
-            clauses.push(format!(
-                "(project IS NULL OR LOWER(project) NOT IN ({placeholders}))"
-            ));
-        }
-
-        let client_terms = collect_normalized_terms(&filter.clients);
-        if !client_terms.is_empty() {
-            let placeholders = Self::push_text_in(&mut params, &client_terms);
-            clauses.push(format!("LOWER(agent) IN ({placeholders})"));
-        }
-
-        let upstream_terms = collect_normalized_terms(&filter.upstreams);
-        if !upstream_terms.is_empty() {
-            let placeholders = Self::push_text_in(&mut params, &upstream_terms);
-            clauses.push(format!("LOWER(upstream) IN ({placeholders})"));
-        }
-
-        if let Some(st) = filter
-            .status
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
-        {
-            params.push(SqlValue::Text(st.to_ascii_lowercase()));
-            clauses.push(format!("LOWER(status) = ?{}", params.len()));
-        }
-
-        if let Some(since) = filter.since {
-            params.push(SqlValue::Integer(since));
-            clauses.push(format!("ts >= ?{}", params.len()));
-        }
-
-        if let Some(until) = filter.until {
-            params.push(SqlValue::Integer(until));
-            clauses.push(format!("ts <= ?{}", params.len()));
-        }
-
-        if params.len() > MAX_CALL_FILTER_BIND_PARAMS {
-            return Err(ZevanError::Validation(format!(
-                "筛选条件过多，单次最多支持 {MAX_CALL_FILTER_BIND_PARAMS} 项"
-            )));
-        }
-
-        let sql = if clauses.is_empty() {
-            String::new()
-        } else {
-            format!("WHERE {}", clauses.join(" AND "))
-        };
-        Ok(Self { sql, params })
-    }
-
-    /// 绑定文本列表并返回位置占位符串
-    fn push_text_in(params: &mut Vec<SqlValue>, values: &[String]) -> String {
-        let mut placeholders = Vec::with_capacity(values.len());
-        for val in values {
-            params.push(SqlValue::Text(val.clone()));
-            placeholders.push(format!("?{}", params.len()));
-        }
-        placeholders.join(", ")
-    }
-}
-
-fn map_call_record_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CallRecord> {
-    Ok(CallRecord {
-        id: r.get(0)?,
-        ts: r.get(1)?,
-        session_id: r.get(2)?,
-        project: r.get(3)?,
-        agent: r.get(4)?,
-        upstream: r.get(5)?,
-        tool: r.get(6)?,
-        duration_ms: r.get(7)?,
-        status: r.get(8)?,
-        error: r.get(9)?,
-    })
-}
-
-#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionRecord {
     pub id: String,
@@ -311,6 +489,7 @@ pub struct SessionRecord {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RejectedSummary {
     pub kind: String,
@@ -320,6 +499,7 @@ pub struct RejectedSummary {
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CountPair {
     pub total: i64,
@@ -327,6 +507,7 @@ pub struct CountPair {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct UsageGroupRow {
     pub project: String,
@@ -355,78 +536,109 @@ pub struct ClientLastSeenRow {
     pub last_ts: i64,
 }
 
+/// 配置 SQLite 连接参数
+fn configure_connection(conn: &Connection, set_wal: bool) -> rusqlite::Result<()> {
+    conn.pragma_update(None, "busy_timeout", 5000)?;
+    if set_wal {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+    }
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    Ok(())
+}
+
 impl ZevanStore {
     pub fn open(path: &Path) -> ZevanResult<Self> {
-        let conn = Connection::open(path)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.execute_batch(
-            "
-            CREATE TABLE IF NOT EXISTS calls (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ts INTEGER NOT NULL,
-                session_id TEXT NOT NULL,
-                project TEXT NOT NULL,
-                agent TEXT NOT NULL,
-                upstream TEXT NOT NULL,
-                tool TEXT NOT NULL,
-                duration_ms INTEGER NOT NULL,
-                status TEXT NOT NULL,
-                error TEXT,
-                request_json TEXT,
-                response_json TEXT,
-                request_bytes INTEGER,
-                response_bytes INTEGER,
-                request_truncated INTEGER NOT NULL DEFAULT 0,
-                response_truncated INTEGER NOT NULL DEFAULT 0
-            );
-            CREATE INDEX IF NOT EXISTS idx_calls_ts ON calls(ts DESC);
-            CREATE INDEX IF NOT EXISTS idx_calls_project ON calls(project, ts DESC);
-            CREATE INDEX IF NOT EXISTS idx_calls_upstream ON calls(upstream, ts DESC);
+        Self::open_with_estimator(path, |_| 0)
+    }
 
-            CREATE TABLE IF NOT EXISTS sessions (
-                id TEXT PRIMARY KEY,
-                project TEXT NOT NULL,
-                agent TEXT NOT NULL,
-                client_name TEXT NOT NULL,
-                client_version TEXT NOT NULL,
-                started_at INTEGER NOT NULL,
-                ended_at INTEGER,
-                end_reason TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at DESC);
+    /// 打开存储并注入工具 Schema Token 估算器
+    pub fn open_with_estimator(
+        path: &Path,
+        schema_token_estimator: SchemaTokenEstimator,
+    ) -> ZevanResult<Self> {
+        // 先只读探测已存在数据库版本，高于当前支持版本时保持只读打开
+        if path.exists() {
+            let probe_conn = Connection::open_with_flags(
+                path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?;
+            let existing_ver: i64 =
+                probe_conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+            if existing_ver > CURRENT_DB_VERSION as i64 {
+                configure_connection(&probe_conn, false)?;
+                let notice = format!(
+                    "数据库版本 v{existing_ver} 高于当前程序支持版本 v{CURRENT_DB_VERSION}，已切换为只读模式并停止审计写入"
+                );
+                tracing::warn!("{notice}");
+                return Ok(Self {
+                    write_conn: None,
+                    read_conn: Mutex::new(probe_conn),
+                    db_schema_version: existing_ver as u32,
+                    read_only_notice: Some(notice),
+                    rejected_aggregator: RejectedAggregator::default(),
+                    call_audit_queue: CallAuditQueue::default(),
+                    catalog_cache: RwLock::new(HashMap::new()),
+                    catalog_rev: AtomicU64::new(0),
+                    schema_token_estimator,
+                    #[cfg(test)]
+                    catalog_upsert_count: AtomicU64::new(0),
+                    #[cfg(test)]
+                    catalog_db_read_count: AtomicU64::new(0),
+                });
+            }
+        }
 
-            CREATE TABLE IF NOT EXISTS catalog (
-                fingerprint TEXT NOT NULL,
-                upstream TEXT NOT NULL,
-                project TEXT NOT NULL,
-                fetched_at INTEGER NOT NULL,
-                server_info TEXT,
-                instructions TEXT,
-                tools TEXT NOT NULL,
-                PRIMARY KEY (upstream, project, fingerprint)
-            );
+        let mut write_conn = Connection::open(path)?;
+        configure_connection(&write_conn, true)?;
+        Migrations::from_slice(DB_MIGRATIONS)
+            .to_latest(&mut write_conn)
+            .map_err(|err| ZevanError::Storage(format!("数据库迁移失败: {err}")))?;
 
-            CREATE TABLE IF NOT EXISTS rejected (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ts INTEGER NOT NULL,
-                kind TEXT NOT NULL,
-                detail TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_rejected_ts ON rejected(ts DESC);
-            ",
+        let read_conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
+        configure_connection(&read_conn, true)?;
         Ok(Self {
-            conn: Mutex::new(conn),
+            write_conn: Some(Mutex::new(write_conn)),
+            read_conn: Mutex::new(read_conn),
+            db_schema_version: CURRENT_DB_VERSION as u32,
+            read_only_notice: None,
+            rejected_aggregator: RejectedAggregator::default(),
+            call_audit_queue: CallAuditQueue::default(),
+            catalog_cache: RwLock::new(HashMap::new()),
+            catalog_rev: AtomicU64::new(0),
+            schema_token_estimator,
             #[cfg(test)]
-            catalog_upsert_count: std::sync::atomic::AtomicU64::new(0),
+            catalog_upsert_count: AtomicU64::new(0),
+            #[cfg(test)]
+            catalog_db_read_count: AtomicU64::new(0),
         })
+    }
+
+    /// 判断数据库是否因版本过高处于只读模式
+    pub fn is_read_only(&self) -> bool {
+        self.write_conn.is_none()
+    }
+
+    /// 返回当前打开数据库的 `user_version`
+    pub fn db_schema_version(&self) -> u32 {
+        self.db_schema_version
+    }
+
+    /// 返回只读降级提示信息
+    pub fn read_only_notice(&self) -> Option<&str> {
+        self.read_only_notice.as_deref()
     }
 
     /// 将启动前异常残留的未闭合会话标为 `server_restart`
     pub fn close_dangling_sessions(&self) -> ZevanResult<()> {
+        let Some(ref lock) = self.write_conn else {
+            return Ok(());
+        };
         let now = Utc::now().timestamp();
-        let conn = self.conn.lock();
+        let conn = lock.lock();
         conn.execute(
             "UPDATE sessions SET ended_at = ?1, end_reason = 'server_restart' WHERE ended_at IS NULL",
             params![now],
@@ -435,72 +647,97 @@ impl ZevanStore {
     }
 
     pub fn upsert_catalog(&self, entry: &CatalogEntry) -> ZevanResult<()> {
+        let Some(ref lock) = self.write_conn else {
+            return Ok(());
+        };
         let server_info_json = entry
             .server_info
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?;
-        let tools_json = serde_json::to_string(&entry.tools)?;
-        let conn = self.conn.lock();
-        conn.execute(
-            "INSERT INTO catalog (fingerprint, upstream, project, fetched_at, server_info, instructions, tools)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(upstream, project, fingerprint) DO UPDATE SET
-                fetched_at = excluded.fetched_at,
-                server_info = excluded.server_info,
-                instructions = excluded.instructions,
-                tools = excluded.tools",
-            params![
-                entry.fingerprint,
-                entry.upstream,
-                entry.project,
-                entry.fetched_at,
-                server_info_json,
-                entry.instructions,
-                tools_json,
-            ],
-        )?;
+        let canonical_tools = canonicalize_tools(&entry.tools);
+        let tools_json = serde_json::to_string(&canonical_tools)?;
+        {
+            let conn = lock.lock();
+            conn.execute(
+                "INSERT INTO catalog (fingerprint, upstream, project, fetched_at, server_info, instructions, tools)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(upstream, project, fingerprint) DO UPDATE SET
+                    fetched_at = excluded.fetched_at,
+                    server_info = excluded.server_info,
+                    instructions = excluded.instructions,
+                    tools = excluded.tools",
+                params![
+                    entry.fingerprint,
+                    entry.upstream,
+                    entry.project,
+                    entry.fetched_at,
+                    server_info_json,
+                    entry.instructions,
+                    tools_json,
+                ],
+            )?;
+            // 持库锁失效对应缓存条目并递增目录版本号
+            let mut cache = self.catalog_cache.write();
+            cache.remove(&(
+                entry.upstream.clone(),
+                entry.project.clone(),
+                entry.fingerprint.clone(),
+            ));
+            self.catalog_rev.fetch_add(1, Ordering::AcqRel);
+        }
         #[cfg(test)]
-        self.catalog_upsert_count
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.catalog_upsert_count.fetch_add(1, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// 返回目录单调递增版本号
+    pub fn catalog_rev(&self) -> u64 {
+        self.catalog_rev.load(Ordering::Acquire)
     }
 
     /// 返回测试期内目录缓存累计写入次数
     #[cfg(test)]
     pub fn catalog_upsert_count(&self) -> u64 {
-        self.catalog_upsert_count
-            .load(std::sync::atomic::Ordering::Relaxed)
+        self.catalog_upsert_count.load(Ordering::Relaxed)
     }
 
-    pub fn get_catalog(
+    /// 返回测试期内目录表累计回源查询次数
+    #[cfg(test)]
+    pub fn catalog_db_read_count(&self) -> u64 {
+        self.catalog_db_read_count.load(Ordering::Relaxed)
+    }
+
+    /// 从数据库查询单个上游目录原始条目
+    fn query_catalog_entry(
         &self,
         upstream: &str,
         project: &str,
         fingerprint: &str,
     ) -> ZevanResult<Option<CatalogEntry>> {
-        let conn = self.conn.lock();
-        let row = conn
-            .query_row(
+        let row = {
+            let conn = self.read_conn.lock();
+            #[cfg(test)]
+            self.catalog_db_read_count.fetch_add(1, Ordering::Relaxed);
+            conn.query_row(
                 "SELECT fingerprint, upstream, project, fetched_at, server_info, instructions, tools
                  FROM catalog
                  WHERE upstream = ?1 AND project = ?2 AND fingerprint = ?3",
                 params![upstream, project, fingerprint],
                 |r| {
-                    let server_info_str: Option<String> = r.get(4)?;
-                    let tools_str: String = r.get(6)?;
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
                         r.get::<_, i64>(3)?,
-                        server_info_str,
+                        r.get::<_, Option<String>>(4)?,
                         r.get::<_, Option<String>>(5)?,
-                        tools_str,
+                        r.get::<_, String>(6)?,
                     ))
                 },
             )
-            .optional()?;
+            .optional()?
+        };
 
         let Some((fp, up, proj, fetched_at, server_info_str, instructions, tools_str)) = row else {
             return Ok(None);
@@ -509,7 +746,8 @@ impl ZevanStore {
             .as_deref()
             .map(serde_json::from_str)
             .transpose()?;
-        let tools: Vec<Tool> = serde_json::from_str(&tools_str)?;
+        let raw_tools: Vec<Tool> = serde_json::from_str(&tools_str)?;
+        let tools = canonicalize_tools(&raw_tools);
         Ok(Some(CatalogEntry {
             fingerprint: fp,
             upstream: up,
@@ -521,6 +759,61 @@ impl ZevanStore {
         }))
     }
 
+    /// 读取带内存缓存与预计算 Schema Token 的上游目录
+    pub fn get_catalog_cached(
+        &self,
+        upstream: &str,
+        project: &str,
+        fingerprint: &str,
+    ) -> ZevanResult<Option<Arc<CachedCatalog>>> {
+        let key = (
+            upstream.to_string(),
+            project.to_string(),
+            fingerprint.to_string(),
+        );
+        if let Some(hit) = self.catalog_cache.read().get(&key) {
+            return Ok(hit.clone());
+        }
+
+        let rev_before = self.catalog_rev.load(Ordering::Acquire);
+        let entry = self.query_catalog_entry(upstream, project, fingerprint)?;
+
+        // 释放 SQLite 锁后再计算工具 Schema Token
+        let estimator = self.schema_token_estimator;
+        let cached = entry.map(|entry| {
+            let schema_tokens = entry.tools.iter().map(estimator).collect();
+            Arc::new(CachedCatalog::from_entry(entry, schema_tokens))
+        });
+
+        // 若期间无并发目录写入则回填内存缓存
+        let mut cache = self.catalog_cache.write();
+        if self.catalog_rev.load(Ordering::Acquire) == rev_before {
+            cache.insert(key, cached.clone());
+        }
+        Ok(cached)
+    }
+
+    pub fn get_catalog(
+        &self,
+        upstream: &str,
+        project: &str,
+        fingerprint: &str,
+    ) -> ZevanResult<Option<CatalogEntry>> {
+        Ok(self
+            .get_catalog_cached(upstream, project, fingerprint)?
+            .map(|c| c.entry.clone()))
+    }
+
+    /// 仅保留有效指纹的目录内存缓存条目，释放失效配置占用
+    pub fn retain_catalog_cache<F>(&self, mut keep: F)
+    where
+        F: FnMut(&str, &str, &str) -> bool,
+    {
+        self.catalog_cache
+            .write()
+            .retain(|(upstream, project, fp), _| keep(upstream, project, fp));
+    }
+
     pub fn record_session_start(
         &self,
         id: &str,
@@ -529,8 +822,11 @@ impl ZevanStore {
         client_name: &str,
         client_version: &str,
     ) -> ZevanResult<()> {
+        let Some(ref lock) = self.write_conn else {
+            return Ok(());
+        };
         let now = Utc::now().timestamp();
-        let conn = self.conn.lock();
+        let conn = lock.lock();
         conn.execute(
             "INSERT OR REPLACE INTO sessions (id, project, agent, client_name, client_version, started_at, ended_at, end_reason)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, NULL)",
@@ -540,8 +836,11 @@ impl ZevanStore {
     }
 
     pub fn record_session_end(&self, id: &str, reason: &str) -> ZevanResult<()> {
+        let Some(ref lock) = self.write_conn else {
+            return Ok(());
+        };
         let now = Utc::now().timestamp();
-        let conn = self.conn.lock();
+        let conn = lock.lock();
         conn.execute(
             "UPDATE sessions SET ended_at = ?2, end_reason = ?3 WHERE id = ?1 AND ended_at IS NULL",
             params![id, now, reason],
@@ -551,7 +850,8 @@ impl ZevanStore {
 
     /// 查询各客户端与项目组合在 `calls` 与 `sessions` 的最后活跃时间
     pub fn latest_client_last_seen(&self) -> ZevanResult<Vec<ClientLastSeenRow>> {
-        let conn = self.conn.lock();
+        self.flush_pending_calls_if_any();
+        let conn = self.read_conn.lock();
         let mut stmt = conn.prepare(
             "SELECT agent, project, MAX(last_ts) AS max_ts
              FROM (
@@ -576,7 +876,7 @@ impl ZevanStore {
     }
 
     pub fn list_recent_sessions(&self, limit: usize) -> ZevanResult<Vec<SessionRecord>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn.lock();
         let mut stmt = conn.prepare(
             "SELECT id, project, agent, client_name, client_version, started_at, ended_at, end_reason
              FROM sessions ORDER BY started_at DESC LIMIT ?1",
@@ -602,7 +902,7 @@ impl ZevanStore {
 
     /// 列出见过的原始 `clientInfo.name`
     pub fn list_distinct_client_names(&self) -> ZevanResult<Vec<String>> {
-        let conn = self.conn.lock();
+        let conn = self.read_conn.lock();
         let mut stmt = conn.prepare(
             "SELECT DISTINCT client_name FROM sessions WHERE client_name != '' ORDER BY client_name ASC",
         )?;
@@ -614,13 +914,76 @@ impl ZevanStore {
         Ok(out)
     }
 
+    /// 将调用审计记录投入有界内存队列等待后台事务批量落库
+    pub(crate) fn enqueue_call(&self, rec: OwnedCallRecord) -> bool {
+        if self.write_conn.is_none() {
+            return false;
+        }
+        self.call_audit_queue.enqueue(rec)
+    }
+
+    /// 返回调用审计入队通知句柄
+    pub(crate) fn call_audit_notifier(&self) -> Arc<tokio::sync::Notify> {
+        self.call_audit_queue.notifier()
+    }
+
+    /// 将队列中待写调用审计记录在单事务内批量刷盘
+    pub fn flush_call_audit(&self) -> ZevanResult<usize> {
+        let batch = self.call_audit_queue.drain();
+        if batch.is_empty() {
+            return Ok(0);
+        }
+        let Some(ref lock) = self.write_conn else {
+            return Ok(0);
+        };
+        let mut conn = lock.lock();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO calls (
+                    ts, session_id, project, agent, upstream, tool, duration_ms, status, error,
+                    request_json, response_json, request_bytes, response_bytes,
+                    request_truncated, response_truncated
+                 )
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            )?;
+            for rec in &batch {
+                stmt.execute(params![
+                    rec.ts,
+                    rec.session_id,
+                    rec.project,
+                    rec.agent,
+                    rec.upstream,
+                    rec.tool,
+                    rec.duration_ms,
+                    rec.status.as_str(),
+                    rec.error,
+                    rec.request_json,
+                    rec.response_json,
+                    rec.request_bytes,
+                    rec.response_bytes,
+                    i64::from(rec.request_truncated),
+                    i64::from(rec.response_truncated),
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(batch.len())
+    }
+
+    fn flush_pending_calls_if_any(&self) {
+        if !self.call_audit_queue.is_empty() {
+            let _ = self.flush_call_audit();
+        }
+    }
+
     pub fn record_call(&self, rec: &NewCallRecord<'_>) -> ZevanResult<()> {
+        let Some(ref lock) = self.write_conn else {
+            return Ok(());
+        };
         let now = Utc::now().timestamp();
-        let truncated_err = rec
-            .error
-            .map(crate::redact::redact_error_text)
-            .map(|msg| truncate_error_1kb(&msg));
-        let conn = self.conn.lock();
+        let truncated_err = rec.error.map(truncate_error_1kb);
+        let conn = lock.lock();
         conn.execute(
             "INSERT INTO calls (
                 ts, session_id, project, agent, upstream, tool, duration_ms, status, error,
@@ -649,14 +1012,15 @@ impl ZevanStore {
         Ok(())
     }
 
-    pub fn query_calls(&self, filter: &CallFilter) -> ZevanResult<Vec<CallRecord>> {
+    pub(crate) fn query_calls(&self, filter: &CallFilter) -> ZevanResult<Vec<CallRecord>> {
+        self.flush_pending_calls_if_any();
         let limit = filter.limit.unwrap_or(100).clamp(1, 1000) as i64;
         let compiled = CompiledCallWhere::from_filter(filter)?;
         let limit_idx = compiled.params.len() + 1;
         let mut query_params = compiled.params;
         query_params.push(SqlValue::Integer(limit));
 
-        let conn = self.conn.lock();
+        let conn = self.read_conn.lock();
         let sql = format!(
             "SELECT id, ts, session_id, project, agent, upstream, tool, duration_ms, status, error
              FROM calls
@@ -676,7 +1040,8 @@ impl ZevanStore {
 
     /// 按筛选条件统计总数并执行 OFFSET/LIMIT 分页
     /// 页码越界时自动收敛至末页或第 1 页
-    pub fn query_calls_page(&self, filter: &CallFilter) -> ZevanResult<CallPage> {
+    pub(crate) fn query_calls_page(&self, filter: &CallFilter) -> ZevanResult<CallPage> {
+        self.flush_pending_calls_if_any();
         let compiled = CompiledCallWhere::from_filter(filter)?;
         let requested_page = filter.page.unwrap_or(1).max(1);
         let page_size = filter
@@ -684,13 +1049,20 @@ impl ZevanStore {
             .unwrap_or(DEFAULT_CALL_PAGE_SIZE)
             .clamp(1, MAX_CALL_PAGE_SIZE);
 
-        let conn = self.conn.lock();
-        let count_sql = format!("SELECT COUNT(*) FROM calls {}", compiled.sql);
-        let total_i64: i64 =
-            conn.query_row(&count_sql, params_from_iter(compiled.params.iter()), |r| {
-                r.get(0)
-            })?;
-        let total = total_i64.max(0) as u64;
+        let conn = self.read_conn.lock();
+        let status_counts = query_status_counts(&conn, filter)?;
+        let total = match resolve_total_from_status_counts(&status_counts, filter.status.as_deref())
+        {
+            Some(derived) => derived,
+            None => {
+                let count_sql = format!("SELECT COUNT(*) FROM calls {}", compiled.sql);
+                let total_i64: i64 =
+                    conn.query_row(&count_sql, params_from_iter(compiled.params.iter()), |r| {
+                        r.get(0)
+                    })?;
+                total_i64.max(0) as u64
+            }
+        };
         if total == 0 {
             return Ok(CallPage {
                 items: Vec::new(),
@@ -698,6 +1070,7 @@ impl ZevanStore {
                 page: 1,
                 page_size,
                 total_pages: 0,
+                status_counts,
             });
         }
 
@@ -731,12 +1104,14 @@ impl ZevanStore {
             page,
             page_size,
             total_pages,
+            status_counts,
         })
     }
 
     /// 按主键读取单条调用详情及脱敏截断载荷
     pub fn get_call_by_id(&self, id: i64) -> ZevanResult<Option<CallDetailRecord>> {
-        let conn = self.conn.lock();
+        self.flush_pending_calls_if_any();
+        let conn = self.read_conn.lock();
         let row = conn
             .query_row(
                 "SELECT id, ts, session_id, project, agent, upstream, tool, duration_ms, status, error,
@@ -771,7 +1146,8 @@ impl ZevanStore {
     }
 
     pub fn count_calls_since(&self, since_ts: i64) -> ZevanResult<CountPair> {
-        let conn = self.conn.lock();
+        self.flush_pending_calls_if_any();
+        let conn = self.read_conn.lock();
         let pair = conn.query_row(
             "SELECT COUNT(*), COALESCE(SUM(CASE WHEN status IN ('tool_error', 'failed') THEN 1 ELSE 0 END), 0)
              FROM calls
@@ -791,7 +1167,8 @@ impl ZevanStore {
     }
 
     pub fn usage_breakdown_since(&self, since_ts: i64) -> ZevanResult<Vec<UsageGroupRow>> {
-        let conn = self.conn.lock();
+        self.flush_pending_calls_if_any();
+        let conn = self.read_conn.lock();
         let mut stmt = conn.prepare(
             "SELECT project, agent, upstream,
                     COUNT(*) AS total,
@@ -828,12 +1205,13 @@ impl ZevanStore {
         excluded_projects: &[String],
         since_ts: i64,
     ) -> ZevanResult<Vec<ToolStatRow>> {
+        self.flush_pending_calls_if_any();
         let mut sql = String::from(
             "SELECT tool,
                     COUNT(*) AS total,
                     COALESCE(SUM(CASE WHEN status IN ('tool_error', 'failed') THEN 1 ELSE 0 END), 0) AS failed
              FROM calls
-             WHERE upstream = ?1
+             WHERE upstream COLLATE NOCASE = ?1
                AND ts >= ?2
                AND status != 'blocked'
                AND upstream != 'zevan'",
@@ -844,18 +1222,21 @@ impl ZevanStore {
         ];
         if let Some(proj) = project_filter {
             query_params.push(SqlValue::Text(proj.to_string()));
-            sql.push_str(&format!(" AND project = ?{}", query_params.len()));
+            sql.push_str(&format!(
+                " AND project COLLATE NOCASE = ?{}",
+                query_params.len()
+            ));
         }
         let excluded = collect_normalized_terms(excluded_projects);
         if !excluded.is_empty() {
             let placeholders = CompiledCallWhere::push_text_in(&mut query_params, &excluded);
             sql.push_str(&format!(
-                " AND (project IS NULL OR LOWER(project) NOT IN ({placeholders}))"
+                " AND (project IS NULL OR project COLLATE NOCASE NOT IN ({placeholders}))"
             ));
         }
         sql.push_str(" GROUP BY tool ORDER BY total DESC");
 
-        let conn = self.conn.lock();
+        let conn = self.read_conn.lock();
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(query_params.iter()), |r| {
             Ok(ToolStatRow {
@@ -876,7 +1257,8 @@ impl ZevanStore {
         &self,
         since_ts: i64,
     ) -> ZevanResult<HashMap<(String, String), HashMap<String, u64>>> {
-        let conn = self.conn.lock();
+        self.flush_pending_calls_if_any();
+        let conn = self.read_conn.lock();
         let mut stmt = conn.prepare(
             "SELECT project, upstream, tool, COUNT(*) AS total
              FROM calls
@@ -909,51 +1291,121 @@ impl ZevanStore {
         Ok(grouped)
     }
 
+    /// 将被拒请求写入内存聚合表，由后台周期或关停时批量落盘
     pub fn record_rejected(&self, kind: &str, detail: &str) -> ZevanResult<()> {
-        let now = Utc::now().timestamp();
-        let detail = truncate_error_1kb(detail);
-        let conn = self.conn.lock();
-        conn.execute(
-            "INSERT INTO rejected (ts, kind, detail) VALUES (?1, ?2, ?3)",
-            params![now, kind, detail],
-        )?;
+        if self.write_conn.is_none() {
+            return Ok(());
+        }
+        self.rejected_aggregator.record(kind, detail);
         Ok(())
+    }
+
+    /// 刷写内存中已聚合的被拒请求计数并清空聚合表
+    pub fn flush_rejected(&self) -> ZevanResult<usize> {
+        let entries = self.rejected_aggregator.drain_entries();
+        if entries.is_empty() {
+            return Ok(0);
+        }
+        let Some(ref lock) = self.write_conn else {
+            return Ok(0);
+        };
+        let mut conn = lock.lock();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO rejected (ts, kind, detail, count, last_ts) VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for entry in &entries {
+                stmt.execute(params![
+                    entry.first_ts,
+                    entry.kind,
+                    entry.detail,
+                    entry.count as i64,
+                    entry.last_ts,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(entries.len())
+    }
+
+    /// 返回当前内存中待刷写的被拒请求聚合键数
+    pub fn pending_rejected_key_count(&self) -> usize {
+        self.rejected_aggregator.len()
     }
 
     pub fn list_rejected_summary(
         &self,
         kind_filter: Option<&str>,
     ) -> ZevanResult<Vec<RejectedSummary>> {
-        let conn = self.conn.lock();
-        let mut stmt = conn.prepare(
-            "SELECT kind, detail, COUNT(*) AS cnt, MAX(ts) AS last_ts
-             FROM rejected
-             WHERE (?1 IS NULL OR kind = ?1)
-             GROUP BY kind, detail
-             ORDER BY last_ts DESC
-             LIMIT 50",
-        )?;
-        let rows = stmt.query_map(params![kind_filter], |r| {
-            Ok(RejectedSummary {
-                kind: r.get(0)?,
-                detail: r.get(1)?,
-                count: r.get(2)?,
-                last_ts: r.get(3)?,
-            })
-        })?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
+        let mut merged: HashMap<(String, String), (i64, i64)> = HashMap::new();
+        {
+            let conn = self.read_conn.lock();
+            let mut stmt = conn.prepare(
+                "SELECT kind, detail, COALESCE(SUM(count), 0) AS cnt, MAX(COALESCE(last_ts, ts)) AS last_ts
+                 FROM rejected
+                 WHERE (?1 IS NULL OR kind = ?1)
+                 GROUP BY kind, detail",
+            )?;
+            let rows = stmt.query_map(params![kind_filter], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })?;
+            for r in rows {
+                let (kind, detail, cnt, last_ts) = r?;
+                merged.insert((kind, detail), (cnt, last_ts));
+            }
         }
+
+        // 合并内存中尚未刷盘的聚合计数
+        for pending in self.rejected_aggregator.snapshot_entries(kind_filter) {
+            merged
+                .entry((pending.kind, pending.detail))
+                .and_modify(|(cnt, ts)| {
+                    *cnt = cnt.saturating_add(pending.count as i64);
+                    *ts = (*ts).max(pending.last_ts);
+                })
+                .or_insert((pending.count as i64, pending.last_ts));
+        }
+
+        let mut out: Vec<RejectedSummary> = merged
+            .into_iter()
+            .map(|((kind, detail), (count, last_ts))| RejectedSummary {
+                kind,
+                detail,
+                count,
+                last_ts,
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            b.last_ts
+                .cmp(&a.last_ts)
+                .then_with(|| a.kind.cmp(&b.kind))
+                .then_with(|| a.detail.cmp(&b.detail))
+        });
+        out.truncate(50);
         Ok(out)
     }
 
     pub fn clear_rejected(&self, kind: &str, detail: Option<&str>) -> ZevanResult<()> {
-        let conn = self.conn.lock();
+        self.rejected_aggregator.clear(kind, detail);
+        let Some(ref lock) = self.write_conn else {
+            return Err(ZevanError::ConfigNewerVersion(
+                self.read_only_notice
+                    .clone()
+                    .unwrap_or_else(|| "数据库处于只读保护模式".into()),
+            ));
+        };
+        let conn = lock.lock();
         if let Some(d) = detail {
+            let norm = normalize_rejected_detail(kind, d);
             conn.execute(
-                "DELETE FROM rejected WHERE kind = ?1 AND detail = ?2",
-                params![kind, d],
+                "DELETE FROM rejected WHERE kind = ?1 AND (detail = ?2 OR detail = ?3)",
+                params![kind, d, norm],
             )?;
         } else {
             conn.execute("DELETE FROM rejected WHERE kind = ?1", params![kind])?;
@@ -963,22 +1415,64 @@ impl ZevanStore {
 
     /// 清理超过保留天数的调用记录与拦截日志
     pub fn prune_expired_records(&self, retention_days: u64) -> ZevanResult<usize> {
+        if self.write_conn.is_none() {
+            return Ok(0);
+        }
+        self.flush_pending_calls_if_any();
         let retention_secs = i64::try_from(retention_days.max(1))
             .unwrap_or(i64::MAX)
             .saturating_mul(86_400);
         let cutoff = Utc::now().timestamp().saturating_sub(retention_secs);
-        let conn = self.conn.lock();
-        let removed_calls = conn.execute("DELETE FROM calls WHERE ts < ?1", params![cutoff])?;
-        let _ = conn.execute("DELETE FROM rejected WHERE ts < ?1", params![cutoff]);
+        let removed_calls = self.prune_table_in_batches("calls", cutoff)?;
+        let _ = self.prune_table_in_batches("rejected", cutoff);
         Ok(removed_calls)
+    }
+
+    /// 分批删除单表过期记录，每批独立事务
+    fn prune_table_in_batches(&self, table: &str, cutoff: i64) -> ZevanResult<usize> {
+        let Some(ref lock) = self.write_conn else {
+            return Ok(0);
+        };
+        let sql = match table {
+            "calls" => {
+                "DELETE FROM calls WHERE id IN (SELECT id FROM calls WHERE ts < ?1 LIMIT ?2)"
+            }
+            "rejected" => {
+                "DELETE FROM rejected WHERE id IN (SELECT id FROM rejected WHERE ts < ?1 LIMIT ?2)"
+            }
+            _ => return Ok(0),
+        };
+        let mut total_deleted = 0usize;
+        loop {
+            let mut conn = lock.lock();
+            let tx = conn.transaction()?;
+            let deleted = tx.execute(sql, params![cutoff, PRUNE_BATCH_SIZE])?;
+            tx.commit()?;
+            total_deleted += deleted;
+            if deleted < PRUNE_BATCH_SIZE as usize {
+                break;
+            }
+        }
+        Ok(total_deleted)
     }
 
     /// 清空全部历史调用日志并返回删除条数
     /// 不影响配置、会话、目录及拦截记录
     pub fn clear_all_calls(&self) -> ZevanResult<u64> {
-        let conn = self.conn.lock();
+        if self.write_conn.is_none() {
+            return Err(ZevanError::ConfigNewerVersion(
+                self.read_only_notice
+                    .clone()
+                    .unwrap_or_else(|| "数据库处于只读保护模式".into()),
+            ));
+        }
+        let dropped = self.call_audit_queue.clear() as u64;
+        let Some(ref lock) = self.write_conn else {
+            unreachable!();
+        };
+        let conn = lock.lock();
         let deleted = conn.execute("DELETE FROM calls", [])?;
-        Ok(deleted as u64)
+        Ok(deleted as u64 + dropped)
     }
 
     /// 事务内迁移改名项目标识并清理新 ID 拦截记录
@@ -986,7 +1480,17 @@ impl ZevanStore {
         if old_id == new_id {
             return Ok(());
         }
-        let mut conn = self.conn.lock();
+        self.flush_pending_calls_if_any();
+        self.rejected_aggregator
+            .clear("unregistered_project", Some(new_id));
+        let Some(ref lock) = self.write_conn else {
+            return Err(ZevanError::ConfigNewerVersion(
+                self.read_only_notice
+                    .clone()
+                    .unwrap_or_else(|| "数据库处于只读保护模式".into()),
+            ));
+        };
+        let mut conn = lock.lock();
         let tx = conn.transaction()?;
         // 先删除目标 ID 残留历史目录缓存
         tx.execute("DELETE FROM catalog WHERE project = ?1", params![new_id])?;
@@ -1007,36 +1511,16 @@ impl ZevanStore {
             params![new_id],
         )?;
         tx.commit()?;
+        // 清理受项目改名影响的目录缓存并递增版本号
+        let mut cache = self.catalog_cache.write();
+        cache.retain(|(_, scope, _), _| scope != old_id && scope != new_id);
+        self.catalog_rev.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
 }
 
-/// 递归脱敏 JSON 载荷中的敏感键与字符串内嵌凭据
-pub fn redact_json_value(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Object(map) => {
-            for (k, v) in map.iter_mut() {
-                if crate::redact::is_sensitive_payload_key(k) {
-                    *v = serde_json::Value::String(PAYLOAD_REDACTED_VALUE.to_string());
-                } else {
-                    redact_json_value(v);
-                }
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for item in items.iter_mut() {
-                redact_json_value(item);
-            }
-        }
-        serde_json::Value::String(s) => {
-            *s = crate::redact::redact_error_text(s);
-        }
-        _ => {}
-    }
-}
-
 /// 按 UTF-8 字符边界安全截断字符串到 `max_bytes` 以内
-pub fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> (String, bool) {
+pub(crate) fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> (String, bool) {
     if s.len() <= max_bytes {
         return (s.to_string(), false);
     }
@@ -1047,20 +1531,6 @@ pub fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> (String, bool) {
     (s[..end].to_string(), true)
 }
 
-/// 落库前脱敏调用载荷并按 32 KB UTF-8 安全截断
-pub fn prepare_payload_for_storage(value: &serde_json::Value) -> Option<PreparedPayload> {
-    let mut cloned = value.clone();
-    redact_json_value(&mut cloned);
-    let serialized = serde_json::to_string(&cloned).ok()?;
-    let original_bytes = serialized.len() as i64;
-    let (json, truncated) = truncate_utf8_bytes(&serialized, MAX_CALL_PAYLOAD_BYTES);
-    Some(PreparedPayload {
-        json,
-        original_bytes,
-        truncated,
-    })
-}
-
 fn truncate_error_1kb(s: &str) -> String {
     truncate_utf8_bytes(s, MAX_ERROR_BYTES).0
 }
@@ -1069,6 +1539,28 @@ fn truncate_error_1kb(s: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    impl<'a> NewCallRecord<'a> {
+        /// 构造测试用调用记录基线
+        pub(crate) fn for_test(status: CallStatus) -> Self {
+            Self {
+                session_id: "",
+                project: "",
+                agent: "",
+                upstream: "",
+                tool: "",
+                duration_ms: 0,
+                status,
+                error: None,
+                request_json: None,
+                response_json: None,
+                request_bytes: None,
+                response_bytes: None,
+                request_truncated: false,
+                response_truncated: false,
+            }
+        }
+    }
 
     /// 校验新建 calls 表结构与载荷读写
     #[test]
@@ -1140,96 +1632,12 @@ mod tests {
     }
 
     #[test]
-    fn redact_and_truncate_utf8_payload_safely() {
-        let raw = json!({
-            "query": "你好世界",
-            "apiKey": "test-secret-123",
-            "nested": {
-                "Authorization": "Bearer abc",
-                "x-api-key": "k-999",
-                "password": "p1",
-                "passwd": "p2",
-                "clientSecret": "sec",
-                "Cookie": "sid=1",
-                "credentials": { "private_key": "pem" },
-                "access_token": "tok-1",
-                "max_tokens": 2048,
-                "progress_token": "prog-42",
-                "pwd": "p3",
-                "pat": "ghp_pat_val",
-                "jwt": "eyJ.jwt.val",
-                "auth.jwt": "eyJ.dot.jwt",
-                "db.pwd": "dot-pwd"
-            },
-            "items": [{ "token": "t-in-arr", "label": "keep" }]
-        });
-        let prepared = prepare_payload_for_storage(&raw).unwrap();
-        assert!(!prepared.truncated);
-        let parsed: serde_json::Value = serde_json::from_str(&prepared.json).unwrap();
-        assert_eq!(parsed["query"], "你好世界");
-        assert_eq!(parsed["apiKey"], PAYLOAD_REDACTED_VALUE);
-        assert_eq!(parsed["nested"]["Authorization"], PAYLOAD_REDACTED_VALUE);
-        assert_eq!(parsed["nested"]["x-api-key"], PAYLOAD_REDACTED_VALUE);
-        assert_eq!(parsed["nested"]["password"], PAYLOAD_REDACTED_VALUE);
-        assert_eq!(parsed["nested"]["passwd"], PAYLOAD_REDACTED_VALUE);
-        assert_eq!(parsed["nested"]["clientSecret"], PAYLOAD_REDACTED_VALUE);
-        assert_eq!(parsed["nested"]["Cookie"], PAYLOAD_REDACTED_VALUE);
-        assert_eq!(parsed["nested"]["credentials"], PAYLOAD_REDACTED_VALUE);
-        assert_eq!(parsed["nested"]["access_token"], PAYLOAD_REDACTED_VALUE);
-        assert_eq!(parsed["nested"]["max_tokens"], 2048);
-        assert_eq!(parsed["nested"]["progress_token"], "prog-42");
-        assert_eq!(parsed["nested"]["pwd"], PAYLOAD_REDACTED_VALUE);
-        assert_eq!(parsed["nested"]["pat"], PAYLOAD_REDACTED_VALUE);
-        assert_eq!(parsed["nested"]["jwt"], PAYLOAD_REDACTED_VALUE);
-        assert_eq!(parsed["nested"]["auth.jwt"], PAYLOAD_REDACTED_VALUE);
-        assert_eq!(parsed["nested"]["db.pwd"], PAYLOAD_REDACTED_VALUE);
-        assert_eq!(parsed["items"][0]["token"], PAYLOAD_REDACTED_VALUE);
-        assert_eq!(parsed["items"][0]["label"], "keep");
-
-        // 非敏感键 url/dsn 与 CallToolResult.content[].text 内的凭据同样脱敏
-        let embedded = json!({
-            "url": "https://user:raw_url_pw@api.example.com/v1?api_key=raw_q_key",
-            "dsn": "jdbc:sqlserver://host:1433;databaseName=db;password=raw_dsn_pw",
-            "content": [
-                {
-                    "type": "text",
-                    "text": "Upstream failed: Authorization: Bearer raw_bearer_tok, sk-proj-rawkey123456, Cookie: theme=dark; JSESSIONID=raw_sid_88"
-                }
-            ]
-        });
-        let prep_embedded = prepare_payload_for_storage(&embedded).unwrap();
-        for secret in [
-            "raw_url_pw",
-            "raw_q_key",
-            "raw_dsn_pw",
-            "raw_bearer_tok",
-            "sk-proj-rawkey123456",
-            "raw_sid_88",
-        ] {
-            assert!(
-                !prep_embedded.json.contains(secret),
-                "payload leaked `{secret}`: {}",
-                prep_embedded.json
-            );
-        }
-        let parsed_embedded: serde_json::Value = serde_json::from_str(&prep_embedded.json).unwrap();
-        assert_eq!(
-            parsed_embedded["url"],
-            "https://<REDACTED>@api.example.com/v1?api_key=<REDACTED>"
-        );
-        assert_eq!(
-            parsed_embedded["dsn"],
-            "jdbc:sqlserver://host:1433;databaseName=db;password=<REDACTED>"
-        );
-
-        // 超 32 KB 多字节中文与 emoji 截断后保持合法 UTF-8
-        let big_text = "中文测试🚀".repeat(4000);
-        let big_payload = json!({ "content": big_text });
-        let trunc = prepare_payload_for_storage(&big_payload).unwrap();
-        assert!(trunc.truncated);
-        assert!(trunc.original_bytes as usize > MAX_CALL_PAYLOAD_BYTES);
-        assert!(trunc.json.len() <= MAX_CALL_PAYLOAD_BYTES);
-        assert!(std::str::from_utf8(trunc.json.as_bytes()).is_ok());
+    fn truncate_utf8_bytes_keeps_char_boundary() {
+        let big_text = "中文测试🚀".repeat(400);
+        let (cut, truncated) = truncate_utf8_bytes(&big_text, MAX_ERROR_BYTES);
+        assert!(truncated);
+        assert!(cut.len() <= MAX_ERROR_BYTES);
+        assert!(std::str::from_utf8(cut.as_bytes()).is_ok());
     }
 
     #[test]
@@ -1369,7 +1777,7 @@ mod tests {
         // 将一条记录回拨至 48 小时前，验证 `since` 过滤
         let now = Utc::now().timestamp();
         {
-            let conn = store.conn.lock();
+            let conn = store.write_conn.as_ref().unwrap().lock();
             conn.execute(
                 "UPDATE calls SET ts = ?1 WHERE project = 'beta'",
                 params![now - 48 * 3600],
@@ -1650,34 +2058,804 @@ mod tests {
         assert!(!freq.contains_key(&("alpha".into(), "zevan".into())));
     }
 
-    /// 校验落库调用错误自动脱敏网址密钥
+    /// 校验落库调用错误按 1 KB 截断
     #[test]
-    fn record_call_redacts_url_credentials_in_error_column() {
+    fn record_call_truncates_long_error_to_1kb() {
         let dir = tempfile::tempdir().unwrap();
         let store = ZevanStore::open(&dir.path().join("zevan.db")).unwrap();
 
-        let raw_err = "error sending request for url (https://usr:test-secret-pwd@mcp.example.com/mcp?key=test-secret-key&x=demo_x)";
+        let long_err = "错误消息".repeat(400);
         store
             .record_call(&NewCallRecord {
-                session_id: "s-red",
+                session_id: "s-trunc",
                 project: "",
                 agent: "claude-code",
                 upstream: "remote",
                 tool: "ping",
                 duration_ms: 5,
-                error: Some(raw_err),
+                error: Some(&long_err),
                 ..NewCallRecord::for_test(CallStatus::Failed)
             })
             .unwrap();
 
         let rows = store.query_calls(&CallFilter::default()).unwrap();
         let saved = rows[0].error.as_deref().unwrap_or("");
-        assert!(saved.contains("<REDACTED>"));
-        for secret in ["test-secret-pwd", "test-secret-key", "demo_x"] {
+        assert!(!saved.is_empty());
+        assert!(saved.len() <= MAX_ERROR_BYTES);
+        assert!(std::str::from_utf8(saved.as_bytes()).is_ok());
+    }
+
+    /// 校验目录内存缓存命中、预计算 Schema Token 及写入/改名精准失效
+    #[test]
+    fn catalog_memory_cache_hits_precomputes_tokens_and_invalidates_on_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let estimate: SchemaTokenEstimator = |tool| tool.name.len() * 10 + tool.input_schema.len();
+        let store =
+            ZevanStore::open_with_estimator(&dir.path().join("zevan.db"), estimate).unwrap();
+
+        let schema_a = Arc::new(
+            json!({
+                "type": "object",
+                "properties": { "path": { "type": "string" } },
+                "required": ["path"]
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        );
+        let schema_b = Arc::new(
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "搜索关键词" },
+                    "limit": { "type": "integer" }
+                }
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        );
+
+        // 未命中结果同样走负缓存，第二次读取不回源 SQLite
+        assert_eq!(store.catalog_rev(), 0);
+        assert!(
+            store
+                .get_catalog_cached("fs", "old-proj", "fp1")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(store.catalog_db_read_count(), 1);
+        assert!(
+            store
+                .get_catalog_cached("fs", "old-proj", "fp1")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(store.catalog_db_read_count(), 1);
+
+        // upsert_catalog 失效负缓存并递增 catalog_rev
+        let tool1 = Tool::new("read_file", "Read a file", schema_a);
+        let expected_tok1 = estimate(&tool1);
+        store
+            .upsert_catalog(&CatalogEntry {
+                fingerprint: "fp1".into(),
+                upstream: "fs".into(),
+                project: "old-proj".into(),
+                fetched_at: 100,
+                server_info: None,
+                instructions: Some("v1".into()),
+                tools: vec![tool1],
+            })
+            .unwrap();
+        assert_eq!(store.catalog_rev(), 1);
+
+        let hit1 = store
+            .get_catalog_cached("fs", "old-proj", "fp1")
+            .unwrap()
+            .expect("cached v1");
+        assert_eq!(store.catalog_db_read_count(), 2);
+        assert_eq!(hit1.schema_tokens, vec![expected_tok1]);
+
+        // 再次读取直接命中内存缓存并返回同一 Arc
+        let hit2 = store
+            .get_catalog_cached("fs", "old-proj", "fp1")
+            .unwrap()
+            .expect("cached v1 repeat");
+        assert_eq!(store.catalog_db_read_count(), 2);
+        assert!(Arc::ptr_eq(&hit1, &hit2));
+
+        // 覆盖写入精准失效旧缓存并更新工具与预计算 Token
+        let tool2 = Tool::new("search_docs", "Search docs", schema_b);
+        let expected_tok2 = estimate(&tool2);
+        store
+            .upsert_catalog(&CatalogEntry {
+                fingerprint: "fp1".into(),
+                upstream: "fs".into(),
+                project: "old-proj".into(),
+                fetched_at: 200,
+                server_info: None,
+                instructions: Some("v2".into()),
+                tools: vec![tool2],
+            })
+            .unwrap();
+        assert_eq!(store.catalog_rev(), 2);
+
+        let hit3 = store
+            .get_catalog_cached("fs", "old-proj", "fp1")
+            .unwrap()
+            .expect("cached v2");
+        assert_eq!(store.catalog_db_read_count(), 3);
+        assert!(!Arc::ptr_eq(&hit1, &hit3));
+        assert_eq!(hit3.entry.instructions.as_deref(), Some("v2"));
+        assert_eq!(hit3.schema_tokens, vec![expected_tok2]);
+
+        // rename_project 失效旧新项目缓存并递增 catalog_rev
+        assert!(
+            store
+                .get_catalog_cached("fs", "new-proj", "fp1")
+                .unwrap()
+                .is_none()
+        );
+        store.rename_project("old-proj", "new-proj").unwrap();
+        assert_eq!(store.catalog_rev(), 3);
+        assert!(
+            store
+                .get_catalog_cached("fs", "old-proj", "fp1")
+                .unwrap()
+                .is_none()
+        );
+        let migrated = store
+            .get_catalog_cached("fs", "new-proj", "fp1")
+            .unwrap()
+            .expect("migrated catalog");
+        assert_eq!(migrated.entry.project, "new-proj");
+        assert_eq!(migrated.schema_tokens, vec![expected_tok2]);
+    }
+
+    /// 校验 D4：四类 calls 筛选均命中索引且不发生全表扫描
+    #[test]
+    fn d4_calls_queries_use_nocase_indexes_without_table_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("zevan.db");
+        let store = ZevanStore::open(&db_path).unwrap();
+
+        let cases: [(&str, CallFilter, &str); 4] = [
+            (
+                "time_range",
+                CallFilter {
+                    since: Some(1_700_000_000),
+                    ..Default::default()
+                },
+                "idx_calls_ts_id",
+            ),
+            (
+                "project",
+                CallFilter {
+                    projects: vec!["Demo-App".into()],
+                    ..Default::default()
+                },
+                "idx_calls_project_nc",
+            ),
+            (
+                "upstream",
+                CallFilter {
+                    upstreams: vec!["Memory".into()],
+                    ..Default::default()
+                },
+                "idx_calls_upstream_nc",
+            ),
+            (
+                "agent",
+                CallFilter {
+                    clients: vec!["Claude Code".into()],
+                    ..Default::default()
+                },
+                "idx_calls_agent_nc",
+            ),
+        ];
+
+        let inspect_conn = Connection::open(&db_path).unwrap();
+        let existing_indexes: Vec<String> = {
+            let mut stmt = inspect_conn
+                .prepare(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'calls'",
+                )
+                .unwrap();
+            stmt.query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        for removed in ["idx_calls_ts", "idx_calls_project", "idx_calls_upstream"] {
             assert!(
-                !saved.contains(secret),
-                "db error leaked `{secret}`: {saved}"
+                !existing_indexes.iter().any(|n| n == removed),
+                "legacy index {removed} must be dropped"
             );
         }
+
+        for (conn_name, conn_guard) in [
+            ("write_conn", store.write_conn.as_ref().unwrap().lock()),
+            ("read_conn", store.read_conn.lock()),
+        ] {
+            let busy: i64 = conn_guard
+                .pragma_query_value(None, "busy_timeout", |r| r.get(0))
+                .unwrap();
+            let journal: String = conn_guard
+                .pragma_query_value(None, "journal_mode", |r| r.get(0))
+                .unwrap();
+            let sync: i64 = conn_guard
+                .pragma_query_value(None, "synchronous", |r| r.get(0))
+                .unwrap();
+            let fk: i64 = conn_guard
+                .pragma_query_value(None, "foreign_keys", |r| r.get(0))
+                .unwrap();
+            assert_eq!(busy, 5000, "{conn_name} busy_timeout must be 5000");
+            assert!(
+                journal.eq_ignore_ascii_case("wal"),
+                "{conn_name} journal_mode must be WAL, got {journal}"
+            );
+            assert_eq!(sync, 1, "{conn_name} synchronous must be NORMAL (1)");
+            assert_eq!(fk, 1, "{conn_name} foreign_keys must be ON (1)");
+        }
+
+        for (label, filter, expected_index) in cases {
+            let compiled = CompiledCallWhere::from_filter(&filter).unwrap();
+            let limit_idx = compiled.params.len() + 1;
+            let mut query_params = compiled.params;
+            query_params.push(SqlValue::Integer(20));
+            let sql = format!(
+                "EXPLAIN QUERY PLAN
+                 SELECT id, ts, session_id, project, agent, upstream, tool, duration_ms, status, error
+                 FROM calls
+                 {}
+                 ORDER BY ts DESC, id DESC
+                 LIMIT ?{limit_idx}",
+                compiled.sql
+            );
+            let mut stmt = inspect_conn.prepare(&sql).unwrap();
+            let details: Vec<String> = stmt
+                .query_map(params_from_iter(query_params.iter()), |r| {
+                    r.get::<_, String>(3)
+                })
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            let joined = details.join(" | ");
+            assert!(
+                joined.contains("SEARCH calls USING INDEX") && joined.contains(expected_index),
+                "{label} filter must use SEARCH calls USING INDEX {expected_index}, got: {joined}"
+            );
+            assert!(
+                !joined.contains("SCAN calls"),
+                "{label} filter must not scan calls table, got: {joined}"
+            );
+        }
+    }
+
+    /// 校验 D4：读连接持锁或执行统计查询期间，写连接的审计写入不被阻塞
+    #[test]
+    fn d4_dual_connection_read_lock_does_not_block_call_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(ZevanStore::open(&dir.path().join("zevan.db")).unwrap());
+        let now = Utc::now().timestamp();
+
+        // 预写入 3,000 条 30 天内记录用于统计扫描
+        {
+            let mut conn = store.write_conn.as_ref().unwrap().lock();
+            let tx = conn.transaction().unwrap();
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO calls (ts, session_id, project, agent, upstream, tool, duration_ms, status)
+                     VALUES (?1, 's-seed', ?2, 'ZCode', 'memory', 'find', 10, 'ok')",
+                )
+                .unwrap();
+            for i in 0..3000i64 {
+                let proj = if i % 2 == 0 { "alpha" } else { "beta" };
+                stmt.execute(params![now - (i % (30 * 86_400)), proj])
+                    .unwrap();
+            }
+            drop(stmt);
+            tx.commit().unwrap();
+        }
+
+        // 模拟长耗时读连接持锁，同时在另一线程执行审计写入
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let reader_store = Arc::clone(&store);
+        let reader_handle = std::thread::spawn(move || {
+            let guard = reader_store.read_conn.lock();
+            let cnt: i64 = guard
+                .query_row("SELECT COUNT(*) FROM calls", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(cnt, 3000);
+            locked_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            drop(guard);
+        });
+
+        locked_rx.recv().unwrap();
+        let write_started = std::time::Instant::now();
+        for i in 0..20 {
+            store
+                .record_call(&NewCallRecord {
+                    session_id: &format!("s-live-{i}"),
+                    project: "alpha",
+                    agent: "ZCode",
+                    upstream: "memory",
+                    tool: "search",
+                    duration_ms: 5,
+                    ..NewCallRecord::for_test(CallStatus::Ok)
+                })
+                .unwrap();
+        }
+        let write_elapsed = write_started.elapsed();
+        release_tx.send(()).unwrap();
+        reader_handle.join().unwrap();
+
+        assert!(
+            write_elapsed < std::time::Duration::from_secs(2),
+            "writes must not block on read_conn lock, elapsed: {write_elapsed:?}"
+        );
+        let total_after = store.count_calls_since(0).unwrap();
+        assert_eq!(total_after.total, 3020);
+    }
+
+    /// 校验 D4：过期记录清理超过单批 1000 条时分批删除且保留有效数据
+    #[test]
+    fn d4_prune_expired_records_deletes_in_batches() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ZevanStore::open(&dir.path().join("zevan.db")).unwrap();
+        let now = Utc::now().timestamp();
+        let expired_ts = now - 40 * 86_400;
+
+        {
+            let mut conn = store.write_conn.as_ref().unwrap().lock();
+            let tx = conn.transaction().unwrap();
+            let mut call_stmt = tx
+                .prepare(
+                    "INSERT INTO calls (ts, session_id, project, agent, upstream, tool, duration_ms, status)
+                     VALUES (?1, 's-old', 'demo', 'ZCode', 'memory', 'find', 1, 'ok')",
+                )
+                .unwrap();
+            for _ in 0..2350 {
+                call_stmt.execute(params![expired_ts]).unwrap();
+            }
+            for _ in 0..5 {
+                call_stmt.execute(params![now]).unwrap();
+            }
+            drop(call_stmt);
+
+            let mut rej_stmt = tx
+                .prepare(
+                    "INSERT INTO rejected (ts, kind, detail) VALUES (?1, 'invalid_token', 'old')",
+                )
+                .unwrap();
+            for _ in 0..1150 {
+                rej_stmt.execute(params![expired_ts]).unwrap();
+            }
+            for _ in 0..5 {
+                rej_stmt.execute(params![now]).unwrap();
+            }
+            drop(rej_stmt);
+            tx.commit().unwrap();
+        }
+
+        let removed = store.prune_expired_records(30).unwrap();
+        assert_eq!(removed, 2350);
+
+        let remaining_calls = store.query_calls(&CallFilter::default()).unwrap();
+        assert_eq!(remaining_calls.len(), 5);
+        let remaining_rejected = store.list_rejected_summary(None).unwrap();
+        assert_eq!(remaining_rejected.len(), 1);
+        assert_eq!(remaining_rejected[0].count, 5);
+    }
+
+    /// 校验 D3：10,000 次被拒请求聚合写入，不按单次请求放大数据库行数
+    #[test]
+    fn d3_rejected_burst_10000_aggregates_without_row_amplification() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("zevan.db");
+        let store = ZevanStore::open(&db_path).unwrap();
+
+        let started = std::time::Instant::now();
+        for i in 0..10_000usize {
+            let origin = format!(
+                "拒绝跨源 Origin 请求: https://evil-{}.example:8443/path/{i}?q={i}",
+                i % 5
+            );
+            store.record_rejected("origin_or_host", &origin).unwrap();
+        }
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "10,000 rejected records must finish quickly in memory, elapsed: {elapsed:?}"
+        );
+
+        let inspect = Connection::open(&db_path).unwrap();
+        let row_count_before_flush: i64 = inspect
+            .query_row("SELECT COUNT(*) FROM rejected", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(row_count_before_flush, 0);
+
+        let flushed = store.flush_rejected().unwrap();
+        assert_eq!(flushed, 5);
+        assert_eq!(store.pending_rejected_key_count(), 0);
+
+        let row_count: i64 = inspect
+            .query_row("SELECT COUNT(*) FROM rejected", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            row_count, 5,
+            "rejected table rows must match 5 normalized origins, got {row_count}"
+        );
+        let summary = store.list_rejected_summary(Some("origin_or_host")).unwrap();
+        assert_eq!(summary.len(), 5);
+        let total_count: i64 = summary.iter().map(|s| s.count).sum();
+        assert_eq!(total_count, 10_000);
+        assert!(
+            summary
+                .iter()
+                .all(|s| s.detail.starts_with("https://evil-"))
+        );
+        assert!(summary.iter().all(|s| !s.detail.contains("/path/")));
+
+        // 超过 256 个唯一键时自动并入 other，键数严格封顶 256 且不丢计数
+        for i in 0..400usize {
+            store
+                .record_rejected(
+                    "origin_or_host",
+                    &format!("拒绝跨源 Origin 请求: https://spam-{i}.example/a/b"),
+                )
+                .unwrap();
+        }
+        assert!(store.pending_rejected_key_count() <= REJECTED_AGGREGATOR_MAX_KEYS);
+        let flushed_overflow = store.flush_rejected().unwrap();
+        assert!(flushed_overflow <= REJECTED_AGGREGATOR_MAX_KEYS);
+        let total_after_overflow: i64 = inspect
+            .query_row("SELECT SUM(count) FROM rejected", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total_after_overflow, 10_400);
+        let other_count: i64 = inspect
+            .query_row(
+                "SELECT COALESCE(SUM(count), 0) FROM rejected WHERE detail = 'other'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            other_count > 0,
+            "overflow keys must fold into detail='other'"
+        );
+
+        // 验证超长 origin 截断至 128 字节内
+        let long_host = format!("https://{}.example/deep/path", "a".repeat(200));
+        let norm = normalize_rejected_detail("origin_or_host", &long_host);
+        assert!(norm.len() <= REJECTED_DETAIL_MAX_BYTES);
+    }
+
+    /// 校验 T-06：无 user_version 的旧库 fixture 平滑升级到 v2 且历史数据无损
+    #[test]
+    fn t06_db_migrations_validate_and_upgrade_unversioned_fixture_without_data_loss() {
+        Migrations::from_slice(DB_MIGRATIONS).validate().unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("zevan.db");
+        let now = Utc::now().timestamp();
+
+        // 构造模拟既有 v0.2.0-rc0 环境的无 user_version 旧库
+        {
+            let legacy = Connection::open(&db_path).unwrap();
+            legacy
+                .execute_batch(
+                    "
+                    CREATE TABLE calls (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        ts INTEGER NOT NULL,
+                        session_id TEXT NOT NULL,
+                        project TEXT NOT NULL,
+                        agent TEXT NOT NULL,
+                        upstream TEXT NOT NULL,
+                        tool TEXT NOT NULL,
+                        duration_ms INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        error TEXT,
+                        request_json TEXT,
+                        response_json TEXT,
+                        request_bytes INTEGER,
+                        response_bytes INTEGER,
+                        request_truncated INTEGER NOT NULL DEFAULT 0,
+                        response_truncated INTEGER NOT NULL DEFAULT 0
+                    );
+                    CREATE INDEX idx_calls_ts ON calls(ts DESC);
+                    CREATE INDEX idx_calls_project ON calls(project, ts DESC);
+                    CREATE INDEX idx_calls_upstream ON calls(upstream, ts DESC);
+                    CREATE TABLE sessions (
+                        id TEXT PRIMARY KEY,
+                        project TEXT NOT NULL,
+                        agent TEXT NOT NULL,
+                        client_name TEXT NOT NULL,
+                        client_version TEXT NOT NULL,
+                        started_at INTEGER NOT NULL,
+                        ended_at INTEGER,
+                        end_reason TEXT
+                    );
+                    CREATE INDEX idx_sessions_started ON sessions(started_at DESC);
+                    CREATE TABLE catalog (
+                        fingerprint TEXT NOT NULL,
+                        upstream TEXT NOT NULL,
+                        project TEXT NOT NULL,
+                        fetched_at INTEGER NOT NULL,
+                        server_info TEXT,
+                        instructions TEXT,
+                        tools TEXT NOT NULL,
+                        PRIMARY KEY (upstream, project, fingerprint)
+                    );
+                    CREATE TABLE rejected (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        ts INTEGER NOT NULL,
+                        kind TEXT NOT NULL,
+                        detail TEXT NOT NULL
+                    );
+                    CREATE INDEX idx_rejected_ts ON rejected(ts DESC);
+                    ",
+                )
+                .unwrap();
+            legacy
+                .execute(
+                    "INSERT INTO calls (ts, session_id, project, agent, upstream, tool, duration_ms, status)
+                     VALUES (?1, 's-legacy', 'Alpha', 'ZCode', 'memory', 'find', 12, 'ok')",
+                    params![now],
+                )
+                .unwrap();
+            legacy
+                .execute(
+                    "INSERT INTO sessions (id, project, agent, client_name, client_version, started_at)
+                     VALUES ('s-legacy', 'Alpha', 'ZCode', 'zcode', '1.0', ?1)",
+                    params![now],
+                )
+                .unwrap();
+            legacy
+                .execute(
+                    "INSERT INTO catalog (fingerprint, upstream, project, fetched_at, tools)
+                     VALUES ('fp-old', 'memory', '', ?1, '[]')",
+                    params![now],
+                )
+                .unwrap();
+            legacy
+                .execute(
+                    "INSERT INTO rejected (ts, kind, detail) VALUES (?1, 'unregistered_project', 'legacy-proj')",
+                    params![now - 10],
+                )
+                .unwrap();
+            legacy
+                .execute(
+                    "INSERT INTO rejected (ts, kind, detail) VALUES (?1, 'unregistered_project', 'legacy-proj')",
+                    params![now],
+                )
+                .unwrap();
+        }
+
+        let store = ZevanStore::open(&db_path).unwrap();
+        assert!(!store.is_read_only());
+        assert_eq!(store.db_schema_version(), CURRENT_DB_VERSION as u32);
+        assert!(store.read_only_notice().is_none());
+
+        let calls = store
+            .query_calls(&CallFilter {
+                projects: vec!["alpha".into()],
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].tool, "find");
+
+        let sessions = store.list_recent_sessions(10).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, "s-legacy");
+
+        let cat = store.get_catalog("memory", "", "fp-old").unwrap();
+        assert!(cat.is_some());
+
+        let rej = store
+            .list_rejected_summary(Some("unregistered_project"))
+            .unwrap();
+        assert_eq!(rej.len(), 1);
+        assert_eq!(rej[0].detail, "legacy-proj");
+        assert_eq!(rej[0].count, 2);
+        assert_eq!(rej[0].last_ts, now);
+    }
+
+    /// 校验 T-06：高于程序支持版本的数据库以只读模式打开并停止写入
+    #[test]
+    fn t06_db_newer_user_version_opens_read_only_and_stops_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("zevan.db");
+        {
+            let init_store = ZevanStore::open(&db_path).unwrap();
+            init_store
+                .record_call(&NewCallRecord {
+                    session_id: "s-future",
+                    project: "demo",
+                    agent: "ZCode",
+                    upstream: "memory",
+                    tool: "find",
+                    duration_ms: 9,
+                    ..NewCallRecord::for_test(CallStatus::Ok)
+                })
+                .unwrap();
+        }
+        {
+            let bump = Connection::open(&db_path).unwrap();
+            bump.pragma_update(None, "user_version", 99).unwrap();
+        }
+
+        let store = ZevanStore::open(&db_path).unwrap();
+        assert!(store.is_read_only());
+        assert_eq!(store.db_schema_version(), 99);
+        assert!(store.read_only_notice().is_some());
+
+        // 只读查询正常返回已有记录
+        let calls = store.query_calls(&CallFilter::default()).unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].session_id, "s-future");
+
+        // 后台审计写入静默跳过不报错也不修改数据库
+        store
+            .record_call(&NewCallRecord {
+                session_id: "s-ignored",
+                project: "demo",
+                agent: "ZCode",
+                upstream: "memory",
+                tool: "find",
+                duration_ms: 1,
+                ..NewCallRecord::for_test(CallStatus::Ok)
+            })
+            .unwrap();
+        store.record_rejected("entry_token", "bad").unwrap();
+        assert_eq!(store.flush_rejected().unwrap(), 0);
+        assert_eq!(store.prune_expired_records(1).unwrap(), 0);
+
+        // 显式清空与改名返回版本保护错误
+        assert!(matches!(
+            store.clear_all_calls(),
+            Err(ZevanError::ConfigNewerVersion(_))
+        ));
+        assert!(matches!(
+            store.clear_rejected("entry_token", None),
+            Err(ZevanError::ConfigNewerVersion(_))
+        ));
+
+        // 底层数据库版本号与记录条数完全未变
+        let inspect = Connection::open_with_flags(
+            &db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .unwrap();
+        let ver: i64 = inspect
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        let cnt: i64 = inspect
+            .query_row("SELECT COUNT(*) FROM calls", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, 99);
+        assert_eq!(cnt, 1);
+    }
+
+    #[test]
+    fn v2_database_upgrades_to_v3_with_covering_indexes_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("v2.db");
+        {
+            let mut conn = Connection::open(&db_path).unwrap();
+            configure_connection(&conn, true).unwrap();
+            Migrations::from_slice(&[M::up(MIGRATION_V1), M::up(MIGRATION_V2)])
+                .to_latest(&mut conn)
+                .unwrap();
+            let ver: i64 = conn
+                .pragma_query_value(None, "user_version", |r| r.get(0))
+                .unwrap();
+            assert_eq!(ver, 2);
+            conn.execute(
+                "INSERT INTO calls (ts, session_id, project, agent, upstream, tool, duration_ms, status)
+                 VALUES (1000, 's-v2', 'demo', 'ZCode', 'memory', 'find', 12, 'ok')",
+                [],
+            )
+            .unwrap();
+        }
+
+        let store = ZevanStore::open(&db_path).unwrap();
+        assert_eq!(store.db_schema_version(), 3);
+        let calls = store.query_calls(&CallFilter::default()).unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].session_id, "s-v2");
+
+        let conn = store.read_conn.lock();
+        let indexes: Vec<String> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'calls'",
+                )
+                .unwrap();
+            stmt.query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        assert!(indexes.iter().any(|n| n == "idx_calls_agent_project_ts"));
+        assert!(
+            indexes
+                .iter()
+                .any(|n| n == "idx_calls_ts_proj_up_tool_status")
+        );
+    }
+
+    #[test]
+    fn call_audit_queue_bounds_overflow_and_flushes_batch_cleanly() {
+        let queue = CallAuditQueue::with_capacity(2);
+        let make = |tool: &str| OwnedCallRecord {
+            ts: 0,
+            session_id: "s-q".into(),
+            project: "demo".into(),
+            agent: "ZCode".into(),
+            upstream: "memory".into(),
+            tool: tool.into(),
+            duration_ms: 5,
+            status: CallStatus::Ok,
+            error: None,
+            request_json: None,
+            response_json: None,
+            request_bytes: None,
+            response_bytes: None,
+            request_truncated: false,
+            response_truncated: false,
+        };
+        assert!(queue.enqueue(make("t1")));
+        assert!(queue.enqueue(make("t2")));
+        assert!(!queue.enqueue(make("t3")));
+        assert_eq!(queue.dropped_count(), 1);
+        let drained = queue.drain();
+        assert_eq!(drained.len(), 2);
+        assert!(queue.is_empty());
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = ZevanStore::open(&dir.path().join("audit.db")).unwrap();
+        assert!(store.enqueue_call(make("queued-a")));
+        assert!(store.enqueue_call(make("queued-b")));
+        // 读路径自动触发待写刷盘保证读己之写
+        let page = store.query_calls_page(&CallFilter::default()).unwrap();
+        assert_eq!(page.total, 2);
+        assert_eq!(store.flush_call_audit().unwrap(), 0);
+    }
+
+    #[test]
+    fn published_db_migrations_sql_hashes_are_immutable() {
+        use sha2::{Digest, Sha256};
+
+        let sha256_hex = |sql: &str| -> String {
+            let mut hasher = Sha256::new();
+            hasher.update(sql.as_bytes());
+            hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        };
+
+        assert_eq!(DB_MIGRATIONS.len(), CURRENT_DB_VERSION);
+        assert_eq!(
+            sha256_hex(MIGRATION_V1),
+            "af24d93d50703a33bc11d5a1c1a7eae6a9bb7fa7403357f0b40f3c62b41b09d4",
+            "MIGRATION_V1 已发布，严禁原地修改历史迁移 SQL"
+        );
+        assert_eq!(
+            sha256_hex(MIGRATION_V2),
+            "33db0836338000bd8622a9886f07732dbcb07f7ebb86fa0af32ff03af1c96141",
+            "MIGRATION_V2 已发布，严禁原地修改历史迁移 SQL"
+        );
+        assert_eq!(
+            sha256_hex(MIGRATION_V3),
+            "6d9df58029155b860699602040f6e7fe5650e03897ab0d6148107b5c0b310083",
+            "MIGRATION_V3 已发布，严禁原地修改历史迁移 SQL"
+        );
     }
 }

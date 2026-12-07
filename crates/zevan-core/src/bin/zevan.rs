@@ -1,10 +1,7 @@
 use std::path::PathBuf;
 
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
-use zevan_core::{
-    config::{DataPaths, token_suffix},
-    start_gateway,
-};
+use zevan_core::{DataPaths, start_gateway, token_suffix};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {

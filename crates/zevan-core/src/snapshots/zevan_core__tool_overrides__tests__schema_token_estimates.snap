@@ -1,0 +1,10 @@
+---
+source: crates/zevan-core/src/tool_overrides.rs
+---
+empty_object: schema=1, tool=23
+simple_query: schema=43, tool=65
+cjk_and_scalars: schema=158, tool=180
+nested_array_and_oneof: schema=121, tool=151
+git_pr_tool: schema=194, tool=214
+depth_32_boundary: schema=389, tool=413
+depth_64_overflow: schema=389, tool=413

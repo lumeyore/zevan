@@ -1,15 +1,14 @@
-//! 本机系统字体扫描、归一化与缓存模块
+//! 本机系统字体按需枚举、归一化与缓存模块
 
-use std::{collections::HashMap, time::Duration};
+use std::collections::HashMap;
 
-use fontdb::Language;
 use serde::Serialize;
 use tokio::sync::OnceCell;
 
 /// 本机系统字体选项
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SystemFontOption {
+pub(crate) struct SystemFontOption {
     // CSS 规范字体族名
     pub family: String,
     // 优先简体中文展示名称
@@ -18,8 +17,23 @@ pub struct SystemFontOption {
     pub is_cjk: bool,
 }
 
+/// 字体名称语言标签
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FontLanguage {
+    EnglishUs,
+    #[cfg(any(not(windows), test))]
+    EnglishOther,
+    ChineseSimplified,
+    #[cfg(any(not(windows), test))]
+    ChineseSingapore,
+    ChineseTraditional,
+    Japanese,
+    Korean,
+    #[cfg(any(not(windows), test))]
+    Other,
+}
+
 static SYSTEM_FONTS_CACHE: OnceCell<Vec<SystemFontOption>> = OnceCell::const_new();
-const WARMUP_DELAY: Duration = Duration::from_millis(800);
 
 // 常见符号与图标字体黑名单
 const EXCLUDED_FAMILIES: &[&str] = &[
@@ -101,6 +115,78 @@ const KNOWN_CJK_PREFIXES: &[&str] = &[
     "yu mincho",
 ];
 
+// 常见东亚字体规范英文族名与本地化名称映射
+const KNOWN_CJK_ALIASES: &[(&str, &str, FontLanguage)] = &[
+    (
+        "Microsoft YaHei UI",
+        "微软雅黑 UI",
+        FontLanguage::ChineseSimplified,
+    ),
+    (
+        "Microsoft YaHei",
+        "微软雅黑",
+        FontLanguage::ChineseSimplified,
+    ),
+    ("PingFang SC", "苹方-简", FontLanguage::ChineseSimplified),
+    ("DengXian", "等线", FontLanguage::ChineseSimplified),
+    ("SimHei", "黑体", FontLanguage::ChineseSimplified),
+    ("SimSun", "宋体", FontLanguage::ChineseSimplified),
+    ("NSimSun", "新宋体", FontLanguage::ChineseSimplified),
+    ("KaiTi", "楷体", FontLanguage::ChineseSimplified),
+    ("FangSong", "仿宋", FontLanguage::ChineseSimplified),
+    ("YouYuan", "幼圆", FontLanguage::ChineseSimplified),
+    ("LiSu", "隶书", FontLanguage::ChineseSimplified),
+    ("STSong", "华文宋体", FontLanguage::ChineseSimplified),
+    ("STKaiti", "华文楷体", FontLanguage::ChineseSimplified),
+    ("STHeiti", "华文黑体", FontLanguage::ChineseSimplified),
+    ("STFangsong", "华文仿宋", FontLanguage::ChineseSimplified),
+    ("STXihei", "华文细黑", FontLanguage::ChineseSimplified),
+    ("STZhongsong", "华文中宋", FontLanguage::ChineseSimplified),
+    (
+        "Hiragino Sans GB",
+        "冬青黑体简体中文",
+        FontLanguage::ChineseSimplified,
+    ),
+    (
+        "HarmonyOS Sans SC",
+        "鸿蒙黑体",
+        FontLanguage::ChineseSimplified,
+    ),
+    (
+        "Noto Sans CJK SC",
+        "思源黑体",
+        FontLanguage::ChineseSimplified,
+    ),
+    (
+        "Source Han Sans SC",
+        "思源黑体 SC",
+        FontLanguage::ChineseSimplified,
+    ),
+    (
+        "Source Han Sans CN",
+        "思源黑体 CN",
+        FontLanguage::ChineseSimplified,
+    ),
+    ("LXGW WenKai", "霞鹜文楷", FontLanguage::ChineseSimplified),
+    (
+        "WenQuanYi Micro Hei",
+        "文泉驿微米黑",
+        FontLanguage::ChineseSimplified,
+    ),
+    (
+        "Microsoft JhengHei UI",
+        "微軟正黑體 UI",
+        FontLanguage::ChineseTraditional,
+    ),
+    (
+        "Microsoft JhengHei",
+        "微軟正黑體",
+        FontLanguage::ChineseTraditional,
+    ),
+    ("MingLiU", "細明體", FontLanguage::ChineseTraditional),
+    ("PMingLiU", "新細明體", FontLanguage::ChineseTraditional),
+];
+
 /// 在后台线程执行扫描并写入进程级缓存
 async fn get_or_init_fonts<F>(
     cache: &OnceCell<Vec<SystemFontOption>>,
@@ -119,24 +205,291 @@ where
     Ok(fonts.clone())
 }
 
-/// 读取并缓存本机已安装系统字体列表
-pub async fn list_system_fonts_cached() -> Result<Vec<SystemFontOption>, String> {
+/// 按需读取并缓存本机已安装系统字体列表
+pub(crate) async fn list_system_fonts_cached() -> Result<Vec<SystemFontOption>, String> {
     get_or_init_fonts(&SYSTEM_FONTS_CACHE, scan_system_fonts).await
 }
 
-/// 延迟在后台预热系统字体缓存
-pub fn warmup_system_fonts() {
-    tauri::async_runtime::spawn(async {
-        tokio::time::sleep(WARMUP_DELAY).await;
-        let _ = list_system_fonts_cached().await;
-    });
+/// 通过轻量系统原生接口枚举已安装字体族
+fn scan_system_fonts() -> Vec<SystemFontOption> {
+    #[cfg(windows)]
+    let raw_faces = scan_windows_gdi_fonts();
+
+    #[cfg(target_os = "linux")]
+    let raw_faces = scan_linux_fc_list_fonts();
+
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let raw_faces = scan_unix_fallback_fonts();
+
+    let refs: Vec<&[(String, FontLanguage)]> = raw_faces.iter().map(Vec::as_slice).collect();
+    normalize_font_entries(refs)
 }
 
-/// 扫描操作系统字体目录并提取去重后的字体族
-fn scan_system_fonts() -> Vec<SystemFontOption> {
-    let mut db = fontdb::Database::new();
-    db.load_system_fonts();
-    normalize_font_entries(db.faces().map(|face| face.families.as_slice()))
+/// 将单个系统字体名称扩展为规范族名与本地化别名对
+fn expand_single_family_name(
+    raw_name: &str,
+    cjk_lang_hint: Option<FontLanguage>,
+) -> Vec<(String, FontLanguage)> {
+    let trimmed = raw_name.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    for &(canonical, localized, lang) in KNOWN_CJK_ALIASES {
+        if canonical.eq_ignore_ascii_case(trimmed) || localized == trimmed {
+            return vec![
+                (canonical.to_string(), FontLanguage::EnglishUs),
+                (localized.to_string(), lang),
+            ];
+        }
+    }
+    if contains_cjk_char(trimmed) {
+        return vec![(
+            trimmed.to_string(),
+            cjk_lang_hint.unwrap_or(FontLanguage::ChineseSimplified),
+        )];
+    }
+    if let Some(lang) = cjk_lang_hint {
+        return vec![
+            (trimmed.to_string(), FontLanguage::EnglishUs),
+            (trimmed.to_string(), lang),
+        ];
+    }
+    if is_known_cjk_family(&lower) {
+        return vec![
+            (trimmed.to_string(), FontLanguage::EnglishUs),
+            (trimmed.to_string(), FontLanguage::ChineseSimplified),
+        ];
+    }
+    vec![(trimmed.to_string(), FontLanguage::EnglishUs)]
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn scan_windows_gdi_fonts() -> Vec<Vec<(String, FontLanguage)>> {
+    use std::collections::HashSet;
+    use windows::Win32::{
+        Foundation::LPARAM,
+        Graphics::Gdi::{
+            CHINESEBIG5_CHARSET, DEFAULT_CHARSET, EnumFontFamiliesExW, GB2312_CHARSET, GetDC,
+            HANGEUL_CHARSET, JOHAB_CHARSET, LOGFONTW, ReleaseDC, SHIFTJIS_CHARSET, TEXTMETRICW,
+        },
+    };
+
+    struct Collector {
+        // 按原始字体名与字符集分类去重
+        seen: HashSet<String>,
+        faces: Vec<Vec<(String, FontLanguage)>>,
+    }
+
+    unsafe extern "system" fn enum_proc(
+        lpelfe: *const LOGFONTW,
+        _lpntme: *const TEXTMETRICW,
+        _font_type: u32,
+        lparam: LPARAM,
+    ) -> i32 {
+        if lpelfe.is_null() || lparam.0 == 0 {
+            return 1;
+        }
+        // SAFETY: `EnumFontFamiliesExW` invokes this callback synchronously with a valid
+        // `LOGFONTW` pointer and the `&mut Collector` pointer passed via `lparam`.
+        let logfont = unsafe { &*lpelfe };
+        let collector = unsafe { &mut *(lparam.0 as *mut Collector) };
+        let end = logfont
+            .lfFaceName
+            .iter()
+            .position(|&ch| ch == 0)
+            .unwrap_or(logfont.lfFaceName.len());
+        let raw_name = String::from_utf16_lossy(&logfont.lfFaceName[..end]);
+        let trimmed = raw_name.trim();
+        if trimmed.is_empty() || trimmed.starts_with('@') {
+            return 1;
+        }
+        let charset_lang = match logfont.lfCharSet {
+            GB2312_CHARSET => Some(FontLanguage::ChineseSimplified),
+            CHINESEBIG5_CHARSET => Some(FontLanguage::ChineseTraditional),
+            SHIFTJIS_CHARSET => Some(FontLanguage::Japanese),
+            HANGEUL_CHARSET | JOHAB_CHARSET => Some(FontLanguage::Korean),
+            _ => None,
+        };
+        let dedup_key = format!(
+            "{}|{}",
+            trimmed.to_ascii_lowercase(),
+            u8::from(charset_lang.is_some())
+        );
+        if collector.seen.insert(dedup_key) {
+            collector
+                .faces
+                .push(expand_single_family_name(trimmed, charset_lang));
+        }
+        1
+    }
+
+    // SAFETY: `GetDC(None)` obtains the screen device context and is released with `ReleaseDC`.
+    let hdc = unsafe { GetDC(None) };
+    if hdc.is_invalid() {
+        return Vec::new();
+    }
+
+    let logfont = LOGFONTW {
+        lfCharSet: DEFAULT_CHARSET,
+        ..Default::default()
+    };
+    let mut collector = Collector {
+        seen: HashSet::new(),
+        faces: Vec::new(),
+    };
+
+    // SAFETY: `hdc` is valid, `logfont` is initialized, `enum_proc` matches `FONTENUMPROCW`,
+    // and `collector` remains pinned on stack for the synchronous enumeration call.
+    unsafe {
+        let _ = EnumFontFamiliesExW(
+            hdc,
+            &logfont as *const LOGFONTW,
+            Some(enum_proc),
+            LPARAM(&mut collector as *mut Collector as isize),
+            0,
+        );
+        let _ = ReleaseDC(None, hdc);
+    }
+
+    collector.faces
+}
+
+/// 将 `fc-list` 语言标签映射为内部语言枚举
+#[cfg(any(not(windows), test))]
+fn map_fc_lang(raw: &str) -> FontLanguage {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower == "en" || lower == "en-us" {
+        FontLanguage::EnglishUs
+    } else if lower.starts_with("en-") {
+        FontLanguage::EnglishOther
+    } else if lower == "zh-cn" || lower == "zh-hans" || lower == "zh" {
+        FontLanguage::ChineseSimplified
+    } else if lower == "zh-sg" {
+        FontLanguage::ChineseSingapore
+    } else if lower == "zh-tw" || lower == "zh-hk" || lower == "zh-mo" || lower == "zh-hant" {
+        FontLanguage::ChineseTraditional
+    } else if lower == "ja" || lower.starts_with("ja-") {
+        FontLanguage::Japanese
+    } else if lower == "ko" || lower.starts_with("ko-") {
+        FontLanguage::Korean
+    } else {
+        FontLanguage::Other
+    }
+}
+
+/// 解析 `fc-list : family familylang` 标准输出为字体名称对集合
+#[cfg(any(not(windows), test))]
+pub(crate) fn parse_fc_list_output(output: &str) -> Vec<Vec<(String, FontLanguage)>> {
+    let mut faces = Vec::new();
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (names_part, langs_part) = match line.split_once(":familylang=") {
+            Some((n, l)) => (n, Some(l)),
+            None => (line, None),
+        };
+        let names: Vec<&str> = names_part
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if names.is_empty() {
+            continue;
+        }
+        let langs: Vec<FontLanguage> = langs_part
+            .map(|lp| lp.split(',').map(map_fc_lang).collect())
+            .unwrap_or_default();
+
+        if names.len() == 1 {
+            let mut expanded = expand_single_family_name(names[0], None);
+            if let Some(&lang) = langs.first()
+                && expanded.len() == 1
+            {
+                expanded[0].1 = lang;
+            }
+            if !expanded.is_empty() {
+                faces.push(expanded);
+            }
+            continue;
+        }
+
+        let mut entries = Vec::with_capacity(names.len());
+        for (idx, name) in names.into_iter().enumerate() {
+            let lang = langs.get(idx).copied().unwrap_or_else(|| {
+                if contains_cjk_char(name) {
+                    FontLanguage::ChineseSimplified
+                } else {
+                    FontLanguage::EnglishUs
+                }
+            });
+            entries.push((name.to_string(), lang));
+        }
+        faces.push(entries);
+    }
+    faces
+}
+
+#[cfg(not(windows))]
+fn run_fc_list_fonts() -> Option<Vec<Vec<(String, FontLanguage)>>> {
+    let output = std::process::Command::new("fc-list")
+        .args([":", "family", "familylang"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let parsed = parse_fc_list_output(&text);
+    (!parsed.is_empty()).then_some(parsed)
+}
+
+#[cfg(target_os = "linux")]
+fn scan_linux_fc_list_fonts() -> Vec<Vec<(String, FontLanguage)>> {
+    run_fc_list_fonts().unwrap_or_default()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn scan_unix_fallback_fonts() -> Vec<Vec<(String, FontLanguage)>> {
+    if let Some(fc_fonts) = run_fc_list_fonts() {
+        return fc_fonts;
+    }
+
+    let mut dirs = vec![
+        std::path::PathBuf::from("/System/Library/Fonts"),
+        std::path::PathBuf::from("/System/Library/Fonts/Supplemental"),
+        std::path::PathBuf::from("/Library/Fonts"),
+    ];
+    if let Ok(home) = std::env::var("HOME") {
+        dirs.push(std::path::PathBuf::from(home).join("Library/Fonts"));
+    }
+
+    let mut faces = Vec::new();
+    for dir in dirs {
+        let Ok(read_dir) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in read_dir.flatten() {
+            let path = entry.path();
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(str::to_ascii_lowercase);
+            if !matches!(ext.as_deref(), Some("ttf" | "otf" | "ttc")) {
+                continue;
+            }
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                let expanded = expand_single_family_name(stem, None);
+                if !expanded.is_empty() {
+                    faces.push(expanded);
+                }
+            }
+        }
+    }
+    faces
 }
 
 struct FamilyAccumulator {
@@ -185,33 +538,26 @@ fn contains_cjk_char(text: &str) -> bool {
 }
 
 /// 判断语言标签是否属于英语变体
-fn is_english_language(lang: Language) -> bool {
-    matches!(
-        lang,
-        Language::English_UnitedStates
-            | Language::English_UnitedKingdom
-            | Language::English_Australia
-            | Language::English_Canada
-            | Language::English_India
-            | Language::English_Ireland
-            | Language::English_NewZealand
-            | Language::English_Singapore
-            | Language::English_SouthAfrica
-    )
+fn is_english_language(lang: FontLanguage) -> bool {
+    match lang {
+        FontLanguage::EnglishUs => true,
+        #[cfg(any(not(windows), test))]
+        FontLanguage::EnglishOther => true,
+        _ => false,
+    }
 }
 
 /// 判断语言标签是否属于东亚语言
-fn is_cjk_language(lang: Language) -> bool {
-    matches!(
-        lang,
-        Language::Chinese_PeoplesRepublicOfChina
-            | Language::Chinese_Singapore
-            | Language::Chinese_Taiwan
-            | Language::Chinese_HongKongSAR
-            | Language::Chinese_MacaoSAR
-            | Language::Japanese_Japan
-            | Language::Korean_Korea
-    )
+fn is_cjk_language(lang: FontLanguage) -> bool {
+    match lang {
+        FontLanguage::ChineseSimplified
+        | FontLanguage::ChineseTraditional
+        | FontLanguage::Japanese
+        | FontLanguage::Korean => true,
+        #[cfg(any(not(windows), test))]
+        FontLanguage::ChineseSingapore => true,
+        _ => false,
+    }
 }
 
 /// 判断英文族名是否命中常见中文字体前缀
@@ -222,27 +568,26 @@ fn is_known_cjk_family(family_lower: &str) -> bool {
 }
 
 /// 计算展示名称优先级
-fn label_priority(name: &str, lang: Language) -> u8 {
+fn label_priority(name: &str, lang: FontLanguage) -> u8 {
     let has_cjk = contains_cjk_char(name);
     match lang {
-        Language::Chinese_PeoplesRepublicOfChina if has_cjk => 5,
-        Language::Chinese_Singapore if has_cjk => 4,
-        Language::Chinese_Taiwan | Language::Chinese_HongKongSAR | Language::Chinese_MacaoSAR
-            if has_cjk =>
-        {
-            3
-        }
+        FontLanguage::ChineseSimplified if has_cjk => 5,
+        #[cfg(any(not(windows), test))]
+        FontLanguage::ChineseSingapore if has_cjk => 4,
+        FontLanguage::ChineseTraditional if has_cjk => 3,
         _ if has_cjk => 2,
-        Language::Chinese_PeoplesRepublicOfChina | Language::Chinese_Singapore => 1,
+        FontLanguage::ChineseSimplified => 1,
+        #[cfg(any(not(windows), test))]
+        FontLanguage::ChineseSingapore => 1,
         _ => 0,
     }
 }
 
 /// 从单个字面的名称表中挑选 CSS 规范字体族名
-fn pick_canonical_family<'a>(valid_entries: &[(&'a str, Language)]) -> Option<&'a str> {
+fn pick_canonical_family<'a>(valid_entries: &[(&'a str, FontLanguage)]) -> Option<&'a str> {
     valid_entries
         .iter()
-        .find(|(_, lang)| *lang == Language::English_UnitedStates)
+        .find(|(_, lang)| *lang == FontLanguage::EnglishUs)
         .or_else(|| {
             valid_entries
                 .iter()
@@ -255,12 +600,12 @@ fn pick_canonical_family<'a>(valid_entries: &[(&'a str, Language)]) -> Option<&'
 
 /// 归一化、去重并排序字体族列表
 pub(crate) fn normalize_font_entries<'a>(
-    faces: impl IntoIterator<Item = &'a [(String, Language)]>,
+    faces: impl IntoIterator<Item = &'a [(String, FontLanguage)]>,
 ) -> Vec<SystemFontOption> {
     let mut map: HashMap<String, FamilyAccumulator> = HashMap::new();
 
     for face_families in faces {
-        let valid_entries: Vec<(&str, Language)> = face_families
+        let valid_entries: Vec<(&str, FontLanguage)> = face_families
             .iter()
             .filter_map(|(name, lang)| {
                 let trimmed = name.trim();
@@ -346,6 +691,8 @@ pub(crate) fn normalize_font_entries<'a>(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     /// 校验多字重去重、简体中文名称优先与竖排符号字体过滤
@@ -354,59 +701,38 @@ mod tests {
         let samples = [
             // 同一字体族的多个字重面应合并为一条
             vec![
-                (
-                    "Microsoft YaHei".to_string(),
-                    Language::English_UnitedStates,
-                ),
-                (
-                    "微软雅黑".to_string(),
-                    Language::Chinese_PeoplesRepublicOfChina,
-                ),
+                ("Microsoft YaHei".to_string(), FontLanguage::EnglishUs),
+                ("微软雅黑".to_string(), FontLanguage::ChineseSimplified),
             ],
             vec![
-                (
-                    "Microsoft YaHei".to_string(),
-                    Language::English_UnitedStates,
-                ),
-                ("微軟雅黑".to_string(), Language::Chinese_Taiwan),
+                ("Microsoft YaHei".to_string(), FontLanguage::EnglishUs),
+                ("微軟雅黑".to_string(), FontLanguage::ChineseTraditional),
             ],
-            vec![(
-                "microsoft yahei".to_string(),
-                Language::English_UnitedStates,
-            )],
+            vec![("microsoft yahei".to_string(), FontLanguage::EnglishUs)],
             // Windows 竖排虚拟字体应被过滤
             vec![
-                (
-                    "@Microsoft YaHei".to_string(),
-                    Language::English_UnitedStates,
-                ),
-                (
-                    "@微软雅黑".to_string(),
-                    Language::Chinese_PeoplesRepublicOfChina,
-                ),
+                ("@Microsoft YaHei".to_string(), FontLanguage::EnglishUs),
+                ("@微软雅黑".to_string(), FontLanguage::ChineseSimplified),
             ],
             // macOS 隐藏系统字体应被过滤
-            vec![(".SF NS".to_string(), Language::English_UnitedStates)],
+            vec![(".SF NS".to_string(), FontLanguage::EnglishUs)],
             // 符号与图标字体应被过滤
-            vec![("Wingdings".to_string(), Language::English_UnitedStates)],
-            vec![("Webdings".to_string(), Language::English_UnitedStates)],
-            vec![("Symbol".to_string(), Language::English_UnitedStates)],
-            vec![("Marlett".to_string(), Language::English_UnitedStates)],
-            vec![(
-                "Segoe MDL2 Assets".to_string(),
-                Language::English_UnitedStates,
-            )],
+            vec![("Wingdings".to_string(), FontLanguage::EnglishUs)],
+            vec![("Webdings".to_string(), FontLanguage::EnglishUs)],
+            vec![("Symbol".to_string(), FontLanguage::EnglishUs)],
+            vec![("Marlett".to_string(), FontLanguage::EnglishUs)],
+            vec![("Segoe MDL2 Assets".to_string(), FontLanguage::EnglishUs)],
             // 空名称与非法字符应被过滤
-            vec![("   ".to_string(), Language::English_UnitedStates)],
-            vec![("Bad\"Font".to_string(), Language::English_UnitedStates)],
-            vec![("Bad\\Font".to_string(), Language::English_UnitedStates)],
-            vec![("Bad{Font}".to_string(), Language::English_UnitedStates)],
-            vec![("Bad(Font)".to_string(), Language::English_UnitedStates)],
-            vec![("Bad,Font".to_string(), Language::English_UnitedStates)],
-            vec![("Bad\nFont".to_string(), Language::English_UnitedStates)],
+            vec![("   ".to_string(), FontLanguage::EnglishUs)],
+            vec![("Bad\"Font".to_string(), FontLanguage::EnglishUs)],
+            vec![("Bad\\Font".to_string(), FontLanguage::EnglishUs)],
+            vec![("Bad{Font}".to_string(), FontLanguage::EnglishUs)],
+            vec![("Bad(Font)".to_string(), FontLanguage::EnglishUs)],
+            vec![("Bad,Font".to_string(), FontLanguage::EnglishUs)],
+            vec![("Bad\nFont".to_string(), FontLanguage::EnglishUs)],
         ];
 
-        let refs: Vec<&[(String, Language)]> = samples.iter().map(Vec::as_slice).collect();
+        let refs: Vec<&[(String, FontLanguage)]> = samples.iter().map(Vec::as_slice).collect();
         let result = normalize_font_entries(refs);
 
         assert_eq!(
@@ -423,40 +749,28 @@ mod tests {
     #[test]
     fn normalize_sorts_preferred_cjk_then_other_cjk_then_latin_alphabetically() {
         let samples = [
-            vec![("Roboto".to_string(), Language::English_UnitedStates)],
-            vec![("Arial".to_string(), Language::English_UnitedStates)],
-            vec![(
-                "JetBrainsMono NF".to_string(),
-                Language::English_UnitedStates,
-            )],
+            vec![("Roboto".to_string(), FontLanguage::EnglishUs)],
+            vec![("Arial".to_string(), FontLanguage::EnglishUs)],
+            vec![("JetBrainsMono NF".to_string(), FontLanguage::EnglishUs)],
             vec![
-                ("SimSun".to_string(), Language::English_UnitedStates),
-                ("宋体".to_string(), Language::Chinese_PeoplesRepublicOfChina),
+                ("SimSun".to_string(), FontLanguage::EnglishUs),
+                ("宋体".to_string(), FontLanguage::ChineseSimplified),
             ],
             vec![
-                ("KaiTi".to_string(), Language::English_UnitedStates),
-                ("楷体".to_string(), Language::Chinese_PeoplesRepublicOfChina),
+                ("KaiTi".to_string(), FontLanguage::EnglishUs),
+                ("楷体".to_string(), FontLanguage::ChineseSimplified),
             ],
             vec![
-                ("CustomHan".to_string(), Language::English_UnitedStates),
-                (
-                    "自定义黑体".to_string(),
-                    Language::Chinese_PeoplesRepublicOfChina,
-                ),
+                ("CustomHan".to_string(), FontLanguage::EnglishUs),
+                ("自定义黑体".to_string(), FontLanguage::ChineseSimplified),
             ],
             vec![
-                (
-                    "Microsoft YaHei".to_string(),
-                    Language::English_UnitedStates,
-                ),
-                (
-                    "微软雅黑".to_string(),
-                    Language::Chinese_PeoplesRepublicOfChina,
-                ),
+                ("Microsoft YaHei".to_string(), FontLanguage::EnglishUs),
+                ("微软雅黑".to_string(), FontLanguage::ChineseSimplified),
             ],
         ];
 
-        let refs: Vec<&[(String, Language)]> = samples.iter().map(Vec::as_slice).collect();
+        let refs: Vec<&[(String, FontLanguage)]> = samples.iter().map(Vec::as_slice).collect();
         let result = normalize_font_entries(refs);
 
         let families: Vec<&str> = result.iter().map(|opt| opt.family.as_str()).collect();
@@ -483,17 +797,14 @@ mod tests {
     fn normalize_falls_back_label_when_zh_cn_missing() {
         let samples = [
             vec![
-                ("MingLiU".to_string(), Language::English_UnitedStates),
-                ("細明體".to_string(), Language::Chinese_Taiwan),
+                ("MingLiU".to_string(), FontLanguage::EnglishUs),
+                ("細明體".to_string(), FontLanguage::ChineseTraditional),
             ],
-            vec![("Consolas".to_string(), Language::English_UnitedStates)],
-            vec![(
-                "仅中文名".to_string(),
-                Language::Chinese_PeoplesRepublicOfChina,
-            )],
+            vec![("Consolas".to_string(), FontLanguage::EnglishUs)],
+            vec![("仅中文名".to_string(), FontLanguage::ChineseSimplified)],
         ];
 
-        let refs: Vec<&[(String, Language)]> = samples.iter().map(Vec::as_slice).collect();
+        let refs: Vec<&[(String, FontLanguage)]> = samples.iter().map(Vec::as_slice).collect();
         let result = normalize_font_entries(refs);
 
         let ming = result
@@ -516,6 +827,84 @@ mod tests {
             .expect("Chinese-only option");
         assert_eq!(cn_only.label, "仅中文名");
         assert!(cn_only.is_cjk);
+    }
+
+    /// 校验中文字体别名合并与 Linux fc-list 输出解析
+    #[test]
+    fn alias_expansion_and_fc_list_parsing_merge_localized_families() {
+        let raw_samples = [
+            expand_single_family_name("微软雅黑", Some(FontLanguage::ChineseSimplified)),
+            expand_single_family_name("Microsoft YaHei", Some(FontLanguage::ChineseSimplified)),
+            expand_single_family_name("Segoe UI", None),
+        ];
+        let refs: Vec<&[(String, FontLanguage)]> = raw_samples.iter().map(Vec::as_slice).collect();
+        let normalized = normalize_font_entries(refs);
+        assert_eq!(
+            normalized,
+            vec![
+                SystemFontOption {
+                    family: "Microsoft YaHei".to_string(),
+                    label: "微软雅黑".to_string(),
+                    is_cjk: true,
+                },
+                SystemFontOption {
+                    family: "Segoe UI".to_string(),
+                    label: "Segoe UI".to_string(),
+                    is_cjk: false,
+                },
+            ]
+        );
+
+        let fc_sample = "\
+Noto Sans CJK SC,思源黑体:familylang=en,zh-cn
+DejaVu Sans:familylang=en
+Wingdings:familylang=en
+";
+        let fc_faces = parse_fc_list_output(fc_sample);
+        let fc_refs: Vec<&[(String, FontLanguage)]> = fc_faces.iter().map(Vec::as_slice).collect();
+        let fc_res = normalize_font_entries(fc_refs);
+        assert_eq!(
+            fc_res,
+            vec![
+                SystemFontOption {
+                    family: "Noto Sans CJK SC".to_string(),
+                    label: "思源黑体".to_string(),
+                    is_cjk: true,
+                },
+                SystemFontOption {
+                    family: "DejaVu Sans".to_string(),
+                    label: "DejaVu Sans".to_string(),
+                    is_cjk: false,
+                },
+            ]
+        );
+    }
+
+    /// 校验 Windows 原生 GDI 字体枚举结果非空且无符号字体泄漏
+    #[cfg(windows)]
+    #[test]
+    fn windows_gdi_font_scan_returns_normalized_system_fonts() {
+        let fonts = scan_system_fonts();
+        assert!(!fonts.is_empty(), "expected installed Windows system fonts");
+        assert!(
+            !fonts
+                .iter()
+                .any(|f| f.family.starts_with('@') || f.family.eq_ignore_ascii_case("Wingdings")),
+            "vertical or excluded symbol font leaked into scan result"
+        );
+        if let Some(segoe) = fonts
+            .iter()
+            .find(|f| f.family.eq_ignore_ascii_case("Segoe UI"))
+        {
+            assert!(!segoe.is_cjk, "Segoe UI should not be marked as CJK");
+        }
+        if let Some(yahei) = fonts
+            .iter()
+            .find(|f| f.family.eq_ignore_ascii_case("Microsoft YaHei"))
+        {
+            assert!(yahei.is_cjk);
+            assert_eq!(yahei.label, "微软雅黑");
+        }
     }
 
     /// 校验并发首次扫描去重且后续调用命中缓存

@@ -3,6 +3,7 @@ name = "zevan-desktop"
 description = "Tauri 2 desktop tray shell for Zevan local MCP gateway"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 repository.workspace = true
@@ -16,11 +17,9 @@ path = "src/main.rs"
 tauri-build.workspace = true
 
 [dependencies]
-fontdb.workspace = true
 parking_lot.workspace = true
 zevan-core = { path = "../../crates/zevan-core" }
 reqwest.workspace = true
-rfd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tauri.workspace = true
@@ -34,6 +33,15 @@ url.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+rfd.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { version = "0.18", features = ["v3_24"] }
 
 [lints]
 workspace = true

@@ -8,7 +8,6 @@ use axum::{
     response::IntoResponse,
 };
 use serde::Deserialize;
-use serde_json::json;
 
 use crate::{
     client_setup::{
@@ -21,17 +20,24 @@ use crate::{
     state::GatewayState,
 };
 
+use super::dto;
+
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ApplyClientPayload {
     // 入口令牌标识
+    #[cfg_attr(test, ts(optional = nullable))]
     token_id: Option<String>,
     // 入口令牌名称
+    #[cfg_attr(test, ts(optional = nullable))]
     token_name: Option<String>,
     // 目标配置文件路径
+    #[cfg_attr(test, ts(optional = nullable))]
     target_path: Option<String>,
     // 需归档旧服务键名列表
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
     archive_upstreams: Vec<String>,
 }
 
@@ -42,18 +48,62 @@ pub(super) struct SnapshotsQuery {
     client: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SnapshotContentQuery {
+    // 返回未脱敏明文内容开关
+    #[serde(default)]
+    include_secrets: bool,
+}
+
+/// 按查询开关对快照内容视图文本执行脱敏
+fn apply_snapshot_content_redaction(
+    view: &mut crate::client_setup::SnapshotContentView,
+    include_secrets: bool,
+) {
+    if include_secrets || view.binary {
+        return;
+    }
+    view.snapshot_content = view
+        .snapshot_content
+        .as_deref()
+        .map(zevan_import::redact_config_text);
+    view.current_content = view
+        .current_content
+        .as_deref()
+        .map(zevan_import::redact_config_text);
+    view.restored_preview_content = view
+        .restored_preview_content
+        .as_deref()
+        .map(zevan_import::redact_config_text);
+}
+
+/// 在阻塞线程池执行客户端配置文件与快照磁盘操作
+async fn run_client_io<T, F>(f: F) -> ZevanResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> ZevanResult<T> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|err| ZevanError::Internal(format!("客户端配置任务异常中止: {err}")))?
+}
+
 /// 探测全部预设客户端接入状态
 pub(super) async fn get_clients_status(
     State(state): State<Arc<GatewayState>>,
 ) -> ZevanResult<impl IntoResponse> {
     let snap = state.current_snapshot();
     let mcp_base_url = state.effective_mcp_base_url(&snap);
-    let env = ClientEnv::detect()?;
-    let items = probe_all_clients_status(&snap, &env);
-    Ok(Json(json!({
-        "mcpBaseUrl": mcp_base_url,
-        "items": items,
-    })))
+    let items = run_client_io(move || {
+        let env = ClientEnv::detect()?;
+        Ok(probe_all_clients_status(&snap, &env))
+    })
+    .await?;
+    Ok(Json(dto::ClientsStatusResponse {
+        mcp_base_url,
+        items,
+    }))
 }
 
 /// 解析客户端操作使用的入口令牌
@@ -90,28 +140,33 @@ pub(super) async fn preview_client(
     Json(payload): Json<ApplyClientPayload>,
 ) -> ZevanResult<impl IntoResponse> {
     let snap = state.current_snapshot();
-    let entry_token = resolve_client_entry_token(&snap, &payload)?;
+    let token = resolve_client_entry_token(&snap, &payload)?.token.clone();
     let mcp_url = state.effective_mcp_base_url(&snap);
-    let env = ClientEnv::detect()?;
-    let result = preview_client_config(
-        &snap,
-        &client,
-        payload.target_path.as_deref(),
-        &mcp_url,
-        &entry_token.token,
-        &payload.archive_upstreams,
-        &env,
-    )?;
+    let target_path = payload.target_path;
+    let archive_upstreams = payload.archive_upstreams;
+    let result = run_client_io(move || {
+        let env = ClientEnv::detect()?;
+        preview_client_config(
+            &snap,
+            &client,
+            target_path.as_deref(),
+            &mcp_url,
+            &token,
+            &archive_upstreams,
+            &env,
+        )
+    })
+    .await?;
 
-    Ok(Json(json!({
-        "ok": true,
-        "client": result.client,
-        "targetPath": result.target_path,
-        "fileExists": result.file_exists,
-        "zevanConfigured": result.zevan_configured,
-        "upToDate": result.up_to_date,
-        "reusableOldMcps": result.reusable_old_mcps,
-    })))
+    Ok(Json(dto::PreviewClientResponse {
+        ok: true,
+        client: result.client,
+        target_path: result.target_path,
+        file_exists: result.file_exists,
+        zevan_configured: result.zevan_configured,
+        up_to_date: result.up_to_date,
+        reusable_old_mcps: result.reusable_old_mcps,
+    }))
 }
 
 /// 执行指定客户端配置一键写入
@@ -121,29 +176,34 @@ pub(super) async fn apply_client(
     Json(payload): Json<ApplyClientPayload>,
 ) -> ZevanResult<impl IntoResponse> {
     let snap = state.current_snapshot();
-    let entry_token = resolve_client_entry_token(&snap, &payload)?;
-
+    let token = resolve_client_entry_token(&snap, &payload)?.token.clone();
     let mcp_url = state.effective_mcp_base_url(&snap);
-    let env = ClientEnv::detect()?;
-    let result = apply_client_config(
-        &state.paths.backups_dir,
-        &client,
-        payload.target_path.as_deref(),
-        &mcp_url,
-        &entry_token.token,
-        &payload.archive_upstreams,
-        &env,
-    )?;
+    let backups_dir = state.paths.backups_dir.clone();
+    let target_path = payload.target_path;
+    let archive_upstreams = payload.archive_upstreams;
+    let result = run_client_io(move || {
+        let env = ClientEnv::detect()?;
+        apply_client_config(
+            &backups_dir,
+            &client,
+            target_path.as_deref(),
+            &mcp_url,
+            &token,
+            &archive_upstreams,
+            &env,
+        )
+    })
+    .await?;
 
-    Ok(Json(json!({
-        "ok": true,
-        "client": result.client,
-        "targetPath": result.target_path,
-        "snapshot": result.snapshot,
-        "zevanConfigured": result.zevan_configured,
-        "archivedUpstreams": result.archived_upstreams,
-        "unchanged": result.unchanged,
-    })))
+    Ok(Json(dto::ApplyClientResponse {
+        ok: true,
+        client: result.client,
+        target_path: result.target_path,
+        snapshot: result.snapshot,
+        zevan_configured: result.zevan_configured,
+        archived_upstreams: result.archived_upstreams,
+        unchanged: result.unchanged,
+    }))
 }
 
 /// 查询客户端配置备份快照列表
@@ -151,18 +211,31 @@ pub(super) async fn get_client_snapshots(
     State(state): State<Arc<GatewayState>>,
     Query(query): Query<SnapshotsQuery>,
 ) -> ZevanResult<impl IntoResponse> {
-    let env = ClientEnv::detect()?;
-    let items = list_client_snapshots(&state.paths.backups_dir, query.client.as_deref(), &env)?;
-    Ok(Json(json!({ "items": items })))
+    let backups_dir = state.paths.backups_dir.clone();
+    let client = query.client;
+    let items = run_client_io(move || {
+        let env = ClientEnv::detect()?;
+        list_client_snapshots(&backups_dir, client.as_deref(), &env)
+    })
+    .await?;
+    Ok(Json(dto::ClientSnapshotsListResponse { items }))
 }
 
 /// 读取单条快照内容与当前文件对比数据
 pub(super) async fn get_snapshot_content(
     State(state): State<Arc<GatewayState>>,
     Path(id): Path<String>,
+    Query(query): Query<SnapshotContentQuery>,
 ) -> ZevanResult<impl IntoResponse> {
-    let env = ClientEnv::detect()?;
-    let view = get_client_snapshot_content(&state.paths.backups_dir, &id, &env)?;
+    let backups_dir = state.paths.backups_dir.clone();
+    let include_secrets = query.include_secrets;
+    let view = run_client_io(move || {
+        let env = ClientEnv::detect()?;
+        let mut view = get_client_snapshot_content(&backups_dir, &id, &env)?;
+        apply_snapshot_content_redaction(&mut view, include_secrets);
+        Ok(view)
+    })
+    .await?;
     Ok(Json(view))
 }
 
@@ -171,12 +244,13 @@ pub(super) async fn delete_snapshot(
     State(state): State<Arc<GatewayState>>,
     Path(id): Path<String>,
 ) -> ZevanResult<impl IntoResponse> {
-    let result = delete_client_snapshot(&state.paths.backups_dir, &id)?;
-    Ok(Json(json!({
-        "ok": true,
-        "deletedCount": result.deleted_count,
-        "id": result.id,
-    })))
+    let backups_dir = state.paths.backups_dir.clone();
+    let result = run_client_io(move || delete_client_snapshot(&backups_dir, &id)).await?;
+    Ok(Json(dto::DeleteSnapshotsResponse {
+        ok: true,
+        deleted_count: result.deleted_count,
+        id: result.id,
+    }))
 }
 
 /// 清空全部或指定客户端配置快照
@@ -184,11 +258,15 @@ pub(super) async fn clear_snapshots(
     State(state): State<Arc<GatewayState>>,
     Query(query): Query<SnapshotsQuery>,
 ) -> ZevanResult<impl IntoResponse> {
-    let result = clear_client_snapshots(&state.paths.backups_dir, query.client.as_deref())?;
-    Ok(Json(json!({
-        "ok": true,
-        "deletedCount": result.deleted_count,
-    })))
+    let backups_dir = state.paths.backups_dir.clone();
+    let client = query.client;
+    let result =
+        run_client_io(move || clear_client_snapshots(&backups_dir, client.as_deref())).await?;
+    Ok(Json(dto::DeleteSnapshotsResponse {
+        ok: true,
+        deleted_count: result.deleted_count,
+        id: None,
+    }))
 }
 
 /// 按快照标识执行客户端配置回退
@@ -196,19 +274,23 @@ pub(super) async fn restore_snapshot(
     State(state): State<Arc<GatewayState>>,
     Path(id): Path<String>,
 ) -> ZevanResult<impl IntoResponse> {
-    let env = ClientEnv::detect()?;
-    let result = restore_client_snapshot(&state.paths.backups_dir, &id, &env)?;
-    Ok(Json(json!({
-        "ok": true,
-        "restoredId": result.restored_id,
-        "client": result.client,
-        "targetPath": result.target_path,
-        "removedFile": result.removed_file,
-        "preRestoreSnapshotId": result.pre_restore_snapshot_id,
-        "alreadyMatched": result.already_matched,
-        "reusedExistingBackup": result.reused_existing_backup,
-        "backupCreated": result.backup_created,
-    })))
+    let backups_dir = state.paths.backups_dir.clone();
+    let result = run_client_io(move || {
+        let env = ClientEnv::detect()?;
+        restore_client_snapshot(&backups_dir, &id, &env)
+    })
+    .await?;
+    Ok(Json(dto::RestoreSnapshotResponse {
+        ok: true,
+        restored_id: result.restored_id,
+        client: result.client,
+        target_path: result.target_path,
+        removed_file: result.removed_file,
+        pre_restore_snapshot_id: result.pre_restore_snapshot_id,
+        already_matched: result.already_matched,
+        reused_existing_backup: result.reused_existing_backup,
+        backup_created: result.backup_created,
+    }))
 }
 
 #[cfg(test)]
@@ -379,5 +461,89 @@ mod tests {
             .expect("req");
         let unsupported_resp = app.oneshot(unsupported_req).await.expect("resp");
         assert_eq!(unsupported_resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    /// 校验快照内容默认脱敏且 includeSecrets 为真时保留明文
+    #[test]
+    fn snapshot_content_redacts_by_default_and_preserves_plaintext_when_requested() {
+        let dir = tempfile::tempdir().unwrap();
+        let backups_dir = dir.path().join("backups");
+        let env = crate::client_setup::ClientEnv {
+            home_dir: dir.path().join("home"),
+            app_data_dir: dir.path().join("appdata"),
+        };
+        let target = env.home_dir.join(".cursor").join("mcp.json");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(
+            &target,
+            r#"{
+  "mcpServers": {
+    "zevan": {
+      "url": "http://127.0.0.1:18765/gateway",
+      "headers": { "Authorization": "Bearer zv_ent_current_secret_99" }
+    }
+  }
+}"#,
+        )
+        .unwrap();
+
+        let snap_dir = backups_dir.join("client-configs");
+        std::fs::create_dir_all(&snap_dir).unwrap();
+        std::fs::write(
+            snap_dir.join("snap-redact.bak"),
+            r#"{
+  "mcpServers": {
+    "demo": {
+      "url": "https://alice:snap_pw_secret@mcp.example.com/sse?api_key=snap_key_secret",
+      "headers": {
+        "Authorization": "Bearer zv_ent_old_secret_11",
+        "X-Keep": "${env:KEEP_TOKEN}"
+      }
+    }
+  }
+}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            snap_dir.join("index.json"),
+            json!([
+                {
+                    "id": "snap-redact",
+                    "client": "cursor",
+                    "targetPath": target.to_string_lossy().to_string(),
+                    "backupFile": "snap-redact.bak",
+                    "existedBefore": true,
+                    "sha256Before": "abc",
+                    "createdAt": 1700000000001i64,
+                    "archivedUpstreams": [],
+                    "serverKey": "zevan",
+                    "kind": "apply"
+                }
+            ])
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut masked =
+            crate::client_setup::get_client_snapshot_content(&backups_dir, "snap-redact", &env)
+                .expect("read snapshot");
+        let mut plain = masked.clone();
+        super::apply_snapshot_content_redaction(&mut masked, false);
+        super::apply_snapshot_content_redaction(&mut plain, true);
+
+        let masked_snap = masked.snapshot_content.as_deref().unwrap();
+        let masked_cur = masked.current_content.as_deref().unwrap();
+        assert!(!masked_snap.contains("snap_pw_secret"));
+        assert!(!masked_snap.contains("snap_key_secret"));
+        assert!(!masked_snap.contains("zv_ent_old_secret_11"));
+        assert!(masked_snap.contains("${env:KEEP_TOKEN}"));
+        assert!(masked_snap.contains("Bearer ••••••••"));
+        assert!(!masked_cur.contains("zv_ent_current_secret_99"));
+        assert!(masked_cur.contains("Bearer ••••••••"));
+
+        let plain_snap = plain.snapshot_content.as_deref().unwrap();
+        let plain_cur = plain.current_content.as_deref().unwrap();
+        assert!(plain_snap.contains("zv_ent_old_secret_11"));
+        assert!(plain_cur.contains("zv_ent_current_secret_99"));
     }
 }

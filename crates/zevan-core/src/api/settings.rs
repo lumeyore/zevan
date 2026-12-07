@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use axum::{Json, extract::State, response::IntoResponse};
 use serde::Deserialize;
-use serde_json::json;
 
 use crate::{
     config::{AppConfig, generate_random_token},
@@ -12,24 +11,27 @@ use crate::{
     state::GatewayState,
 };
 
-use super::save_and_reload_config;
+use super::{dto, save_and_reload_config};
 
 /// 查询全局运行设置
 pub(super) async fn get_settings(
     State(state): State<Arc<GatewayState>>,
 ) -> ZevanResult<impl IntoResponse> {
     let snap = state.current_snapshot();
-    let seen_clients = state.store.list_distinct_client_names()?;
+    let seen_clients =
+        super::run_store_read(&state.store, |s| s.list_distinct_client_names()).await?;
     let autostart = crate::desktop::query_autostart_status(state.desktop_executable.as_deref());
-    Ok(Json(json!({
-        "revision": snap.config.revision,
-        "dataDir": state.paths.root.to_string_lossy().replace('\\', "/"),
-        "version": env!("CARGO_PKG_VERSION"),
-        "repositoryUrl": env!("CARGO_PKG_REPOSITORY"),
-        "config": snap.config.data,
-        "seenClientNames": seen_clients,
-        "autostart": autostart,
-    })))
+    Ok(Json(dto::SettingsResponse {
+        revision: snap.config.revision.clone(),
+        data_dir: state.paths.root.to_string_lossy().replace('\\', "/"),
+        version: env!("CARGO_PKG_VERSION"),
+        repository_url: env!("CARGO_PKG_REPOSITORY"),
+        freeze_session_tools: snap.config.data.freeze_session_tools,
+        frozen_pending_sessions: state.count_frozen_pending_sessions(),
+        config: snap.config.data.clone(),
+        seen_client_names: seen_clients,
+        autostart,
+    }))
 }
 
 /// 查询开机自启状态
@@ -40,6 +42,7 @@ pub(super) async fn get_autostart(State(state): State<Arc<GatewayState>>) -> imp
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub(super) struct UpdateAutostartPayload {
     enabled: bool,
@@ -54,19 +57,22 @@ pub(super) async fn update_autostart(
         state.desktop_executable.as_deref(),
         payload.enabled,
     )?;
-    Ok(Json(json!({
-        "ok": true,
-        "supported": status.supported,
-        "enabled": status.enabled,
-        "reason": status.reason,
-    })))
+    Ok(Json(dto::UpdateAutostartResponse {
+        ok: true,
+        supported: status.supported,
+        enabled: status.enabled,
+        reason: status.reason,
+    }))
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub(super) struct UpdateSettingsPayload {
+    #[cfg_attr(test, ts(optional = nullable))]
     revision: Option<String>,
-    config: AppConfig,
+    #[cfg_attr(test, ts(as = "AppConfig"))]
+    config: serde_json::Value,
 }
 
 /// 保存全局运行设置
@@ -74,21 +80,44 @@ pub(super) async fn update_settings(
     State(state): State<Arc<GatewayState>>,
     Json(payload): Json<UpdateSettingsPayload>,
 ) -> ZevanResult<impl IntoResponse> {
-    let old_listen = state.current_snapshot().config.data.listen.clone();
-    let restart_required = old_listen != payload.config.listen;
-    let rev = save_and_reload_config(&state, payload.revision.as_deref(), &payload.config).await?;
-    Ok(Json(json!({
-        "ok": true,
-        "revision": rev,
-        "restartRequired": restart_required,
-    })))
+    let raw_obj = payload.config.as_object();
+    let has_tool_overrides = raw_obj.is_some_and(|m| m.contains_key("toolOverrides"));
+    let has_call_idle_timeout = raw_obj.is_some_and(|m| m.contains_key("callIdleTimeoutSec"));
+    let has_freeze_session_tools = raw_obj.is_some_and(|m| m.contains_key("freezeSessionTools"));
+
+    let mut next_cfg: AppConfig = serde_json::from_value(payload.config)?;
+    let snap = state.current_snapshot();
+    snap.ensure_writable()?;
+    let prev = snap.config.data.clone();
+    next_cfg.schema_version = prev.schema_version;
+    if !has_tool_overrides {
+        next_cfg.tool_overrides = prev.tool_overrides;
+    }
+    if !has_call_idle_timeout {
+        next_cfg.call_idle_timeout_sec = prev.call_idle_timeout_sec;
+    }
+    if !has_freeze_session_tools {
+        next_cfg.freeze_session_tools = prev.freeze_session_tools;
+    }
+
+    let restart_required = prev.listen != next_cfg.listen;
+    let rev = save_and_reload_config(&state, payload.revision.as_deref(), &next_cfg).await?;
+    Ok(Json(dto::UpdateSettingsResult {
+        ok: true,
+        revision: rev,
+        restart_required,
+    }))
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub(super) struct RotateTokenPayload {
+    #[cfg_attr(test, ts(type = "'admin' | 'entry'"))]
     target: String,
+    #[cfg_attr(test, ts(optional = nullable))]
     entry_name: Option<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
     revision: Option<String>,
 }
 
@@ -137,11 +166,11 @@ pub(super) async fn rotate_token(
         .filter(|s| !s.is_empty())
         .unwrap_or(snap.config.revision.as_str());
     let rev = save_and_reload_config(&state, Some(expected_rev), &cfg).await?;
-    Ok(Json(json!({
-        "ok": true,
-        "token": new_token,
-        "revision": rev,
-    })))
+    Ok(Json(dto::RotateTokenResponse {
+        ok: true,
+        token: new_token,
+        revision: rev,
+    }))
 }
 
 #[cfg(test)]

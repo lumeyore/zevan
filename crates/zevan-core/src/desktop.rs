@@ -5,15 +5,18 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    api::dto::UpstreamStatus,
     config::TransportKind,
     error::{ZevanError, ZevanResult},
 };
 
 /// Windows 当前用户开机自启注册表路径
-pub const WINDOWS_RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(windows)]
+pub(crate) const WINDOWS_RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 /// Zevan 在 Windows 启动项中的键名
-pub const WINDOWS_AUTOSTART_VALUE_NAME: &str = "Zevan";
+#[cfg(windows)]
+pub(crate) const WINDOWS_AUTOSTART_VALUE_NAME: &str = "Zevan";
 
 /// 已启用上游服务的就绪统计摘要
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,7 +29,8 @@ pub struct UpstreamReadinessSummary {
 /// 系统真实的开机自启注册状态回执
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AutostartStatus {
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
+pub(crate) struct AutostartStatus {
     pub supported: bool,
     pub enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -48,12 +52,18 @@ where
 }
 
 /// 判定单个已启用上游是否计入托盘就绪数
-/// `running`、`ready` 及 `Stdio` 的 `standby` 计入就绪
-pub fn is_upstream_ready_for_tray(transport: TransportKind, status: &str) -> bool {
+/// `running`、`ready`、`sleeping` 及 `Stdio` 的 `standby` 计入就绪
+pub(crate) fn is_upstream_ready_for_tray(transport: TransportKind, status: UpstreamStatus) -> bool {
     match status {
-        "running" | "ready" => true,
-        "standby" => transport == TransportKind::Stdio,
-        _ => false,
+        UpstreamStatus::Running | UpstreamStatus::Ready | UpstreamStatus::Sleeping => true,
+        UpstreamStatus::Standby => transport == TransportKind::Stdio,
+        UpstreamStatus::Unprobed
+        | UpstreamStatus::Failed
+        | UpstreamStatus::Exited
+        | UpstreamStatus::Disabled
+        | UpstreamStatus::Starting
+        | UpstreamStatus::Stopping
+        | UpstreamStatus::Stopped => false,
     }
 }
 
@@ -74,6 +84,7 @@ pub fn format_tray_status_summary(port: u16, counts: Option<UpstreamReadinessSum
 }
 
 /// 提取启动命令中的可执行路径
+#[cfg(any(windows, test))]
 fn extract_command_exe_path(command: &str) -> Option<&str> {
     let trimmed = command.trim();
     if trimmed.is_empty() {
@@ -88,6 +99,7 @@ fn extract_command_exe_path(command: &str) -> Option<&str> {
 }
 
 /// 剥离扩展盘符前缀并规整路径文本
+#[cfg(any(windows, test))]
 fn normalize_windows_exe_path(exe_path: &Path) -> ZevanResult<String> {
     let raw = exe_path
         .to_str()
@@ -111,7 +123,8 @@ fn normalize_windows_exe_path(exe_path: &Path) -> ZevanResult<String> {
 }
 
 /// 计算需自愈重写的开机自启命令
-pub fn compute_healed_autostart_command(
+#[cfg(any(windows, test))]
+pub(crate) fn compute_healed_autostart_command(
     existing_command: &str,
     current_exe: &Path,
 ) -> ZevanResult<Option<String>> {
@@ -170,14 +183,15 @@ fn heal_autostart_in_subkey(
 }
 
 /// 生成 Windows 开机自启命令
-pub fn format_windows_autostart_command(exe_path: &Path) -> ZevanResult<String> {
+#[cfg(any(windows, test))]
+pub(crate) fn format_windows_autostart_command(exe_path: &Path) -> ZevanResult<String> {
     let normalized = normalize_windows_exe_path(exe_path)?;
     Ok(format!("\"{normalized}\" --minimized"))
 }
 
 /// 解析桌面端可执行文件路径
 /// 优先用注入路径，CLI 仅在同目录存在 `zevan-desktop` 时启用
-pub fn resolve_desktop_executable(configured: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn resolve_desktop_executable(configured: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = configured
         && !p.as_os_str().is_empty()
     {
@@ -203,7 +217,7 @@ pub fn resolve_desktop_executable(configured: Option<&Path>) -> Option<PathBuf> 
 }
 
 /// 读取当前系统真实的开机自启状态
-pub fn query_autostart_status(configured_exe: Option<&Path>) -> AutostartStatus {
+pub(crate) fn query_autostart_status(configured_exe: Option<&Path>) -> AutostartStatus {
     #[cfg(windows)]
     {
         let Some(_exe) = resolve_desktop_executable(configured_exe) else {
@@ -245,7 +259,7 @@ pub fn query_autostart_status(configured_exe: Option<&Path>) -> AutostartStatus 
 }
 
 /// 切换开机自启开关并返回更新后的真实状态
-pub fn set_autostart_enabled(
+pub(crate) fn set_autostart_enabled(
     configured_exe: Option<&Path>,
     enabled: bool,
 ) -> ZevanResult<AutostartStatus> {
@@ -426,19 +440,37 @@ mod tests {
             "服务就绪：4/4 · 端口 19800"
         );
 
-        assert!(is_upstream_ready_for_tray(TransportKind::Http, "ready"));
-        assert!(is_upstream_ready_for_tray(TransportKind::Stdio, "running"));
-        assert!(is_upstream_ready_for_tray(TransportKind::Stdio, "standby"));
-        assert!(!is_upstream_ready_for_tray(TransportKind::Http, "standby"));
-        assert!(!is_upstream_ready_for_tray(TransportKind::Sse, "standby"));
-        assert!(!is_upstream_ready_for_tray(TransportKind::Http, "failed"));
-        assert!(!is_upstream_ready_for_tray(
+        assert!(is_upstream_ready_for_tray(
+            TransportKind::Http,
+            UpstreamStatus::Ready
+        ));
+        assert!(is_upstream_ready_for_tray(
             TransportKind::Stdio,
-            "unprobed"
+            UpstreamStatus::Running
+        ));
+        assert!(is_upstream_ready_for_tray(
+            TransportKind::Stdio,
+            UpstreamStatus::Standby
+        ));
+        assert!(!is_upstream_ready_for_tray(
+            TransportKind::Http,
+            UpstreamStatus::Standby
+        ));
+        assert!(!is_upstream_ready_for_tray(
+            TransportKind::Sse,
+            UpstreamStatus::Standby
+        ));
+        assert!(!is_upstream_ready_for_tray(
+            TransportKind::Http,
+            UpstreamStatus::Failed
         ));
         assert!(!is_upstream_ready_for_tray(
             TransportKind::Stdio,
-            "disabled"
+            UpstreamStatus::Unprobed
+        ));
+        assert!(!is_upstream_ready_for_tray(
+            TransportKind::Stdio,
+            UpstreamStatus::Disabled
         ));
     }
 

@@ -3,6 +3,7 @@ name = "zevan-core"
 description = "Local MCP gateway core with project-scoped routing, upstream lifecycle management, and embedded Web UI"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 repository.workspace = true
@@ -29,11 +30,13 @@ zevan-import = { path = "../zevan-import" }
 reqwest.workspace = true
 rmcp.workspace = true
 rusqlite.workspace = true
+rusqlite_migration.workspace = true
 rust-embed.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sse-stream.workspace = true
+subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
@@ -47,8 +50,12 @@ uuid.workspace = true
 which.workspace = true
 
 [dev-dependencies]
+insta.workspace = true
+proptest.workspace = true
 tempfile.workspace = true
 tokio-stream.workspace = true
+ts-rs.workspace = true
+zevan-import = { path = "../zevan-import", features = ["ts-export"] }
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true

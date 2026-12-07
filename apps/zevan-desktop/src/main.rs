@@ -4,22 +4,20 @@
 
 use std::{
     borrow::Cow,
-    io::Write,
     path::PathBuf,
-    process::{Command, Stdio},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-
+mod clipboard;
 mod directory_picker;
 mod fonts;
+mod icons;
 mod port_conflict;
+mod tray;
 mod updater;
 
 use parking_lot::Mutex;
@@ -29,43 +27,160 @@ use tauri::{
         Response as HttpResponse, StatusCode,
         header::{CONTENT_SECURITY_POLICY, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS},
     },
-    image::Image,
-    menu::{Menu, MenuItem, PredefinedMenuItem},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    menu::MenuItem,
 };
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 use zevan_core::{
-    CancellationToken, RunningGateway,
-    config::DataPaths,
-    desktop::{format_tray_status_summary, heal_autostart_if_needed, should_start_minimized},
-    start_gateway,
+    CancellationToken, DataPaths, GatewayEvent, RunningGateway, format_tray_status_summary,
+    heal_autostart_if_needed, should_start_minimized, start_gateway,
+    trim_current_process_working_set,
 };
 
 use crate::{
-    directory_picker::pick_project_directory,
-    fonts::{SystemFontOption, list_system_fonts_cached, warmup_system_fonts},
+    clipboard::copy_to_clipboard,
+    directory_picker::{pick_compose_files, pick_directory},
+    fonts::{SystemFontOption, list_system_fonts_cached},
+    icons::load_app_icon,
     port_conflict::{
         PortConflictInfo, RetryPortResult, apply_new_port_and_start_gateway,
         build_port_conflict_info, format_conflict_clipboard_text, is_addr_in_use_error,
         read_configured_listen_target,
     },
+    tray::{TRAY_ID, setup_tray, spawn_tray_status_watcher},
     updater::{
         PendingUpdate, UpdateCheckResult, check_app_update_impl, compile_time_updater_pubkey,
         download_app_update_impl, install_downloaded_update_impl, open_whitelisted_url,
     },
 };
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-const TRAY_ID: &str = "zevan-tray";
 const MAIN_WIN_LABEL: &str = "main";
 const PORT_CONFLICT_WIN_LABEL: &str = "port-conflict";
 const DIAG_URI_SCHEME: &str = "zevan-diag";
-const TRAY_SYNC_INTERVAL: Duration = Duration::from_secs(3);
+const IDLE_TRIM_DELAY: Duration = Duration::from_millis(500);
 
 const PORT_CONFLICT_HTML: &[u8] = include_bytes!("port_conflict.html");
 const DIAG_PAGE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost https://ipc.localhost; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const MAIN_WINDOW_RUNTIME_PERMISSIONS: &[&str] = &[
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-start-resize-dragging",
+    "core:window:allow-minimize",
+    "core:window:allow-maximize",
+    "core:window:allow-unmaximize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-is-maximized",
+    "core:window:allow-close",
+    "core:window:allow-hide",
+    "core:window:allow-show",
+    "core:window:allow-set-focus",
+    "allow-get-desktop-admin-token",
+    "allow-check-app-update",
+    "allow-download-app-update",
+    "allow-install-downloaded-update",
+    "allow-open-external-url",
+    "allow-list-system-fonts",
+    "allow-pick-directory",
+    "allow-pick-compose-files",
+];
+
+/// 构造仅放行当前绑定端口的主窗口运行时 Capability
+fn build_main_window_runtime_capability(port: u16) -> tauri::ipc::CapabilityBuilder {
+    let mut builder = tauri::ipc::CapabilityBuilder::new(format!("main-origin-{port}"))
+        .local(false)
+        .remote(format!("http://127.0.0.1:{port}/*"))
+        .window(MAIN_WIN_LABEL);
+    for perm in MAIN_WINDOW_RUNTIME_PERMISSIONS {
+        builder = builder.permission(*perm);
+    }
+    builder
+}
+
+/// 在网关绑定端口后为主窗口注册精确来源权限
+fn register_main_window_capability(app: &AppHandle, port: u16) -> bool {
+    match app.add_capability(build_main_window_runtime_capability(port)) {
+        Ok(()) => true,
+        Err(err) => {
+            tracing::error!("注册主窗口运行时精确端口权限失败 (port={port}): {err}");
+            false
+        }
+    }
+}
+
+/// 主窗口关闭请求决策
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MainWindowCloseAction {
+    AllowClose,
+    DestroyToTray,
+    HideFallback,
+    QuitApp,
+}
+
+/// 按退出标记、托盘开关与托盘就绪态决策主窗口关闭动作
+fn resolve_main_window_close_action(
+    quitting: bool,
+    close_to_tray: bool,
+    tray_ready: bool,
+) -> MainWindowCloseAction {
+    if quitting {
+        return MainWindowCloseAction::AllowClose;
+    }
+    if !close_to_tray {
+        return MainWindowCloseAction::QuitApp;
+    }
+    if tray_ready {
+        MainWindowCloseAction::DestroyToTray
+    } else {
+        MainWindowCloseAction::HideFallback
+    }
+}
+
+/// 判定应用收到退出请求时是否应阻止退出以保持托盘常驻
+fn should_prevent_app_exit(
+    quitting: bool,
+    has_running_gateway: bool,
+    tray_ready: bool,
+    exit_code: Option<i32>,
+) -> bool {
+    if quitting || exit_code.is_some() {
+        return false;
+    }
+    has_running_gateway && tray_ready
+}
+
+/// 判定延迟到达时是否应修剪当前进程工作集
+fn should_trim_idle_working_set(
+    quitting: bool,
+    main_window_exists: bool,
+    expected_generation: u64,
+    current_generation: u64,
+) -> bool {
+    !quitting && !main_window_exists && expected_generation == current_generation
+}
+
+/// 校验主窗口导航或调用来源是否属于本机当前绑定端口的 `/ui/` 页面
+fn is_allowed_main_window_url(url: &url::Url, bound_port: u16) -> bool {
+    url.scheme() == "http"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.host_str() == Some("127.0.0.1")
+        && url.port() == Some(bound_port)
+        && url.path().starts_with("/ui/")
+}
+
+/// 校验管理令牌请求来源窗口与页面地址，非法来源一律返回 `None`
+fn resolve_admin_token_for_caller(
+    window_label: &str,
+    caller_url: &url::Url,
+    bound_port: u16,
+    token: String,
+) -> Option<String> {
+    if window_label == MAIN_WIN_LABEL && is_allowed_main_window_url(caller_url, bound_port) {
+        Some(token)
+    } else {
+        None
+    }
+}
 
 struct FallbackEndpoints {
     admin_ui_url: String,
@@ -82,6 +197,9 @@ pub(crate) struct DesktopState {
     startup_lock: tokio::sync::Mutex<()>,
     tray_initialized: AtomicBool,
     pub(crate) quitting: AtomicBool,
+    registered_capability_port: Mutex<Option<u16>>,
+    main_window_generation: AtomicU64,
+    recreate_main_window_on_destroy: AtomicBool,
     status_menu_item: Mutex<Option<MenuItem<tauri::Wry>>>,
     last_status_text: Mutex<String>,
     // 待下载或已就绪更新缓存
@@ -89,58 +207,59 @@ pub(crate) struct DesktopState {
 }
 
 impl DesktopState {
-    fn new_running(
-        gw: RunningGateway,
-    ) -> (
-        Self,
-        tokio::sync::broadcast::Receiver<zevan_core::state::GatewayEvent>,
-        CancellationToken,
-    ) {
-        let listen_port = gw.listen_addr.port();
-        let admin_ui_url = gw.admin_ui_url.clone();
-        let mcp_entry_url = gw.mcp_entry_url.clone();
-        let host = gw.listen_addr.ip().to_string();
-        let event_rx = gw.state.subscribe_events();
-        let shutdown_ct = gw.shutdown_token();
-
-        let state = Self {
-            gateway: Mutex::new(Some(gw)),
-            fallback: Mutex::new(FallbackEndpoints {
-                admin_ui_url,
-                mcp_entry_url,
-                listen_port,
-            }),
-            port_conflict: Mutex::new(None),
-            conflict_target: Mutex::new((host, listen_port)),
-            port_conflict_probe_lock: tokio::sync::Mutex::new(()),
-            startup_lock: tokio::sync::Mutex::new(()),
-            tray_initialized: AtomicBool::new(false),
-            quitting: AtomicBool::new(false),
-            status_menu_item: Mutex::new(None),
-            last_status_text: Mutex::new(String::new()),
-            pending_update: tokio::sync::Mutex::new(None),
-        };
-        (state, event_rx, shutdown_ct)
-    }
-
-    fn new_conflicted(host: String, port: u16) -> Self {
+    fn from_parts(
+        gateway: Option<RunningGateway>,
+        fallback: FallbackEndpoints,
+        conflict_target: (String, u16),
+    ) -> Self {
         Self {
-            gateway: Mutex::new(None),
-            fallback: Mutex::new(FallbackEndpoints {
-                admin_ui_url: String::new(),
-                mcp_entry_url: format_gateway_entry_url(port),
-                listen_port: port,
-            }),
+            gateway: Mutex::new(gateway),
+            fallback: Mutex::new(fallback),
             port_conflict: Mutex::new(None),
-            conflict_target: Mutex::new((host, port)),
+            conflict_target: Mutex::new(conflict_target),
             port_conflict_probe_lock: tokio::sync::Mutex::new(()),
             startup_lock: tokio::sync::Mutex::new(()),
             tray_initialized: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
+            registered_capability_port: Mutex::new(None),
+            main_window_generation: AtomicU64::new(0),
+            recreate_main_window_on_destroy: AtomicBool::new(false),
             status_menu_item: Mutex::new(None),
             last_status_text: Mutex::new(String::new()),
             pending_update: tokio::sync::Mutex::new(None),
         }
+    }
+
+    fn new_running(
+        gw: RunningGateway,
+    ) -> (
+        Self,
+        tokio::sync::broadcast::Receiver<GatewayEvent>,
+        CancellationToken,
+    ) {
+        let listen_port = gw.listen_addr.port();
+        let fallback = FallbackEndpoints {
+            admin_ui_url: gw.admin_ui_url.clone(),
+            mcp_entry_url: gw.mcp_entry_url.clone(),
+            listen_port,
+        };
+        let host = gw.listen_addr.ip().to_string();
+        let event_rx = gw.state.subscribe_events();
+        let shutdown_ct = gw.shutdown_token();
+        (
+            Self::from_parts(Some(gw), fallback, (host, listen_port)),
+            event_rx,
+            shutdown_ct,
+        )
+    }
+
+    fn new_conflicted(host: String, port: u16) -> Self {
+        let fallback = FallbackEndpoints {
+            admin_ui_url: String::new(),
+            mcp_entry_url: format_gateway_entry_url(port),
+            listen_port: port,
+        };
+        Self::from_parts(None, fallback, (host, port))
     }
 
     fn is_quitting(&self) -> bool {
@@ -149,6 +268,22 @@ impl DesktopState {
 
     fn has_running_gateway(&self) -> bool {
         self.gateway.lock().is_some()
+    }
+
+    /// 检查系统托盘是否已创建就绪
+    fn is_tray_ready(&self, app: &AppHandle) -> bool {
+        self.tray_initialized.load(Ordering::SeqCst) && app.tray_by_id(TRAY_ID).is_some()
+    }
+
+    /// 按当前绑定端口幂等注册主窗口运行时 Capability
+    fn ensure_main_window_capability(&self, app: &AppHandle, port: u16) {
+        let mut guard = self.registered_capability_port.lock();
+        if *guard == Some(port) {
+            return;
+        }
+        if register_main_window_capability(app, port) {
+            *guard = Some(port);
+        }
     }
 
     /// 借用内嵌网关句柄执行闭包
@@ -171,17 +306,30 @@ impl DesktopState {
         .unwrap_or_else(|| self.fallback.lock().admin_ui_url.clone())
     }
 
-    fn current_mcp_entry_url(&self) -> String {
+    pub(crate) fn current_mcp_entry_url(&self) -> String {
         self.with_gateway(|gw| format_gateway_entry_url(gw.listen_addr.port()))
             .unwrap_or_else(|| self.fallback.lock().mcp_entry_url.clone())
     }
 
-    fn compute_tray_status_text(&self) -> String {
+    fn current_bound_port(&self) -> Option<u16> {
+        self.with_gateway(|gw| gw.listen_addr.port())
+    }
+
+    pub(crate) fn compute_tray_status_text(&self) -> String {
         self.with_gateway(|gw| {
             let summary = gw.state.upstream_readiness_summary();
             format_tray_status_summary(gw.listen_addr.port(), Some(summary))
         })
         .unwrap_or_else(|| format_tray_status_summary(self.fallback.lock().listen_port, None))
+    }
+
+    pub(crate) fn replace_status_menu_item(
+        &self,
+        item: MenuItem<tauri::Wry>,
+        initial_status: &str,
+    ) {
+        self.status_menu_item.lock().replace(item);
+        *self.last_status_text.lock() = initial_status.to_string();
     }
 
     /// 单飞获取或按需刷新端口冲突诊断快照
@@ -218,7 +366,7 @@ impl DesktopState {
         allow_recover_from_quitting: bool,
     ) -> Result<
         (
-            tokio::sync::broadcast::Receiver<zevan_core::state::GatewayEvent>,
+            tokio::sync::broadcast::Receiver<GatewayEvent>,
             CancellationToken,
         ),
         RunningGateway,
@@ -254,7 +402,7 @@ impl DesktopState {
         gw: RunningGateway,
     ) -> Result<
         (
-            tokio::sync::broadcast::Receiver<zevan_core::state::GatewayEvent>,
+            tokio::sync::broadcast::Receiver<GatewayEvent>,
             CancellationToken,
         ),
         RunningGateway,
@@ -263,24 +411,33 @@ impl DesktopState {
     }
 
     /// 刷新托盘状态行与悬停提示，未变化时跳过
-    fn sync_tray_status(&self, app: &AppHandle) {
+    pub(crate) fn sync_tray_status(&self, app: &AppHandle) {
         if self.is_quitting() {
             return;
         }
         let next_text = self.compute_tray_status_text();
-        {
+        let text_changed = {
             let mut prev = self.last_status_text.lock();
             if *prev == next_text {
-                return;
+                false
+            } else {
+                *prev = next_text.clone();
+                true
             }
-            *prev = next_text.clone();
+        };
+        if !text_changed {
+            return;
         }
-        if let Some(ref item) = *self.status_menu_item.lock() {
-            let _ = item.set_text(&next_text);
-        }
-        if let Some(tray) = app.tray_by_id(TRAY_ID) {
-            let _ = tray.set_tooltip(Some(format!("Zevan · {next_text}")));
-        }
+        let item = self.status_menu_item.lock().clone();
+        let app_handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(item) = item {
+                let _ = item.set_text(&next_text);
+            }
+            if let Some(tray) = app_handle.tray_by_id(TRAY_ID) {
+                let _ = tray.set_tooltip(Some(format!("Zevan · {next_text}")));
+            }
+        });
     }
 }
 
@@ -308,8 +465,24 @@ fn main() {
 }
 
 #[tauri::command]
-fn get_desktop_admin_token(state: tauri::State<'_, Arc<DesktopState>>) -> Option<String> {
-    state.with_gateway(|gw| gw.state.current_snapshot().config.data.admin_token.clone())
+fn get_desktop_admin_token(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<DesktopState>>,
+) -> Option<String> {
+    let caller_url = window.url().ok()?;
+    let (bound_port, token) = state.with_gateway(|gw| {
+        (
+            gw.listen_addr.port(),
+            gw.state
+                .current_snapshot()
+                .config
+                .data
+                .admin_token
+                .expose()
+                .to_string(),
+        )
+    })?;
+    resolve_admin_token_for_caller(window.label(), &caller_url, bound_port, token)
 }
 
 /// 检查桌面端应用更新
@@ -349,15 +522,6 @@ fn open_external_url(url: String) -> Result<(), String> {
 #[tauri::command]
 async fn list_system_fonts() -> Result<Vec<SystemFontOption>, String> {
     list_system_fonts_cached().await
-}
-
-/// 打开系统文件夹选择器
-#[tauri::command]
-async fn pick_directory(
-    window: tauri::WebviewWindow,
-    initial_dir: Option<String>,
-) -> Result<Option<String>, String> {
-    pick_project_directory(&window, initial_dir).await
 }
 
 /// 获取当前启动端口冲突诊断快照
@@ -464,6 +628,7 @@ async fn finalize_gateway_activation_from_dialog(
     state: &Arc<DesktopState>,
     gw: RunningGateway,
 ) -> Result<(), String> {
+    let bound_port = gw.listen_addr.port();
     let (event_rx, shutdown_ct) = match state.try_install_running_gateway(gw) {
         Ok(handles) => handles,
         Err(gw) => {
@@ -471,6 +636,7 @@ async fn finalize_gateway_activation_from_dialog(
             return Err("应用正在退出".into());
         }
     };
+    state.ensure_main_window_capability(app, bound_port);
     let app_for_ui = app.clone();
     let state_for_ui = Arc::clone(state);
 
@@ -482,7 +648,7 @@ async fn finalize_gateway_activation_from_dialog(
             tracing::error!("初始化系统托盘失败: {err}");
         }
         state_for_ui.sync_tray_status(&app_for_ui);
-        show_or_create_main_window(&app_for_ui);
+        show_or_recreate_main_window(&app_for_ui);
         if let Some(diag_win) = app_for_ui.get_webview_window(PORT_CONFLICT_WIN_LABEL) {
             let _ = diag_win.close();
         }
@@ -496,7 +662,6 @@ async fn finalize_gateway_activation_from_dialog(
     }
 
     spawn_tray_status_watcher(app.clone(), Arc::clone(state), event_rx, shutdown_ct);
-    warmup_system_fonts();
     Ok(())
 }
 
@@ -525,15 +690,7 @@ fn run_tauri_app() {
                 return;
             }
             let handle = app.clone();
-            let _ = app.run_on_main_thread(move || {
-                if let Some(state) = handle.try_state::<Arc<DesktopState>>()
-                    && !state.has_running_gateway()
-                {
-                    show_or_create_port_conflict_window(&handle);
-                    return;
-                }
-                show_or_create_main_window(&handle);
-            });
+            let _ = app.run_on_main_thread(move || activate_active_window(&handle));
         }))
         .invoke_handler(tauri::generate_handler![
             get_desktop_admin_token,
@@ -543,6 +700,7 @@ fn run_tauri_app() {
             open_external_url,
             list_system_fonts,
             pick_directory,
+            pick_compose_files,
             get_port_conflict_info,
             retry_gateway_port,
             save_new_gateway_port,
@@ -550,21 +708,30 @@ fn run_tauri_app() {
             quit_port_conflict_app,
         ])
         .setup(|app| {
+            let setup_start = Instant::now();
+            let autostart_start = Instant::now();
             let desktop_exe = std::env::current_exe().ok();
             if let Some(ref exe) = desktop_exe
                 && let Err(err) = heal_autostart_if_needed(exe)
             {
                 tracing::warn!("开机自启路径自愈失败: {err}");
             }
+            let heal_autostart_ms = autostart_start.elapsed().as_millis() as u64;
 
+            let gateway_start = Instant::now();
             match tauri::async_runtime::block_on(async { start_gateway(None).await }) {
                 Ok(gw) => {
+                    let start_gateway_ms = gateway_start.elapsed().as_millis() as u64;
+                    let bound_port = gw.listen_addr.port();
                     let (raw_state, event_rx, shutdown_ct) = DesktopState::new_running(gw);
                     let desktop_state = Arc::new(raw_state);
-                    desktop_state.tray_initialized.store(true, Ordering::SeqCst);
                     app.manage(desktop_state.clone());
+                    desktop_state.ensure_main_window_capability(app.handle(), bound_port);
 
+                    let tray_start = Instant::now();
                     setup_tray(app.handle(), &desktop_state)?;
+                    let setup_tray_ms = tray_start.elapsed().as_millis() as u64;
+                    desktop_state.tray_initialized.store(true, Ordering::SeqCst);
                     spawn_tray_status_watcher(
                         app.handle().clone(),
                         desktop_state,
@@ -573,10 +740,24 @@ fn run_tauri_app() {
                     );
 
                     // 带静默标记启动时仅驻留托盘，不创建主窗口
-                    if !should_start_minimized(std::env::args()) {
-                        show_or_create_main_window(app.handle());
-                    }
-                    warmup_system_fonts();
+                    let minimized = should_start_minimized(std::env::args());
+                    let first_window_ms = if !minimized {
+                        let win_start = Instant::now();
+                        show_or_recreate_main_window(app.handle());
+                        win_start.elapsed().as_millis() as u64
+                    } else {
+                        0
+                    };
+                    let total_ms = setup_start.elapsed().as_millis() as u64;
+                    tracing::debug!(
+                        heal_autostart_ms,
+                        start_gateway_ms,
+                        setup_tray_ms,
+                        first_window_ms,
+                        total_ms,
+                        minimized,
+                        "桌面端冷启动分阶段耗时"
+                    );
                     Ok(())
                 }
                 Err(err) if is_addr_in_use_error(&err) => {
@@ -597,143 +778,104 @@ fn run_tauri_app() {
                 Err(err) => Err(Box::new(std::io::Error::other(err.to_string()))),
             }
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
+                let Some(state) = window.try_state::<Arc<DesktopState>>() else {
+                    return;
+                };
+                if window.label() == PORT_CONFLICT_WIN_LABEL {
+                    if !state.is_quitting() && !state.has_running_gateway() {
+                        graceful_quit_app(window.app_handle());
+                    }
+                    return;
+                }
+                match resolve_main_window_close_action(
+                    state.is_quitting(),
+                    state.should_close_to_tray(),
+                    state.is_tray_ready(window.app_handle()),
+                ) {
+                    MainWindowCloseAction::AllowClose => {}
+                    MainWindowCloseAction::QuitApp => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        graceful_quit_app(window.app_handle());
+                    }
+                    MainWindowCloseAction::HideFallback => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                    MainWindowCloseAction::DestroyToTray => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        let app_handle = window.app_handle().clone();
+                        let _ = window.app_handle().run_on_main_thread(move || {
+                            if let Some(win) = app_handle.get_webview_window(MAIN_WIN_LABEL)
+                                && !win.is_visible().unwrap_or(false)
+                            {
+                                let _ = win.destroy();
+                            }
+                        });
+                    }
+                }
+            }
+            WindowEvent::Destroyed => {
+                if window.label() != MAIN_WIN_LABEL {
+                    return;
+                }
                 let Some(state) = window.try_state::<Arc<DesktopState>>() else {
                     return;
                 };
                 if state.is_quitting() {
                     return;
                 }
-                if window.label() == PORT_CONFLICT_WIN_LABEL {
-                    // 网关未启动时关闭冲突诊断窗即安全退出应用
-                    if !state.has_running_gateway() {
-                        graceful_quit_app(window.app_handle());
-                    }
+                if state
+                    .recreate_main_window_on_destroy
+                    .swap(false, Ordering::SeqCst)
+                {
+                    let app_handle = window.app_handle().clone();
+                    let _ = window
+                        .app_handle()
+                        .run_on_main_thread(move || show_or_recreate_main_window(&app_handle));
                     return;
                 }
-                api.prevent_close();
-                let _ = window.hide();
-                // 仅在关闭最小化到托盘选项后才退出进程
-                if !state.should_close_to_tray() {
-                    graceful_quit_app(window.app_handle());
-                }
-            }
-        })
-        .build(tauri::generate_context!())
-        .expect("构建 zevan 桌面应用失败");
-
-    app.run(|_app_handle, _event| {});
-}
-
-/// 加载桌面窗口应用图标
-fn load_app_icon() -> tauri::Result<Image<'static>> {
-    Image::from_bytes(include_bytes!("../icons/icon.png"))
-}
-
-/// 加载小尺寸高对比系统托盘图标
-fn load_tray_icon() -> tauri::Result<Image<'static>> {
-    Image::from_bytes(include_bytes!("../icons/tray.png"))
-}
-
-fn setup_tray(app: &AppHandle, state: &Arc<DesktopState>) -> tauri::Result<()> {
-    let initial_status = state.compute_tray_status_text();
-    let item_open = MenuItem::with_id(app, "open_ui", "打开主界面", true, None::<&str>)?;
-    let item_status =
-        MenuItem::with_id(app, "status_summary", &initial_status, false, None::<&str>)?;
-    let item_copy = MenuItem::with_id(app, "copy_gateway_url", "复制网关地址", true, None::<&str>)?;
-    let sep = PredefinedMenuItem::separator(app)?;
-    let item_quit = MenuItem::with_id(app, "quit", "退出 Zevan", true, None::<&str>)?;
-
-    state.status_menu_item.lock().replace(item_status.clone());
-    state.last_status_text.lock().clone_from(&initial_status);
-
-    let menu = Menu::with_items(
-        app,
-        &[&item_open, &item_status, &item_copy, &sep, &item_quit],
-    )?;
-
-    let icon = load_tray_icon()?;
-
-    TrayIconBuilder::with_id(TRAY_ID)
-        .icon(icon)
-        .tooltip(format!("Zevan · {initial_status}"))
-        .menu(&menu)
-        .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| {
-            let Some(state) = app.try_state::<Arc<DesktopState>>() else {
-                return;
-            };
-            match event.id().as_ref() {
-                "open_ui" => show_or_create_main_window(app),
-                "copy_gateway_url" => {
-                    let url = state.current_mcp_entry_url();
-                    tauri::async_runtime::spawn_blocking(move || {
-                        if let Err(err) = copy_to_clipboard(&url) {
-                            tracing::warn!("复制网关地址失败: {err}");
-                        }
-                    });
-                }
-                "quit" => graceful_quit_app(app),
-                _ => {}
-            }
-        })
-        .on_tray_icon_event(|tray, event| match event {
-            TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            }
-            | TrayIconEvent::DoubleClick {
-                button: MouseButton::Left,
-                ..
-            } => {
-                show_or_create_main_window(tray.app_handle());
-            }
-            TrayIconEvent::Enter { .. }
-            | TrayIconEvent::Click {
-                button: MouseButton::Right,
-                button_state: MouseButtonState::Down,
-                ..
-            } => {
-                if let Some(state) = tray.app_handle().try_state::<Arc<DesktopState>>() {
-                    state.sync_tray_status(tray.app_handle());
-                }
+                let generation = state.main_window_generation.fetch_add(1, Ordering::SeqCst) + 1;
+                schedule_idle_working_set_trim(
+                    window.app_handle().clone(),
+                    Arc::clone(&state),
+                    generation,
+                );
             }
             _ => {}
         })
-        .build(app)?;
+        .build(tauri::generate_context!());
+    let app = match app {
+        Ok(app) => app,
+        Err(err) => {
+            tracing::error!("构建 zevan 桌面应用失败: {err}");
+            eprintln!("构建 zevan 桌面应用失败: {err}");
+            std::process::exit(1);
+        }
+    };
 
-    Ok(())
-}
-
-/// 订阅网关事件并低频轮询以保持托盘状态同步
-fn spawn_tray_status_watcher(
-    app: AppHandle,
-    state: Arc<DesktopState>,
-    mut event_rx: tokio::sync::broadcast::Receiver<zevan_core::state::GatewayEvent>,
-    shutdown_ct: CancellationToken,
-) {
-    tauri::async_runtime::spawn(async move {
-        let mut ticker = tokio::time::interval(TRAY_SYNC_INTERVAL);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-
-        loop {
-            tokio::select! {
-                _ = shutdown_ct.cancelled() => break,
-                recv_res = event_rx.recv() => {
-                    match recv_res {
-                        Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                            state.sync_tray_status(&app);
-                        }
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                    }
-                }
-                _ = ticker.tick() => {
-                    state.sync_tray_status(&app);
-                }
+    app.run(|app_handle, event| match event {
+        tauri::RunEvent::ExitRequested { code, api, .. } => {
+            if let Some(state) = app_handle.try_state::<Arc<DesktopState>>()
+                && should_prevent_app_exit(
+                    state.is_quitting(),
+                    state.has_running_gateway(),
+                    state.is_tray_ready(app_handle),
+                    code,
+                )
+            {
+                api.prevent_exit();
             }
         }
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } => activate_active_window(app_handle),
+        _ => {}
     });
 }
 
@@ -767,7 +909,7 @@ async fn restart_gateway_state(
     data_dir: Option<PathBuf>,
 ) -> Result<
     (
-        tokio::sync::broadcast::Receiver<zevan_core::state::GatewayEvent>,
+        tokio::sync::broadcast::Receiver<GatewayEvent>,
         CancellationToken,
     ),
     String,
@@ -791,6 +933,9 @@ pub(crate) async fn recover_gateway_after_aborted_exit(
 ) -> Result<(), String> {
     match restart_gateway_state(state, None).await {
         Ok((event_rx, shutdown_ct)) => {
+            if let Some(bound_port) = state.current_bound_port() {
+                state.ensure_main_window_capability(app, bound_port);
+            }
             spawn_tray_status_watcher(app.clone(), Arc::clone(state), event_rx, shutdown_ct);
             state.sync_tray_status(app);
             Ok(())
@@ -803,7 +948,7 @@ pub(crate) async fn recover_gateway_after_aborted_exit(
 }
 
 /// 幂等安全停止网关并退出进程
-fn graceful_quit_app(app: &AppHandle) {
+pub(crate) fn graceful_quit_app(app: &AppHandle) {
     let Some(state) = app.try_state::<Arc<DesktopState>>() else {
         app.exit(0);
         return;
@@ -857,48 +1002,105 @@ fn show_or_create_port_conflict_window(app: &AppHandle) {
         return;
     };
 
-    let mut builder = WebviewWindowBuilder::new(
-        app,
-        PORT_CONFLICT_WIN_LABEL,
-        WebviewUrl::CustomProtocol(diag_url),
-    )
-    .title("Zevan · 端口冲突诊断")
-    .resizable(false)
-    .maximizable(false)
-    .minimizable(true)
-    .inner_size(460.0, 326.0)
-    .center();
-    if let Ok(win_icon) = load_app_icon()
-        && let Ok(with_icon) = builder.icon(win_icon)
-    {
-        builder = with_icon;
-    } else {
-        // 重新创建构建器以回退默认图标
-        let Some(fallback_url) = diagnostic_window_url() else {
-            return;
-        };
-        builder = WebviewWindowBuilder::new(
+    let build_base = || {
+        WebviewWindowBuilder::new(
             app,
             PORT_CONFLICT_WIN_LABEL,
-            WebviewUrl::CustomProtocol(fallback_url),
+            WebviewUrl::CustomProtocol(diag_url.clone()),
         )
         .title("Zevan · 端口冲突诊断")
         .resizable(false)
         .maximizable(false)
         .minimizable(true)
         .inner_size(460.0, 326.0)
-        .center();
+        .center()
+    };
+
+    let mut builder = build_base();
+    if let Ok(win_icon) = load_app_icon() {
+        builder = match builder.icon(win_icon) {
+            Ok(with_icon) => with_icon,
+            Err(_) => build_base(),
+        };
     }
     if let Ok(win) = builder.build() {
         let _ = win.set_focus();
     }
 }
 
-fn show_or_create_main_window(app: &AppHandle) {
+/// 主窗口销毁后延迟提示系统回收闲置物理页
+fn schedule_idle_working_set_trim(
+    app: AppHandle,
+    state: Arc<DesktopState>,
+    expected_generation: u64,
+) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(IDLE_TRIM_DELAY).await;
+        let current_generation = state.main_window_generation.load(Ordering::SeqCst);
+        let main_exists = app.get_webview_window(MAIN_WIN_LABEL).is_some();
+        if should_trim_idle_working_set(
+            state.is_quitting(),
+            main_exists,
+            expected_generation,
+            current_generation,
+        ) {
+            let _ = trim_current_process_working_set();
+        }
+    });
+}
+
+/// 唤醒当前激活窗口
+fn activate_active_window(app: &AppHandle) {
+    if let Some(state) = app.try_state::<Arc<DesktopState>>()
+        && !state.has_running_gateway()
+    {
+        show_or_create_port_conflict_window(app);
+        return;
+    }
+    show_or_recreate_main_window(app);
+}
+
+/// 展示已有主窗口或在销毁及端口变更后按最新网关端口与令牌无感重建
+pub(crate) fn show_or_recreate_main_window(app: &AppHandle) {
+    let wake_start = Instant::now();
     let Some(state) = app.try_state::<Arc<DesktopState>>() else {
         return;
     };
     if state.is_quitting() || !state.has_running_gateway() {
+        return;
+    }
+
+    state.main_window_generation.fetch_add(1, Ordering::SeqCst);
+
+    let Some(bound_port) = state.current_bound_port() else {
+        return;
+    };
+    state.ensure_main_window_capability(app, bound_port);
+
+    if let Some(win) = app.get_webview_window(MAIN_WIN_LABEL) {
+        let port_matches = win
+            .url()
+            .ok()
+            .is_some_and(|u| is_allowed_main_window_url(&u, bound_port));
+        if port_matches {
+            let focus_start = Instant::now();
+            focus_existing_window(&win);
+            tracing::debug!(
+                mode = "focus_existing",
+                focus_ms = focus_start.elapsed().as_millis() as u64,
+                total_ms = wake_start.elapsed().as_millis() as u64,
+                "主窗口唤醒完成"
+            );
+            return;
+        }
+        state
+            .recreate_main_window_on_destroy
+            .store(true, Ordering::SeqCst);
+        if win.destroy().is_err() {
+            state
+                .recreate_main_window_on_destroy
+                .store(false, Ordering::SeqCst);
+        }
         return;
     }
 
@@ -907,91 +1109,53 @@ fn show_or_create_main_window(app: &AppHandle) {
         return;
     };
 
-    if let Some(win) = app.get_webview_window(MAIN_WIN_LABEL) {
-        focus_existing_window(&win);
-        return;
-    }
+    let build_base = || {
+        WebviewWindowBuilder::new(
+            app,
+            MAIN_WIN_LABEL,
+            WebviewUrl::External(parsed_url.clone()),
+        )
+        .title("Zevan · 本机 MCP 网关")
+        .decorations(false)
+        .shadow(true)
+        .resizable(true)
+        .inner_size(1260.0, 820.0)
+        .min_inner_size(920.0, 600.0)
+        .center()
+        .on_navigation(move |url| is_allowed_main_window_url(url, bound_port))
+    };
 
-    let mut builder =
-        WebviewWindowBuilder::new(app, MAIN_WIN_LABEL, WebviewUrl::External(parsed_url))
-            .title("Zevan · 本机 MCP 网关")
-            .decorations(false)
-            .shadow(true)
-            .resizable(true)
-            .inner_size(1260.0, 820.0)
-            .min_inner_size(920.0, 600.0)
-            .center();
+    let mut builder = build_base();
+    let icon_start = Instant::now();
     if let Ok(win_icon) = load_app_icon() {
-        builder = builder.icon(win_icon).expect("设置主窗口图标失败");
+        builder = match builder.icon(win_icon) {
+            Ok(with_icon) => with_icon,
+            Err(_) => build_base(),
+        };
     }
+    let icon_ms = icon_start.elapsed().as_millis() as u64;
+
+    let build_start = Instant::now();
     if let Ok(win) = builder.build() {
-        let _ = win.set_focus();
-    }
-}
-
-/// 编码带 UTF-16LE BOM 的剪贴板字节流
-#[cfg(any(windows, test))]
-fn encode_windows_clipboard_bytes(text: &str) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(2 + text.len() * 2);
-    bytes.extend_from_slice(&[0xFF, 0xFE]);
-    for unit in text.encode_utf16() {
-        bytes.extend_from_slice(&unit.to_le_bytes());
-    }
-    bytes
-}
-
-/// 通过子进程标准输入写入原始字节至剪贴板
-fn pipe_bytes_to_command(mut cmd: Command, bytes: &[u8]) -> Result<(), String> {
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("启动剪贴板命令失败：{e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(bytes)
-            .map_err(|e| format!("写入剪贴板数据失败：{e}"))?;
-    }
-    let status = child
-        .wait()
-        .map_err(|e| format!("等待剪贴板命令退出失败：{e}"))?;
-    if !status.success() {
-        return Err(format!("剪贴板命令异常退出：{status}"));
-    }
-    Ok(())
-}
-
-/// 复制文本至系统剪贴板
-fn copy_to_clipboard(text: &str) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        let mut cmd = Command::new("clip.exe");
-        cmd.creation_flags(CREATE_NO_WINDOW);
-        let bytes = encode_windows_clipboard_bytes(text);
-        pipe_bytes_to_command(cmd, &bytes)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        pipe_bytes_to_command(Command::new("pbcopy"), text.as_bytes())
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let mut cmd = Command::new("xclip");
-        cmd.args(["-selection", "clipboard"]);
-        pipe_bytes_to_command(cmd, text.as_bytes())
-    }
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-    {
-        let _ = text;
-        Err("当前平台暂不支持剪贴板写入".into())
+        let build_ms = build_start.elapsed().as_millis() as u64;
+        let focus_start = Instant::now();
+        focus_existing_window(&win);
+        tracing::debug!(
+            mode = "recreate",
+            icon_ms,
+            build_ms,
+            focus_ms = focus_start.elapsed().as_millis() as u64,
+            total_ms = wake_start.elapsed().as_millis() as u64,
+            "主窗口重建完成"
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zevan_core::desktop::UpstreamReadinessSummary;
+    use crate::icons::load_tray_icon;
+    use zevan_core::{ConfigSnapshot, UpstreamReadinessSummary, save_versioned_json};
 
     /// 校验桌面端地址、托盘图标下采样与无网关状态文案格式化
     #[test]
@@ -1008,6 +1172,10 @@ mod tests {
         let app_img = load_app_icon().expect("load desktop app icon");
         assert_eq!(app_img.width(), 512);
         assert_eq!(app_img.height(), 512);
+        let app_img_cached = load_app_icon().expect("load cached desktop app icon");
+        assert_eq!(app_img_cached.width(), 512);
+        assert_eq!(app_img_cached.height(), 512);
+        assert_eq!(icons::app_icon_decode_count(), 1);
 
         let tray_img = load_tray_icon().expect("load tray icon");
         assert_eq!(tray_img.width(), 32);
@@ -1034,10 +1202,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         let paths = DataPaths::from_root(dir.to_path_buf());
-        let snap = zevan_core::config::ConfigSnapshot::load_or_init(&paths).unwrap();
+        let snap = ConfigSnapshot::load_or_init(&paths).unwrap();
         let mut cfg = snap.config.data.clone();
         cfg.listen = "127.0.0.1:0".into();
-        zevan_core::config::save_versioned_json(
+        save_versioned_json(
             &paths.config_file,
             &paths.backups_dir,
             "config",
@@ -1112,13 +1280,10 @@ mod tests {
         let cap: serde_json::Value =
             serde_json::from_str(include_str!("../capabilities/default.json"))
                 .expect("parse capabilities/default.json");
-        let remote_urls: Vec<&str> = cap["remote"]["urls"]
-            .as_array()
-            .expect("remote.urls array")
-            .iter()
-            .filter_map(serde_json::Value::as_str)
-            .collect();
-        assert_eq!(remote_urls, vec!["http://127.0.0.1:*/*"]);
+        assert!(
+            cap.get("remote").is_none(),
+            "default.json must not statically grant remote URLs"
+        );
 
         let perms: Vec<&str> = cap["permissions"]
             .as_array()
@@ -1126,21 +1291,18 @@ mod tests {
             .iter()
             .filter_map(serde_json::Value::as_str)
             .collect();
-        for required in [
-            "core:default",
-            "allow-get-desktop-admin-token",
-            "allow-check-app-update",
-            "allow-download-app-update",
-            "allow-install-downloaded-update",
-            "allow-open-external-url",
-            "allow-list-system-fonts",
-            "allow-pick-directory",
-        ] {
-            assert!(
-                perms.contains(&required),
-                "missing ACL permission in default.json: {required}"
-            );
-        }
+        let actual_set: std::collections::BTreeSet<&str> = perms.iter().copied().collect();
+        let expected_set: std::collections::BTreeSet<&str> =
+            MAIN_WINDOW_RUNTIME_PERMISSIONS.iter().copied().collect();
+        assert_eq!(
+            perms.len(),
+            actual_set.len(),
+            "duplicate permissions in default.json"
+        );
+        assert_eq!(
+            actual_set, expected_set,
+            "default.json permissions must strictly match MAIN_WINDOW_RUNTIME_PERMISSIONS"
+        );
 
         let diag_cap: serde_json::Value =
             serde_json::from_str(include_str!("../capabilities/port-conflict.json"))
@@ -1185,7 +1347,7 @@ mod tests {
             "{}\nD:\\项目目录\\服务.exe",
             port_conflict::RESTRICTED_PROCESS_LABEL
         );
-        let bytes = encode_windows_clipboard_bytes(&sample);
+        let bytes = clipboard::encode_windows_clipboard_bytes(&sample);
         assert_eq!(&bytes[..2], &[0xFF, 0xFE]);
         let units: Vec<u16> = bytes[2..]
             .as_chunks::<2>()
@@ -1198,10 +1360,10 @@ mod tests {
         // 退出态下 try_install_running_gateway 必须拒绝并返回句柄供调用方停机
         let tmp = tempfile::tempdir().unwrap();
         let paths = DataPaths::from_root(tmp.path().to_path_buf());
-        let snap = zevan_core::config::ConfigSnapshot::load_or_init(&paths).unwrap();
+        let snap = ConfigSnapshot::load_or_init(&paths).unwrap();
         let mut cfg = snap.config.data.clone();
         cfg.listen = "127.0.0.1:0".into();
-        zevan_core::config::save_versioned_json(
+        save_versioned_json(
             &paths.config_file,
             &paths.backups_dir,
             "config",
@@ -1219,5 +1381,123 @@ mod tests {
         };
         assert!(!state.has_running_gateway());
         rejected.shutdown().await;
+    }
+
+    /// D2 回归测试：静态 default capability 禁止包含端口通配 remote origin
+    #[test]
+    fn d2_capability_manifest_has_no_wildcard_port_origin() {
+        let raw = include_str!("../capabilities/default.json");
+        assert!(
+            !raw.contains("127.0.0.1:*"),
+            "default.json must not grant wildcard localhost port remote capability"
+        );
+        let parsed: serde_json::Value = serde_json::from_str(raw).unwrap();
+        assert!(
+            parsed.get("remote").is_none(),
+            "default.json must not declare static remote urls"
+        );
+    }
+
+    /// D2 回归测试：导航守卫与管理令牌来源校验仅放行当前绑定端口的 `/ui/` 页面
+    #[test]
+    fn d2_navigation_guard_and_admin_token_origin_reject_other_ports() {
+        let bound_port = 18765;
+        let allowed = url::Url::parse("http://127.0.0.1:18765/ui/projects#token=abc").unwrap();
+        assert!(is_allowed_main_window_url(&allowed, bound_port));
+        assert_eq!(
+            resolve_admin_token_for_caller(
+                MAIN_WIN_LABEL,
+                &allowed,
+                bound_port,
+                "zv_adm_ok".into()
+            ),
+            Some("zv_adm_ok".to_string())
+        );
+
+        let rejected_cases = [
+            "http://127.0.0.1:19999/ui/",
+            "http://127.0.0.1:18765/gateway",
+            "http://127.0.0.1:18765/ui",
+            "https://127.0.0.1:18765/ui/",
+            "http://localhost:18765/ui/",
+            "http://user:pass@127.0.0.1:18765/ui/",
+            "https://example.com/ui/",
+            "file:///tmp/index.html",
+        ];
+        for raw in rejected_cases {
+            let url = url::Url::parse(raw).unwrap();
+            assert!(
+                !is_allowed_main_window_url(&url, bound_port),
+                "navigation guard must reject {raw}"
+            );
+            assert_eq!(
+                resolve_admin_token_for_caller(
+                    MAIN_WIN_LABEL,
+                    &url,
+                    bound_port,
+                    "zv_adm_secret".into()
+                ),
+                None,
+                "admin token command must reject {raw}"
+            );
+        }
+
+        assert_eq!(
+            resolve_admin_token_for_caller(
+                PORT_CONFLICT_WIN_LABEL,
+                &allowed,
+                bound_port,
+                "zv_adm_secret".into()
+            ),
+            None
+        );
+
+        // 验证运行时 Capability 精确锁定到当前绑定端口且不开启 local 宽泛放行
+        use tauri::ipc::RuntimeCapability;
+        use tauri::utils::acl::capability::CapabilityFile;
+        let CapabilityFile::Capability(cap) =
+            build_main_window_runtime_capability(bound_port).build()
+        else {
+            panic!("expected single runtime capability");
+        };
+        assert!(!cap.local);
+        assert_eq!(cap.windows, vec!["main".to_string()]);
+        assert_eq!(
+            cap.remote.as_ref().map(|r| r.urls.clone()),
+            Some(vec!["http://127.0.0.1:18765/*".to_string()])
+        );
+        assert_eq!(cap.permissions.len(), MAIN_WINDOW_RUNTIME_PERMISSIONS.len());
+    }
+
+    /// 校验托盘销毁决策、应用防误退出守卫与闲置工作集修剪代次防竞态
+    #[test]
+    fn tray_destroy_exit_guard_and_idle_trim_decisions() {
+        assert_eq!(
+            resolve_main_window_close_action(false, true, true),
+            MainWindowCloseAction::DestroyToTray
+        );
+        assert_eq!(
+            resolve_main_window_close_action(false, true, false),
+            MainWindowCloseAction::HideFallback
+        );
+        assert_eq!(
+            resolve_main_window_close_action(false, false, true),
+            MainWindowCloseAction::QuitApp
+        );
+        assert_eq!(
+            resolve_main_window_close_action(true, true, true),
+            MainWindowCloseAction::AllowClose
+        );
+
+        assert!(should_prevent_app_exit(false, true, true, None));
+        assert!(!should_prevent_app_exit(true, true, true, None));
+        assert!(!should_prevent_app_exit(false, false, true, None));
+        assert!(!should_prevent_app_exit(false, true, false, None));
+        assert!(!should_prevent_app_exit(false, true, true, Some(0)));
+
+        assert!(should_trim_idle_working_set(false, false, 3, 3));
+        assert!(!should_trim_idle_working_set(true, false, 3, 3));
+        assert!(!should_trim_idle_working_set(false, true, 3, 3));
+        assert!(!should_trim_idle_working_set(false, false, 3, 4));
     }
 }

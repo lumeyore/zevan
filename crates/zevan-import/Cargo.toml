@@ -3,10 +3,14 @@ name = "zevan-import"
 description = "Read-only scanner and normalizer for local AI agent MCP configuration files"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 repository.workspace = true
 homepage.workspace = true
+
+[features]
+ts-export = ["dep:ts-rs"]
 
 [dependencies]
 dirs.workspace = true
@@ -14,7 +18,8 @@ indexmap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-toml.workspace = true
+toml_edit.workspace = true
+ts-rs = { workspace = true, optional = true }
 url.workspace = true
 
 [lints]

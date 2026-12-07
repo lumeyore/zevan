@@ -8,7 +8,6 @@ use axum::{
     response::IntoResponse,
 };
 use serde::Deserialize;
-use serde_json::json;
 
 use crate::{
     config::AppConfig,
@@ -17,7 +16,13 @@ use crate::{
     store::{CallFilter, MAX_CALL_FILTER_BIND_PARAMS},
 };
 
-use super::resolve_client_kind_for_agent;
+use super::{
+    dto::{
+        CallDetailRecordDto, CallListResponse, CallRecordDto, ClearCallsResult, OkResponse,
+        SessionsListResponse, SyncSessionToolsResponse,
+    },
+    resolve_client_kind_for_agent,
+};
 
 /// 判断 HTTP 项目查询参数是否指代全局作用域
 fn is_global_project_query_token(val: &str) -> bool {
@@ -170,6 +175,9 @@ fn parse_calls_query(raw_query: Option<&str>, cfg: &AppConfig) -> ZevanResult<Ca
             "status" => {
                 filter.status = Some(trimmed.to_string());
             }
+            "keyword" | "q" => {
+                filter.keyword = Some(trimmed.to_string());
+            }
             "since" => {
                 let parsed = trimmed.parse::<i64>().map_err(|_| {
                     ZevanError::Validation(format!("非法的起始时间戳 since `{trimmed}`"))
@@ -207,7 +215,8 @@ fn parse_calls_query(raw_query: Option<&str>, cfg: &AppConfig) -> ZevanResult<Ca
             .status
             .as_deref()
             .is_some_and(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all")),
-    ) + usize::from(filter.since.is_some())
+    ) + usize::from(filter.keyword.is_some())
+        + usize::from(filter.since.is_some())
         + usize::from(filter.until.is_some());
     let total_binds =
         filter.projects.len() + filter.clients.len() + filter.upstreams.len() + scalar_binds;
@@ -225,11 +234,19 @@ pub(super) async fn list_sessions(
     State(state): State<Arc<GatewayState>>,
 ) -> ZevanResult<impl IntoResponse> {
     let active = state.list_active_sessions();
-    let history = state.store.list_recent_sessions(100)?;
-    Ok(Json(json!({
-        "online": active,
-        "recent": history,
-    })))
+    let history = super::run_store_read(&state.store, |s| s.list_recent_sessions(100)).await?;
+    Ok(Json(SessionsListResponse {
+        online: active,
+        recent: history,
+    }))
+}
+
+/// 立即强制同步全部在线会话工具视图并推送真实变化会话的 `list_changed`
+pub(super) async fn sync_session_tools(
+    State(state): State<Arc<GatewayState>>,
+) -> impl IntoResponse {
+    let synced = state.sync_session_tools().await;
+    Json(SyncSessionToolsResponse { synced })
 }
 
 /// 分页查询调用审计记录列表
@@ -239,34 +256,23 @@ pub(super) async fn list_calls(
 ) -> ZevanResult<impl IntoResponse> {
     let snap = state.current_snapshot();
     let filter = parse_calls_query(raw_query.as_deref(), &snap.config.data)?;
-    let page = state.store.query_calls_page(&filter)?;
-    let enriched: Vec<serde_json::Value> = page
+    let page = super::run_store_read(&state.store, move |s| s.query_calls_page(&filter)).await?;
+    let enriched: Vec<CallRecordDto> = page
         .items
         .into_iter()
         .map(|rec| {
             let client_kind = resolve_client_kind_for_agent(&snap.config.data, &rec.agent);
-            json!({
-                "id": rec.id,
-                "ts": rec.ts,
-                "sessionId": rec.session_id,
-                "project": rec.project,
-                "agent": rec.agent,
-                "clientKind": client_kind,
-                "upstream": rec.upstream,
-                "tool": rec.tool,
-                "durationMs": rec.duration_ms,
-                "status": rec.status,
-                "error": rec.error,
-            })
+            CallRecordDto::from_record(rec, client_kind)
         })
         .collect();
-    Ok(Json(json!({
-        "items": enriched,
-        "total": page.total,
-        "page": page.page,
-        "pageSize": page.page_size,
-        "totalPages": page.total_pages,
-    })))
+    Ok(Json(CallListResponse {
+        items: enriched,
+        total: page.total,
+        page: page.page,
+        page_size: page.page_size,
+        total_pages: page.total_pages,
+        status_counts: page.status_counts,
+    }))
 }
 
 /// 查询单条调用记录详情
@@ -274,43 +280,28 @@ pub(super) async fn get_call_detail(
     State(state): State<Arc<GatewayState>>,
     Path(id): Path<i64>,
 ) -> ZevanResult<impl IntoResponse> {
-    let Some(rec) = state.store.get_call_by_id(id)? else {
+    let Some(rec) = super::run_store_read(&state.store, move |s| s.get_call_by_id(id)).await?
+    else {
         return Err(ZevanError::NotFound(format!("调用记录 `{id}` 不存在")));
     };
     let snap = state.current_snapshot();
     let client_kind = resolve_client_kind_for_agent(&snap.config.data, &rec.agent);
-    Ok(Json(json!({
-        "id": rec.id,
-        "ts": rec.ts,
-        "sessionId": rec.session_id,
-        "project": rec.project,
-        "agent": rec.agent,
-        "clientKind": client_kind,
-        "upstream": rec.upstream,
-        "tool": rec.tool,
-        "durationMs": rec.duration_ms,
-        "status": rec.status,
-        "error": rec.error,
-        "requestJson": rec.request_json,
-        "responseJson": rec.response_json,
-        "requestBytes": rec.request_bytes,
-        "responseBytes": rec.response_bytes,
-        "requestTruncated": rec.request_truncated,
-        "responseTruncated": rec.response_truncated,
-    })))
+    Ok(Json(CallDetailRecordDto::from_detail(rec, client_kind)))
 }
 
 /// 清空全部调用记录
 pub(super) async fn clear_calls(
     State(state): State<Arc<GatewayState>>,
 ) -> ZevanResult<impl IntoResponse> {
-    let deleted = state.store.clear_all_calls()?;
-    Ok(Json(json!({ "ok": true, "deleted": deleted })))
+    let deleted = super::run_store_read(&state.store, |s| s.clear_all_calls()).await?;
+    Ok(Json(ClearCallsResult { ok: true, deleted }))
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct ClearRejectedPayload {
     kind: String,
+    #[cfg_attr(test, ts(optional = nullable))]
     detail: Option<String>,
 }
 
@@ -319,10 +310,13 @@ pub(super) async fn clear_rejected_item(
     State(state): State<Arc<GatewayState>>,
     Json(payload): Json<ClearRejectedPayload>,
 ) -> ZevanResult<impl IntoResponse> {
-    state
-        .store
-        .clear_rejected(&payload.kind, payload.detail.as_deref())?;
-    Ok(Json(json!({ "ok": true })))
+    let kind = payload.kind;
+    let detail = payload.detail;
+    super::run_store_read(&state.store, move |s| {
+        s.clear_rejected(&kind, detail.as_deref())
+    })
+    .await?;
+    Ok(Json(OkResponse { ok: true }))
 }
 
 #[cfg(test)]

@@ -13,10 +13,7 @@ use std::os::windows::process::CommandExt;
 
 use serde::Serialize;
 use zevan_core::{
-    RunningGateway,
-    config::{ConfigSnapshot, DataPaths, save_versioned_json},
-    error::ZevanError,
-    redact::redact_error_text,
+    ConfigSnapshot, DataPaths, RunningGateway, ZevanError, redact_error_text, save_versioned_json,
     start_gateway,
 };
 
@@ -24,7 +21,7 @@ use zevan_core::{
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// 权限不足或探测失败时的降级进程展示名
-pub const RESTRICTED_PROCESS_LABEL: &str = "系统或其他权限受限进程";
+pub(crate) const RESTRICTED_PROCESS_LABEL: &str = "系统或其他权限受限进程";
 
 const PROBE_COMMAND_TIMEOUT: Duration = Duration::from_millis(1200);
 #[cfg(windows)]
@@ -33,7 +30,7 @@ const WINDOWS_CIM_TIMEOUT: Duration = Duration::from_millis(3000);
 /// 占用端口的进程诊断快照
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ConflictProcessInfo {
+pub(crate) struct ConflictProcessInfo {
     // 占用进程 PID
     pub pid: Option<u32>,
     // 占用进程可执行文件名或降级提示
@@ -46,7 +43,7 @@ pub struct ConflictProcessInfo {
 
 impl ConflictProcessInfo {
     /// 构造权限受限降级进程信息
-    pub fn restricted_fallback(pid: Option<u32>) -> Self {
+    pub(crate) fn restricted_fallback(pid: Option<u32>) -> Self {
         Self {
             pid,
             process_name: RESTRICTED_PROCESS_LABEL.into(),
@@ -59,7 +56,7 @@ impl ConflictProcessInfo {
 /// 端口冲突诊断窗视图数据
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PortConflictInfo {
+pub(crate) struct PortConflictInfo {
     // 监听主机地址
     pub host: String,
     // 当前冲突端口号
@@ -71,7 +68,7 @@ pub struct PortConflictInfo {
 /// 重试原端口的返回结果
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RetryPortResult {
+pub(crate) struct RetryPortResult {
     // 网关是否已成功拉起
     pub started: bool,
     // 仍冲突时的最新诊断快照
@@ -81,7 +78,7 @@ pub struct RetryPortResult {
 }
 
 /// 判断网关启动错误是否为端口已被占用
-pub fn is_addr_in_use_error(err: &ZevanError) -> bool {
+pub(crate) fn is_addr_in_use_error(err: &ZevanError) -> bool {
     matches!(
         err,
         ZevanError::Io(io_err) if io_err.kind() == std::io::ErrorKind::AddrInUse
@@ -89,7 +86,7 @@ pub fn is_addr_in_use_error(err: &ZevanError) -> bool {
 }
 
 /// 拆分监听地址为主机文本与端口号
-pub fn split_listen_host_port(listen: &str) -> (String, u16) {
+pub(crate) fn split_listen_host_port(listen: &str) -> (String, u16) {
     let trimmed = listen.trim();
     if let Ok(addr) = trimmed.parse::<SocketAddr>() {
         let host = match addr {
@@ -110,7 +107,7 @@ pub fn split_listen_host_port(listen: &str) -> (String, u16) {
 }
 
 /// 保留原监听主机并替换端口号
-pub fn replace_listen_port(listen: &str, new_port: u16) -> Result<String, String> {
+pub(crate) fn replace_listen_port(listen: &str, new_port: u16) -> Result<String, String> {
     let (host, _) = split_listen_host_port(listen);
     let candidate = format!("{host}:{new_port}");
     let parsed: SocketAddr = candidate
@@ -120,7 +117,7 @@ pub fn replace_listen_port(listen: &str, new_port: u16) -> Result<String, String
 }
 
 /// 校验用户输入的新端口号
-pub fn validate_new_port(raw_input: &str, conflict_port: u16) -> Result<u16, String> {
+pub(crate) fn validate_new_port(raw_input: &str, conflict_port: u16) -> Result<u16, String> {
     let trimmed = raw_input.trim();
     if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
         return Err("请输入 1024–65535 之间的有效端口号".into());
@@ -146,7 +143,7 @@ pub(crate) fn redact_conflict_command_line(raw: Option<String>) -> Option<String
 }
 
 /// 格式化用于剪贴板复制的占用进程摘要
-pub fn format_conflict_clipboard_text(info: &PortConflictInfo) -> String {
+pub(crate) fn format_conflict_clipboard_text(info: &PortConflictInfo) -> String {
     let proc = &info.process;
     let head = match proc.pid {
         Some(pid) => format!("{} (PID {pid})", proc.process_name),
@@ -159,7 +156,7 @@ pub fn format_conflict_clipboard_text(info: &PortConflictInfo) -> String {
 }
 
 /// 读取当前数据目录配置的监听主机与端口
-pub fn read_configured_listen_target(data_dir: Option<PathBuf>) -> (String, u16) {
+pub(crate) fn read_configured_listen_target(data_dir: Option<PathBuf>) -> (String, u16) {
     let Ok(paths) = DataPaths::resolve(data_dir) else {
         return ("127.0.0.1".into(), 18765);
     };
@@ -170,7 +167,7 @@ pub fn read_configured_listen_target(data_dir: Option<PathBuf>) -> (String, u16)
 }
 
 /// 构建指定监听目标的冲突诊断信息
-pub fn build_port_conflict_info(host: String, port: u16) -> PortConflictInfo {
+pub(crate) fn build_port_conflict_info(host: String, port: u16) -> PortConflictInfo {
     let process = detect_port_owner(port);
     PortConflictInfo {
         host,
@@ -180,7 +177,7 @@ pub fn build_port_conflict_info(host: String, port: u16) -> PortConflictInfo {
 }
 
 /// 校验新端口可用性后原子写回配置并启动网关
-pub async fn apply_new_port_and_start_gateway(
+pub(crate) async fn apply_new_port_and_start_gateway(
     data_dir: Option<PathBuf>,
     conflict_port: u16,
     raw_port: &str,
@@ -248,7 +245,7 @@ pub async fn apply_new_port_and_start_gateway(
 }
 
 /// 探测占用指定 TCP 监听端口的本机进程
-pub fn detect_port_owner(port: u16) -> ConflictProcessInfo {
+pub(crate) fn detect_port_owner(port: u16) -> ConflictProcessInfo {
     #[cfg(windows)]
     {
         detect_port_owner_windows(port)
@@ -909,7 +906,7 @@ LISTEN  0       128     0.0.0.0:22           0.0.0.0:*
         )
         .unwrap();
 
-        let store = zevan_core::store::ZevanStore::open(&paths.db_file).unwrap();
+        let store = zevan_core::ZevanStore::open(&paths.db_file).unwrap();
         store
             .record_session_start("peer-live-sess", "", "cursor", "cursor", "1.0")
             .unwrap();
@@ -924,7 +921,7 @@ LISTEN  0       128     0.0.0.0:22           0.0.0.0:*
         };
         assert!(is_addr_in_use_error(&err));
 
-        let verify_store = zevan_core::store::ZevanStore::open(&paths.db_file).unwrap();
+        let verify_store = zevan_core::ZevanStore::open(&paths.db_file).unwrap();
         let sessions = verify_store.list_recent_sessions(5).unwrap();
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].id, "peer-live-sess");

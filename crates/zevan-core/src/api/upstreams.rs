@@ -12,25 +12,39 @@ use axum::{
     response::IntoResponse,
 };
 use chrono::Utc;
-use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde::Deserialize;
 
 use crate::{
     config::{
-        ConfigSnapshot, GlobalManifest, ProjectManifest, ShareScope, UpstreamDef,
-        catalog_scope_key, normalize_optional_text, save_versioned_json, validate_project_id,
+        ConfigSnapshot, GlobalManifest, ProjectManifest, ShareScope, SleepPolicy, UpstreamDef,
+        canonical_service_id, catalog_scope_key, normalize_optional_text, save_versioned_json,
+        validate_project_id, validate_slug,
     },
     error::{ZevanError, ZevanResult},
-    naming::{ToolAnnotationsView, format_exposed_tool_name, is_tool_allowed, is_visible_to_agent},
-    state::GatewayState,
+    managed::{LogStreamKind, ServiceLogEntry, preflight_managed_upstream},
+    naming::{
+        ToolAnnotationsView, format_exposed_tool_name, is_project_tool_disabled, is_tool_allowed,
+        is_visible_to_agent,
+    },
+    state::{AdminStaticAgg, GatewayState},
     store::{CallFilter, UsageGroupRow},
+    tool_overrides::{
+        ServiceTokenTotals, compute_service_token_totals, remove_overrides_for_upstream,
+        resolve_tool_override_with_schema_tokens_in_snapshot,
+    },
     upstream::{
         CallUpstreamParams, InstanceInfoDto, ProbeExecution, ProbeOptions, TestConnectionResult,
-        UpstreamCallOutcome, build_instance_key, read_upstream_log_tail, resolve_upstream_status,
+        UpstreamCallOutcome, build_instance_key, read_upstream_log_tail, truncate_upstream_log,
     },
 };
 
-use super::{RevisionQuery, resolve_upstream_call_scope};
+#[cfg(test)]
+use crate::upstream::resolve_upstream_status;
+
+use super::{
+    RevisionQuery, dto, parse_optional_body, resolve_client_kind_for_agent,
+    resolve_upstream_call_scope,
+};
 
 /// 收集定义了同名项目专属上游以覆盖全局上游的项目列表
 fn shadowed_projects_for_global_upstream(snap: &ConfigSnapshot, upstream: &str) -> Vec<String> {
@@ -44,19 +58,19 @@ fn shadowed_projects_for_global_upstream(snap: &ConfigSnapshot, upstream: &str) 
 const ADMIN_TOOL_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// 已解析作用域上游信息
-struct ScopedUpstream {
+pub(super) struct ScopedUpstream {
     // 上游定义
-    def: UpstreamDef,
+    pub(super) def: UpstreamDef,
     // 清单修订号
-    revision: String,
+    pub(super) revision: String,
     // 所属项目ID
-    project_id: Option<String>,
+    pub(super) project_id: Option<String>,
     // 项目根目录
-    project_root: Option<String>,
+    pub(super) project_root: Option<String>,
 }
 
 /// 按作用域加载上游定义与上下文
-fn load_scoped_upstream(
+pub(super) fn load_scoped_upstream(
     snap: &ConfigSnapshot,
     scope: &str,
     name: &str,
@@ -92,89 +106,166 @@ fn load_scoped_upstream(
     })
 }
 
+/// 上游列表与详情可选的覆写解析上下文参数
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct UpstreamViewQuery {
+    // 客户端标识，兼容 clientId 与 client
+    #[serde(alias = "client")]
+    client_id: Option<String>,
+}
+
 /// 查询全部上游摘要列表
 pub(super) async fn list_upstreams(
     State(state): State<Arc<GatewayState>>,
+    Query(q): Query<UpstreamViewQuery>,
 ) -> ZevanResult<impl IntoResponse> {
     let snap = state.current_snapshot();
     let instances = state.upstream_pool.list_instances();
     let seven_days_ago = Utc::now().timestamp() - 7 * 86_400;
-    let usage_rows = state.store.usage_breakdown_since(seven_days_ago)?;
+    let client_ctx = q
+        .client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let static_agg = if client_ctx.is_none() {
+        Some(state.admin_static_agg(&snap)?)
+    } else {
+        None
+    };
 
+    let catalog_keys: Vec<(String, String, String, String)> = if static_agg.is_none() {
+        let mut keys = Vec::new();
+        for (name, def) in &snap.global.data.upstreams {
+            keys.push((
+                "global".to_string(),
+                name.clone(),
+                catalog_scope_key("global").to_string(),
+                snap.catalog_fingerprint_for("global", name, def, None)
+                    .into_owned(),
+            ));
+        }
+        for (pid, pdoc) in &snap.projects {
+            for (name, def) in &pdoc.data.upstreams {
+                keys.push((
+                    pid.clone(),
+                    name.clone(),
+                    catalog_scope_key(pid).to_string(),
+                    snap.catalog_fingerprint_for(pid, name, def, Some(&pdoc.data.root))
+                        .into_owned(),
+                ));
+            }
+        }
+        keys
+    } else {
+        Vec::new()
+    };
+
+    let (usage_rows, direct_catalogs) = super::run_store_read(&state.store, move |store| {
+        let usage = store.usage_breakdown_since(seven_days_ago)?;
+        let mut cats = HashMap::with_capacity(catalog_keys.len());
+        for (scope, name, cat_scope, fp) in catalog_keys {
+            let cat = store.get_catalog_cached(&name, &cat_scope, &fp)?;
+            cats.insert((scope, name), cat);
+        }
+        Ok((usage, cats))
+    })
+    .await?;
+
+    let (_, memory_map) = state.upstream_pool.sample_running_memory_with_self().await;
+    let catalog_source = match static_agg.as_deref() {
+        Some(agg) => UpstreamCatalogSource::Static(agg),
+        None => UpstreamCatalogSource::Direct(&direct_catalogs),
+    };
     let mut items = Vec::new();
     for (name, def) in &snap.global.data.upstreams {
         items.push(build_upstream_summary_item(
             &state,
             &snap,
+            catalog_source,
             "global",
-            None,
             name,
             def,
             &instances,
             &usage_rows,
-        )?);
+            client_ctx,
+            &memory_map,
+        ));
     }
     for (pid, pdoc) in &snap.projects {
         for (name, def) in &pdoc.data.upstreams {
             items.push(build_upstream_summary_item(
                 &state,
                 &snap,
+                catalog_source,
                 pid,
-                Some(&pdoc.data.root),
                 name,
                 def,
                 &instances,
                 &usage_rows,
-            )?);
+                client_ctx,
+                &memory_map,
+            ));
         }
     }
 
-    Ok(Json(json!({
-        "globalRevision": snap.global.revision,
-        "items": items,
-    })))
+    Ok(Json(dto::UpstreamsListResponse {
+        global_revision: snap.global.revision.clone(),
+        items,
+    }))
+}
+
+#[derive(Clone, Copy)]
+enum UpstreamCatalogSource<'a> {
+    Static(&'a AdminStaticAgg),
+    Direct(&'a HashMap<(String, String), Option<Arc<crate::store::CachedCatalog>>>),
 }
 
 #[allow(clippy::too_many_arguments)]
 fn build_upstream_summary_item(
     state: &GatewayState,
     snap: &ConfigSnapshot,
+    catalog_source: UpstreamCatalogSource<'_>,
     scope: &str,
-    project_root: Option<&str>,
     name: &str,
     def: &UpstreamDef,
     instances: &[InstanceInfoDto],
     usage_rows: &[UsageGroupRow],
-) -> ZevanResult<serde_json::Value> {
-    let catalog_scope = catalog_scope_key(scope);
-    let fp = def.catalog_fingerprint(project_root);
-    let catalog = state.store.get_catalog(name, catalog_scope, &fp)?;
+    client_id: Option<&str>,
+    memory_map: &HashMap<(String, String), Option<u64>>,
+) -> dto::UpstreamSummary {
+    let key = (scope.to_string(), name.to_string());
+    let (has_catalog, total_count, token_totals) = match catalog_source {
+        UpstreamCatalogSource::Static(agg) => match agg.services.get(&key) {
+            Some(svc) => (svc.has_catalog, svc.total_tools, svc.token_totals),
+            None => (
+                false,
+                0,
+                compute_service_token_totals(snap, scope, name, def, None, client_id),
+            ),
+        },
+        UpstreamCatalogSource::Direct(map) => {
+            let catalog = map.get(&key).and_then(|c| c.as_deref());
+            let totals = compute_service_token_totals(snap, scope, name, def, catalog, client_id);
+            (
+                catalog.is_some(),
+                catalog.map_or(0, |cat| cat.entry.tools.len()),
+                totals,
+            )
+        }
+    };
 
     let running_count = instances
         .iter()
         .filter(|i| i.defined_in == scope && i.upstream == name)
         .count();
-    let liveness = state.upstream_pool.get_liveness(scope, name);
-    let status = resolve_upstream_status(
-        def.enabled,
-        running_count,
-        liveness.as_ref(),
-        catalog.is_some(),
+    let (lifecycle, status_enum) = state.upstream_pool.lifecycle_snapshot_and_status(
+        scope,
+        name,
+        def,
+        has_catalog,
+        Some(memory_map),
     );
-
-    let (exposed_count, total_count) = match catalog {
-        Some(ref cat) => {
-            let total = cat.tools.len();
-            let exposed = cat
-                .tools
-                .iter()
-                .filter(|t| is_tool_allowed(&def.tools, t.name.as_ref()))
-                .count();
-            (exposed, total)
-        }
-        None => (0, 0),
-    };
-
     let (calls_7d, failed_7d) = usage_rows
         .iter()
         .filter(|r| {
@@ -184,31 +275,39 @@ fn build_upstream_summary_item(
         .fold((0i64, 0i64), |(acc_t, acc_f), r| {
             (acc_t + r.total, acc_f + r.failed)
         });
-
-    Ok(json!({
-        "scope": scope,
-        "name": name,
-        "title": def.title,
-        "description": def.description,
-        "icon": def.icon,
-        "transport": def.transport,
-        "share": def.effective_share(),
-        "enabled": def.enabled,
-        "status": status,
-        "exposedTools": exposed_count,
-        "totalTools": total_count,
-        "runningInstances": running_count,
-        "calls7d": calls_7d,
-        "failed7d": failed_7d,
-        "agents": def.agents,
-        "definition": def.redacted_clone(),
-    }))
+    dto::UpstreamSummary {
+        service_id: canonical_service_id(scope, name),
+        scope: scope.to_string(),
+        name: name.to_string(),
+        title: def.title.clone(),
+        description: def.description.clone(),
+        icon: def.icon.clone(),
+        transport: def.transport,
+        share: def.effective_share(),
+        enabled: def.enabled,
+        managed: def.is_managed(),
+        sleep_policy: def.sleep_policy,
+        idle_sleep_sec: def.idle_sleep_sec,
+        status: status_enum,
+        health: status_enum.health(),
+        lifecycle,
+        exposed_tools: token_totals.enabled_tool_count,
+        total_tools: total_count,
+        estimated_tokens: token_totals.estimated_tokens,
+        original_estimated_tokens: token_totals.original_estimated_tokens,
+        running_instances: running_count,
+        calls_7d,
+        failed_7d,
+        agents: def.agents.clone(),
+        definition: def.redacted_clone(),
+    }
 }
 
 /// 查询单个上游详情
 pub(super) async fn get_upstream_detail(
     State(state): State<Arc<GatewayState>>,
     Path((scope, name)): Path<(String, String)>,
+    Query(q): Query<UpstreamViewQuery>,
 ) -> ZevanResult<impl IntoResponse> {
     let snap = state.current_snapshot();
     let ScopedUpstream {
@@ -218,76 +317,136 @@ pub(super) async fn get_upstream_detail(
         ..
     } = load_scoped_upstream(&snap, &scope, &name)?;
 
-    let catalog_scope = catalog_scope_key(&scope);
-    let fp = def.catalog_fingerprint(project_root.as_deref());
-    let catalog = state.store.get_catalog(&name, catalog_scope, &fp)?;
-
-    let instances: Vec<_> = state
-        .upstream_pool
-        .list_instances()
-        .into_iter()
-        .filter(|i| i.defined_in == scope && i.upstream == name)
-        .collect();
-
-    let liveness = state.upstream_pool.get_liveness(&scope, &name);
-    let failure = liveness
-        .as_ref()
-        .and_then(|lv| lv.failure_status().cloned());
-    let status = resolve_upstream_status(
-        def.enabled,
-        instances.len(),
-        liveness.as_ref(),
-        catalog.is_some(),
-    );
-
+    let catalog_scope = catalog_scope_key(&scope).to_string();
+    let fp = snap
+        .catalog_fingerprint_for(&scope, &name, &def, project_root.as_deref())
+        .into_owned();
     let seven_days_ago = Utc::now().timestamp() - 7 * 86_400;
-    let proj_filter = if scope == "global" {
-        None
-    } else {
-        Some(scope.as_str())
-    };
+    let proj_filter = (scope != "global").then(|| scope.clone());
     let excluded_projects = if scope == "global" {
         shadowed_projects_for_global_upstream(&snap, &name)
     } else {
         Vec::new()
     };
-    let tool_stats = state.store.tool_stats_for_upstream_excluding(
+    let query_name = name.clone();
+    let (catalog, tool_stats, all_usage_rows, recent_errors) =
+        super::run_store_read(&state.store, move |store| {
+            let cat = store.get_catalog_cached(&query_name, &catalog_scope, &fp)?;
+            let stats = store.tool_stats_for_upstream_excluding(
+                &query_name,
+                proj_filter.as_deref(),
+                &excluded_projects,
+                seven_days_ago,
+            )?;
+            let usage = store.usage_breakdown_since(seven_days_ago)?;
+            let errors = store.query_calls(&CallFilter {
+                projects: proj_filter.into_iter().collect(),
+                excluded_projects,
+                upstreams: vec![query_name],
+                status: Some("failed".into()),
+                limit: Some(20),
+                ..Default::default()
+            })?;
+            Ok((cat, stats, usage, errors))
+        })
+        .await?;
+
+    let mut instances: Vec<_> = state
+        .upstream_pool
+        .list_instances()
+        .into_iter()
+        .filter(|i| i.defined_in == scope && i.upstream == name)
+        .collect();
+    super::enrich_instances_client_names(&state, &mut instances).await;
+    let (_, memory_map) = state.upstream_pool.sample_running_memory_with_self().await;
+    let liveness = state.upstream_pool.get_liveness(&scope, &name);
+    let failure = liveness
+        .as_ref()
+        .and_then(|lv| lv.failure_status().cloned());
+    let (lifecycle, status_enum) = state.upstream_pool.lifecycle_snapshot_and_status(
+        &scope,
         &name,
-        proj_filter,
-        &excluded_projects,
-        seven_days_ago,
-    )?;
+        &def,
+        catalog.is_some(),
+        Some(&memory_map),
+    );
+
+    let client_ctx = q
+        .client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
     let tool_stat_map: HashMap<String, (i64, i64)> = tool_stats
         .into_iter()
         .map(|r| (r.tool, (r.total, r.failed)))
         .collect();
 
     let budget = snap.config.data.tool_name_budget;
+    let project_disabled_tools = if scope == "global" {
+        &[][..]
+    } else {
+        snap.projects
+            .get(&scope)
+            .map(|p| p.data.disabled_tools.as_slice())
+            .unwrap_or(&[])
+    };
+    // 单遍扫描工具目录同时构建详情并累加启用工具 Token 汇总
+    let mut token_totals = ServiceTokenTotals::default();
     let tools_detail: Vec<_> = catalog
         .as_ref()
         .map(|cat| {
-            cat.tools
+            cat.entry
+                .tools
                 .iter()
-                .map(|t| {
+                .zip(cat.schema_tokens.iter())
+                .map(|(t, &schema_tokens)| {
                     let orig = t.name.as_ref();
                     let allowed = is_tool_allowed(&def.tools, orig);
                     let exposed = format_exposed_tool_name(&name, orig, budget);
-                    let (calls, failed) = tool_stat_map.get(orig).copied().unwrap_or((0, 0));
-                    let mut tool_obj = json!({
-                        "originalName": orig,
-                        "exposedName": exposed,
-                        "description": t.description,
-                        "inputSchema": t.schema_as_json_value(),
-                        "allowed": allowed,
-                        "calls7d": calls,
-                        "failed7d": failed,
-                    });
-                    if let Some(ann) = ToolAnnotationsView::from_tool(t)
-                        && let Some(map) = tool_obj.as_object_mut()
-                    {
-                        map.insert("annotations".into(), json!(ann));
+                    let resolved = resolve_tool_override_with_schema_tokens_in_snapshot(
+                        &snap,
+                        &scope,
+                        &name,
+                        orig,
+                        t.description.as_deref(),
+                        schema_tokens,
+                        client_ctx,
+                        budget,
+                    );
+                    let project_disabled = scope != "global"
+                        && is_project_tool_disabled(
+                            project_disabled_tools,
+                            &name,
+                            orig,
+                            &resolved.effective_name,
+                        );
+                    if allowed && !project_disabled {
+                        token_totals.estimated_tokens += resolved.estimated_tokens;
+                        token_totals.original_estimated_tokens +=
+                            resolved.original_estimated_tokens;
+                        token_totals.enabled_tool_count += 1;
                     }
-                    tool_obj
+                    let (calls, failed) = tool_stat_map.get(orig).copied().unwrap_or((0, 0));
+                    dto::UpstreamToolItem {
+                        original_name: orig.to_string(),
+                        exposed_name: exposed,
+                        effective_name: resolved.effective_name,
+                        alias_suffix: resolved.alias_suffix,
+                        description: t.description.as_deref().map(String::from),
+                        effective_description: resolved.effective_description,
+                        override_source: resolved.override_source,
+                        alias_source: resolved.alias_source,
+                        description_source: resolved.description_source,
+                        estimated_tokens: resolved.estimated_tokens,
+                        original_estimated_tokens: resolved.original_estimated_tokens,
+                        input_schema: serde_json::Value::Object((*t.input_schema).clone()),
+                        annotations: ToolAnnotationsView::from_tool(t),
+                        allowed,
+                        project_disabled,
+                        calls_7d: calls,
+                        failed_7d: failed,
+                    }
                 })
                 .collect()
         })
@@ -314,9 +473,7 @@ pub(super) async fn get_upstream_detail(
         visible_agents.push("unknown".into());
     }
 
-    let usage_rows: Vec<_> = state
-        .store
-        .usage_breakdown_since(seven_days_ago)?
+    let usage_rows: Vec<_> = all_usage_rows
         .into_iter()
         .filter(|r| {
             r.upstream == name
@@ -324,43 +481,52 @@ pub(super) async fn get_upstream_detail(
         })
         .collect();
 
-    let recent_errors = state.store.query_calls(&CallFilter {
-        projects: proj_filter.into_iter().map(String::from).collect(),
-        excluded_projects,
-        upstreams: vec![name.clone()],
-        status: Some("failed".into()),
-        limit: Some(20),
-        ..Default::default()
-    })?;
+    let recent_errors: Vec<dto::CallRecordDto> = recent_errors
+        .into_iter()
+        .map(|rec| {
+            let client_kind = resolve_client_kind_for_agent(&snap.config.data, &rec.agent);
+            dto::CallRecordDto::from_record(rec, client_kind)
+        })
+        .collect();
 
-    Ok(Json(json!({
-        "scope": scope,
-        "name": name,
-        "icon": def.icon,
-        "revision": revision,
-        "status": status,
-        "failure": failure,
-        "definition": def,
-        "redactedDefinition": def.redacted_clone(),
-        "catalogFetchedAt": catalog.as_ref().map(|c| c.fetched_at),
-        "instructions": catalog.as_ref().and_then(|c| c.instructions.clone()),
-        "instances": instances,
-        "tools": tools_detail,
-        "whereUsed": {
-            "scope": scope,
-            "configuredProjects": configured_projects,
-            "visibleAgents": visible_agents,
-            "actualCalls7d": usage_rows,
+    let redacted_definition = def.redacted_clone();
+    Ok(Json(dto::UpstreamDetail {
+        service_id: canonical_service_id(&scope, &name),
+        scope: scope.clone(),
+        name,
+        icon: def.icon.clone(),
+        revision,
+        status: status_enum,
+        health: status_enum.health(),
+        lifecycle,
+        estimated_tokens: token_totals.estimated_tokens,
+        original_estimated_tokens: token_totals.original_estimated_tokens,
+        failure,
+        definition: def,
+        redacted_definition,
+        catalog_fetched_at: catalog.as_ref().map(|c| c.entry.fetched_at),
+        instructions: catalog.as_ref().and_then(|c| c.entry.instructions.clone()),
+        instances,
+        tools: tools_detail,
+        where_used: dto::UpstreamWhereUsed {
+            scope,
+            configured_projects,
+            visible_agents,
+            actual_calls_7d: usage_rows,
         },
-        "recentErrors": recent_errors,
-    })))
+        recent_errors,
+    }))
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub(super) struct UpsertUpstreamPayload {
+    #[cfg_attr(test, ts(optional = nullable))]
     scope: Option<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
     name: Option<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
     revision: Option<String>,
     definition: UpstreamDef,
 }
@@ -430,14 +596,18 @@ async fn save_upstream_entry(
     mut def: UpstreamDef,
     expected_rev: Option<&str>,
     is_create: bool,
-) -> ZevanResult<Json<serde_json::Value>> {
+) -> ZevanResult<Json<dto::SaveUpstreamResponse>> {
     def.description = normalize_optional_text(def.description.as_deref());
     def.icon = normalize_optional_text(def.icon.as_deref());
     let snap = state.current_snapshot();
+    snap.ensure_writable()?;
     def.normalize_visibility_rules(&snap.config.data);
     let prev_def = (!is_create)
         .then(|| snap.find_upstream(scope, name).map(|(d, _)| d.clone()))
         .flatten();
+    let next_enabled = def.enabled;
+    let next_is_managed = def.is_managed();
+    let next_always_on = def.sleep_policy == SleepPolicy::AlwaysOn;
     let skip_reprobe = prev_def
         .as_ref()
         .is_some_and(|prev| only_icon_changed(prev, &def));
@@ -479,17 +649,24 @@ async fn save_upstream_entry(
     };
 
     state.reload_from_disk().await?;
-    let auto_probing = if skip_reprobe {
+    if next_enabled && next_is_managed && next_always_on {
+        state.spawn_always_on_managed_services();
+    }
+    if next_is_managed {
+        state.cancel_upstream_probes(scope, name);
+        state.reset_offline_recheck_backoff(scope, name);
+    }
+    let auto_probing = if skip_reprobe || next_is_managed {
         false
     } else {
         state.reset_offline_recheck_backoff(scope, name);
         state.spawn_upstream_auto_probe(scope.to_string(), name.to_string())
     };
-    Ok(Json(json!({
-        "ok": true,
-        "revision": new_rev,
-        "autoProbing": auto_probing,
-    })))
+    Ok(Json(dto::SaveUpstreamResponse {
+        ok: true,
+        revision: new_rev,
+        auto_probing,
+    }))
 }
 
 /// 删除上游服务定义
@@ -499,6 +676,7 @@ pub(super) async fn delete_upstream(
     Query(q): Query<RevisionQuery>,
 ) -> ZevanResult<impl IntoResponse> {
     let snap = state.current_snapshot();
+    snap.ensure_writable()?;
     let new_rev = if scope == "global" {
         let mut manifest = snap.global.data.clone();
         if manifest.upstreams.shift_remove(&name).is_none() {
@@ -531,17 +709,27 @@ pub(super) async fn delete_upstream(
         )?
     };
 
-    state.reload_from_disk().await?;
+    let config_update_res = super::update_config_with_retry(&state.paths, |cfg| {
+        remove_overrides_for_upstream(&mut cfg.tool_overrides, &scope, &name) > 0
+    });
     state.cancel_upstream_probes(&scope, &name);
-    Ok(Json(json!({ "ok": true, "revision": new_rev })))
+    state.reload_from_disk().await?;
+    config_update_res?;
+    Ok(Json(dto::DeleteUpstreamResponse {
+        ok: true,
+        revision: new_rev,
+    }))
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub(super) struct TestUpstreamPayload {
     scope: String,
     name: String,
+    #[cfg_attr(test, ts(optional = nullable))]
     definition: Option<UpstreamDef>,
+    #[cfg_attr(test, ts(optional = nullable))]
     project_root: Option<String>,
 }
 
@@ -632,11 +820,14 @@ pub(super) async fn test_upstream(
 }
 
 #[derive(Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "RecheckOfflinePayload"))]
 #[serde(rename_all = "camelCase")]
 pub(super) struct RecheckOfflineParams {
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     scope: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
     active_only: bool,
 }
 
@@ -646,12 +837,7 @@ pub(super) async fn recheck_offline_upstreams(
     Query(query): Query<RecheckOfflineParams>,
     body: axum::body::Bytes,
 ) -> ZevanResult<impl IntoResponse> {
-    let body_params: RecheckOfflineParams = if body.iter().all(|b| b.is_ascii_whitespace()) {
-        RecheckOfflineParams::default()
-    } else {
-        serde_json::from_slice(&body)
-            .map_err(|e| ZevanError::Validation(format!("请求体 JSON 格式非法: {e}")))?
-    };
+    let body_params: RecheckOfflineParams = parse_optional_body(&body)?;
 
     let raw_scope = body_params.scope.or(query.scope);
     let normalized_scope = raw_scope
@@ -666,12 +852,14 @@ pub(super) async fn recheck_offline_upstreams(
     Ok(Json(stats))
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub(super) struct LogTailQuery {
     lines: Option<usize>,
+    stream: Option<String>,
+    keyword: Option<String>,
 }
 
-/// 读取上游错误日志尾部
+/// 读取服务运行日志环形缓冲，兼容历史磁盘日志尾部
 pub(super) async fn get_upstream_logs(
     State(state): State<Arc<GatewayState>>,
     Path((scope, name)): Path<(String, String)>,
@@ -679,30 +867,142 @@ pub(super) async fn get_upstream_logs(
 ) -> ZevanResult<impl IntoResponse> {
     let snap = state.current_snapshot();
     load_scoped_upstream(&snap, &scope, &name)?;
-    let max_lines = q.lines.unwrap_or(200).clamp(10, 1000);
-    let lines = read_upstream_log_tail(&state.paths, &name, max_lines);
-    Ok(Json(json!({ "name": name, "lines": lines })))
+    let log_store = state.upstream_pool.service_logs();
+    let max_lines = q.lines.unwrap_or(200).clamp(10, log_store.capacity());
+    let stream_filter = LogStreamKind::parse_filter(q.stream.as_deref());
+    let (mut entries, mut total) = log_store.query(
+        &scope,
+        &name,
+        stream_filter,
+        q.keyword.as_deref(),
+        max_lines,
+    );
+
+    if total == 0 && stream_filter != Some(LogStreamKind::Stdout) {
+        let kw_lower = q
+            .keyword
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase);
+        let fallback_lines = read_upstream_log_tail(&state.paths, &scope, &name, max_lines);
+        total = fallback_lines.len();
+        entries = fallback_lines
+            .into_iter()
+            .filter(|line| {
+                kw_lower
+                    .as_deref()
+                    .is_none_or(|kw| line.to_lowercase().contains(kw))
+            })
+            .enumerate()
+            .map(|(idx, line)| ServiceLogEntry {
+                seq: (idx + 1) as u64,
+                ts: 0,
+                stream: LogStreamKind::Stderr,
+                line,
+            })
+            .collect();
+    }
+
+    let lines: Vec<String> = entries.iter().map(|e| e.line.clone()).collect();
+    Ok(Json(dto::UpstreamLogsResponse {
+        scope,
+        name,
+        lines,
+        entries,
+        total,
+        capacity: log_store.capacity(),
+    }))
+}
+
+/// 清空指定服务的内存环形日志与历史磁盘日志
+pub(super) async fn clear_upstream_logs(
+    State(state): State<Arc<GatewayState>>,
+    Path((scope, name)): Path<(String, String)>,
+) -> ZevanResult<impl IntoResponse> {
+    let snap = state.current_snapshot();
+    load_scoped_upstream(&snap, &scope, &name)?;
+    state.upstream_pool.service_logs().clear(&scope, &name);
+    truncate_upstream_log(&state.paths, &scope, &name)?;
+    Ok(Json(dto::ClearUpstreamLogsResponse {
+        ok: true,
+        scope,
+        name,
+    }))
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
-struct CallUpstreamToolAdminPayload {
-    tool_name: String,
-    #[serde(default)]
-    arguments: Option<serde_json::Value>,
+pub(super) struct ManagedPreflightPayload {
+    #[cfg_attr(test, ts(optional = nullable))]
+    scope: Option<String>,
+    name: String,
+    definition: UpstreamDef,
+    #[cfg_attr(test, ts(optional = nullable))]
+    project_root: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+/// 托管运行方式命令装配与环境预检接口
+pub(super) async fn preflight_managed_upstream_handler(
+    State(state): State<Arc<GatewayState>>,
+    Json(payload): Json<ManagedPreflightPayload>,
+) -> ZevanResult<impl IntoResponse> {
+    let snap = state.current_snapshot();
+    let raw_scope = payload
+        .scope
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("global");
+    let (scope, proj_id, proj_root) = if raw_scope.eq_ignore_ascii_case("global") {
+        ("global".to_string(), None, None)
+    } else {
+        validate_project_id(raw_scope)?;
+        let (canonical, existing) = match snap.find_project_case_insensitive(raw_scope) {
+            Some((cid, pdoc)) => (cid.to_string(), Some(pdoc)),
+            None => (raw_scope.to_string(), None),
+        };
+        let root = payload
+            .project_root
+            .as_deref()
+            .map(|r| r.trim().replace('\\', "/"))
+            .filter(|r| !r.is_empty())
+            .or_else(|| existing.map(|p| p.data.root.clone()));
+        (canonical.clone(), Some(canonical), root)
+    };
+    let raw_name = payload.name.trim();
+    let effective_name = if raw_name.is_empty() {
+        "preview"
+    } else {
+        validate_slug(raw_name, 16, "上游名称")?;
+        if raw_name.eq_ignore_ascii_case("zevan") {
+            return Err(ZevanError::Validation(
+                "上游名称不能使用保留名称 `zevan`".into(),
+            ));
+        }
+        raw_name
+    };
+    let res = preflight_managed_upstream(
+        &state.paths,
+        &scope,
+        effective_name,
+        &payload.definition,
+        proj_id.as_deref(),
+        proj_root.as_deref(),
+    )
+    .await;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "CallUpstreamToolPayload"))]
 #[serde(rename_all = "camelCase")]
-struct PlaygroundToolCallResponse {
-    ok: bool,
-    is_error: bool,
-    duration_ms: i64,
-    content: Vec<rmcp::model::ContentBlock>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    structured_content: Option<serde_json::Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
+pub(super) struct CallUpstreamToolAdminPayload {
+    tool_name: String,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional, type = "Record<string, unknown>"))]
+    arguments: Option<serde_json::Value>,
 }
 
 fn extract_playground_tool_error(res: &rmcp::model::CallToolResult) -> String {
@@ -787,6 +1087,7 @@ pub(super) async fn call_upstream_tool_admin(
             progress_token: None,
             downstream_peer: None,
             cancel_token: call_ct.clone(),
+            idle_timeout: ADMIN_TOOL_CALL_TIMEOUT,
         }),
     )
     .await;
@@ -804,7 +1105,7 @@ pub(super) async fn call_upstream_tool_admin(
         Ok(UpstreamCallOutcome::Result(res)) => {
             let is_err = res.is_error == Some(true);
             let err_msg = is_err.then(|| extract_playground_tool_error(&res));
-            PlaygroundToolCallResponse {
+            dto::PlaygroundToolCallResponse {
                 ok: !is_err,
                 is_error: is_err,
                 duration_ms,
@@ -813,33 +1114,21 @@ pub(super) async fn call_upstream_tool_admin(
                 error: err_msg,
             }
         }
-        Ok(UpstreamCallOutcome::Failed(err_msg)) => PlaygroundToolCallResponse {
-            ok: false,
-            is_error: false,
-            duration_ms,
-            content: vec![],
-            structured_content: None,
-            error: Some(err_msg),
-        },
-        Ok(UpstreamCallOutcome::Cancelled) => PlaygroundToolCallResponse {
-            ok: false,
-            is_error: false,
-            duration_ms,
-            content: vec![],
-            structured_content: None,
-            error: Some("试运行已取消".into()),
-        },
-        Err(_) => PlaygroundToolCallResponse {
-            ok: false,
-            is_error: false,
-            duration_ms,
-            content: vec![],
-            structured_content: None,
-            error: Some(format!(
-                "工具试运行超时（>{}s）",
-                ADMIN_TOOL_CALL_TIMEOUT.as_secs()
-            )),
-        },
+        other => {
+            let err_msg = match other {
+                Ok(UpstreamCallOutcome::Failed(msg)) => msg,
+                Ok(UpstreamCallOutcome::Cancelled) => "试运行已取消".into(),
+                _ => format!("工具试运行超时（>{}s）", ADMIN_TOOL_CALL_TIMEOUT.as_secs()),
+            };
+            dto::PlaygroundToolCallResponse {
+                ok: false,
+                is_error: false,
+                duration_ms,
+                content: vec![],
+                structured_content: None,
+                error: Some(err_msg),
+            }
+        }
     };
 
     if upstream_responded {
@@ -853,21 +1142,30 @@ pub(super) async fn call_upstream_tool_admin(
 
 /// 查询运行中的上游实例
 pub(super) async fn list_instances(State(state): State<Arc<GatewayState>>) -> impl IntoResponse {
-    Json(json!({ "items": state.upstream_pool.list_instances() }))
+    let mut items = state.upstream_pool.list_instances();
+    super::enrich_instances_client_names(&state, &mut items).await;
+    Json(dto::InstancesListResponse { items })
 }
 
-#[derive(Deserialize)]
-pub(super) struct StopInstancePayload {
-    key: String,
+/// 返回未保存上游配置草稿的脱敏副本
+pub(super) async fn redact_upstream_preview(
+    Json(payload): Json<dto::RedactUpstreamPreviewPayload>,
+) -> impl IntoResponse {
+    Json(dto::RedactUpstreamPreviewResponse {
+        redacted_definition: payload.definition.redacted_clone(),
+    })
 }
 
 /// 停止指定运行实例
 pub(super) async fn stop_instance(
     State(state): State<Arc<GatewayState>>,
-    Json(payload): Json<StopInstancePayload>,
+    Json(payload): Json<dto::StopInstancePayload>,
 ) -> ZevanResult<impl IntoResponse> {
-    state.upstream_pool.stop_by_display_key(&payload.key)?;
-    Ok(Json(json!({ "ok": true })))
+    state
+        .upstream_pool
+        .stop_by_display_key_async(&payload.key)
+        .await?;
+    Ok(Json(dto::OkResponse { ok: true }))
 }
 
 #[cfg(test)]
@@ -875,6 +1173,7 @@ mod tests {
     use super::*;
     use crate::config::{AgentVisibilityRules, DataPaths, TransportKind};
     use indexmap::IndexMap;
+    use serde_json::json;
 
     #[test]
     fn resolve_upstream_status_distinguishes_standby_from_verified_ready() {
@@ -908,26 +1207,32 @@ mod tests {
 
         assert_eq!(
             resolve_upstream_status(false, 1, Some(&verified), true),
-            "disabled"
+            dto::UpstreamStatus::Disabled
         );
         assert_eq!(
             resolve_upstream_status(true, 1, Some(&failed), true),
-            "running"
+            dto::UpstreamStatus::Running
         );
         assert_eq!(
             resolve_upstream_status(true, 0, Some(&failed), true),
-            "failed"
+            dto::UpstreamStatus::Failed
         );
         assert_eq!(
             resolve_upstream_status(true, 0, Some(&exited), true),
-            "exited"
+            dto::UpstreamStatus::Exited
         );
-        assert_eq!(resolve_upstream_status(true, 0, None, true), "standby");
+        assert_eq!(
+            resolve_upstream_status(true, 0, None, true),
+            dto::UpstreamStatus::Standby
+        );
         assert_eq!(
             resolve_upstream_status(true, 0, Some(&verified), true),
-            "ready"
+            dto::UpstreamStatus::Ready
         );
-        assert_eq!(resolve_upstream_status(true, 0, None, false), "unprobed");
+        assert_eq!(
+            resolve_upstream_status(true, 0, None, false),
+            dto::UpstreamStatus::Unprobed
+        );
     }
 
     #[test]
@@ -959,7 +1264,7 @@ mod tests {
         assert_eq!(payload.tool_name, "search");
         assert!(payload.arguments.is_none());
 
-        let resp_json = serde_json::to_value(PlaygroundToolCallResponse {
+        let resp_json = serde_json::to_value(dto::PlaygroundToolCallResponse {
             ok: true,
             is_error: false,
             duration_ms: 15,
@@ -1035,6 +1340,7 @@ mod tests {
             None,
             &GlobalManifest {
                 upstreams: global_ups,
+                ..GlobalManifest::default()
             },
         )
         .unwrap();
@@ -1053,7 +1359,10 @@ mod tests {
         let err = get_upstream_logs(
             State(state.clone()),
             Path(("global".into(), "zevan".into())),
-            Query(LogTailQuery { lines: Some(50) }),
+            Query(LogTailQuery {
+                lines: Some(50),
+                ..Default::default()
+            }),
         )
         .await;
         assert!(err.is_err());
@@ -1256,15 +1565,17 @@ mod tests {
         assert_eq!(detail_json["icon"], "database");
         assert_eq!(detail_json["definition"]["icon"], "database");
         let tools = detail_json["tools"].as_array().unwrap();
+        assert_eq!(tools[0]["originalName"], "plain_ping");
+        assert_eq!(tools[1]["originalName"], "read_rows");
+        assert!(tools[0].get("annotations").is_none());
         assert_eq!(
-            tools[0]["annotations"],
+            tools[1]["annotations"],
             json!({
                 "readOnlyHint": true,
                 "destructiveHint": false,
                 "idempotentHint": true
             })
         );
-        assert!(tools[1].get("annotations").is_none());
 
         let (_, ov_json) = send(Method::GET, "/overview", None).await;
         assert_eq!(ov_json["servers"][0]["icon"], "database");
@@ -1672,5 +1983,99 @@ mod tests {
         state.shutdown_ct.cancel();
         srv_ct.cancel();
         let _ = srv_handle.await;
+    }
+
+    /// 校验上游脱敏预览接口对草稿凭据执行统一脱敏并保留模板变量
+    #[tokio::test]
+    async fn redact_upstream_preview_masks_draft_secrets_and_preserves_templates() {
+        use axum::{
+            body::{Body, to_bytes},
+            http::{Method, Request, StatusCode},
+        };
+        use serde_json::Value;
+        use tower::ServiceExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::from_root(dir.path().to_path_buf());
+        let state = GatewayState::initialize_with_executable(paths, None).expect("init state");
+        let app = crate::api::admin_api_routes().with_state(state);
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/upstreams/redact-preview")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "definition": {
+                                "transport": "http",
+                                "url": "https://alice:draft_pw@mcp.example.com/sse?token=draft_q",
+                                "headers": {
+                                    "Authorization": "Bearer draft_tok",
+                                    "X-Keep": "${env:KEEP_HDR}",
+                                    "X-Profile": "prod"
+                                },
+                                "managed": {
+                                    "enabled": true,
+                                    "runtime": "docker",
+                                    "args": ["--token", "draft_arg_tok"],
+                                    "env": {
+                                        "API_KEY": "draft_managed_key",
+                                        "SAFE_VAR": "${env:KEEP_MANAGED}"
+                                    },
+                                    "readyUrl": "http://127.0.0.1:8080/health?token=draft_ready",
+                                    "docker": {
+                                        "mode": "managed",
+                                        "image": "example/mcp:latest",
+                                        "extraArgs": ["--api-key=draft_docker_key"]
+                                    }
+                                }
+                            }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        let redacted = &body["redactedDefinition"];
+        assert_eq!(
+            redacted["url"],
+            "https://alice:••••••••@mcp.example.com/sse?token=••••••••"
+        );
+        assert_eq!(redacted["headers"]["Authorization"], "••••••••");
+        assert_eq!(redacted["headers"]["X-Keep"], "${env:KEEP_HDR}");
+        assert_eq!(redacted["headers"]["X-Profile"], "prod");
+        assert_eq!(redacted["managed"]["env"]["API_KEY"], "••••••••");
+        assert_eq!(
+            redacted["managed"]["env"]["SAFE_VAR"],
+            "${env:KEEP_MANAGED}"
+        );
+        assert_eq!(redacted["managed"]["args"], json!(["--token", "••••••••"]));
+        assert_eq!(
+            redacted["managed"]["readyUrl"],
+            "http://127.0.0.1:8080/health?token=••••••••"
+        );
+        assert_eq!(
+            redacted["managed"]["docker"]["extraArgs"],
+            json!(["--api-key=••••••••"])
+        );
+        let raw_json = body.to_string();
+        for secret in [
+            "draft_pw",
+            "draft_q",
+            "draft_tok",
+            "draft_arg_tok",
+            "draft_managed_key",
+            "draft_ready",
+            "draft_docker_key",
+        ] {
+            assert!(!raw_json.contains(secret), "leaked `{secret}`");
+        }
     }
 }

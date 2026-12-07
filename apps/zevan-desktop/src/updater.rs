@@ -13,7 +13,10 @@ use std::{
 use std::os::windows::process::CommandExt;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{
+    AppHandle, Emitter,
+    utils::{config::BundleType, platform::bundle_type},
+};
 use tauri_plugin_updater::UpdaterExt;
 
 use crate::DesktopState;
@@ -21,16 +24,16 @@ use crate::DesktopState;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-pub const REPO_URL_PREFIX: &str = "https://github.com/lumeyore/zevan";
-pub const UPDATER_LATEST_JSON_URL: &str =
+pub(crate) const REPO_URL_PREFIX: &str = "https://github.com/lumeyore/zevan";
+pub(crate) const UPDATER_LATEST_JSON_URL: &str =
     "https://github.com/lumeyore/zevan/releases/latest/download/latest.json";
-pub const GITHUB_LATEST_RELEASE_API_URL: &str =
+pub(crate) const GITHUB_LATEST_RELEASE_API_URL: &str =
     "https://api.github.com/repos/lumeyore/zevan/releases/latest";
-pub const UPDATE_PROGRESS_EVENT: &str = "zevan://update-download-progress";
+pub(crate) const UPDATE_PROGRESS_EVENT: &str = "zevan://update-download-progress";
 const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// 待下载或已就绪更新缓存
-pub struct PendingUpdate {
+pub(crate) struct PendingUpdate {
     // 发现的远端更新句柄
     pub update: tauri_plugin_updater::Update,
     // 已下载并验签的包体
@@ -40,7 +43,7 @@ pub struct PendingUpdate {
 /// 检查更新返回结构
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct UpdateCheckResult {
+pub(crate) struct UpdateCheckResult {
     // 当前应用版本号
     pub current_version: String,
     // 远端最新版本号
@@ -62,7 +65,7 @@ pub struct UpdateCheckResult {
 /// 更新包下载进度事件载荷
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct UpdateDownloadProgress {
+pub(crate) struct UpdateDownloadProgress {
     // 已下载字节数
     pub downloaded: u64,
     // 总字节数
@@ -94,14 +97,14 @@ struct GithubLatestRelease {
 }
 
 /// 读取编译期注入更新公钥
-pub fn compile_time_updater_pubkey() -> Option<&'static str> {
+pub(crate) fn compile_time_updater_pubkey() -> Option<&'static str> {
     option_env!("ZEVAN_UPDATER_PUBKEY")
         .map(str::trim)
         .filter(|s| !s.is_empty())
 }
 
 /// 解析当前生效的更新公钥
-pub fn resolve_effective_pubkey(config_pubkey: Option<&str>) -> Option<String> {
+pub(crate) fn resolve_effective_pubkey(config_pubkey: Option<&str>) -> Option<String> {
     if let Some(key) = compile_time_updater_pubkey() {
         return Some(key.to_string());
     }
@@ -112,7 +115,7 @@ pub fn resolve_effective_pubkey(config_pubkey: Option<&str>) -> Option<String> {
 }
 
 /// 读取配置中的更新公钥
-pub fn read_config_updater_pubkey(app: &AppHandle) -> Option<String> {
+pub(crate) fn read_config_updater_pubkey(app: &AppHandle) -> Option<String> {
     app.config()
         .plugins
         .0
@@ -190,7 +193,7 @@ fn compare_pre_identifiers(a: &[String], b: &[String]) -> std::cmp::Ordering {
 }
 
 /// 判断候选版本是否高于当前版本
-pub fn is_newer_version(current: &str, candidate: &str) -> bool {
+pub(crate) fn is_newer_version(current: &str, candidate: &str) -> bool {
     let (Some(cur), Some(cand)) = (parse_semver(current), parse_semver(candidate)) else {
         return false;
     };
@@ -202,7 +205,7 @@ pub fn is_newer_version(current: &str, candidate: &str) -> bool {
 }
 
 /// 校验外链是否命中仓库白名单
-pub fn validate_external_url(raw: &str) -> Result<url::Url, String> {
+pub(crate) fn validate_external_url(raw: &str) -> Result<url::Url, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("外链地址不能为空".into());
@@ -235,7 +238,7 @@ pub fn validate_external_url(raw: &str) -> Result<url::Url, String> {
 }
 
 /// 调用系统浏览器打开白名单链接
-pub fn open_whitelisted_url(raw: &str) -> Result<(), String> {
+pub(crate) fn open_whitelisted_url(raw: &str) -> Result<(), String> {
     let parsed = validate_external_url(raw)?;
     let target = parsed.as_str();
 
@@ -249,22 +252,42 @@ pub fn open_whitelisted_url(raw: &str) -> Result<(), String> {
         Ok(())
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     {
-        Command::new("open")
+        #[cfg(target_os = "macos")]
+        let program = "open";
+        #[cfg(not(target_os = "macos"))]
+        let program = "xdg-open";
+
+        let mut child = Command::new(program)
             .arg(target)
             .spawn()
             .map_err(|e| format!("拉起系统默认浏览器失败: {e}"))?;
+        let _ = std::thread::Builder::new()
+            .name("zevan-open-url-reaper".into())
+            .spawn(move || {
+                let _ = child.wait();
+            });
         Ok(())
     }
+}
 
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        Command::new("xdg-open")
-            .arg(target)
-            .spawn()
-            .map_err(|e| format!("拉起系统默认浏览器失败: {e}"))?;
+/// 判定指定系统与打包形态是否支持应用内自动更新
+fn supports_in_app_auto_install(os: &str, bundle: Option<&BundleType>) -> bool {
+    matches!(
+        (os, bundle),
+        ("macos", Some(BundleType::App))
+            | ("windows", Some(BundleType::Nsis))
+            | ("linux", Some(BundleType::AppImage))
+    )
+}
+
+/// 校验当前运行态是否允许执行应用内自动更新
+fn ensure_in_app_auto_install_supported() -> Result<(), String> {
+    if supports_in_app_auto_install(std::env::consts::OS, bundle_type().as_ref()) {
         Ok(())
+    } else {
+        Err("当前安装包格式不支持应用内自动更新，请前往 GitHub Releases 手动下载更新".into())
     }
 }
 
@@ -518,11 +541,15 @@ async fn check_update_fallback(current_version: &str) -> Result<UpdateCheckResul
 }
 
 /// 检查桌面端应用更新
-pub async fn check_app_update_impl(
+pub(crate) async fn check_app_update_impl(
     app: &AppHandle,
     state: &Arc<DesktopState>,
 ) -> Result<UpdateCheckResult, String> {
     let current_version = env!("CARGO_PKG_VERSION").to_string();
+    if ensure_in_app_auto_install_supported().is_err() {
+        *state.pending_update.lock().await = None;
+        return check_update_fallback(&current_version).await;
+    }
     let cfg_pubkey = read_config_updater_pubkey(app);
     let Some(effective_pubkey) = resolve_effective_pubkey(cfg_pubkey.as_deref()) else {
         *state.pending_update.lock().await = None;
@@ -598,10 +625,11 @@ pub async fn check_app_update_impl(
 }
 
 /// 流式下载并验签待安装更新包
-pub async fn download_app_update_impl(
+pub(crate) async fn download_app_update_impl(
     app: &AppHandle,
     state: &Arc<DesktopState>,
 ) -> Result<u64, String> {
+    ensure_in_app_auto_install_supported()?;
     let update = {
         let guard = state.pending_update.lock().await;
         let Some(pending) = guard.as_ref() else {
@@ -690,10 +718,11 @@ pub async fn download_app_update_impl(
 }
 
 /// 优雅停机后安装已下载更新包
-pub async fn install_downloaded_update_impl(
+pub(crate) async fn install_downloaded_update_impl(
     app: &AppHandle,
     state: &Arc<DesktopState>,
 ) -> Result<(), String> {
+    ensure_in_app_auto_install_supported()?;
     let (update, bytes) = {
         let mut guard = state.pending_update.lock().await;
         let Some(mut pending) = guard.take() else {
@@ -728,10 +757,8 @@ pub async fn install_downloaded_update_impl(
             update,
             downloaded_bytes: Some(bytes),
         });
-        if let Some(win) = app.get_webview_window("main") {
-            let _ = win.show();
-            let _ = win.set_focus();
-        }
+        let app_for_ui = app.clone();
+        let _ = app.run_on_main_thread(move || crate::show_or_recreate_main_window(&app_for_ui));
         return match recover_res {
             Ok(()) => Err(format!("启动更新安装程序失败: {err}")),
             Err(recover_err) => {
@@ -1094,5 +1121,29 @@ mod tests {
             format_updater_check_error(&tauri_plugin_updater::Error::InsecureTransportProtocol)
                 .contains("HTTPS")
         );
+    }
+
+    /// 校验三平台应用内自动更新支持矩阵
+    #[test]
+    fn supports_in_app_auto_install_restricts_to_supported_bundles() {
+        let cases = [
+            ("macos", Some(BundleType::App), true),
+            ("macos", None, false),
+            ("windows", Some(BundleType::Nsis), true),
+            ("windows", Some(BundleType::Msi), false),
+            ("windows", None, false),
+            ("linux", Some(BundleType::AppImage), true),
+            ("linux", Some(BundleType::Deb), false),
+            ("linux", Some(BundleType::Rpm), false),
+            ("linux", None, false),
+            ("freebsd", Some(BundleType::AppImage), false),
+        ];
+        for (os, bundle, expected) in cases {
+            assert_eq!(
+                supports_in_app_auto_install(os, bundle.as_ref()),
+                expected,
+                "unexpected result for ({os}, {bundle:?})"
+            );
+        }
     }
 }

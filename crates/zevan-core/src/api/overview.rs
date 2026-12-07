@@ -8,27 +8,26 @@ use std::{
 use axum::{Json, extract::State, response::IntoResponse};
 use chrono::{Local, TimeZone, Utc};
 use indexmap::IndexMap;
-use serde::Serialize;
-use serde_json::json;
 
 use crate::{
-    config::{
-        AppConfig, ConfigSnapshot, UpstreamDef, catalog_scope_key, stable_color_for_key,
-        token_suffix,
-    },
+    config::{AppConfig, ConfigSnapshot, UpstreamDef, stable_color_for_key, token_suffix},
     error::ZevanResult,
-    naming::{
-        build_session_view, build_view_preview, is_tool_allowed, is_visible_to_agent,
-        resolve_effective_upstreams,
-    },
+    naming::{is_visible_to_agent, resolve_effective_upstreams},
     state::{
         ActiveSessionDto, GatewayActivityRecord, GatewayState, GatewayStreamRecord, build_client_id,
     },
     store::{CallFilter, CallRecord, ClientLastSeenRow},
-    upstream::resolve_upstream_status,
 };
 
-use super::find_entry_token;
+use super::{
+    dto::{
+        FailedInstanceItem, OverviewClientDto, OverviewClientScopeDto, OverviewClientStatus,
+        OverviewEntryTokenSummary, OverviewGlobalStats, OverviewPending, OverviewResponse,
+        OverviewTokenSummary, UnprobedUpstreamItem,
+    },
+    find_entry_token,
+    overview_items::{collect_overview_projects, collect_overview_servers},
+};
 
 /// 归一化非空项目标识
 fn non_empty_project(raw: &str) -> Option<&str> {
@@ -52,68 +51,6 @@ fn aggregate_client_last_seen(rows: &[ClientLastSeenRow]) -> HashMap<String, i64
         }
     }
     map
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ProjectOverviewItem {
-    id: String,
-    name: String,
-    root: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    note: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    color: Option<String>,
-    upstream_count: usize,
-    tool_count: usize,
-    tools_by_agent: IndexMap<String, usize>,
-    online_sessions: usize,
-}
-
-/// 客户端当前关联的作用域条目
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-struct OverviewClientScopeDto {
-    // 作用域键
-    scope: String,
-    // 展示标签
-    label: String,
-    // 所属项目标识
-    project_id: Option<String>,
-}
-
-/// 总览客户端聚合记录
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct OverviewClientDto {
-    // 客户端唯一ID
-    id: String,
-    // 客户端展示名
-    name: String,
-    // 预设客户端类型
-    client_kind: Option<String>,
-    // 绑定令牌名称
-    token_id: Option<String>,
-    // 令牌脱敏尾号
-    token_suffix: Option<String>,
-    // 路由色标值
-    color: String,
-    // 已关联作用域列表
-    scopes: Vec<OverviewClientScopeDto>,
-    // 在线状态文本
-    status: &'static str,
-    // 当前在线标记
-    online: bool,
-    // 最近活跃时间戳
-    last_seen_at: Option<i64>,
-    // 最近调用工具名
-    last_tool: Option<String>,
-    // 最近调用耗时
-    last_latency_ms: Option<i64>,
-    // 可访问服务作用域键列表
-    accessible_server_keys: Vec<String>,
 }
 
 /// 令牌解析后的展示元数据
@@ -273,43 +210,6 @@ fn merge_client_scope(scopes: &mut Vec<OverviewClientScopeDto>, incoming: Overvi
     });
 }
 
-/// 聚合总览项目概览列表
-fn collect_overview_projects(
-    state: &GatewayState,
-    snap: &ConfigSnapshot,
-    online_by_project: &HashMap<String, usize>,
-) -> Vec<ProjectOverviewItem> {
-    let known_agents = snap.config.data.all_known_agent_ids();
-    let mut project_items = Vec::new();
-    for (pid, pdoc) in &snap.projects {
-        // 统计项目专属上游与工具数
-        let upstream_count = resolve_effective_upstreams(snap, Some(pid)).len();
-        let tool_count = build_view_preview(snap, &state.store, Some(pid), "all").total_tools;
-        let mut tools_by_agent = IndexMap::new();
-        for agent_name in &known_agents {
-            let v = build_session_view(snap, &state.store, Some(pid), agent_name);
-            tools_by_agent.insert(agent_name.clone(), v.tools.len());
-        }
-
-        // 读取项目在线连接数
-        let online_sessions = online_by_project.get(pid).copied().unwrap_or(0);
-
-        project_items.push(ProjectOverviewItem {
-            id: pid.clone(),
-            name: pdoc.data.display_name(pid).to_string(),
-            root: pdoc.data.root.clone(),
-            description: pdoc.data.description.clone(),
-            note: pdoc.data.note.clone(),
-            color: pdoc.data.color.clone(),
-            upstream_count,
-            tool_count,
-            tools_by_agent,
-            online_sessions,
-        });
-    }
-    project_items
-}
-
 /// 聚合总览客户端列表与在线令牌
 fn collect_overview_clients(
     snap: &ConfigSnapshot,
@@ -371,7 +271,7 @@ fn collect_overview_clients(
 
         if let Some(existing) = clients_by_id.get_mut(&client_key) {
             existing.online = true;
-            existing.status = "online";
+            existing.status = OverviewClientStatus::Online;
             existing.last_seen_at = Some(existing.last_seen_at.unwrap_or(0).max(last_active_ts));
             if existing.client_kind.is_none() {
                 existing.client_kind = meta.client_kind;
@@ -407,7 +307,7 @@ fn collect_overview_clients(
                 token_suffix: meta.token_suffix,
                 color: meta.color,
                 scopes: vec![scope_item],
-                status: "online",
+                status: OverviewClientStatus::Online,
                 online: true,
                 last_seen_at: Some(last_active_ts),
                 last_tool: last_rec.map(|r| r.tool.clone()),
@@ -555,7 +455,7 @@ fn collect_overview_clients(
             token_suffix: meta.token_suffix,
             color: meta.color,
             scopes: vec![scope_item],
-            status: "recent",
+            status: OverviewClientStatus::Recent,
             online: false,
             last_seen_at: Some(last_seen_at),
             last_tool: last_rec.map(|r| r.tool.clone()),
@@ -638,7 +538,7 @@ fn collect_overview_clients(
             token_suffix: Some(token_suffix(&tk.token)),
             color: tk.effective_color(idx),
             scopes: vec![build_overview_client_scope(snap, None)],
-            status: "idle",
+            status: OverviewClientStatus::Idle,
             online: false,
             last_seen_at,
             last_tool: last_rec.map(|r| r.tool.clone()),
@@ -651,90 +551,12 @@ fn collect_overview_clients(
     (clients_by_id.into_values().collect(), online_token_names)
 }
 
-/// 聚合总览右侧服务拓扑列表
-fn collect_overview_servers(
-    state: &GatewayState,
-    snap: &ConfigSnapshot,
-    latest_call_by_upstream: &HashMap<(&str, &str), &CallRecord>,
-) -> ZevanResult<Vec<serde_json::Value>> {
-    let instances = state.upstream_pool.list_instances();
-    let mut servers_map: IndexMap<String, serde_json::Value> = IndexMap::new();
-    let mut append_server = |scope: &str,
-                             project_name: Option<&str>,
-                             project_color: Option<&str>,
-                             project_root: Option<&str>,
-                             uname: &str,
-                             def: &UpstreamDef|
-     -> ZevanResult<()> {
-        let catalog_scope = catalog_scope_key(scope);
-        let fp = def.catalog_fingerprint(project_root);
-        let catalog = state.store.get_catalog(uname, catalog_scope, &fp)?;
-        let running_count = instances
-            .iter()
-            .filter(|i| i.defined_in == scope && i.upstream == uname)
-            .count();
-        let liveness = state.upstream_pool.get_liveness(scope, uname);
-        let status = resolve_upstream_status(
-            def.enabled,
-            running_count,
-            liveness.as_ref(),
-            catalog.is_some(),
-        );
-        let tool_count = catalog
-            .as_ref()
-            .map(|cat| {
-                cat.tools
-                    .iter()
-                    .filter(|t| is_tool_allowed(&def.tools, t.name.as_ref()))
-                    .count()
-            })
-            .unwrap_or(0);
-        let last_rec = latest_call_by_upstream.get(&(scope, uname)).copied();
-        let scoped_id = format!("{scope}/{uname}");
-        let project_id = if scope == "global" { None } else { Some(scope) };
-        let entry = json!({
-            "id": uname,
-            "scopedId": scoped_id,
-            "scope": scope,
-            "projectId": project_id,
-            "projectName": project_name,
-            "projectColor": project_color,
-            "name": def.title.as_deref().unwrap_or(uname),
-            "rawName": uname,
-            "icon": def.icon,
-            "transport": def.transport,
-            "enabled": def.enabled,
-            "toolCount": tool_count,
-            "lastTool": last_rec.map(|r| r.tool.as_str()),
-            "lastLatencyMs": last_rec.map(|r| r.duration_ms),
-            "status": status,
-        });
-        servers_map.insert(scoped_id, entry);
-        Ok(())
-    };
-    for (uname, def) in &snap.global.data.upstreams {
-        append_server("global", None, None, None, uname, def)?;
-    }
-    for (pid, pdoc) in &snap.projects {
-        for (uname, def) in &pdoc.data.upstreams {
-            append_server(
-                pid,
-                Some(pdoc.data.display_name(pid)),
-                pdoc.data.color.as_deref(),
-                Some(&pdoc.data.root),
-                uname,
-                def,
-            )?;
-        }
-    }
-    Ok(servers_map.into_values().collect())
-}
-
 /// 查询网关总览数据
 pub(super) async fn get_overview(
     State(state): State<Arc<GatewayState>>,
 ) -> ZevanResult<impl IntoResponse> {
     let snap = state.current_snapshot();
+    let static_agg = state.admin_static_agg(&snap)?;
     let active_sessions = state.list_active_sessions();
     let active_gateway_streams = state.list_active_gateway_streams();
     // 在线连接统计汇总
@@ -743,100 +565,106 @@ pub(super) async fn get_overview(
 
     // 统计全局上游与工具视图
     let global_upstream_count = snap.global.data.upstreams.len();
-    let global_view_default = build_session_view(&snap, &state.store, None, "unknown");
-    let mut global_tools_by_agent = IndexMap::new();
-    for agent_name in snap.config.data.all_known_agent_ids() {
-        let v = build_session_view(&snap, &state.store, None, &agent_name);
-        global_tools_by_agent.insert(agent_name, v.tools.len());
-    }
+    let global_default_tool_count = static_agg.global_default_tool_count;
+    let global_tools_by_agent = &static_agg.global_tools_by_agent;
 
-    // 汇总项目概览
-    let project_items = collect_overview_projects(&state, &snap, &online_by_project);
-
-    // 统计今日与近 7 天调用
+    // 统计今日与近 7 天调用并离线探测项目根目录存在性
+    let project_roots: Vec<(String, String)> = snap
+        .projects
+        .iter()
+        .map(|(pid, pdoc)| (pid.clone(), pdoc.data.root.clone()))
+        .collect();
     let now_local = Local::now();
     let today_midnight = Local
-        .from_local_datetime(
-            &now_local
-                .date_naive()
-                .and_hms_opt(0, 0, 0)
-                .expect("midnight"),
-        )
+        .from_local_datetime(&now_local.date_naive().and_time(chrono::NaiveTime::MIN))
         .single()
         .map(|dt| dt.timestamp())
         .unwrap_or_else(|| Utc::now().timestamp() - 43_200);
     let seven_days_ago = Utc::now().timestamp() - 7 * 86_400;
-    let today_stats = state.store.count_calls_since(today_midnight)?;
-    let week_stats = state.store.count_calls_since(seven_days_ago)?;
+    let (
+        today_stats,
+        week_stats,
+        unregistered_projects,
+        seen_clients,
+        recent_calls,
+        historical_last_seen_rows,
+        root_exists_map,
+    ) = super::run_store_read(&state.store, move |store| {
+        let roots: HashMap<String, bool> = project_roots
+            .into_iter()
+            .map(|(pid, root)| (pid, std::path::Path::new(&root).is_dir()))
+            .collect();
+        Ok((
+            store.count_calls_since(today_midnight)?,
+            store.count_calls_since(seven_days_ago)?,
+            store.list_rejected_summary(Some("unregistered_project"))?,
+            store.list_distinct_client_names()?,
+            store.query_calls(&CallFilter {
+                limit: Some(200),
+                ..Default::default()
+            })?,
+            store.latest_client_last_seen()?,
+            roots,
+        ))
+    })
+    .await?;
+    let project_items =
+        collect_overview_projects(&snap, &static_agg, &online_by_project, &root_exists_map);
 
     // 收集待处理异常项
     let mut unprobed = Vec::new();
-    let mut check_unprobed = |scope: &str,
-                              project_root: Option<&str>,
-                              name: &str,
-                              def: &UpstreamDef|
-     -> ZevanResult<()> {
+    let mut check_unprobed = |scope: &str, name: &str, def: &UpstreamDef| {
         if !def.enabled {
-            return Ok(());
+            return;
         }
-        let fp = def.catalog_fingerprint(project_root);
         let has_failure = state
             .upstream_pool
             .get_failure_status(scope, name)
             .is_some();
-        if !has_failure
-            && state
-                .store
-                .get_catalog(name, catalog_scope_key(scope), &fp)?
-                .is_none()
-        {
-            unprobed.push(json!({ "scope": scope, "name": name }));
+        let has_catalog = static_agg
+            .services
+            .get(&(scope.to_string(), name.to_string()))
+            .is_some_and(|s| s.has_catalog);
+        if !has_failure && !has_catalog {
+            unprobed.push(UnprobedUpstreamItem {
+                scope: scope.to_string(),
+                name: name.to_string(),
+            });
         }
-        Ok(())
     };
     for (name, def) in &snap.global.data.upstreams {
-        check_unprobed("global", None, name, def)?;
+        check_unprobed("global", name, def);
     }
     for (pid, pdoc) in &snap.projects {
         for (name, def) in &pdoc.data.upstreams {
-            check_unprobed(pid, Some(&pdoc.data.root), name, def)?;
+            check_unprobed(pid, name, def);
         }
     }
 
-    let failed_upstreams: Vec<_> = state
+    let mut failed_upstreams: Vec<FailedInstanceItem> = state
         .upstream_pool
         .list_all_failures()
         .into_iter()
         .filter_map(|(scope, name, st)| {
-            let (def, _) = snap.find_upstream(&scope, &name)?;
-            if !def.enabled {
-                return None;
-            }
-            Some(json!({
-                "scope": scope,
-                "name": name,
-                "transport": def.transport,
-                "kind": st.kind,
-                "ts": st.ts,
-                "message": st.message,
-            }))
+            let (def, _) = snap
+                .find_upstream(&scope, &name)
+                .filter(|(d, _)| d.enabled)?;
+            Some(FailedInstanceItem {
+                scope,
+                name,
+                transport: def.transport,
+                kind: st.kind,
+                ts: st.ts,
+                message: st.message,
+            })
         })
         .collect();
-    let unregistered_projects = state
-        .store
-        .list_rejected_summary(Some("unregistered_project"))?;
-    let seen_clients = state.store.list_distinct_client_names()?;
     let unmapped_clients: Vec<String> = seen_clients
         .into_iter()
         .filter(|c| snap.config.data.resolve_agent(c) == "unknown")
         .collect();
 
     // 索引近期调用记录
-    let recent_calls = state.store.query_calls(&CallFilter {
-        limit: Some(200),
-        ..Default::default()
-    })?;
-    let historical_last_seen_rows = state.store.latest_client_last_seen()?;
     let historical_last_seen = aggregate_client_last_seen(&historical_last_seen_rows);
     let mut latest_call_by_client: HashMap<String, &CallRecord> = HashMap::new();
     let mut latest_call_by_upstream: HashMap<(&str, &str), &CallRecord> = HashMap::new();
@@ -865,7 +693,7 @@ pub(super) async fn get_overview(
         &latest_call_by_client,
         &historical_last_seen,
     );
-    let entry_token_summaries: Vec<serde_json::Value> = snap
+    let entry_token_summaries: Vec<OverviewEntryTokenSummary> = snap
         .config
         .data
         .entry_tokens
@@ -874,51 +702,83 @@ pub(super) async fn get_overview(
         .map(|(idx, tk)| {
             let is_default = tk.name.trim().eq_ignore_ascii_case("default");
             let online = online_token_names.contains(&tk.name.trim().to_ascii_lowercase());
-            json!({
-                "id": tk.name,
-                "name": tk.name,
-                "suffix": token_suffix(&tk.token),
-                "color": tk.effective_color(idx),
-                "agent": tk.agent,
-                "clientKind": tk.client_kind,
-                "isDefault": is_default,
-                "online": online,
-            })
+            OverviewEntryTokenSummary {
+                id: tk.name.clone(),
+                name: tk.name.clone(),
+                suffix: token_suffix(&tk.token),
+                color: tk.effective_color(idx),
+                agent: tk.agent.clone(),
+                client_kind: tk.client_kind.clone(),
+                is_default,
+                online,
+            }
         })
         .collect();
-    let servers_list = collect_overview_servers(&state, &snap, &latest_call_by_upstream)?;
+    let (self_memory_bytes, memory_map) =
+        state.upstream_pool.sample_running_memory_with_self().await;
+    let servers_list = collect_overview_servers(
+        &state,
+        &snap,
+        &static_agg,
+        &latest_call_by_upstream,
+        &memory_map,
+    );
+    super::append_offline_server_failures(&servers_list, &mut failed_upstreams);
+    let (global_enabled_tokens, project_enabled_tokens) = servers_list
+        .iter()
+        .filter(|srv| srv.enabled)
+        .fold((0u64, 0u64), |(g, p), srv| {
+            let tok = srv.estimated_tokens as u64;
+            if srv.scope == "global" {
+                (g + tok, p)
+            } else {
+                (g, p + tok)
+            }
+        });
+    let base_url = state.effective_mcp_base_url(&snap);
 
     let recent_call = super::find_latest_business_call(&recent_calls)
         .map(|rec| super::build_recent_call_summary(&snap.config.data, rec, None));
+    let mut compatibility_notices = snap.newer_schema_notices();
+    compatibility_notices.extend(state.store.read_only_notice().map(str::to_string));
 
-    Ok(Json(json!({
-        "listen": snap.config.data.listen,
-        "mcpBaseUrl": state.effective_mcp_base_url(&snap),
-        "closeToTray": snap.config.data.close_to_tray,
-        "entryTokenCount": snap.config.data.entry_tokens.len(),
-        "entryTokens": entry_token_summaries,
-        "activeClients": active_clients,
-        "activeProjectIds": state.active_project_ids_sorted(),
-        "servers": servers_list,
-        "recentCall": recent_call,
-        "global": {
-            "upstreamCount": global_upstream_count,
-            "defaultToolCount": global_view_default.tools.len(),
-            "toolsByAgent": global_tools_by_agent,
+    Ok(Json(OverviewResponse {
+        listen: snap.config.data.listen.clone(),
+        mcp_base_url: base_url,
+        close_to_tray: snap.config.data.close_to_tray,
+        freeze_session_tools: snap.config.data.freeze_session_tools,
+        frozen_pending_sessions: state.count_frozen_pending_sessions(),
+        self_memory_bytes,
+        entry_token_count: snap.config.data.entry_tokens.len(),
+        entry_tokens: entry_token_summaries,
+        active_clients,
+        active_project_ids: state.active_project_ids_sorted(),
+        servers: servers_list,
+        token_summary: OverviewTokenSummary {
+            global_enabled_tokens,
+            project_enabled_tokens,
+            total_enabled_tokens: global_enabled_tokens + project_enabled_tokens,
         },
-        "projects": project_items,
-        "onlineSessions": online_connection_count,
-        "runningInstances": running_instances,
-        "callsToday": today_stats,
-        "callsLast7Days": week_stats,
-        "pending": {
-            "unprobedUpstreams": unprobed,
-            "failedInstances": failed_upstreams,
-            "unregisteredProjects": unregistered_projects,
-            "unmappedClientInfos": unmapped_clients,
-            "reloadErrors": snap.reload_errors,
-        }
-    })))
+        recent_call,
+        global: OverviewGlobalStats {
+            upstream_count: global_upstream_count,
+            default_tool_count: global_default_tool_count,
+            tools_by_agent: global_tools_by_agent.clone(),
+        },
+        projects: project_items,
+        online_sessions: online_connection_count,
+        running_instances,
+        calls_today: today_stats,
+        calls_last_7_days: week_stats,
+        pending: OverviewPending {
+            unprobed_upstreams: unprobed,
+            failed_instances: failed_upstreams,
+            unregistered_projects,
+            unmapped_client_infos: unmapped_clients,
+            reload_errors: snap.reload_errors.clone(),
+            compatibility_notices,
+        },
+    }))
 }
 
 #[cfg(test)]
@@ -998,11 +858,13 @@ mod tests {
             global: VersionedDoc {
                 data: GlobalManifest {
                     upstreams: global_ups,
+                    ..GlobalManifest::default()
                 },
                 revision: "rg".into(),
             },
             projects,
             reload_errors: vec![],
+            derived_cache: Default::default(),
         };
 
         let mk_sess =
@@ -1021,6 +883,7 @@ mod tests {
                     has_opened_stream: true,
                     active_streams: 1,
                     visible_tools: 1,
+                    has_pending_tool_update: false,
                     owned_instances: vec![],
                 }
             };
@@ -1143,6 +1006,7 @@ mod tests {
             has_opened_stream: true,
             active_streams: 1,
             visible_tools: 4,
+            has_pending_tool_update: false,
             owned_instances: vec![],
         };
         let (auto_clients, _) = collect_overview_clients(
@@ -1244,11 +1108,13 @@ mod tests {
             global: VersionedDoc {
                 data: GlobalManifest {
                     upstreams: global_upstreams,
+                    ..GlobalManifest::default()
                 },
                 revision: "rev-g".into(),
             },
             projects,
             reload_errors: Vec::new(),
+            derived_cache: Default::default(),
         };
 
         let alpha_rec = CallRecord {

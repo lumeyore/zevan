@@ -1,10 +1,6 @@
 //! 配置包导出脱敏、导入预检与快照恢复
 
-use std::{
-    collections::{BTreeMap, HashSet},
-    fs,
-    path::Path,
-};
+use std::{collections::HashSet, fs, path::Path};
 
 use chrono::{Local, Utc};
 use indexmap::IndexMap;
@@ -12,24 +8,32 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     config::{
-        AppConfig, ConfigSnapshot, DataPaths, GlobalManifest, ProjectManifest, UpstreamDef,
-        dedup_trimmed_strings, normalize_optional_text, normalize_token_color, save_versioned_json,
-        sha256_hex, validate_project_id, validate_project_manifest,
+        AppConfig, CURRENT_GLOBAL_SCHEMA_VERSION, CURRENT_PROJECT_SCHEMA_VERSION, ConfigSnapshot,
+        DataPaths, GlobalManifest, ManagedDockerConfig, ManagedUpstreamConfig, ProjectManifest,
+        SchemaMigrationFn, UpstreamDef, dedup_trimmed_strings, normalize_optional_text,
+        normalize_token_color, run_value_migrations, save_versioned_json, sha256_hex,
+        validate_project_id, validate_project_manifest,
     },
     error::{ZevanError, ZevanResult},
-    redact::{REDACTED_PLACEHOLDER, redact_args_with, redact_url_with},
+    redact::{REDACTED_PLACEHOLDER, UpstreamRedactMode, redact_upstream_def},
 };
 
 /// 当前备份包版本号
-pub const BACKUP_SCHEMA_VERSION: u32 = 1;
+pub(crate) const BACKUP_SCHEMA_VERSION: u32 = 1;
+const BACKUP_MIGRATIONS: &[SchemaMigrationFn] = &[];
+
+const _: () = assert!(
+    BACKUP_SCHEMA_VERSION >= 1 && BACKUP_MIGRATIONS.len() == (BACKUP_SCHEMA_VERSION - 1) as usize
+);
 
 /// 敏感字段脱敏占位符
-pub const BACKUP_REDACTED_PLACEHOLDER: &str = REDACTED_PLACEHOLDER;
+pub(crate) const BACKUP_REDACTED_PLACEHOLDER: &str = REDACTED_PLACEHOLDER;
 
 /// 导入合并策略枚举
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
-pub enum BackupMode {
+pub(crate) enum BackupMode {
     // 增量合并策略
     #[default]
     Merge,
@@ -39,8 +43,9 @@ pub enum BackupMode {
 
 /// 导出与导入配置包
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
-pub struct BackupBundle {
+pub(crate) struct BackupBundle {
     // 配置包版本号
     #[serde(default)]
     pub schema_version: Option<u32>,
@@ -60,19 +65,22 @@ pub struct BackupBundle {
 
 /// 预检与导入请求体
 #[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
-pub struct BackupActionPayload {
+pub(crate) struct BackupActionPayload {
     // 待导入配置包
     pub backup: BackupBundle,
     // 导入合并模式
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<BackupMode>", optional))]
     pub mode: BackupMode,
 }
 
 /// 单类资源差异分组
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DiffBucket {
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "BackupDiffBucket"))]
+pub(crate) struct DiffBucket {
     // 新增项名称列表
     pub added: Vec<String>,
     // 覆盖项名称列表
@@ -84,7 +92,8 @@ pub struct DiffBucket {
 /// 导入预检响应结构
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BackupPreviewResponse {
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "BackupPreviewResult"))]
+pub(crate) struct BackupPreviewResponse {
     // 导入合并模式
     pub mode: BackupMode,
     // 全局服务差异
@@ -101,7 +110,7 @@ pub struct BackupPreviewResponse {
 
 /// 导入落盘内部结果
 #[derive(Debug, Clone)]
-pub struct BackupImportOutcome {
+pub(crate) struct BackupImportOutcome {
     // 导入合并模式
     pub mode: BackupMode,
     // 快照备份相对目录
@@ -119,7 +128,8 @@ pub struct BackupImportOutcome {
 /// 导入接口响应结构
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BackupImportResponse {
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "BackupImportResult"))]
+pub(crate) struct BackupImportResponse {
     // 执行成功标记
     pub ok: bool,
     // 导入合并模式
@@ -155,25 +165,16 @@ fn export_upstreams_map(
 }
 
 /// 构建配置导出包
-pub fn build_export_bundle(snap: &ConfigSnapshot, redact: bool) -> BackupBundle {
+pub(crate) fn build_export_bundle(snap: &ConfigSnapshot, redact: bool) -> BackupBundle {
     // 转换全局上游集合
     let global_upstreams = export_upstreams_map(&snap.global.data.upstreams, redact);
 
     // 转换项目配置集合
     let mut projects = IndexMap::new();
     for (pid, pdoc) in &snap.projects {
-        projects.insert(
-            pid.clone(),
-            ProjectManifest {
-                name: pdoc.data.name.clone(),
-                root: pdoc.data.root.clone(),
-                description: pdoc.data.description.clone(),
-                note: pdoc.data.note.clone(),
-                color: pdoc.data.color.clone(),
-                disabled_tools: pdoc.data.disabled_tools.clone(),
-                upstreams: export_upstreams_map(&pdoc.data.upstreams, redact),
-            },
-        );
+        let mut manifest = pdoc.data.clone();
+        manifest.upstreams = export_upstreams_map(&pdoc.data.upstreams, redact);
+        projects.insert(pid.clone(), manifest);
     }
 
     BackupBundle {
@@ -182,47 +183,39 @@ pub fn build_export_bundle(snap: &ConfigSnapshot, redact: bool) -> BackupBundle 
         redacted: redact,
         global: GlobalManifest {
             upstreams: global_upstreams,
+            ..GlobalManifest::default()
         },
         projects,
     }
 }
 
 /// 脱敏单个上游定义
-pub fn redact_upstream_for_backup(def: &UpstreamDef) -> UpstreamDef {
-    let mut copy = def.clone();
-    copy.env = redact_kv_map(&def.env);
-    copy.headers = redact_kv_map(&def.headers);
-    copy.args = redact_args_with(&def.args, BACKUP_REDACTED_PLACEHOLDER, true);
-    if let Some(ref raw_url) = copy.url {
-        copy.url = Some(redact_url_credentials(raw_url));
-    }
-    copy
-}
-
-/// 脱敏非空映射值
-fn redact_kv_map(map: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-    map.iter()
-        .map(|(k, v)| {
-            if v.is_empty() {
-                (k.clone(), String::new())
-            } else {
-                (k.clone(), BACKUP_REDACTED_PLACEHOLDER.to_string())
-            }
-        })
-        .collect()
-}
-
-/// 脱敏地址查询凭据
-pub fn redact_url_credentials(raw_url: &str) -> String {
-    redact_url_with(raw_url, BACKUP_REDACTED_PLACEHOLDER, false, true)
+pub(crate) fn redact_upstream_for_backup(def: &UpstreamDef) -> UpstreamDef {
+    redact_upstream_def(def, UpstreamRedactMode::Backup)
 }
 
 /// 解析备份操作请求体
-pub fn parse_backup_action_payload(body: &[u8]) -> ZevanResult<BackupActionPayload> {
+pub(crate) fn parse_backup_action_payload(body: &[u8]) -> ZevanResult<BackupActionPayload> {
     if body.iter().all(|b| b.is_ascii_whitespace()) {
         return Err(ZevanError::Validation("请求体不能为空".into()));
     }
-    serde_json::from_slice::<BackupActionPayload>(body)
+    let mut raw: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|e| ZevanError::Validation(format!("配置包请求格式非法: {e}")))?;
+    if let Some(backup_val) = raw.get_mut("backup")
+        && let Some(ver) = backup_val
+            .get("schemaVersion")
+            .and_then(serde_json::Value::as_u64)
+        && let Ok(ver_u32) = u32::try_from(ver)
+    {
+        ensure_supported_schema_version(ver_u32, BACKUP_SCHEMA_VERSION, "配置包")?;
+        run_value_migrations(
+            backup_val,
+            ver_u32,
+            BACKUP_SCHEMA_VERSION,
+            BACKUP_MIGRATIONS,
+        );
+    }
+    serde_json::from_value::<BackupActionPayload>(raw)
         .map_err(|e| ZevanError::Validation(format!("配置包请求格式非法: {e}")))
 }
 
@@ -245,12 +238,22 @@ fn validate_backup_upstreams(
     Ok(())
 }
 
+/// 校验清单版本不超过程序支持上限
+fn ensure_supported_schema_version(actual: u32, supported: u32, label: &str) -> ZevanResult<()> {
+    if actual > supported {
+        return Err(ZevanError::ConfigNewerVersion(format!(
+            "{label}版本 schemaVersion={actual} 高于当前程序支持版本 {supported}"
+        )));
+    }
+    Ok(())
+}
+
 /// 校验备份包结构版本
-pub fn validate_backup_bundle(bundle: &BackupBundle) -> ZevanResult<()> {
-    // 校验备份版本号
+pub(crate) fn validate_backup_bundle(bundle: &BackupBundle) -> ZevanResult<()> {
     match bundle.schema_version {
         Some(BACKUP_SCHEMA_VERSION) => {}
         Some(other) => {
+            ensure_supported_schema_version(other, BACKUP_SCHEMA_VERSION, "配置包")?;
             return Err(ZevanError::Validation(format!(
                 "不支持的配置包版本 schemaVersion={other}，当前仅支持版本 {BACKUP_SCHEMA_VERSION}"
             )));
@@ -262,14 +265,22 @@ pub fn validate_backup_bundle(bundle: &BackupBundle) -> ZevanResult<()> {
         }
     }
 
-    // 校验全局上游合法性与去空白重名
+    ensure_supported_schema_version(
+        bundle.global.schema_version,
+        CURRENT_GLOBAL_SCHEMA_VERSION,
+        "全局清单",
+    )?;
     validate_backup_upstreams(&bundle.global.upstreams, true, "配置包全局服务")?;
 
-    // 校验项目标识、基础元数据与上游键
     let mut seen_lower = HashSet::new();
     for (raw_pid, manifest) in &bundle.projects {
         let pid = raw_pid.trim();
         validate_project_id(pid)?;
+        ensure_supported_schema_version(
+            manifest.schema_version,
+            CURRENT_PROJECT_SCHEMA_VERSION,
+            &format!("项目 `{pid}` 清单"),
+        )?;
         let lower_pid = pid.to_ascii_lowercase();
         if !seen_lower.insert(lower_pid) {
             return Err(ZevanError::Validation(format!(
@@ -295,7 +306,7 @@ pub fn validate_backup_bundle(bundle: &BackupBundle) -> ZevanResult<()> {
 }
 
 /// 统计备份脱敏字段数
-pub fn count_redacted_fields(bundle: &BackupBundle) -> usize {
+pub(crate) fn count_redacted_fields(bundle: &BackupBundle) -> usize {
     // 累加全局与项目计数
     let global_count: usize = bundle
         .global
@@ -312,33 +323,97 @@ pub fn count_redacted_fields(bundle: &BackupBundle) -> usize {
     global_count + proj_count
 }
 
-/// 统计单上游脱敏字段
+/// 统计单上游脱敏字段，禁用通配省略确保新增字段同步评估
 fn count_upstream_redacted_fields(def: &UpstreamDef) -> usize {
-    let env_hits = def
-        .env
+    let UpstreamDef {
+        title: _,
+        description: _,
+        icon: _,
+        transport: _,
+        command: _,
+        args,
+        env,
+        cwd: _,
+        url,
+        headers,
+        share: _,
+        tools: _,
+        agents: _,
+        startup_timeout_sec: _,
+        enabled: _,
+        sleep_policy: _,
+        idle_sleep_sec: _,
+        managed,
+    } = def;
+    let env_hits = env
         .values()
         .filter(|v| v.contains(BACKUP_REDACTED_PLACEHOLDER))
         .count();
-    let header_hits = def
-        .headers
+    let header_hits = headers
         .values()
         .filter(|v| v.contains(BACKUP_REDACTED_PLACEHOLDER))
         .count();
-    let arg_hits = def
-        .args
+    let arg_hits = args
         .iter()
         .filter(|a| a.contains(BACKUP_REDACTED_PLACEHOLDER))
         .count();
-    let url_hits = def
-        .url
+    let url_hits = url
         .as_deref()
         .map(|u| u.matches(BACKUP_REDACTED_PLACEHOLDER).count())
         .unwrap_or(0);
-    env_hits + header_hits + arg_hits + url_hits
+    let managed_hits = managed.as_ref().map_or(0, |m| {
+        let ManagedUpstreamConfig {
+            enabled: _,
+            runtime: _,
+            command: _,
+            args: m_args_list,
+            cwd: _,
+            env: m_env_map,
+            docker,
+            ready_url,
+            start_timeout_sec: _,
+            stop_grace_sec: _,
+            auto_restart: _,
+            max_restarts: _,
+        } = m;
+        let m_env = m_env_map
+            .values()
+            .filter(|v| v.contains(BACKUP_REDACTED_PLACEHOLDER))
+            .count();
+        let m_args = m_args_list
+            .iter()
+            .filter(|a| a.contains(BACKUP_REDACTED_PLACEHOLDER))
+            .count();
+        let m_ready = ready_url
+            .as_deref()
+            .map(|u| u.matches(BACKUP_REDACTED_PLACEHOLDER).count())
+            .unwrap_or(0);
+        let m_docker = docker.as_ref().map_or(0, |d| {
+            let ManagedDockerConfig {
+                mode: _,
+                container_name: _,
+                image: _,
+                ports: _,
+                volumes: _,
+                network_mode: _,
+                extra_args,
+                compose_files: _,
+                compose_project: _,
+                compose_env_file: _,
+                compose_services: _,
+            } = d;
+            extra_args
+                .iter()
+                .filter(|a| a.contains(BACKUP_REDACTED_PLACEHOLDER))
+                .count()
+        });
+        m_env + m_args + m_ready + m_docker
+    });
+    env_hits + header_hits + arg_hits + url_hits + managed_hits
 }
 
 /// 计算导入预检摘要
-pub fn preview_backup(
+pub(crate) fn preview_backup(
     snap: &ConfigSnapshot,
     bundle: &BackupBundle,
     mode: BackupMode,
@@ -523,7 +598,7 @@ pub(crate) fn precheck_manifest_revisions<'a>(
 }
 
 /// 执行配置包导入落盘
-pub fn execute_backup_import(
+pub(crate) fn execute_backup_import(
     paths: &DataPaths,
     snap: &ConfigSnapshot,
     bundle: &BackupBundle,
@@ -658,6 +733,7 @@ pub fn execute_backup_import(
                 changed_upstreams.push((pid.to_string(), uname));
             }
             let new_manifest = ProjectManifest {
+                schema_version: CURRENT_PROJECT_SCHEMA_VERSION,
                 name: incoming_proj.name.trim().to_string(),
                 root: incoming_proj.root.trim().replace('\\', "/"),
                 description: normalize_optional_text(incoming_proj.description.as_deref()),
@@ -672,7 +748,8 @@ pub fn execute_backup_import(
         }
     }
 
-    // 落盘前预检修订号与大小写文件冲突
+    // 落盘前校验只读版本保护、修订号与大小写文件冲突
+    snap.ensure_writable()?;
     precheck_manifest_revisions(
         paths,
         snap,
@@ -714,11 +791,17 @@ pub fn execute_backup_import(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
     use crate::{
         config::{ShareScope, TransportKind, save_versioned_json},
-        redact::redact_error_text,
+        redact::{redact_error_text, redact_url_with},
     };
+
+    fn redact_url_credentials(raw_url: &str) -> String {
+        redact_url_with(raw_url, BACKUP_REDACTED_PLACEHOLDER, false, true)
+    }
 
     /// 构造测试用远程上游
     fn sample_http_upstream(url: &str, api_key: &str, auth_header: &str) -> UpstreamDef {
@@ -746,14 +829,14 @@ mod tests {
         let paths = DataPaths::from_root(dir.path().to_path_buf());
         let mut snap = ConfigSnapshot::load_or_init(&paths).unwrap();
 
-        let secret_admin = snap.config.data.admin_token.clone();
+        let secret_admin = snap.config.data.admin_token.expose().to_string();
         let secret_entry = "zv_ent_backup_secret_0001".to_string();
         snap.config
             .data
             .entry_tokens
             .push(crate::config::EntryToken {
                 name: "backup-client".into(),
-                token: secret_entry.clone(),
+                token: secret_entry.clone().into(),
                 agent: None,
                 client_kind: Some("claude-code".into()),
                 color: Some("#2ead94".into()),
@@ -969,6 +1052,7 @@ mod tests {
                 color: Some("  #C01B6E  ".into()),
                 disabled_tools: vec!["proj-shared::danger".into()],
                 upstreams: bkp_demo_ups,
+                ..ProjectManifest::default()
             },
         );
         bkp_projects.insert(
@@ -1241,6 +1325,7 @@ mod tests {
             redacted: true,
             global: GlobalManifest {
                 upstreams: dup_global,
+                ..GlobalManifest::default()
             },
             projects: IndexMap::new(),
         };
@@ -1257,6 +1342,7 @@ mod tests {
             redacted: true,
             global: GlobalManifest {
                 upstreams: global_upstreams,
+                ..GlobalManifest::default()
             },
             projects: IndexMap::new(),
         };
@@ -1377,5 +1463,19 @@ mod tests {
                 .contains(&("alpha".to_string(), "local-stdio".to_string())),
             "stdio upstream must not be re-probed"
         );
+    }
+
+    #[test]
+    fn validate_backup_bundle_rejects_newer_global_schema_version() {
+        let mut bundle = BackupBundle {
+            schema_version: Some(BACKUP_SCHEMA_VERSION),
+            exported_at: "2026-01-01T00:00:00Z".into(),
+            redacted: true,
+            global: GlobalManifest::default(),
+            projects: IndexMap::new(),
+        };
+        bundle.global.schema_version = CURRENT_GLOBAL_SCHEMA_VERSION + 1;
+        let err = validate_backup_bundle(&bundle).expect_err("newer global schema must fail");
+        assert!(matches!(err, ZevanError::ConfigNewerVersion(_)));
     }
 }

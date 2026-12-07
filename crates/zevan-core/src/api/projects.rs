@@ -10,7 +10,6 @@ use axum::{
 use chrono::Utc;
 use indexmap::IndexMap;
 use serde::Deserialize;
-use serde_json::json;
 
 use crate::{
     config::{
@@ -22,9 +21,13 @@ use crate::{
     naming::{build_view_preview, resolve_effective_upstreams},
     state::GatewayState,
     store::CallFilter,
+    tool_overrides::{remove_overrides_for_project, rename_project_in_overrides},
 };
 
-use super::{RevisionQuery, build_recent_call_summary, find_latest_business_call};
+use super::{
+    RevisionQuery, build_recent_call_summary, deserialize_patch_optional_text, dto,
+    find_latest_business_call,
+};
 
 /// 规范化项目十六进制色标
 fn parse_optional_project_color(raw: Option<&str>) -> ZevanResult<Option<String>> {
@@ -53,47 +56,41 @@ pub(super) async fn list_projects(
         let upstream_count = resolve_effective_upstreams(&snap, Some(pid)).len();
         let online = online_by_project.get(pid).copied().unwrap_or(0);
 
-        items.push(json!({
-            "id": pid,
-            "name": pdoc.data.display_name(pid),
-            "rawName": pdoc.data.name,
-            "root": pdoc.data.root,
-            "description": pdoc.data.description,
-            "note": pdoc.data.note,
-            "color": pdoc.data.color,
-            "revision": pdoc.revision,
-            "upstreamCount": upstream_count,
-            "projectUpstreamCount": pdoc.data.upstreams.len(),
-            "onlineSessions": online,
-            "entryUrl": format!("{base_url}?project={pid}"),
-        }));
+        items.push(dto::ProjectSummary {
+            id: pid.clone(),
+            name: pdoc.data.display_name(pid).to_string(),
+            raw_name: pdoc.data.name.clone(),
+            root: pdoc.data.root.clone(),
+            root_exists: std::path::Path::new(&pdoc.data.root).is_dir(),
+            description: pdoc.data.description.clone(),
+            note: pdoc.data.note.clone(),
+            color: pdoc.data.color.clone(),
+            revision: pdoc.revision.clone(),
+            upstream_count,
+            project_upstream_count: pdoc.data.upstreams.len(),
+            online_sessions: online,
+            entry_url: format!("{base_url}?project={pid}"),
+        });
     }
 
-    Ok(Json(json!({ "items": items })))
-}
-
-/// 解析三态可选文本字段
-fn deserialize_patch_optional_text<'de, D>(
-    deserializer: D,
-) -> Result<Option<Option<String>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let opt = Option::<String>::deserialize(deserializer)?;
-    Ok(Some(normalize_optional_text(opt.as_deref())))
+    Ok(Json(dto::ProjectsListResponse { items }))
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub(super) struct CreateProjectPayload {
     id: String,
     name: String,
     root: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     description: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     note: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     color: Option<String>,
 }
 
@@ -106,6 +103,7 @@ pub(super) async fn create_project(
     validate_project_id(&pid)?;
 
     let snap = state.current_snapshot();
+    snap.ensure_writable()?;
     if let Some((conflict_id, _)) = snap.find_project_case_insensitive(&pid) {
         return Err(ZevanError::Conflict(format!(
             "项目 ID `{pid}` 与已有项目 `{conflict_id}` 冲突"
@@ -123,8 +121,7 @@ pub(super) async fn create_project(
         description: normalize_optional_text(payload.description.as_deref()),
         note: normalize_optional_text(payload.note.as_deref()),
         color,
-        disabled_tools: Vec::new(),
-        upstreams: IndexMap::new(),
+        ..ProjectManifest::default()
     };
     validate_project_manifest(&pid, &manifest)?;
 
@@ -140,7 +137,11 @@ pub(super) async fn create_project(
         .store
         .clear_rejected("unregistered_project", Some(&pid));
     state.reload_from_disk().await?;
-    Ok(Json(json!({ "ok": true, "id": pid, "revision": rev })))
+    Ok(Json(dto::ProjectMutationResponse {
+        ok: true,
+        id: pid,
+        revision: rev,
+    }))
 }
 
 /// 查询单个项目详情
@@ -156,21 +157,22 @@ pub(super) async fn get_project_detail(
 
     let active_sessions = state.list_project_online_sessions(&id);
 
-    let recent_project_calls = state.store.query_calls(&CallFilter {
-        projects: vec![id.clone()],
-        limit: Some(50),
-        ..Default::default()
-    })?;
+    let project_id = id.clone();
+    let seven_days_ago = Utc::now().timestamp() - 7 * 86_400;
+    let (recent_project_calls, usage_rows) = super::run_store_read(&state.store, move |store| {
+        let calls = store.query_calls(&CallFilter {
+            projects: vec![project_id],
+            limit: Some(50),
+            ..Default::default()
+        })?;
+        let usage = store.usage_breakdown_since(seven_days_ago)?;
+        Ok((calls, usage))
+    })
+    .await?;
     let recent_call = find_latest_business_call(&recent_project_calls)
         .map(|rec| build_recent_call_summary(&snap.config.data, rec, Some(id.as_str())));
 
-    let seven_days_ago = Utc::now().timestamp() - 7 * 86_400;
-    let call_stats: Vec<_> = state
-        .store
-        .usage_breakdown_since(seven_days_ago)?
-        .into_iter()
-        .filter(|r| r.project == id)
-        .collect();
+    let call_stats: Vec<_> = usage_rows.into_iter().filter(|r| r.project == id).collect();
 
     let redacted_upstreams: IndexMap<String, UpstreamDef> = pdoc
         .data
@@ -180,41 +182,50 @@ pub(super) async fn get_project_detail(
         .collect();
 
     let base_url = state.effective_mcp_base_url(&snap);
-    Ok(Json(json!({
-        "id": id,
-        "revision": pdoc.revision,
-        "entryUrl": format!("{base_url}?project={id}"),
-        "manifest": {
-            "name": pdoc.data.name,
-            "root": pdoc.data.root,
-            "description": pdoc.data.description,
-            "note": pdoc.data.note,
-            "color": pdoc.data.color,
-            "disabledTools": pdoc.data.disabled_tools,
-            "upstreams": redacted_upstreams,
+    Ok(Json(dto::ProjectDetail {
+        entry_url: format!("{base_url}?project={id}"),
+        id,
+        revision: pdoc.revision.clone(),
+        root_exists: std::path::Path::new(&pdoc.data.root).is_dir(),
+        manifest: dto::ProjectManifestView {
+            name: pdoc.data.name.clone(),
+            root: pdoc.data.root.clone(),
+            description: pdoc.data.description.clone(),
+            note: pdoc.data.note.clone(),
+            color: pdoc.data.color.clone(),
+            disabled_tools: pdoc.data.disabled_tools.clone(),
+            upstreams: redacted_upstreams,
         },
-        "onlineSessions": active_sessions,
-        "recentCall": recent_call,
-        "callStats7d": call_stats,
-        "knownAgents": snap.config.data.all_known_agent_ids(),
-    })))
+        online_sessions: active_sessions,
+        recent_call,
+        call_stats_7d: call_stats,
+        known_agents: snap.config.data.all_known_agent_ids(),
+    }))
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub(super) struct UpdateProjectPayload {
+    #[cfg_attr(test, ts(optional = nullable))]
     revision: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     new_id: Option<String>,
     name: String,
     root: String,
     #[serde(default, deserialize_with = "deserialize_patch_optional_text")]
+    #[cfg_attr(test, ts(optional = nullable, type = "string | null"))]
     description: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_patch_optional_text")]
+    #[cfg_attr(test, ts(optional = nullable, type = "string | null"))]
     note: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_patch_optional_text")]
+    #[cfg_attr(test, ts(optional = nullable, type = "string | null"))]
     color: Option<Option<String>>,
+    #[cfg_attr(test, ts(optional = nullable))]
     disabled_tools: Option<Vec<String>>,
+    #[cfg_attr(test, ts(optional = nullable))]
     upstreams: Option<IndexMap<String, UpstreamDef>>,
 }
 
@@ -290,6 +301,7 @@ pub(super) async fn update_project(
     };
 
     let manifest = ProjectManifest {
+        schema_version: existing.data.schema_version,
         name: payload.name.trim().to_string(),
         root: payload.root.trim().replace('\\', "/"),
         description,
@@ -299,7 +311,9 @@ pub(super) async fn update_project(
         upstreams,
     };
     validate_project_manifest(&target_id, &manifest)?;
+    snap.ensure_writable()?;
 
+    let mut config_update_res: ZevanResult<()> = Ok(());
     let rev = if is_renamed {
         let rev = rename_and_save_project_json(
             &state.paths.project_file(&id),
@@ -312,6 +326,11 @@ pub(super) async fn update_project(
         )?;
         state.store.rename_project(&id, &target_id)?;
         state.on_project_renamed(&id, &target_id);
+        config_update_res = super::update_config_with_retry(&state.paths, |cfg| {
+            let before = cfg.tool_overrides.clone();
+            rename_project_in_overrides(&mut cfg.tool_overrides, &id, &target_id);
+            cfg.tool_overrides != before
+        });
         rev
     } else {
         save_versioned_json(
@@ -324,6 +343,7 @@ pub(super) async fn update_project(
     };
 
     state.reload_from_disk().await?;
+    config_update_res?;
 
     // 取消被移除或停用的服务探测并对新增及变更的启用远程服务触发异步探测
     if !is_renamed {
@@ -335,7 +355,7 @@ pub(super) async fn update_project(
     }
     let new_root = manifest.root.as_str();
     for (uname, new_def) in &manifest.upstreams {
-        if !new_def.enabled || !new_def.transport.is_remote() {
+        if !new_def.enabled || !new_def.transport.is_remote() || new_def.is_managed() {
             state.cancel_upstream_probes(&target_id, uname);
             continue;
         }
@@ -347,7 +367,8 @@ pub(super) async fn update_project(
                         || !old_def.transport.is_remote()
                         || old_def.catalog_fingerprint(Some(old_root.as_str()))
                             != new_def.catalog_fingerprint(Some(new_root))
-                        || old_def.runtime_fingerprint() != new_def.runtime_fingerprint()
+                        || old_def.runtime_fingerprint(Some(old_root.as_str()))
+                            != new_def.runtime_fingerprint(Some(new_root))
                 }
             };
         if needs_probe {
@@ -356,9 +377,11 @@ pub(super) async fn update_project(
         }
     }
 
-    Ok(Json(
-        json!({ "ok": true, "id": target_id, "revision": rev }),
-    ))
+    Ok(Json(dto::ProjectMutationResponse {
+        ok: true,
+        id: target_id,
+        revision: rev,
+    }))
 }
 
 /// 删除项目配置文件
@@ -368,15 +391,21 @@ pub(super) async fn delete_project(
     Query(q): Query<RevisionQuery>,
 ) -> ZevanResult<impl IntoResponse> {
     validate_project_id(&id)?;
+    let snap = state.current_snapshot();
+    snap.ensure_writable()?;
     delete_project_file(
         &state.paths.project_file(&id),
         &state.paths.backups_dir,
         &id,
         q.revision.as_deref(),
     )?;
+    let config_update_res = super::update_config_with_retry(&state.paths, |cfg| {
+        remove_overrides_for_project(&mut cfg.tool_overrides, &id) > 0
+    });
     state.on_project_deleted(&id);
     state.reload_from_disk().await?;
-    Ok(Json(json!({ "ok": true })))
+    config_update_res?;
+    Ok(Json(dto::OkResponse { ok: true }))
 }
 
 #[derive(Deserialize)]
@@ -413,6 +442,7 @@ pub(super) async fn preview_global_tools(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// 校验项目更新 `note` 三态：省略保留、空值清空、非空 trim
     #[test]
@@ -691,8 +721,18 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::OK);
 
-        let mk_tool =
-            |name: &str| Tool::new(name.to_string(), "desc", Arc::new(serde_json::Map::new()));
+        let mk_tool = |name: &str, with_schema: bool| {
+            let mut schema = serde_json::Map::new();
+            if with_schema {
+                schema.insert("type".into(), json!("object"));
+                schema.insert(
+                    "properties".into(),
+                    json!({ "query": { "type": "string", "description": "Search text" } }),
+                );
+                schema.insert("required".into(), json!(["query"]));
+            }
+            Tool::new(name.to_string(), "desc", Arc::new(schema))
+        };
         state
             .store
             .upsert_catalog(&CatalogEntry {
@@ -702,7 +742,7 @@ mod tests {
                 fetched_at: 1000,
                 server_info: None,
                 instructions: None,
-                tools: vec![mk_tool("cursor_ping")],
+                tools: vec![mk_tool("cursor_ping", false)],
             })
             .unwrap();
         state
@@ -714,7 +754,7 @@ mod tests {
                 fetched_at: 1000,
                 server_info: None,
                 instructions: None,
-                tools: vec![mk_tool("claude_ping")],
+                tools: vec![mk_tool("claude_ping", true)],
             })
             .unwrap();
 
@@ -747,6 +787,14 @@ mod tests {
         assert_eq!(pv_claude["agent"], "claude-code");
         assert_eq!(pv_claude["totalTools"], 1);
         assert_eq!(pv_claude["tools"][0]["originalName"], "claude_ping");
+        assert_eq!(
+            pv_claude["tools"][0]["inputSchema"]["properties"]["query"]["type"],
+            "string"
+        );
+        assert_eq!(
+            pv_claude["tools"][0]["inputSchema"]["required"],
+            json!(["query"])
+        );
 
         let (_, pv_cursor) = send(
             Method::GET,
@@ -757,6 +805,7 @@ mod tests {
         assert_eq!(pv_cursor["agent"], "cursor");
         assert_eq!(pv_cursor["totalTools"], 1);
         assert_eq!(pv_cursor["tools"][0]["originalName"], "cursor_ping");
+        assert_eq!(pv_cursor["tools"][0]["inputSchema"], json!({}));
 
         // 校验按命名入口令牌绑定客户端预览
         let (_, tok_created) = send(
@@ -1169,6 +1218,8 @@ mod tests {
         state.register_gateway_stream(
             "stream-demo-1".into(),
             Some("demo-stream".into()),
+            false,
+            None,
             "codex".into(),
             Some("Codex Main".into()),
             Some("codex".into()),

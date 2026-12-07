@@ -1,0 +1,12 @@
+---
+source: crates/zevan-core/src/client_setup.rs
+---
+# 保留顶部注释
+model = "o3"
+
+[mcp_servers.keep-local]
+command = "uvx"
+
+[mcp_servers.zevan]
+url = "http://127.0.0.1:18765/gateway"
+http_headers = { Authorization = "Bearer zv_ent_snapshot_test_0001" }

@@ -3,18 +3,24 @@
 mod backup;
 mod calls;
 mod clients;
+pub(crate) mod dto;
+mod overrides;
 mod overview;
+mod overview_items;
 mod projects;
 mod settings;
 mod tokens;
 mod upstreams;
+mod upstreams_lifecycle;
 
 use std::{convert::Infallible, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
-    http::{StatusCode, header},
+    body::{Body, Bytes},
+    extract::{DefaultBodyLimit, Path, State},
+    http::{HeaderName, HeaderValue, Request, StatusCode, header},
+    middleware::Next,
     response::{
         IntoResponse, Redirect, Response,
         sse::{Event, KeepAlive, Sse},
@@ -24,15 +30,21 @@ use axum::{
 use futures::{Stream, StreamExt};
 use rust_embed::Embed;
 use serde::Deserialize;
-use serde_json::json;
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 
 use crate::{
-    config::{AppConfig, ConfigSnapshot, EntryToken, save_versioned_json},
-    error::ZevanResult,
-    state::GatewayState,
-    store::CallRecord,
+    config::{
+        AppConfig, CONFIG_MIGRATIONS, CURRENT_CONFIG_SCHEMA_VERSION, ConfigSnapshot, DataPaths,
+        EntryToken, normalize_optional_text, read_schema_versioned_json, save_versioned_json,
+    },
+    error::{REQUEST_ID_HEADER, ZevanError, ZevanResult, scope_request_id},
+    state::{GatewayEvent, GatewayState},
+    store::{CallRecord, ZevanStore},
 };
+
+const BACKUP_BODY_LIMIT_BYTES: usize = 16 * 1024 * 1024;
+const UI_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 
 #[derive(Embed)]
 #[folder = "../../ui/dist"]
@@ -46,7 +58,7 @@ pub(super) struct RevisionQuery {
 }
 
 /// 组装公开访问路由
-pub fn public_routes() -> Router<Arc<GatewayState>> {
+pub(crate) fn public_routes() -> Router<Arc<GatewayState>> {
     Router::new()
         .route("/health", get(get_health))
         .route("/", get(|| async { Redirect::temporary("/ui/") }))
@@ -56,9 +68,10 @@ pub fn public_routes() -> Router<Arc<GatewayState>> {
 }
 
 /// 组装管理面接口路由
-pub fn admin_api_routes() -> Router<Arc<GatewayState>> {
+pub(crate) fn admin_api_routes() -> Router<Arc<GatewayState>> {
     Router::new()
         .route("/overview", get(overview::get_overview))
+        .route("/runtime/memory", get(get_runtime_memory))
         .route("/events", get(stream_gateway_events))
         .route("/tokens", get(tokens::list_tokens))
         .route("/tokens/entry", post(tokens::create_entry_token))
@@ -88,6 +101,18 @@ pub fn admin_api_routes() -> Router<Arc<GatewayState>> {
         )
         .route("/upstreams/test", post(upstreams::test_upstream))
         .route(
+            "/upstreams/redact-preview",
+            post(upstreams::redact_upstream_preview),
+        )
+        .route(
+            "/upstreams/managed/preflight",
+            post(upstreams::preflight_managed_upstream_handler),
+        )
+        .route(
+            "/upstreams/sleep-all",
+            post(upstreams_lifecycle::sleep_all_upstreams_handler),
+        )
+        .route(
             "/upstreams/recheck-offline",
             post(upstreams::recheck_offline_upstreams),
         )
@@ -98,12 +123,42 @@ pub fn admin_api_routes() -> Router<Arc<GatewayState>> {
                 .delete(upstreams::delete_upstream),
         )
         .route(
+            "/upstreams/{scope}/{name}/start",
+            post(upstreams_lifecycle::start_upstream_handler),
+        )
+        .route(
+            "/upstreams/{scope}/{name}/sleep",
+            post(upstreams_lifecycle::sleep_upstream_handler),
+        )
+        .route(
+            "/upstreams/{scope}/{name}/restart",
+            post(upstreams_lifecycle::restart_upstream_handler),
+        )
+        .route(
             "/upstreams/{scope}/{name}/logs",
-            get(upstreams::get_upstream_logs),
+            get(upstreams::get_upstream_logs).delete(upstreams::clear_upstream_logs),
         )
         .route(
             "/upstreams/{scope}/{name}/tools/call",
             post(upstreams::call_upstream_tool_admin),
+        )
+        .route(
+            "/upstreams/{scope}/{name}/overrides",
+            get(overrides::list_service_overrides),
+        )
+        .route(
+            "/upstreams/{scope}/{name}/overrides/orphaned",
+            delete(overrides::clean_orphaned_overrides),
+        )
+        .route(
+            "/upstreams/{scope}/{name}/tools/{tool}/overrides",
+            get(overrides::get_tool_overrides)
+                .put(overrides::upsert_tool_override)
+                .delete(overrides::delete_tool_override),
+        )
+        .route(
+            "/upstreams/{scope}/{name}/tools/{tool}/overrides/preview",
+            post(overrides::preview_tool_override),
         )
         .route(
             "/projects",
@@ -123,6 +178,7 @@ pub fn admin_api_routes() -> Router<Arc<GatewayState>> {
         .route("/instances", get(upstreams::list_instances))
         .route("/instances/stop", post(upstreams::stop_instance))
         .route("/sessions", get(calls::list_sessions))
+        .route("/sessions/sync-tools", post(calls::sync_session_tools))
         .route("/calls", get(calls::list_calls).delete(calls::clear_calls))
         .route("/calls/{id}", get(calls::get_call_detail))
         .route("/rejected/clear", post(calls::clear_rejected_item))
@@ -136,14 +192,40 @@ pub fn admin_api_routes() -> Router<Arc<GatewayState>> {
         )
         .route("/settings/rotate-token", post(settings::rotate_token))
         .route("/backup/export", get(backup::backup_export))
-        .route("/backup/preview", post(backup::backup_preview))
-        .route("/backup/import", post(backup::backup_import))
+        .route(
+            "/backup/preview",
+            post(backup::backup_preview).layer(DefaultBodyLimit::max(BACKUP_BODY_LIMIT_BYTES)),
+        )
+        .route(
+            "/backup/import",
+            post(backup::backup_import).layer(DefaultBodyLimit::max(BACKUP_BODY_LIMIT_BYTES)),
+        )
         .route("/import/scan", post(backup::import_scan))
         .route("/import/apply", post(backup::import_apply))
 }
 
+/// 为请求生成追踪标识并写入响应头与日志上下文
+async fn request_id_middleware(req: Request<Body>, next: Next) -> Response {
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let span = tracing::info_span!(
+        "http_request",
+        request_id = %request_id,
+        method = %req.method(),
+        path = %req.uri().path(),
+    );
+    let mut resp = scope_request_id(request_id.clone(), next.run(req).instrument(span)).await;
+    if let Ok(val) = HeaderValue::from_str(&request_id) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static(REQUEST_ID_HEADER), val);
+    }
+    resp
+}
+
 /// 组装完整 HTTP 网关路由
-pub fn build_full_router(state: Arc<GatewayState>, shutdown_ct: CancellationToken) -> Router {
+pub(crate) fn build_full_router(
+    state: Arc<GatewayState>,
+    shutdown_ct: CancellationToken,
+) -> Router {
     let mcp_service = crate::mcp_server::build_mcp_service(state.clone(), shutdown_ct);
     let mcp_router = Router::new()
         .route_service("/gateway", mcp_service)
@@ -165,18 +247,19 @@ pub fn build_full_router(state: Arc<GatewayState>, shutdown_ct: CancellationToke
             state.clone(),
             crate::mcp_server::host_and_origin_guard,
         ))
+        .layer(axum::middleware::from_fn(request_id_middleware))
         .with_state(state)
 }
 
 async fn get_health(State(state): State<Arc<GatewayState>>) -> impl IntoResponse {
     let snap = state.current_snapshot();
-    Json(json!({
-        "status": "ok",
-        "version": env!("CARGO_PKG_VERSION"),
-        "listen": snap.config.data.listen,
-        "onlineSessions": state.count_online_connections(),
-        "runningInstances": state.upstream_pool.count_running_instances(),
-    }))
+    Json(dto::HealthResponse {
+        status: "ok",
+        version: env!("CARGO_PKG_VERSION"),
+        listen: snap.config.data.listen.clone(),
+        online_sessions: state.count_online_connections(),
+        running_instances: state.upstream_pool.count_running_instances(),
+    })
 }
 
 async fn serve_ui_index() -> Response {
@@ -192,22 +275,38 @@ async fn serve_ui_asset(Path(path): Path<String>) -> Response {
     }
 }
 
+/// 按嵌入资源路径返回对应的缓存控制头
+fn cache_control_for_embedded_file(file_path: &str) -> &'static str {
+    if file_path.starts_with("assets/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    }
+}
+
 fn serve_embedded_file(file_path: &str) -> Response {
+    let sec_headers = [
+        (header::CONTENT_SECURITY_POLICY, UI_CONTENT_SECURITY_POLICY),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::X_FRAME_OPTIONS, "DENY"),
+    ];
     match UiAssets::get(file_path) {
         Some(content) => {
             let mime = mime_guess::from_path(file_path).first_or_octet_stream();
+            let cache_control = cache_control_for_embedded_file(file_path);
             (
                 StatusCode::OK,
+                sec_headers,
                 [
                     (header::CONTENT_TYPE, mime.as_ref()),
-                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                    (header::X_FRAME_OPTIONS, "DENY"),
+                    (header::CACHE_CONTROL, cache_control),
                 ],
                 content.data.into_owned(),
             )
                 .into_response()
         }
-        None => (StatusCode::NOT_FOUND, "UI asset not found").into_response(),
+        None => (StatusCode::NOT_FOUND, sec_headers, "UI asset not found").into_response(),
     }
 }
 
@@ -231,7 +330,17 @@ async fn stream_gateway_events(
                         ));
                     }
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                    let ev = GatewayEvent::ResyncRequired { skipped };
+                    if let Ok(data) = serde_json::to_string(&ev) {
+                        return Some((
+                            Ok::<Event, Infallible>(
+                                Event::default().event(ev.event_name()).data(data),
+                            ),
+                            rx,
+                        ));
+                    }
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
             }
         }
@@ -304,27 +413,27 @@ pub(super) fn find_latest_business_call(calls: &[CallRecord]) -> Option<&CallRec
 }
 
 /// 将业务调用记录构造为拓扑展示用最近调用摘要
-pub(super) fn build_recent_call_summary(
+fn build_recent_call_summary(
     cfg: &AppConfig,
     rec: &CallRecord,
     project_override: Option<&str>,
-) -> serde_json::Value {
+) -> dto::RecentCallSummary {
     let proj_opt = project_override.or_else(|| {
         let trimmed = rec.project.trim();
         (!trimmed.is_empty()).then_some(trimmed)
     });
     let recent_client_kind = resolve_client_kind_for_agent(cfg, &rec.agent);
-    json!({
-        "clientId": crate::state::build_client_id(&rec.agent, proj_opt),
-        "clientName": rec.agent,
-        "clientKind": recent_client_kind,
-        "serverId": rec.upstream,
-        "toolName": rec.tool,
-        "durationMs": rec.duration_ms,
-        "ok": rec.status == "ok",
-        "ts": rec.ts,
-        "projectId": proj_opt,
-    })
+    dto::RecentCallSummary {
+        client_id: crate::state::build_client_id(&rec.agent, proj_opt),
+        client_name: rec.agent.clone(),
+        client_kind: recent_client_kind,
+        server_id: rec.upstream.clone(),
+        tool_name: rec.tool.clone(),
+        duration_ms: rec.duration_ms,
+        ok: rec.status == "ok",
+        ts: rec.ts,
+        project_id: proj_opt.map(String::from),
+    }
 }
 
 /// 校验并持久化全局配置后重载
@@ -333,6 +442,7 @@ pub(super) async fn save_and_reload_config(
     expected_rev: Option<&str>,
     cfg: &AppConfig,
 ) -> ZevanResult<String> {
+    state.current_snapshot().ensure_writable()?;
     cfg.validate()?;
     let rev = save_versioned_json(
         &state.paths.config_file,
@@ -343,4 +453,256 @@ pub(super) async fn save_and_reload_config(
     )?;
     state.reload_from_disk().await?;
     Ok(rev)
+}
+
+/// 解析可空 JSON 请求体
+pub(super) fn parse_optional_body<T: Default + for<'de> Deserialize<'de>>(
+    bytes: &Bytes,
+) -> ZevanResult<T> {
+    if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+        return Ok(T::default());
+    }
+    serde_json::from_slice(bytes)
+        .map_err(|e| ZevanError::Validation(format!("请求体 JSON 格式非法: {e}")))
+}
+
+/// 解析三态可选文本字段
+pub(super) fn deserialize_patch_optional_text<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let opt = Option::<String>::deserialize(deserializer)?;
+    Ok(Some(normalize_optional_text(opt.as_deref())))
+}
+
+/// 在阻塞线程池执行存储层只读查询
+pub(super) async fn run_store_read<T, F>(store: &Arc<ZevanStore>, f: F) -> ZevanResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&ZevanStore) -> ZevanResult<T> + Send + 'static,
+{
+    let store = Arc::clone(store);
+    tokio::task::spawn_blocking(move || f(&store))
+        .await
+        .map_err(|err| ZevanError::Internal(format!("存储读任务异常中止: {err}")))?
+}
+
+/// 乐观重试更新 `config.json` 派生配置，修订号冲突时重读磁盘最新版再写
+pub(super) fn update_config_with_retry<F>(paths: &DataPaths, mut mutate: F) -> ZevanResult<()>
+where
+    F: FnMut(&mut AppConfig) -> bool,
+{
+    const MAX_ATTEMPTS: usize = 4;
+    for attempt in 0..MAX_ATTEMPTS {
+        let (mut cfg, rev) = read_schema_versioned_json::<AppConfig>(
+            &paths.config_file,
+            CURRENT_CONFIG_SCHEMA_VERSION,
+            CONFIG_MIGRATIONS,
+        )?;
+        if !mutate(&mut cfg) {
+            return Ok(());
+        }
+        match save_versioned_json(
+            &paths.config_file,
+            &paths.backups_dir,
+            "config",
+            Some(&rev),
+            &cfg,
+        ) {
+            Ok(_) => return Ok(()),
+            Err(ZevanError::RevisionConflict) if attempt + 1 < MAX_ATTEMPTS => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(ZevanError::RevisionConflict)
+}
+
+/// 解析会话对应的客户端展示名称
+fn resolve_session_display_name(
+    token_name: Option<&str>,
+    client_name: &str,
+    agent: &str,
+) -> Option<String> {
+    if let Some(tk) = token_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+    {
+        return Some(tk.to_string());
+    }
+    let cname = client_name.trim();
+    if !cname.is_empty() {
+        return Some(cname.to_string());
+    }
+    let ag = agent.trim();
+    if !ag.is_empty() && ag != "unknown" {
+        return Some(ag.to_string());
+    }
+    None
+}
+
+/// 为运行中实例补全所属会话的客户端展示名称
+async fn enrich_instances_client_names(
+    state: &GatewayState,
+    instances: &mut [crate::upstream::InstanceInfoDto],
+) {
+    if !instances.iter().any(|i| i.owner_session.is_some()) {
+        return;
+    }
+    let mut name_by_session: std::collections::HashMap<String, String> = state
+        .list_active_sessions()
+        .into_iter()
+        .filter_map(|s| {
+            let name =
+                resolve_session_display_name(s.token_name.as_deref(), &s.client_name, &s.agent)?;
+            Some((s.id, name))
+        })
+        .collect();
+    let mut has_missing = false;
+    for inst in instances.iter_mut() {
+        if let Some(ref sid) = inst.owner_session {
+            if let Some(name) = name_by_session.get(sid) {
+                inst.client_name = Some(name.clone());
+            } else {
+                has_missing = true;
+            }
+        }
+    }
+    if has_missing
+        && let Ok(recent) = run_store_read(&state.store, |s| s.list_recent_sessions(100)).await
+    {
+        for rec in recent {
+            if let Some(name) = resolve_session_display_name(None, &rec.client_name, &rec.agent) {
+                name_by_session.entry(rec.id).or_insert(name);
+            }
+        }
+        for inst in instances.iter_mut() {
+            if inst.client_name.is_none()
+                && let Some(ref sid) = inst.owner_session
+                && let Some(name) = name_by_session.get(sid)
+            {
+                inst.client_name = Some(name.clone());
+            }
+        }
+    }
+}
+
+/// 补充受托管服务离线异常项并按作用域与名称去重
+fn append_offline_server_failures(
+    servers: &[dto::OverviewServerItem],
+    failed_upstreams: &mut Vec<dto::FailedInstanceItem>,
+) {
+    for srv in servers {
+        if !srv.enabled || !srv.status.is_offline() {
+            continue;
+        }
+        if failed_upstreams
+            .iter()
+            .any(|f| f.scope == srv.scope && f.name == srv.raw_name)
+        {
+            continue;
+        }
+        failed_upstreams.push(dto::FailedInstanceItem {
+            scope: srv.scope.clone(),
+            name: srv.raw_name.clone(),
+            transport: srv.transport,
+            kind: "failed".into(),
+            ts: srv
+                .lifecycle
+                .last_active_at
+                .unwrap_or_else(|| chrono::Utc::now().timestamp()),
+            message: srv
+                .lifecycle
+                .last_error
+                .clone()
+                .unwrap_or_else(|| "服务离线".into()),
+        });
+    }
+}
+
+/// 轻量运行时内存采样接口，读取主进程与运行中托管服务内存
+async fn get_runtime_memory(State(state): State<Arc<GatewayState>>) -> impl IntoResponse {
+    let (self_memory_bytes, memory_map) =
+        state.upstream_pool.sample_running_memory_with_self().await;
+    let mut services: Vec<dto::RuntimeServiceMemoryItem> = memory_map
+        .into_iter()
+        .map(
+            |((scope, name), memory_bytes)| dto::RuntimeServiceMemoryItem {
+                scope,
+                name,
+                memory_bytes,
+            },
+        )
+        .collect();
+    services.sort_by(|a, b| (&a.scope, &a.name).cmp(&(&b.scope, &b.name)));
+    Json(dto::RuntimeMemoryResponse {
+        self_memory_bytes,
+        services,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_file_cache_control_sets_immutable_for_hashed_assets_and_no_cache_for_index() {
+        assert_eq!(
+            cache_control_for_embedded_file("assets/index-AbCd1234.js"),
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(
+            cache_control_for_embedded_file("assets/react-vendor-XyZ987.js"),
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(cache_control_for_embedded_file("index.html"), "no-cache");
+        assert_eq!(cache_control_for_embedded_file("theme-boot.js"), "no-cache");
+    }
+
+    #[test]
+    fn update_config_with_retry_retries_on_concurrent_revision_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let initial = AppConfig::generate_default();
+        save_versioned_json(
+            &paths.config_file,
+            &paths.backups_dir,
+            "config",
+            None,
+            &initial,
+        )
+        .unwrap();
+
+        let mut attempts = 0usize;
+        update_config_with_retry(&paths, |cfg| {
+            attempts += 1;
+            if attempts == 1 {
+                let mut concurrent = cfg.clone();
+                concurrent.close_to_tray = !concurrent.close_to_tray;
+                save_versioned_json(
+                    &paths.config_file,
+                    &paths.backups_dir,
+                    "config",
+                    None,
+                    &concurrent,
+                )
+                .unwrap();
+            }
+            cfg.freeze_session_tools = !cfg.freeze_session_tools;
+            true
+        })
+        .unwrap();
+
+        assert_eq!(attempts, 2);
+        let (latest, _): (AppConfig, String) = read_schema_versioned_json(
+            &paths.config_file,
+            CURRENT_CONFIG_SCHEMA_VERSION,
+            CONFIG_MIGRATIONS,
+        )
+        .unwrap();
+        assert_eq!(latest.close_to_tray, !initial.close_to_tray);
+        assert_eq!(latest.freeze_session_tools, !initial.freeze_session_tools);
+    }
 }

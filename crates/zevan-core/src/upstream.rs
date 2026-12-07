@@ -1,66 +1,57 @@
 //! 上游传输启动、连接探测、实例池与生命周期控制
 
 use std::{
-    collections::{HashMap, VecDeque},
-    fs::{self, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
-    path::{Path, PathBuf},
-    process::Stdio,
+    collections::{HashMap, HashSet, VecDeque},
+    fs,
     sync::{
-        Arc, OnceLock, Weak,
+        Arc,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 
 use chrono::Utc;
-use http::{HeaderMap, HeaderName, HeaderValue};
 use parking_lot::Mutex;
-#[cfg(windows)]
-use process_wrap::tokio::JobObject;
-use process_wrap::tokio::{CommandWrap, KillOnDrop};
 #[expect(deprecated, reason = "兼容 MCP 2025-03-26 协议 roots 能力")]
 use rmcp::model::{ListRootsResult, Root};
 use rmcp::{
     ClientHandler, ErrorData as McpError, Peer, RoleClient, RoleServer,
     model::{
-        CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig,
-        ElicitRequestParams, ElicitResult, ErrorCode, Implementation, ProgressNotificationParam,
-        ProgressToken, RequestParamsMeta, Tool,
+        CallToolRequest, CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig,
+        ClientRequest, ElicitRequestParams, ElicitResult, ErrorCode, GetPromptRequest,
+        GetPromptRequestParams, GetPromptResult, Implementation, ProgressNotificationParam,
+        ProgressToken, ReadResourceRequest, ReadResourceRequestParams, ReadResourceResult,
+        ServerResult, Tool,
     },
-    service::{
-        ClientLifecycleMode, ClientServiceExt, NotificationContext, RequestContext, RunningService,
-    },
-    transport::{
-        StreamableHttpClientTransport, TokioChildProcess,
-        streamable_http_client::StreamableHttpClientTransportConfig,
-    },
+    service::{NotificationContext, PeerRequestOptions, RequestContext},
 };
 use serde::Serialize;
-use tokio::{
-    io::{AsyncBufReadExt, BufReader},
-    process::ChildStderr,
-    sync::{Mutex as AsyncMutex, mpsc},
-};
+use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use crate::{
+    api::dto::UpstreamStatus,
     config::{
-        DataPaths, ExpandContext, ExpandedUpstream, ShareScope, TransportKind, UpstreamDef,
-        catalog_scope_key,
+        ConfigSnapshot, DEFAULT_IDLE_SLEEP_SEC, DataPaths, ExpandContext, ManagedRuntimeKind,
+        ShareScope, SleepPolicy, TransportKind, UpstreamDef, catalog_scope_key,
     },
     error::{ZevanError, ZevanResult},
+    managed::{
+        DEFAULT_SERVICE_LOG_CAPACITY, LifecycleState, ManagedRuntimeManager,
+        ServiceLifecycleSnapshot, ServiceLogStore,
+    },
+    process_memory::{
+        ProcessTreeHandle, ProcessTreeTarget, sample_memory_batch,
+        sample_process_trees_memory_bytes,
+    },
     redact::redact_error_text,
-    sse_client::LegacySseClientTransport,
     store::{CatalogEntry, ZevanStore},
+    upstream_log::snapshot_tail,
+    upstream_transport::spawn_and_handshake,
 };
 
-const MAX_STDERR_TAIL_LINES: usize = 300;
-/// 单个上游标准错误日志文件大小上限 4 MiB
-pub(crate) const MAX_UPSTREAM_LOG_BYTES: u64 = 4 * 1024 * 1024;
-/// 读取上游日志尾部的固定窗口大小 64 KiB
-pub(crate) const LOG_TAIL_WINDOW_BYTES: u64 = 64 * 1024;
+pub(crate) use crate::upstream_log::{read_upstream_log_tail, truncate_upstream_log};
 
 /// 实例池唯一键
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -117,15 +108,35 @@ impl InstanceKey {
 #[derive(Debug, Clone, Copy)]
 pub struct UpstreamChangedEvent;
 
+/// 单条上游在飞请求的进度路由与空闲计时重置句柄
+#[derive(Clone)]
+pub(crate) struct ProgressRoute {
+    pub downstream_peer: Option<Peer<RoleServer>>,
+    pub downstream_token: Option<ProgressToken>,
+    pub idle_reset: Arc<Notify>,
+}
+
+/// 保证任意退出路径自动清理进度路由条目
+struct ProgressRouteGuard {
+    routes: Arc<Mutex<HashMap<ProgressToken, ProgressRoute>>>,
+    token: ProgressToken,
+}
+
+impl Drop for ProgressRouteGuard {
+    fn drop(&mut self) {
+        self.routes.lock().remove(&self.token);
+    }
+}
+
 /// 上游侧 `ClientHandler` 实现
 #[derive(Clone)]
-pub struct UpstreamClientHandler {
+pub(crate) struct UpstreamClientHandler {
     upstream_name: String,
     defined_in: String,
     project_root: Option<String>,
     catalog_fingerprint: String,
     store: Arc<ZevanStore>,
-    progress_routes: Arc<Mutex<HashMap<ProgressToken, Peer<RoleServer>>>>,
+    progress_routes: Arc<Mutex<HashMap<ProgressToken, ProgressRoute>>>,
     changed_tx: mpsc::UnboundedSender<UpstreamChangedEvent>,
 }
 
@@ -176,15 +187,21 @@ impl ClientHandler for UpstreamClientHandler {
 
     async fn on_progress(
         &self,
-        params: ProgressNotificationParam,
+        mut params: ProgressNotificationParam,
         _context: NotificationContext<RoleClient>,
     ) {
-        let target_peer = {
+        let route = {
             let routes = self.progress_routes.lock();
             routes.get(&params.progress_token).cloned()
         };
-        if let Some(peer) = target_peer {
-            let _ = peer.notify_progress(params).await;
+        if let Some(route) = route {
+            route.idle_reset.notify_one();
+            if let (Some(peer), Some(downstream_token)) =
+                (route.downstream_peer, route.downstream_token)
+            {
+                params.progress_token = downstream_token;
+                let _ = peer.notify_progress(params).await;
+            }
         }
     }
 
@@ -224,36 +241,36 @@ impl ClientHandler for UpstreamClientHandler {
     }
 }
 
-pub struct ManagedInstance {
+pub(crate) struct ManagedInstance {
     // 进程内唯一实例编号
     pub instance_id: u64,
-    pub key: InstanceKey,
     pub defined_in: String,
     pub runtime_fingerprint: String,
     pub catalog_fingerprint: String,
     pub transport: TransportKind,
     pub pid: Option<u32>,
+    pub process_tree: Option<Arc<ProcessTreeHandle>>,
     pub started_at: i64,
     pub last_used_at: Mutex<i64>,
     pub last_used_instant: Mutex<Instant>,
     pub owner_session: Option<String>,
     pub peer: Peer<RoleClient>,
-    pub progress_routes: Arc<Mutex<HashMap<ProgressToken, Peer<RoleServer>>>>,
+    pub progress_routes: Arc<Mutex<HashMap<ProgressToken, ProgressRoute>>>,
     pub stderr_tail: Arc<Mutex<VecDeque<String>>>,
     shutdown_tx: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
 }
 
 impl ManagedInstance {
-    pub fn touch(&self) {
+    pub(crate) fn touch(&self) {
         *self.last_used_at.lock() = Utc::now().timestamp();
         *self.last_used_instant.lock() = Instant::now();
     }
 
-    pub fn is_closed(&self) -> bool {
+    pub(crate) fn is_closed(&self) -> bool {
         self.peer.is_transport_closed()
     }
 
-    pub fn stop(&self) {
+    pub(crate) fn stop(&self) {
         if let Some(tx) = self.shutdown_tx.lock().take() {
             let _ = tx.send(());
         }
@@ -262,20 +279,31 @@ impl ManagedInstance {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "InstanceInfo"))]
 pub struct InstanceInfoDto {
     pub key: String,
     pub upstream: String,
+    #[cfg_attr(test, ts(as = "ShareScope"))]
     pub share: String,
     pub defined_in: String,
     pub transport: TransportKind,
     pub pid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<ManagedRuntimeKind>,
+    pub managed: bool,
     pub started_at: i64,
     pub last_used_at: i64,
     pub owner_session: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub client_name: Option<String>,
     pub running: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct UpstreamRuntimeStatus {
     /// `"failed"` | `"exited"`
@@ -344,19 +372,23 @@ pub(crate) fn resolve_upstream_status(
     running_count: usize,
     liveness: Option<&UpstreamLiveness>,
     has_catalog: bool,
-) -> &str {
+) -> UpstreamStatus {
     if !enabled {
-        "disabled"
+        UpstreamStatus::Disabled
     } else if running_count > 0 {
-        "running"
+        UpstreamStatus::Running
     } else if let Some(status) = liveness.and_then(|lv| lv.failure_status()) {
-        status.kind.as_str()
+        if status.kind == "exited" {
+            UpstreamStatus::Exited
+        } else {
+            UpstreamStatus::Failed
+        }
     } else if matches!(liveness, Some(UpstreamLiveness::Verified { .. })) && has_catalog {
-        "ready"
+        UpstreamStatus::Ready
     } else if has_catalog {
-        "standby"
+        UpstreamStatus::Standby
     } else {
-        "unprobed"
+        UpstreamStatus::Unprobed
     }
 }
 
@@ -399,12 +431,15 @@ pub enum ProbeExecution {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct TestConnectionResult {
     pub ok: bool,
     pub duration_ms: i64,
+    #[cfg_attr(test, ts(type = "{ name: string; version: string } | null"))]
     pub server_info: Option<Implementation>,
     pub instructions: Option<String>,
+    #[cfg_attr(test, ts(type = "Array<{ name: string; description?: string }>"))]
     pub tools: Vec<Tool>,
     pub stderr_tail: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -423,13 +458,42 @@ pub struct CallUpstreamParams<'a> {
     pub progress_token: Option<ProgressToken>,
     pub downstream_peer: Option<Peer<RoleServer>>,
     pub cancel_token: CancellationToken,
+    pub idle_timeout: Duration,
+}
+
+/// 透传单次上游 RPC 请求的目标实例与调用上下文
+pub struct PeerForwardTarget<'a> {
+    pub key: InstanceKey,
+    pub defined_in: &'a str,
+    pub def: &'a UpstreamDef,
+    pub project: Option<&'a str>,
+    pub project_root: Option<&'a str>,
+    pub agent: &'a str,
+    pub progress_token: Option<ProgressToken>,
+    pub downstream_peer: Option<Peer<RoleServer>>,
+    pub cancel_token: CancellationToken,
+    pub idle_timeout: Duration,
 }
 
 pub enum UpstreamCallOutcome {
     Result(CallToolResult),
     Failed(String),
     Cancelled,
+    TimedOut(Duration),
 }
+
+enum UpstreamRawOutcome {
+    Response(Box<ServerResult>, Arc<ManagedInstance>),
+    Failed(String),
+    Cancelled,
+    TimedOut(Duration),
+}
+
+/// 上游唤醒事件通知回调类型
+pub(crate) type UpstreamWakingCallback = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+/// 上游故障通知回调类型
+pub(crate) type UpstreamFailureCallback = Arc<dyn Fn() + Send + Sync>;
 
 /// `SharedUpstreamPool` 内部共享状态引用
 #[derive(Clone)]
@@ -437,6 +501,15 @@ struct PoolSharedRefs {
     instances: Arc<Mutex<HashMap<InstanceKey, Arc<ManagedInstance>>>>,
     liveness: Arc<Mutex<HashMap<(String, String), UpstreamLiveness>>>,
     liveness_seq: Arc<AtomicU64>,
+    failure_cb: Arc<Mutex<Option<UpstreamFailureCallback>>>,
+}
+
+impl PoolSharedRefs {
+    fn notify_failure(&self) {
+        if let Some(cb) = self.failure_cb.lock().clone() {
+            cb();
+        }
+    }
 }
 
 /// 监视实例退出上下文
@@ -497,6 +570,7 @@ fn handle_watched_instance_exit(
                 seq,
             },
         );
+        shared_refs.notify_failure();
     }
 }
 
@@ -509,6 +583,14 @@ pub struct SharedUpstreamPool {
     next_instance_id: AtomicU64,
     flight_locks: Mutex<HashMap<InstanceKey, Arc<AsyncMutex<()>>>>,
     changed_tx: mpsc::UnboundedSender<UpstreamChangedEvent>,
+    /// 服务级内存环形日志缓冲
+    service_logs: Arc<ServiceLogStore>,
+    /// 受托管 HTTP/SSE 进程与容器管理器
+    managed_runtime: Arc<ManagedRuntimeManager>,
+    /// 处于显式或空闲休眠态的 STDIO 服务集合
+    sleeping_stdio: Mutex<HashSet<(String, String)>>,
+    /// 唤醒中广播回调
+    waking_cb: Mutex<Option<UpstreamWakingCallback>>,
 }
 
 impl SharedUpstreamPool {
@@ -517,6 +599,23 @@ impl SharedUpstreamPool {
         store: Arc<ZevanStore>,
         changed_tx: mpsc::UnboundedSender<UpstreamChangedEvent>,
     ) -> Self {
+        let service_logs = Arc::new(ServiceLogStore::new(DEFAULT_SERVICE_LOG_CAPACITY));
+        let managed_runtime = Arc::new(ManagedRuntimeManager::new(
+            paths.clone(),
+            service_logs.clone(),
+            CancellationToken::new(),
+        ));
+        Self::new_with_runtime(paths, store, changed_tx, service_logs, managed_runtime)
+    }
+
+    /// 注入共享日志存储与托管运行时构造实例池
+    pub fn new_with_runtime(
+        paths: DataPaths,
+        store: Arc<ZevanStore>,
+        changed_tx: mpsc::UnboundedSender<UpstreamChangedEvent>,
+        service_logs: Arc<ServiceLogStore>,
+        managed_runtime: Arc<ManagedRuntimeManager>,
+    ) -> Self {
         Self {
             paths,
             store,
@@ -524,11 +623,43 @@ impl SharedUpstreamPool {
                 instances: Arc::new(Mutex::new(HashMap::new())),
                 liveness: Arc::new(Mutex::new(HashMap::new())),
                 liveness_seq: Arc::new(AtomicU64::new(0)),
+                failure_cb: Arc::new(Mutex::new(None)),
             },
             next_instance_id: AtomicU64::new(0),
             flight_locks: Mutex::new(HashMap::new()),
             changed_tx,
+            service_logs,
+            managed_runtime,
+            sleeping_stdio: Mutex::new(HashSet::new()),
+            waking_cb: Mutex::new(None),
         }
+    }
+
+    /// 绑定服务唤醒中广播回调
+    pub fn set_waking_callback(&self, cb: UpstreamWakingCallback) {
+        *self.waking_cb.lock() = Some(cb);
+    }
+
+    /// 绑定上游故障通知回调
+    pub fn set_failure_callback(&self, cb: UpstreamFailureCallback) {
+        *self.shared.failure_cb.lock() = Some(cb);
+    }
+
+    /// 触发唤醒中广播回调
+    fn emit_waking(&self, scope: &str, name: &str) {
+        if let Some(cb) = self.waking_cb.lock().clone() {
+            cb(scope, name);
+        }
+    }
+
+    /// 返回服务日志环形缓冲引用
+    pub fn service_logs(&self) -> &Arc<ServiceLogStore> {
+        &self.service_logs
+    }
+
+    /// 返回托管运行时管理器引用
+    pub fn managed_runtime(&self) -> &Arc<ManagedRuntimeManager> {
+        &self.managed_runtime
     }
 
     /// 读取当前验活状态表的单调序号快照
@@ -565,10 +696,64 @@ impl SharedUpstreamPool {
         } else {
             project_root
         });
+        let service_data_dir_path = self.paths.service_data_dir(defined_in, upstream_name);
+        if def.transport == TransportKind::Stdio
+            && def.uses_service_data_dir()
+            && let Err(err) = fs::create_dir_all(&service_data_dir_path)
+        {
+            let err_msg = redact_error_text(&format!(
+                "创建服务隔离数据目录失败 `{}`: {err}",
+                service_data_dir_path.display()
+            ));
+            if options.record_liveness {
+                self.record_failure(
+                    defined_in,
+                    upstream_name,
+                    "failed",
+                    &err_msg,
+                    vec![],
+                    Some(&catalog_fp),
+                );
+            }
+            return failed_probe_execution(start, None, None, vec![], err_msg);
+        }
+        let service_data_dir = service_data_dir_path.to_string_lossy().replace('\\', "/");
+        if def.is_managed() && options.timeout_cap.is_none() {
+            let scope_cb = defined_in.to_string();
+            let name_cb = upstream_name.to_string();
+            if let Err(err_msg) = self
+                .managed_runtime
+                .ensure_running(
+                    defined_in,
+                    upstream_name,
+                    def,
+                    project_id,
+                    project_root,
+                    || {
+                        self.emit_waking(&scope_cb, &name_cb);
+                    },
+                )
+                .await
+            {
+                let safe = redact_error_text(&err_msg);
+                if options.record_liveness {
+                    self.record_failure(
+                        defined_in,
+                        upstream_name,
+                        "failed",
+                        &safe,
+                        vec![],
+                        Some(&catalog_fp),
+                    );
+                }
+                return failed_probe_execution(start, None, None, vec![], safe);
+            }
+        }
         let ctx = ExpandContext {
             project: project_id,
             project_root,
             agent: Some("test"),
+            service_data_dir: Some(&service_data_dir),
         };
         let expanded = match def.expand(&ctx) {
             Ok(ex) => ex,
@@ -606,7 +791,7 @@ impl SharedUpstreamPool {
         };
 
         let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
-        let log_path = self.paths.upstream_log_file(upstream_name);
+        let log_path = self.paths.upstream_log_file(defined_in, upstream_name);
 
         let spawn_fut = tokio::time::timeout(
             effective_timeout,
@@ -615,6 +800,11 @@ impl SharedUpstreamPool {
                 handler,
                 stderr_tail.clone(),
                 log_path,
+                Some((
+                    self.service_logs.clone(),
+                    defined_in.to_string(),
+                    upstream_name.to_string(),
+                )),
                 connect_timeout,
             ),
         );
@@ -629,7 +819,7 @@ impl SharedUpstreamPool {
             None => spawn_fut.await,
         };
 
-        let (service, _pid) = match spawned {
+        let (service, _pid, _process_tree) = match spawned {
             Ok(Ok(pair)) => pair,
             Ok(Err(err_msg)) => {
                 let err_msg = redact_error_text(&err_msg);
@@ -783,88 +973,231 @@ impl SharedUpstreamPool {
         }
     }
 
-    pub async fn call_tool(&self, params: CallUpstreamParams<'_>) -> UpstreamCallOutcome {
+    /// 返回所有运行中实例当前的活跃进度路由总数
+    pub fn active_progress_route_count(&self) -> usize {
+        let instances: Vec<Arc<ManagedInstance>> =
+            self.shared.instances.lock().values().cloned().collect();
+        instances
+            .iter()
+            .map(|inst| inst.progress_routes.lock().len())
+            .sum()
+    }
+
+    /// 统一发送可取消、带进度路由与空闲超时的上游请求
+    async fn send_upstream_request(
+        &self,
+        target: PeerForwardTarget<'_>,
+        request: ClientRequest,
+    ) -> UpstreamRawOutcome {
         let instance = match self
             .get_or_spawn_instance(
-                &params.key,
-                params.defined_in,
-                params.def,
-                params.project,
-                params.project_root,
-                params.agent,
+                &target.key,
+                target.defined_in,
+                target.def,
+                target.project,
+                target.project_root,
+                target.agent,
             )
             .await
         {
             Ok(inst) => inst,
-            Err(err_msg) => return UpstreamCallOutcome::Failed(redact_error_text(&err_msg)),
+            Err(err_msg) => return UpstreamRawOutcome::Failed(redact_error_text(&err_msg)),
         };
 
         instance.touch();
 
-        let mut req_params = CallToolRequestParams::new(params.tool_name.to_string());
-        if let Some(args) = params.arguments {
-            req_params.arguments = Some(args);
-        }
-
-        let registered_token = if let (Some(tok), Some(peer)) =
-            (params.progress_token.clone(), params.downstream_peer)
+        let mut handle = match instance
+            .peer
+            .send_cancellable_request(request, PeerRequestOptions::no_options())
+            .await
         {
-            instance.progress_routes.lock().insert(tok.clone(), peer);
-            req_params.set_progress_token(tok.clone());
-            Some(tok)
-        } else {
-            None
+            Ok(h) => h,
+            Err(err) => {
+                let err_text = self.handle_request_service_error(&target.key, &instance, err);
+                return UpstreamRawOutcome::Failed(err_text);
+            }
         };
 
-        let call_fut = instance.peer.call_tool(req_params);
-        let outcome = tokio::select! {
-            biased;
-            _ = params.cancel_token.cancelled() => {
-                UpstreamCallOutcome::Cancelled
-            }
-            res = call_fut => {
-                match res {
-                    Ok(result) => {
-                        self.record_verified(
-                            params.defined_in,
-                            params.key.upstream_name(),
-                            &instance.catalog_fingerprint,
-                        );
-                        UpstreamCallOutcome::Result(result)
-                    }
-                    Err(err) => {
-                        let err_text = redact_error_text(&err.to_string());
-                        if instance.is_closed() {
-                            self.evict_instance(
-                                &params.key,
-                                instance.instance_id,
-                                "exited",
-                                "上游连接或进程在调用期间断开",
-                            );
-                        } else if matches!(
-                            err,
-                            rmcp::service::ServiceError::TransportSend(_)
-                                | rmcp::service::ServiceError::TransportClosed
-                        ) {
-                            self.evict_instance(
-                                &params.key,
-                                instance.instance_id,
-                                "failed",
-                                &err_text,
-                            );
-                        }
-                        UpstreamCallOutcome::Failed(err_text)
-                    }
+        let idle_reset = Arc::new(Notify::new());
+        let route_token = handle.progress_token.clone();
+        instance.progress_routes.lock().insert(
+            route_token.clone(),
+            ProgressRoute {
+                downstream_peer: target.downstream_peer,
+                downstream_token: target.progress_token,
+                idle_reset: idle_reset.clone(),
+            },
+        );
+        let _route_guard = ProgressRouteGuard {
+            routes: instance.progress_routes.clone(),
+            token: route_token,
+        };
+
+        enum WaitOutcome {
+            Response(Box<Result<ServerResult, rmcp::ServiceError>>),
+            Cancelled,
+            TimedOut,
+        }
+
+        let idle_timeout = target.idle_timeout;
+        let idle_sleep = tokio::time::sleep(idle_timeout);
+        tokio::pin!(idle_sleep);
+
+        let wait_outcome = loop {
+            tokio::select! {
+                biased;
+                _ = target.cancel_token.cancelled() => {
+                    break WaitOutcome::Cancelled;
+                }
+                res = &mut handle.rx => {
+                    let unwrapped = match res {
+                        Ok(inner) => inner,
+                        Err(_) => Err(rmcp::ServiceError::TransportClosed),
+                    };
+                    break WaitOutcome::Response(Box::new(unwrapped));
+                }
+                _ = idle_reset.notified() => {
+                    idle_sleep
+                        .as_mut()
+                        .reset(tokio::time::Instant::now() + idle_timeout);
+                }
+                _ = &mut idle_sleep => {
+                    break WaitOutcome::TimedOut;
                 }
             }
         };
 
-        if let Some(tok) = registered_token {
-            instance.progress_routes.lock().remove(&tok);
-        }
+        let outcome = match wait_outcome {
+            WaitOutcome::Cancelled => {
+                let _ = handle
+                    .cancel(Some("cancelled by downstream".to_string()))
+                    .await;
+                UpstreamRawOutcome::Cancelled
+            }
+            WaitOutcome::TimedOut => {
+                let _ = handle
+                    .cancel(Some("upstream idle timeout".to_string()))
+                    .await;
+                UpstreamRawOutcome::TimedOut(idle_timeout)
+            }
+            WaitOutcome::Response(resp_box) => match *resp_box {
+                Ok(resp) => UpstreamRawOutcome::Response(Box::new(resp), instance.clone()),
+                Err(err) => {
+                    let err_text = self.handle_request_service_error(&target.key, &instance, err);
+                    UpstreamRawOutcome::Failed(err_text)
+                }
+            },
+        };
 
         instance.touch();
+        if target.def.is_managed() {
+            self.managed_runtime
+                .touch(target.defined_in, target.key.upstream_name());
+        }
         outcome
+    }
+
+    /// 脱敏上游请求错误并按传输断连情况驱逐失效实例
+    fn handle_request_service_error(
+        &self,
+        key: &InstanceKey,
+        instance: &ManagedInstance,
+        err: rmcp::ServiceError,
+    ) -> String {
+        let err_text = redact_error_text(&err.to_string());
+        if instance.is_closed() {
+            self.evict_instance(
+                key,
+                instance.instance_id,
+                "exited",
+                "上游连接或进程在调用期间断开",
+            );
+        } else if matches!(
+            err,
+            rmcp::service::ServiceError::TransportSend(_)
+                | rmcp::service::ServiceError::TransportClosed
+        ) {
+            self.evict_instance(key, instance.instance_id, "failed", &err_text);
+        }
+        err_text
+    }
+
+    pub async fn call_tool(&self, params: CallUpstreamParams<'_>) -> UpstreamCallOutcome {
+        let mut req_params = CallToolRequestParams::new(params.tool_name.to_string());
+        if let Some(args) = params.arguments {
+            req_params.arguments = Some(args);
+        }
+        let target = PeerForwardTarget {
+            key: params.key.clone(),
+            defined_in: params.defined_in,
+            def: params.def,
+            project: params.project,
+            project_root: params.project_root,
+            agent: params.agent,
+            progress_token: params.progress_token,
+            downstream_peer: params.downstream_peer,
+            cancel_token: params.cancel_token,
+            idle_timeout: params.idle_timeout,
+        };
+        let req = ClientRequest::CallToolRequest(CallToolRequest::new(req_params));
+        match self.send_upstream_request(target, req).await {
+            UpstreamRawOutcome::Response(resp, instance) => match *resp {
+                ServerResult::CallToolResult(result) => {
+                    self.record_verified(
+                        params.defined_in,
+                        params.key.upstream_name(),
+                        &instance.catalog_fingerprint,
+                    );
+                    UpstreamCallOutcome::Result(result)
+                }
+                _ => UpstreamCallOutcome::Failed("上游返回了非预期工具调用响应类型".into()),
+            },
+            UpstreamRawOutcome::Failed(err_text) => UpstreamCallOutcome::Failed(err_text),
+            UpstreamRawOutcome::Cancelled => UpstreamCallOutcome::Cancelled,
+            UpstreamRawOutcome::TimedOut(timeout) => UpstreamCallOutcome::TimedOut(timeout),
+        }
+    }
+
+    /// 透传资源读取请求，共用进度路由、取消与空闲超时机制
+    pub async fn read_resource(
+        &self,
+        target: PeerForwardTarget<'_>,
+        params: ReadResourceRequestParams,
+    ) -> Result<ReadResourceResult, String> {
+        let req = ClientRequest::ReadResourceRequest(ReadResourceRequest::new(params));
+        match self.send_upstream_request(target, req).await {
+            UpstreamRawOutcome::Response(resp, _) => match *resp {
+                ServerResult::ReadResourceResult(res) => Ok(res),
+                _ => Err("上游返回了非预期资源响应类型".into()),
+            },
+            UpstreamRawOutcome::Failed(err_text) => Err(err_text),
+            UpstreamRawOutcome::Cancelled => Err("request cancelled".into()),
+            UpstreamRawOutcome::TimedOut(timeout) => Err(format!(
+                "UPSTREAM_TIMEOUT: 上游在 {}ms 内未返回结果或进度",
+                timeout.as_millis()
+            )),
+        }
+    }
+
+    /// 透传提示词读取请求，共用进度路由、取消与空闲超时机制
+    pub async fn get_prompt(
+        &self,
+        target: PeerForwardTarget<'_>,
+        params: GetPromptRequestParams,
+    ) -> Result<GetPromptResult, String> {
+        let req = ClientRequest::GetPromptRequest(GetPromptRequest::new(params));
+        match self.send_upstream_request(target, req).await {
+            UpstreamRawOutcome::Response(resp, _) => match *resp {
+                ServerResult::GetPromptResult(res) => Ok(res),
+                _ => Err("上游返回了非预期提示词响应类型".into()),
+            },
+            UpstreamRawOutcome::Failed(err_text) => Err(err_text),
+            UpstreamRawOutcome::Cancelled => Err("request cancelled".into()),
+            UpstreamRawOutcome::TimedOut(timeout) => Err(format!(
+                "UPSTREAM_TIMEOUT: 上游在 {}ms 内未返回结果或进度",
+                timeout.as_millis()
+            )),
+        }
     }
 
     async fn get_or_spawn_instance(
@@ -876,10 +1209,24 @@ impl SharedUpstreamPool {
         project_root: Option<&str>,
         agent: &str,
     ) -> Result<Arc<ManagedInstance>, String> {
-        let runtime_fp = def.runtime_fingerprint();
+        let fp_root = if defined_in == "global" {
+            None
+        } else {
+            project_root
+        };
+        let runtime_fp = def.runtime_fingerprint(fp_root);
 
         if let Some(existing) = self.get_live_instance(key, &runtime_fp) {
-            return Ok(existing);
+            if !def.is_managed()
+                || self
+                    .managed_runtime
+                    .is_running(defined_in, key.upstream_name())
+            {
+                return Ok(existing);
+            }
+            // 托管宿主已休眠或重启时先移除旧客户端连接
+            let _ = self.shared.instances.lock().remove(key);
+            existing.stop();
         }
 
         let lock = {
@@ -891,27 +1238,75 @@ impl SharedUpstreamPool {
         };
         let _guard = lock.lock().await;
 
-        if let Some(existing) = self.get_live_instance(key, &runtime_fp) {
+        if let Some(existing) = self.get_live_instance(key, &runtime_fp)
+            && (!def.is_managed()
+                || self
+                    .managed_runtime
+                    .is_running(defined_in, key.upstream_name()))
+        {
             return Ok(existing);
         }
 
+        let upstream_name = key.upstream_name().to_string();
+        if def.is_managed() {
+            let scope_cb = defined_in.to_string();
+            let name_cb = upstream_name.clone();
+            self.managed_runtime
+                .ensure_running(
+                    defined_in,
+                    &upstream_name,
+                    def,
+                    project,
+                    project_root,
+                    || {
+                        self.emit_waking(&scope_cb, &name_cb);
+                    },
+                )
+                .await?;
+        } else if def.transport == TransportKind::Stdio {
+            let was_sleeping = self
+                .sleeping_stdio
+                .lock()
+                .remove(&(defined_in.to_string(), upstream_name.clone()));
+            if was_sleeping || !self.has_running_instance(defined_in, &upstream_name) {
+                self.emit_waking(defined_in, &upstream_name);
+            }
+        }
+
+        let service_data_dir_path = self.paths.service_data_dir(defined_in, &upstream_name);
+        if def.transport == TransportKind::Stdio
+            && def.uses_service_data_dir()
+            && let Err(err) = fs::create_dir_all(&service_data_dir_path)
+        {
+            let err_msg = redact_error_text(&format!(
+                "创建服务隔离数据目录失败 `{}`: {err}",
+                service_data_dir_path.display()
+            ));
+            let catalog_fp = def.catalog_fingerprint(fp_root);
+            self.record_failure(
+                defined_in,
+                &upstream_name,
+                "failed",
+                &err_msg,
+                vec![],
+                Some(&catalog_fp),
+            );
+            return Err(err_msg);
+        }
+        let service_data_dir = service_data_dir_path.to_string_lossy().replace('\\', "/");
         let ctx = ExpandContext {
             project,
             project_root,
             agent: Some(agent),
+            service_data_dir: Some(&service_data_dir),
         };
         let expanded = def
             .expand(&ctx)
             .map_err(|e| redact_error_text(&e.to_string()))?;
-        let catalog_fp = def.catalog_fingerprint(if defined_in == "global" {
-            None
-        } else {
-            project_root
-        });
+        let catalog_fp = def.catalog_fingerprint(fp_root);
 
         let progress_routes = Arc::new(Mutex::new(HashMap::new()));
         let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
-        let upstream_name = key.upstream_name().to_string();
         let handler = UpstreamClientHandler {
             upstream_name: upstream_name.clone(),
             defined_in: defined_in.to_string(),
@@ -922,7 +1317,7 @@ impl SharedUpstreamPool {
             changed_tx: self.changed_tx.clone(),
         };
 
-        let log_path = self.paths.upstream_log_file(&upstream_name);
+        let log_path = self.paths.upstream_log_file(defined_in, &upstream_name);
         let connect_timeout =
             Duration::from_secs(expanded.startup_timeout_sec).min(Duration::from_secs(15));
         let spawned = tokio::time::timeout(
@@ -932,12 +1327,17 @@ impl SharedUpstreamPool {
                 handler,
                 stderr_tail.clone(),
                 log_path,
+                Some((
+                    self.service_logs.clone(),
+                    defined_in.to_string(),
+                    upstream_name.clone(),
+                )),
                 connect_timeout,
             ),
         )
         .await;
 
-        let (service, pid) = match spawned {
+        let (service, pid, process_tree) = match spawned {
             Ok(Ok(pair)) => pair,
             Ok(Err(err_msg)) => {
                 let err_msg = redact_error_text(&err_msg);
@@ -988,12 +1388,12 @@ impl SharedUpstreamPool {
         let watch_catalog_fp = catalog_fp.clone();
         let managed = Arc::new(ManagedInstance {
             instance_id,
-            key: key.clone(),
             defined_in: defined_in.to_string(),
             runtime_fingerprint: runtime_fp,
             catalog_fingerprint: catalog_fp,
             transport: def.transport,
             pid,
+            process_tree,
             started_at: now_ts,
             last_used_at: Mutex::new(now_ts),
             last_used_instant: Mutex::new(Instant::now()),
@@ -1062,37 +1462,44 @@ impl SharedUpstreamPool {
             .peer_info()
             .map(|info| (info.server_info.clone(), info.instructions.clone()))
             .unwrap_or((None, None));
-        let catalog_scope = catalog_scope_key(defined_in);
-
-        let needs_update = match self
-            .store
-            .get_catalog(upstream_name, catalog_scope, catalog_fp)
-        {
-            Ok(Some(existing)) => {
-                let old_json = serde_json::to_vec(&existing.tools).unwrap_or_default();
-                let new_json = serde_json::to_vec(&fresh_tools).unwrap_or_default();
-                old_json != new_json || existing.instructions != instructions
-            }
-            _ => true,
-        };
-
-        if needs_update {
-            let entry = CatalogEntry {
-                fingerprint: catalog_fp.to_string(),
-                upstream: upstream_name.to_string(),
-                project: catalog_scope.to_string(),
-                fetched_at: Utc::now().timestamp(),
-                server_info,
-                instructions,
-                tools: fresh_tools,
+        let canonical_tools = crate::store::canonicalize_tools(&fresh_tools);
+        let store = self.store.clone();
+        let (up_name, def_in, cat_scope, cat_fp) = (
+            upstream_name.to_string(),
+            defined_in.to_string(),
+            catalog_scope_key(defined_in).to_string(),
+            catalog_fp.to_string(),
+        );
+        let updated = tokio::task::spawn_blocking(move || {
+            let needs_update = match store.get_catalog(&up_name, &cat_scope, &cat_fp) {
+                Ok(Some(existing)) => {
+                    catalog_entry_differs(&existing, &canonical_tools, &instructions)
+                }
+                _ => true,
             };
-            if let Err(err) = self.store.upsert_catalog(&entry) {
-                tracing::warn!(
-                    "写入上游目录缓存失败: scope={}, upstream={}, err={err}",
-                    defined_in,
-                    upstream_name
-                );
+            if needs_update {
+                let entry = CatalogEntry {
+                    fingerprint: cat_fp,
+                    upstream: up_name.clone(),
+                    project: cat_scope,
+                    fetched_at: Utc::now().timestamp(),
+                    server_info,
+                    instructions,
+                    tools: canonical_tools,
+                };
+                if let Err(err) = store.upsert_catalog(&entry) {
+                    tracing::warn!(
+                        "写入上游目录缓存失败: scope={}, upstream={}, err={err}",
+                        def_in,
+                        up_name
+                    );
+                }
             }
+            needs_update
+        })
+        .await
+        .unwrap_or(false);
+        if updated {
             let _ = self.changed_tx.send(UpstreamChangedEvent);
         }
     }
@@ -1159,6 +1566,23 @@ impl SharedUpstreamPool {
         self.prune_idle_flight_locks(|k| k.session_id() == Some(session_id));
     }
 
+    /// 按展示键停止运行中的客户端实例或托管宿主进程/容器
+    pub async fn stop_by_display_key_async(&self, display_key: &str) -> ZevanResult<()> {
+        if let Some(rest) = display_key.strip_prefix("managed:")
+            && let Some((scope, name)) = rest.split_once(':')
+        {
+            let stopped_clients = self.stop_upstream_instances(scope, name);
+            let stopped_managed = self.managed_runtime.sleep_service(scope, name, false).await;
+            if stopped_managed || stopped_clients > 0 {
+                return Ok(());
+            }
+            return Err(ZevanError::NotFound(format!(
+                "托管实例 `{display_key}` 不在运行中"
+            )));
+        }
+        self.stop_by_display_key(display_key)
+    }
+
     pub fn stop_by_display_key(&self, display_key: &str) -> ZevanResult<()> {
         let removed = {
             let mut map = self.shared.instances.lock();
@@ -1210,6 +1634,23 @@ impl SharedUpstreamPool {
             });
     }
 
+    /// 按最新配置快照淘汰已移除服务的日志、休眠标记与空闲启动锁
+    pub fn retain_configured_resources(&self, snap: &ConfigSnapshot) {
+        self.service_logs
+            .retain_keys(|scope, name| snap.find_upstream(scope, name).is_some());
+        self.sleeping_stdio
+            .lock()
+            .retain(|(scope, name)| snap.find_upstream(scope, name).is_some());
+        self.prune_idle_flight_locks(|k| {
+            let name = k.upstream_name();
+            !snap.global.data.upstreams.contains_key(name)
+                && !snap
+                    .projects
+                    .values()
+                    .any(|p| p.data.upstreams.contains_key(name))
+        });
+    }
+
     /// 项目改名时停止旧实例并清理旧验活记录
     pub fn on_project_renamed(&self, old_project_id: &str) {
         let mut to_stop = Vec::new();
@@ -1233,30 +1674,253 @@ impl SharedUpstreamPool {
             .liveness
             .lock()
             .retain(|(scope, _), _| scope != old_project_id);
+        self.sleeping_stdio
+            .lock()
+            .retain(|(scope, _)| scope != old_project_id);
+        self.service_logs
+            .retain_keys(|scope, _| scope != old_project_id);
         self.prune_idle_flight_locks(|k| k.project_id() == Some(old_project_id));
     }
 
-    pub fn reap_idle_instances(
+    /// 停止指定 `(scope, name)` 的所有运行中客户端连接实例
+    pub fn stop_upstream_instances(&self, defined_in: &str, upstream: &str) -> usize {
+        let mut to_stop = Vec::new();
+        {
+            let mut map = self.shared.instances.lock();
+            map.retain(|k, inst| {
+                if inst.defined_in == defined_in && k.upstream_name() == upstream {
+                    to_stop.push(inst.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        let stopped = to_stop.len();
+        for inst in to_stop {
+            inst.stop();
+        }
+        self.prune_idle_flight_locks(|k| k.upstream_name() == upstream);
+        stopped
+    }
+
+    /// 启动或唤醒单个上游服务（支持托管 HTTP/SSE 与 STDIO）
+    /// `share: session` 的 STDIO 服务改为一次性探活并刷新目录缓存，避免遗留不可复用的 manual 进程
+    pub async fn start_upstream(
         &self,
+        scope: &str,
+        name: &str,
+        def: &UpstreamDef,
+        project_id: Option<&str>,
+        project_root: Option<&str>,
+    ) -> Result<(), String> {
+        self.sleeping_stdio
+            .lock()
+            .remove(&(scope.to_string(), name.to_string()));
+        if def.is_managed() {
+            let scope_cb = scope.to_string();
+            let name_cb = name.to_string();
+            self.managed_runtime
+                .ensure_running(scope, name, def, project_id, project_root, || {
+                    self.emit_waking(&scope_cb, &name_cb);
+                })
+                .await?;
+        }
+        if def.effective_share() == ShareScope::Session
+            && (def.is_managed() || def.transport == TransportKind::Stdio)
+        {
+            return match self
+                .probe_connection(
+                    name,
+                    scope,
+                    def,
+                    project_id,
+                    project_root,
+                    ProbeOptions {
+                        timeout_cap: None,
+                        record_liveness: true,
+                        persist_catalog: true,
+                        cancel_token: None,
+                    },
+                )
+                .await
+            {
+                ProbeExecution::Completed(res) if res.ok => Ok(()),
+                ProbeExecution::Completed(res) => Err(res.error.unwrap_or_else(|| {
+                    if def.is_managed() {
+                        "上游连接探活失败".into()
+                    } else {
+                        "STDIO 会话服务探活失败".into()
+                    }
+                })),
+                ProbeExecution::Cancelled => Err("启动探活已取消".into()),
+            };
+        }
+        let key = build_instance_key(def.effective_share(), name, project_id, "manual");
+        let _ = self
+            .get_or_spawn_instance(&key, scope, def, project_id, project_root, "admin")
+            .await?;
+        Ok(())
+    }
+
+    /// 优雅休眠或停用单个上游服务
+    pub async fn sleep_upstream(
+        &self,
+        scope: &str,
+        name: &str,
+        def: &UpstreamDef,
+        mark_stopped: bool,
+    ) -> bool {
+        let stopped_clients = self.stop_upstream_instances(scope, name);
+        if def.is_managed() {
+            let was_running = self
+                .managed_runtime
+                .sleep_service(scope, name, mark_stopped)
+                .await;
+            return was_running || stopped_clients > 0;
+        }
+        if def.transport == TransportKind::Stdio {
+            if mark_stopped {
+                self.sleeping_stdio
+                    .lock()
+                    .remove(&(scope.to_string(), name.to_string()));
+            } else {
+                self.sleeping_stdio
+                    .lock()
+                    .insert((scope.to_string(), name.to_string()));
+            }
+        }
+        stopped_clients > 0
+    }
+
+    /// 重启单个上游服务
+    pub async fn restart_upstream(
+        &self,
+        scope: &str,
+        name: &str,
+        def: &UpstreamDef,
+        project_id: Option<&str>,
+        project_root: Option<&str>,
+    ) -> Result<(), String> {
+        self.sleep_upstream(scope, name, def, true).await;
+        self.start_upstream(scope, name, def, project_id, project_root)
+            .await
+    }
+
+    /// 休眠全部运行中的 STDIO 与托管 HTTP/SSE 服务
+    pub async fn sleep_all_upstreams(
+        &self,
+        snap: &ConfigSnapshot,
+        include_always_on: bool,
+    ) -> usize {
+        let mut slept = self
+            .managed_runtime
+            .sleep_all_running(snap, include_always_on)
+            .await;
+
+        let mut stdio_to_stop = Vec::new();
+        {
+            let mut map = self.shared.instances.lock();
+            map.retain(|k, inst| {
+                let Some((def, _)) = snap.find_upstream(&inst.defined_in, k.upstream_name()) else {
+                    return true;
+                };
+                if def.transport != TransportKind::Stdio && !def.is_managed() {
+                    return true;
+                }
+                if !include_always_on && def.sleep_policy == SleepPolicy::AlwaysOn {
+                    return true;
+                }
+                stdio_to_stop.push((
+                    inst.defined_in.clone(),
+                    k.upstream_name().to_string(),
+                    inst.clone(),
+                ));
+                false
+            });
+        }
+        let mut unique_stdio = HashSet::new();
+        for (scope, name, inst) in stdio_to_stop {
+            inst.stop();
+            if snap
+                .find_upstream(&scope, &name)
+                .is_some_and(|(d, _)| d.transport == TransportKind::Stdio)
+            {
+                self.sleeping_stdio
+                    .lock()
+                    .insert((scope.clone(), name.clone()));
+                if unique_stdio.insert((scope, name)) {
+                    slept += 1;
+                }
+            }
+        }
+        slept
+    }
+
+    /// 按单服务休眠策略回收空闲实例与托管宿主
+    pub async fn reap_idle_with_policy(
+        &self,
+        snap: &ConfigSnapshot,
         total_online_sessions: usize,
         online_sessions_by_project: &HashMap<String, usize>,
-        idle_duration: Duration,
+        default_idle_duration: Duration,
     ) {
         let mut to_stop = Vec::new();
         {
             let mut map = self.shared.instances.lock();
             map.retain(|k, inst| {
                 if inst.is_closed() {
-                    to_stop.push(inst.clone());
+                    to_stop.push((
+                        inst.defined_in.clone(),
+                        k.upstream_name().to_string(),
+                        inst.clone(),
+                        false,
+                    ));
                     return false;
                 }
+                let def_opt = snap
+                    .find_upstream(&inst.defined_in, k.upstream_name())
+                    .map(|(d, _)| d);
+                if let Some(def) = def_opt {
+                    match def.sleep_policy {
+                        SleepPolicy::AlwaysOn | SleepPolicy::Manual => return true,
+                        SleepPolicy::OnDemand => {
+                            if def.idle_sleep_sec == 0 {
+                                return true;
+                            }
+                            let eff_idle = if def.idle_sleep_sec == DEFAULT_IDLE_SLEEP_SEC {
+                                default_idle_duration
+                            } else {
+                                Duration::from_secs(def.idle_sleep_sec)
+                            };
+                            let idle_elapsed = inst.last_used_instant.lock().elapsed();
+                            if idle_elapsed < eff_idle {
+                                return true;
+                            }
+                            if def.transport == TransportKind::Stdio || def.is_managed() {
+                                to_stop.push((
+                                    inst.defined_in.clone(),
+                                    k.upstream_name().to_string(),
+                                    inst.clone(),
+                                    def.transport == TransportKind::Stdio,
+                                ));
+                                return false;
+                            }
+                        }
+                    }
+                }
                 let idle_elapsed = inst.last_used_instant.lock().elapsed();
-                if idle_elapsed < idle_duration {
+                if idle_elapsed < default_idle_duration {
                     return true;
                 }
                 match k {
                     InstanceKey::Global { .. } if total_online_sessions == 0 => {
-                        to_stop.push(inst.clone());
+                        to_stop.push((
+                            inst.defined_in.clone(),
+                            k.upstream_name().to_string(),
+                            inst.clone(),
+                            false,
+                        ));
                         false
                     }
                     InstanceKey::Project { project, .. } => {
@@ -1265,7 +1929,12 @@ impl SharedUpstreamPool {
                             .copied()
                             .unwrap_or(0);
                         if proj_sessions == 0 {
-                            to_stop.push(inst.clone());
+                            to_stop.push((
+                                inst.defined_in.clone(),
+                                k.upstream_name().to_string(),
+                                inst.clone(),
+                                false,
+                            ));
                             false
                         } else {
                             true
@@ -1275,9 +1944,255 @@ impl SharedUpstreamPool {
                 }
             });
         }
-        for inst in to_stop {
+        for (scope, name, inst, mark_stdio_sleep) in to_stop {
             inst.stop();
+            if mark_stdio_sleep {
+                self.sleeping_stdio.lock().insert((scope, name));
+            }
         }
+        let _ = self
+            .managed_runtime
+            .reap_idle_services(snap, default_idle_duration)
+            .await;
+    }
+
+    /// 采集单个服务的统一生命周期状态快照
+    #[cfg(test)]
+    pub fn lifecycle_snapshot(
+        &self,
+        scope: &str,
+        name: &str,
+        def: &UpstreamDef,
+        has_catalog: bool,
+    ) -> ServiceLifecycleSnapshot {
+        self.lifecycle_snapshot_with_memory(scope, name, def, has_catalog, None)
+    }
+
+    fn lifecycle_snapshot_with_memory(
+        &self,
+        scope: &str,
+        name: &str,
+        def: &UpstreamDef,
+        has_catalog: bool,
+        precomputed_memory: Option<&HashMap<(String, String), Option<u64>>>,
+    ) -> ServiceLifecycleSnapshot {
+        if def.is_managed() {
+            return self.managed_runtime.snapshot_for_with_memory(
+                scope,
+                name,
+                def,
+                has_catalog,
+                precomputed_memory,
+            );
+        }
+        type MatchingInstanceMeta = (Option<u32>, Option<Arc<ProcessTreeHandle>>, i64, i64);
+        let matching_instances: Vec<MatchingInstanceMeta> = {
+            let map = self.shared.instances.lock();
+            map.iter()
+                .filter(|(k, i)| {
+                    !i.is_closed() && i.defined_in == scope && k.upstream_name() == name
+                })
+                .map(|(_, i)| {
+                    (
+                        i.pid,
+                        i.process_tree.clone(),
+                        i.started_at,
+                        *i.last_used_at.lock(),
+                    )
+                })
+                .collect()
+        };
+        let latest_inst = matching_instances
+            .iter()
+            .max_by_key(|(_, _, _, last_used)| *last_used);
+        let is_sleeping_stdio = self
+            .sleeping_stdio
+            .lock()
+            .contains(&(scope.to_string(), name.to_string()));
+        let failure = self.get_failure_status(scope, name);
+
+        let (state, pid, started_at, last_active_at, last_error) = if !def.enabled {
+            (LifecycleState::Stopped, None, None, None, None)
+        } else if let Some(&(pid, _, started, last_used)) = latest_inst {
+            (
+                LifecycleState::Running,
+                pid,
+                Some(started),
+                Some(last_used),
+                None,
+            )
+        } else if let Some(fail) = failure {
+            (
+                LifecycleState::Failed,
+                None,
+                None,
+                Some(fail.ts),
+                Some(fail.message),
+            )
+        } else if is_sleeping_stdio
+            || (def.transport == TransportKind::Stdio
+                && has_catalog
+                && def.sleep_policy == SleepPolicy::OnDemand)
+        {
+            (LifecycleState::Sleeping, None, None, None, None)
+        } else {
+            (LifecycleState::Stopped, None, None, None, None)
+        };
+
+        let memory_bytes = if state == LifecycleState::Running {
+            match precomputed_memory {
+                Some(map) => map
+                    .get(&(scope.to_string(), name.to_string()))
+                    .copied()
+                    .flatten(),
+                None => {
+                    let targets: Vec<_> = matching_instances
+                        .iter()
+                        .map(|(p, t, _, _)| ProcessTreeTarget {
+                            root_pid: *p,
+                            job: t.as_deref(),
+                        })
+                        .collect();
+                    sample_process_trees_memory_bytes(&targets)
+                }
+            }
+        } else {
+            None
+        };
+
+        ServiceLifecycleSnapshot {
+            state,
+            managed: false,
+            sleep_policy: def.sleep_policy,
+            idle_sleep_sec: def.idle_sleep_sec,
+            pid,
+            memory_bytes,
+            last_active_at,
+            started_at,
+            last_error,
+            ..Default::default()
+        }
+    }
+
+    /// 单次快照异步采集主进程及所有运行中托管/STDIO 服务内存
+    pub(crate) async fn sample_running_memory_with_self(
+        &self,
+    ) -> (Option<u64>, HashMap<(String, String), Option<u64>>) {
+        self.managed_runtime.refresh_docker_memory().await;
+        let (docker_mem, managed_local) = self.managed_runtime.collect_running_memory_targets();
+        let managed_keys: HashSet<(String, String)> = docker_mem
+            .keys()
+            .cloned()
+            .chain(
+                managed_local
+                    .iter()
+                    .map(|(s, n, _, _)| (s.clone(), n.clone())),
+            )
+            .collect();
+        let grouped_stdio = {
+            let map = self.shared.instances.lock();
+            let mut grouped: HashMap<(String, String), Vec<_>> = HashMap::new();
+            for (k, inst) in map.iter() {
+                if inst.is_closed() || inst.transport != TransportKind::Stdio {
+                    continue;
+                }
+                let svc_key = (inst.defined_in.clone(), k.upstream_name().to_string());
+                if !managed_keys.contains(&svc_key) {
+                    grouped
+                        .entry(svc_key)
+                        .or_default()
+                        .push((inst.pid, inst.process_tree.clone()));
+                }
+            }
+            grouped
+        };
+        let self_pid = std::process::id();
+        tokio::task::spawn_blocking(move || {
+            sample_memory_batch(self_pid, docker_mem, managed_local, grouped_stdio)
+        })
+        .await
+        .unwrap_or((None, HashMap::new()))
+    }
+
+    /// 采集单个服务的统一生命周期快照并同步派生对外展示状态
+    pub fn lifecycle_snapshot_and_status(
+        &self,
+        scope: &str,
+        name: &str,
+        def: &UpstreamDef,
+        has_catalog: bool,
+        precomputed_memory: Option<&HashMap<(String, String), Option<u64>>>,
+    ) -> (ServiceLifecycleSnapshot, UpstreamStatus) {
+        if def.is_managed() {
+            let snap = self.managed_runtime.snapshot_for_with_memory(
+                scope,
+                name,
+                def,
+                has_catalog,
+                precomputed_memory,
+            );
+            let status = if !def.enabled {
+                UpstreamStatus::Disabled
+            } else {
+                UpstreamStatus::from(snap.state)
+            };
+            return (snap, status);
+        }
+        let lifecycle =
+            self.lifecycle_snapshot_with_memory(scope, name, def, has_catalog, precomputed_memory);
+        let status = if !def.enabled {
+            UpstreamStatus::Disabled
+        } else if lifecycle.state == LifecycleState::Running {
+            UpstreamStatus::Running
+        } else if self
+            .sleeping_stdio
+            .lock()
+            .contains(&(scope.to_string(), name.to_string()))
+        {
+            UpstreamStatus::Sleeping
+        } else {
+            let liveness = self.get_liveness(scope, name);
+            resolve_upstream_status(def.enabled, 0, liveness.as_ref(), has_catalog)
+        };
+        (lifecycle, status)
+    }
+
+    /// 综合生命周期与历史契约计算上游对外展示状态
+    pub fn resolve_display_status(
+        &self,
+        scope: &str,
+        name: &str,
+        def: &UpstreamDef,
+        has_catalog: bool,
+    ) -> UpstreamStatus {
+        if !def.enabled {
+            return UpstreamStatus::Disabled;
+        }
+        if def.is_managed() {
+            return UpstreamStatus::from(self.managed_runtime.state_for(
+                scope,
+                name,
+                def,
+                has_catalog,
+            ));
+        }
+        let running_count = usize::from(self.has_running_instance(scope, name));
+        if running_count == 0
+            && self
+                .sleeping_stdio
+                .lock()
+                .contains(&(scope.to_string(), name.to_string()))
+        {
+            return UpstreamStatus::Sleeping;
+        }
+        let liveness = self.get_liveness(scope, name);
+        resolve_upstream_status(def.enabled, running_count, liveness.as_ref(), has_catalog)
+    }
+
+    /// 优雅停止全部上游实例与受托管进程容器
+    pub async fn stop_all_graceful(&self) {
+        self.stop_all();
+        self.managed_runtime.stop_all_async().await;
     }
 
     pub fn stop_all(&self) {
@@ -1294,10 +2209,19 @@ impl SharedUpstreamPool {
     }
 
     pub fn list_instances(&self) -> Vec<InstanceInfoDto> {
+        let managed_entries = self.managed_runtime.list_running_entries();
+        let managed_keys: HashSet<(String, String)> = managed_entries
+            .iter()
+            .map(|e| (e.scope.clone(), e.name.clone()))
+            .collect();
+
         let map = self.shared.instances.lock();
-        let mut out = Vec::with_capacity(map.len());
+        let mut out = Vec::with_capacity(map.len() + managed_entries.len());
         for (k, inst) in map.iter() {
             if inst.is_closed() {
+                continue;
+            }
+            if managed_keys.contains(&(inst.defined_in.clone(), k.upstream_name().to_string())) {
                 continue;
             }
             let share = match k {
@@ -1312,29 +2236,65 @@ impl SharedUpstreamPool {
                 defined_in: inst.defined_in.clone(),
                 transport: inst.transport,
                 pid: inst.pid,
+                container_name: None,
+                runtime: None,
+                managed: false,
                 started_at: inst.started_at,
                 last_used_at: *inst.last_used_at.lock(),
                 owner_session: inst.owner_session.clone(),
+                client_name: None,
                 running: true,
             });
         }
+        drop(map);
+        for entry in managed_entries {
+            out.push(InstanceInfoDto {
+                key: format!("managed:{}:{}", entry.scope, entry.name),
+                upstream: entry.name,
+                share: format!("{:?}", entry.share).to_ascii_lowercase(),
+                defined_in: entry.scope,
+                transport: entry.transport,
+                pid: entry.pid,
+                container_name: entry.container_name,
+                runtime: Some(entry.runtime),
+                managed: true,
+                started_at: entry.started_at,
+                last_used_at: entry.last_active_at,
+                owner_session: None,
+                client_name: None,
+                running: true,
+            });
+        }
+
         out.sort_by(|a, b| a.key.cmp(&b.key));
         out
     }
 
     pub fn count_running_instances(&self) -> usize {
-        self.shared
+        let managed_entries = self.managed_runtime.list_running_entries();
+        let managed_keys: HashSet<(String, String)> = managed_entries
+            .iter()
+            .map(|e| (e.scope.clone(), e.name.clone()))
+            .collect();
+        let non_managed_running = self
+            .shared
             .instances
             .lock()
-            .values()
-            .filter(|i| !i.is_closed())
-            .count()
+            .iter()
+            .filter(|(k, i)| {
+                !i.is_closed()
+                    && !managed_keys
+                        .contains(&(i.defined_in.clone(), k.upstream_name().to_string()))
+            })
+            .count();
+        non_managed_running + managed_entries.len()
     }
 
     pub fn has_running_instance(&self, defined_in: &str, upstream: &str) -> bool {
-        self.shared.instances.lock().iter().any(|(k, i)| {
-            !i.is_closed() && i.defined_in == defined_in && k.upstream_name() == upstream
-        })
+        self.managed_runtime.is_running(defined_in, upstream)
+            || self.shared.instances.lock().iter().any(|(k, i)| {
+                !i.is_closed() && i.defined_in == defined_in && k.upstream_name() == upstream
+            })
     }
 
     pub fn get_liveness(&self, defined_in: &str, upstream: &str) -> Option<UpstreamLiveness> {
@@ -1455,10 +2415,11 @@ impl SharedUpstreamPool {
                 seq,
             },
         );
+        self.shared.notify_failure();
     }
 }
 
-pub fn build_instance_key(
+pub(crate) fn build_instance_key(
     share: ShareScope,
     upstream: &str,
     project_id: Option<&str>,
@@ -1479,385 +2440,15 @@ pub fn build_instance_key(
     }
 }
 
-async fn spawn_and_handshake(
-    expanded: &ExpandedUpstream,
-    handler: UpstreamClientHandler,
-    stderr_tail: Arc<Mutex<VecDeque<String>>>,
-    log_path: PathBuf,
-    connect_timeout: Duration,
-) -> Result<
-    (
-        RunningService<RoleClient, UpstreamClientHandler>,
-        Option<u32>,
-    ),
-    String,
-> {
-    match expanded.transport {
-        TransportKind::Stdio => {
-            let resolved_bin = which::which(&expanded.command)
-                .map_err(|e| format!("未找到可执行命令 `{}`: {e}", expanded.command))?;
-
-            // Windows 下 `.cmd`/`.bat` 交由 `cmd.exe /d /c` 启动
-            let ext_lower = resolved_bin
-                .extension()
-                .and_then(|s| s.to_str())
-                .map(str::to_ascii_lowercase)
-                .unwrap_or_default();
-
-            let mut cmd = if cfg!(windows) && (ext_lower == "cmd" || ext_lower == "bat") {
-                let mut c = tokio::process::Command::new("cmd.exe");
-                c.arg("/d").arg("/c").arg(&resolved_bin);
-                c.args(&expanded.args);
-                c
-            } else {
-                let mut c = tokio::process::Command::new(&resolved_bin);
-                c.args(&expanded.args);
-                c
-            };
-
-            if expanded.cwd.is_dir() {
-                cmd.current_dir(&expanded.cwd);
-            }
-            for (k, v) in &expanded.env {
-                cmd.env(k, v);
-            }
-
-            let mut wrap = CommandWrap::from(cmd);
-            #[cfg(windows)]
-            {
-                use process_wrap::tokio::CreationFlags;
-                use windows::Win32::System::Threading::CREATE_NO_WINDOW;
-                wrap.wrap(CreationFlags(CREATE_NO_WINDOW));
-                wrap.wrap(JobObject);
-            }
-            #[cfg(unix)]
-            {
-                use process_wrap::tokio::ProcessGroup;
-                wrap.wrap(ProcessGroup::leader());
-            }
-            wrap.wrap(KillOnDrop);
-
-            let (proc_transport, stderr_opt) = TokioChildProcess::builder(wrap)
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|e| format!("启动进程 `{}` 失败: {e}", expanded.command))?;
-
-            let pid = proc_transport.id();
-            if let Some(stderr) = stderr_opt {
-                spawn_stderr_collector(stderr, stderr_tail, log_path);
-            }
-
-            let service = handler
-                .serve_with_lifecycle(proc_transport, ClientLifecycleMode::Initialize)
-                .await
-                .map_err(|e| redact_error_text(&format!("stdio MCP 握手失败: {e}")))?;
-            Ok((service, pid))
-        }
-        TransportKind::Http => {
-            let mut default_headers = HeaderMap::new();
-            let mut custom_headers = HashMap::new();
-            for (k, v) in &expanded.headers {
-                let key = k.trim();
-                if key.is_empty() {
-                    continue;
-                }
-                let val = v.trim();
-                let hname = HeaderName::from_bytes(key.as_bytes())
-                    .map_err(|e| format!("请求头名称非法 `{key}`: {e}"))?;
-                let hval =
-                    HeaderValue::from_str(val).map_err(|e| format!("请求头值非法 `{key}`: {e}"))?;
-                default_headers.insert(hname.clone(), hval.clone());
-                custom_headers.insert(hname, hval);
-            }
-
-            let client = reqwest::Client::builder()
-                .connect_timeout(connect_timeout)
-                .default_headers(default_headers)
-                .build()
-                .map_err(|e| redact_error_text(&format!("构建 HTTP 客户端失败: {e}")))?;
-
-            let cfg = StreamableHttpClientTransportConfig::with_uri(expanded.url.clone())
-                .custom_headers(custom_headers)
-                .reinit_on_expired_session(true);
-            let transport = StreamableHttpClientTransport::with_client(client, cfg);
-
-            let service = handler
-                .serve_with_lifecycle(transport, ClientLifecycleMode::Initialize)
-                .await
-                .map_err(|e| redact_error_text(&format!("Streamable HTTP MCP 握手失败: {e}")))?;
-            Ok((service, None))
-        }
-        TransportKind::Sse => {
-            let transport = LegacySseClientTransport::connect_with_timeout(
-                &expanded.url,
-                &expanded.headers,
-                connect_timeout,
-            )
-            .map_err(|e| redact_error_text(&e.to_string()))?;
-            let service = handler
-                .serve_with_lifecycle(transport, ClientLifecycleMode::Initialize)
-                .await
-                .map_err(|e| redact_error_text(&format!("SSE MCP 握手失败: {e}")))?;
-            Ok((service, None))
-        }
-    }
-}
-
-/// 单个上游日志路径共享的文件句柄与已写入字节数
-#[derive(Default)]
-struct UpstreamLogState {
-    file: Option<fs::File>,
-    current_size: u64,
-}
-
-static UPSTREAM_LOG_REGISTRY: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<UpstreamLogState>>>>> =
-    OnceLock::new();
-
-/// 获取指定日志路径对应的进程内共享写入锁
-fn acquire_upstream_log_state(log_path: &Path) -> Arc<Mutex<UpstreamLogState>> {
-    let registry = UPSTREAM_LOG_REGISTRY.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut map = registry.lock();
-    map.retain(|_, weak| weak.strong_count() > 0);
-    if let Some(existing) = map.get(log_path).and_then(Weak::upgrade) {
-        return existing;
-    }
-    let state = Arc::new(Mutex::new(UpstreamLogState::default()));
-    map.insert(log_path.to_path_buf(), Arc::downgrade(&state));
-    state
-}
-
-/// 生成单个上游日志轮转历史文件路径
-fn rotated_upstream_log_path(log_path: &Path) -> PathBuf {
-    let mut os = log_path.as_os_str().to_os_string();
-    os.push(".1");
-    PathBuf::from(os)
-}
-
-/// 写入单行已脱敏日志并在达到大小上限时轮转为单份历史文件
-fn append_stderr_log_line(
-    log_state: &Mutex<UpstreamLogState>,
-    log_path: &Path,
-    max_bytes: u64,
-    formatted_line: &str,
-) {
-    let mut state = log_state.lock();
-    if state.file.is_none() {
-        if let Some(parent) = log_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        state.file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log_path)
-            .ok();
-        state.current_size = state
-            .file
-            .as_ref()
-            .and_then(|f| f.metadata().ok())
-            .map(|m| m.len())
-            .unwrap_or(0);
-    }
-    let line_bytes = formatted_line.as_bytes();
-    let line_len = line_bytes.len() as u64;
-    if state.current_size >= max_bytes
-        || (state.current_size > 0 && state.current_size.saturating_add(line_len) > max_bytes)
-    {
-        if let Some(mut f) = state.file.take() {
-            let _ = f.flush();
-        }
-        let rotated_path = rotated_upstream_log_path(log_path);
-        if let Err(err) = fs::remove_file(&rotated_path)
-            && err.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(
-                "清理旧上游轮转日志失败: file={}, err={err}",
-                rotated_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("<unknown>")
-            );
-        }
-        match fs::rename(log_path, &rotated_path) {
-            Ok(()) => {
-                state.file = OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(log_path)
-                    .ok();
-            }
-            Err(err) => {
-                tracing::warn!(
-                    "轮转上游日志失败，回退截断原文件: file={}, err={err}",
-                    log_path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("<unknown>")
-                );
-                state.file = OpenOptions::new()
-                    .create(true)
-                    .write(true)
-                    .truncate(true)
-                    .open(log_path)
-                    .ok();
-            }
-        }
-        state.current_size = state
-            .file
-            .as_ref()
-            .and_then(|f| f.metadata().ok())
-            .map(|m| m.len())
-            .unwrap_or(0);
-    }
-    if let Some(f) = state.file.as_mut()
-        && f.write_all(line_bytes).is_ok()
-    {
-        state.current_size = state.current_size.saturating_add(line_len);
-    }
-}
-
-/// 收集子进程标准错误并脱敏写入内存尾部与轮转日志文件
-fn spawn_stderr_collector(
-    stderr: ChildStderr,
-    tail: Arc<Mutex<VecDeque<String>>>,
-    log_path: PathBuf,
-) {
-    let log_state = acquire_upstream_log_state(&log_path);
-    tokio::spawn(async move {
-        let mut reader = BufReader::new(stderr);
-        let mut raw_line = Vec::new();
-        loop {
-            raw_line.clear();
-            match reader.read_until(b'\n', &mut raw_line).await {
-                Ok(0) => break,
-                Ok(_) => {
-                    if raw_line.ends_with(b"\n") {
-                        raw_line.pop();
-                    }
-                    if raw_line.ends_with(b"\r") {
-                        raw_line.pop();
-                    }
-                    let line = String::from_utf8_lossy(&raw_line);
-                    let safe_line = redact_error_text(&line);
-                    let ts = Utc::now().format("%Y-%m-%d %H:%M:%S");
-                    let formatted = format!("[{ts}] {safe_line}\n");
-                    append_stderr_log_line(
-                        &log_state,
-                        &log_path,
-                        MAX_UPSTREAM_LOG_BYTES,
-                        &formatted,
-                    );
-                    let mut buf = tail.lock();
-                    if buf.len() >= MAX_STDERR_TAIL_LINES {
-                        buf.pop_front();
-                    }
-                    buf.push_back(safe_line);
-                }
-                Err(_) => break,
-            }
-        }
-    });
-}
-
-fn snapshot_tail(tail: &Arc<Mutex<VecDeque<String>>>) -> Vec<String> {
-    tail.lock().iter().cloned().collect()
-}
-
-/// 对齐 UTF-8 字符边界并解码字节窗口，跳过截断续字节
-fn decode_utf8_aligned(bytes: &[u8], skip_leading_continuations: bool) -> String {
-    let mut slice = bytes;
-    if skip_leading_continuations {
-        let skip = slice
-            .iter()
-            .take_while(|&&b| (b & 0b1100_0000) == 0b1000_0000)
-            .count();
-        slice = &slice[skip..];
-    }
-    if let Ok(valid) = std::str::from_utf8(slice) {
-        return valid.to_string();
-    }
-    let mut out = String::with_capacity(slice.len());
-    let mut rest = slice;
-    while !rest.is_empty() {
-        match std::str::from_utf8(rest) {
-            Ok(valid) => {
-                out.push_str(valid);
-                break;
-            }
-            Err(err) => {
-                let valid_up_to = err.valid_up_to();
-                if valid_up_to > 0
-                    && let Ok(valid_prefix) = std::str::from_utf8(&rest[..valid_up_to])
-                {
-                    out.push_str(valid_prefix);
-                }
-                match err.error_len() {
-                    Some(bad_len) => {
-                        rest = &rest[valid_up_to + bad_len..];
-                    }
-                    None => break,
-                }
-            }
-        }
-    }
-    out
-}
-
-/// 按固定尾部字节窗口读取单个日志文件的末尾行
-fn read_file_tail_lines(path: &Path, max_lines: usize, window_bytes: u64) -> Vec<String> {
-    if max_lines == 0 || window_bytes == 0 {
-        return Vec::new();
-    }
-    let Ok(mut file) = fs::File::open(path) else {
-        return Vec::new();
-    };
-    let Ok(meta) = file.metadata() else {
-        return Vec::new();
-    };
-    let file_len = meta.len();
-    if file_len == 0 {
-        return Vec::new();
-    }
-    let truncated_head = if file_len > window_bytes {
-        let offset = -(window_bytes as i64);
-        if file.seek(SeekFrom::End(offset)).is_err() {
-            return Vec::new();
-        }
-        true
-    } else {
-        false
-    };
-    let mut buf = Vec::with_capacity(file_len.min(window_bytes) as usize);
-    if file.read_to_end(&mut buf).is_err() {
-        return Vec::new();
-    }
-    let content = decode_utf8_aligned(&buf, truncated_head);
-    let slice = if truncated_head {
-        content.split_once('\n').map_or("", |(_, rest)| rest)
-    } else {
-        content.as_str()
-    };
-    let all: Vec<&str> = slice.lines().collect();
-    let start = all.len().saturating_sub(max_lines);
-    all[start..].iter().map(|s| (*s).to_string()).collect()
-}
-
-/// 读取指定上游日志文件的末尾 N 行
-pub fn read_upstream_log_tail(paths: &DataPaths, upstream: &str, max_lines: usize) -> Vec<String> {
-    if max_lines == 0 {
-        return Vec::new();
-    }
-    let log_path = paths.upstream_log_file(upstream);
-    let mut current_lines = read_file_tail_lines(&log_path, max_lines, LOG_TAIL_WINDOW_BYTES);
-    if current_lines.len() < max_lines {
-        let rotated_path = rotated_upstream_log_path(&log_path);
-        if rotated_path.exists() {
-            let need = max_lines - current_lines.len();
-            let mut older = read_file_tail_lines(&rotated_path, need, LOG_TAIL_WINDOW_BYTES);
-            older.append(&mut current_lines);
-            return older;
-        }
-    }
-    current_lines
+/// 比对规范化后的工具清单与说明是否相对缓存发生真实变化
+fn catalog_entry_differs(
+    existing: &CatalogEntry,
+    canonical_tools: &[Tool],
+    instructions: &Option<String>,
+) -> bool {
+    let old_json = serde_json::to_vec(&existing.tools).unwrap_or_default();
+    let new_json = serde_json::to_vec(canonical_tools).unwrap_or_default();
+    old_json != new_json || existing.instructions != *instructions
 }
 
 #[cfg(test)]
@@ -1969,12 +2560,12 @@ mod tests {
             let (stx, _srx) = tokio::sync::oneshot::channel();
             let inst = Arc::new(ManagedInstance {
                 instance_id: id,
-                key: key.clone(),
                 defined_in: "global".into(),
                 runtime_fingerprint: format!("rt_{id}"),
                 catalog_fingerprint: "cat_fp".into(),
                 transport: TransportKind::Stdio,
                 pid: Some(1000 + id as u32),
+                process_tree: None,
                 started_at: Utc::now().timestamp(),
                 last_used_at: Mutex::new(Utc::now().timestamp()),
                 last_used_instant: Mutex::new(Instant::now()),
@@ -2102,6 +2693,7 @@ mod tests {
                 progress_token: None,
                 downstream_peer: None,
                 cancel_token: CancellationToken::new(),
+                idle_timeout: Duration::from_secs(30),
             })
             .await;
 
@@ -2167,183 +2759,37 @@ mod tests {
         let _ = drop_srv.await;
     }
 
-    /// 校验子进程标准错误写盘与内存尾部均已脱敏
-    #[tokio::test]
-    async fn stderr_collector_redacts_secrets_before_writing_disk_and_tail() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = DataPaths::from_root(dir.path().to_path_buf());
-        paths.ensure_dirs().expect("ensure dirs");
-
-        let log_path = paths.upstream_log_file("sec-cli");
-        let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
-        let mut child = tokio::process::Command::new("node")
-            .arg("-e")
-            .arg(
-                "console.error('Authorization: Bearer sk-test-stderr-key-9988');\n\
-                 console.error('connecting to postgres://app:test-stderr-pgpw@127.0.0.1:5432/db');\n\
-                 console.error('normal ready message');",
-            )
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn node");
-        let stderr = child.stderr.take().expect("stderr pipe");
-        spawn_stderr_collector(stderr, stderr_tail.clone(), log_path.clone());
-        let _ = child.wait().await;
-
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while snapshot_tail(&stderr_tail).len() < 3 && Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-
-        let disk = fs::read_to_string(&log_path).expect("read log file");
-        let mem = snapshot_tail(&stderr_tail).join("\n");
-        assert!(disk.contains("<REDACTED>"));
-        assert!(mem.contains("<REDACTED>"));
-        assert!(disk.contains("normal ready message"));
-        for secret in ["sk-test-stderr-key-9988", "test-stderr-pgpw"] {
-            assert!(!disk.contains(secret), "disk leaked `{secret}`: {disk}");
-            assert!(!mem.contains(secret), "tail leaked `{secret}`: {mem}");
-        }
-    }
-
-    /// 校验上游日志文件达到 4 MiB 时轮转为 `.log.1` 且最多保留 1 份历史
+    /// 校验冷启动目录比对在规范化后不会因非字典序 inputSchema 键序误判为变更
     #[test]
-    fn stderr_log_rotates_at_4mib_and_keeps_single_backup() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = DataPaths::from_root(dir.path().to_path_buf());
-        paths.ensure_dirs().expect("ensure dirs");
-
-        let log_path = paths.upstream_log_file("rot-cli");
-        let rotated_path = rotated_upstream_log_path(&log_path);
-        let second_rotated = PathBuf::from(format!("{}.2", log_path.to_string_lossy()));
-
-        let log_state = acquire_upstream_log_state(&log_path);
-
-        let chunk = format!("[2026-01-01 00:00:00] batch-1-{}\n", "a".repeat(4000));
-        let lines_for_4mib = (MAX_UPSTREAM_LOG_BYTES as usize / chunk.len()) + 2;
-        for _ in 0..lines_for_4mib {
-            append_stderr_log_line(&log_state, &log_path, MAX_UPSTREAM_LOG_BYTES, &chunk);
-        }
-        drop(log_state);
-
-        assert!(
-            rotated_path.exists(),
-            "expected .log.1 after crossing 4 MiB"
+    fn catalog_entry_differs_ignores_non_lexicographic_input_schema_key_order() {
+        let mut raw_schema = serde_json::Map::new();
+        raw_schema.insert("z_flag".into(), serde_json::json!(true));
+        raw_schema.insert(
+            "properties".into(),
+            serde_json::json!({ "zeta": { "type": "string" }, "alpha": { "type": "number" } }),
         );
-        let active_len = fs::metadata(&log_path).unwrap().len();
-        assert!(active_len <= MAX_UPSTREAM_LOG_BYTES);
+        raw_schema.insert("type".into(), serde_json::json!("object"));
+        let raw_tool = Tool::new("demo_tool", "demo", Arc::new(raw_schema));
 
-        // 刚轮转后读取末尾多行应自动从 .log.1 补齐历史行
-        let stitched = read_upstream_log_tail(&paths, "rot-cli", 5);
-        assert_eq!(stitched.len(), 5);
-
-        // 再次写满超过 4 MiB 时覆盖 .log.1 且不生成 .log.2
-        let log_state2 = acquire_upstream_log_state(&log_path);
-        let chunk2 = format!("[2026-01-01 00:01:00] batch-2-{}\n", "b".repeat(4000));
-        for _ in 0..lines_for_4mib {
-            append_stderr_log_line(&log_state2, &log_path, MAX_UPSTREAM_LOG_BYTES, &chunk2);
-        }
-        drop(log_state2);
-
-        assert!(rotated_path.exists());
-        assert!(!second_rotated.exists());
-        let rotated_tail = read_file_tail_lines(&rotated_path, 3, LOG_TAIL_WINDOW_BYTES);
-        assert!(rotated_tail.iter().all(|l| l.contains("batch-2-")));
-    }
-
-    /// 校验 64 KiB 尾部窗口读取大文件并安全对齐多字节 UTF-8 字符边界
-    #[test]
-    fn read_upstream_log_tail_uses_fixed_window_and_aligns_multibyte_utf8() {
-        // 逐字节偏移切割含 2/3/4 字节 UTF-8 字符与不完整尾字节，验证零 panic 零乱码
-        let sample = "中文🚀é尾行\n第二行正常".as_bytes();
-        for offset in 0..sample.len() {
-            let decoded = decode_utf8_aligned(&sample[offset..], offset > 0);
-            assert!(
-                !decoded.contains('\u{FFFD}'),
-                "offset {offset} produced replacement char: {decoded}"
-            );
-        }
-        let incomplete_tail = [b'o', b'k', 0xE4, 0xB8];
-        assert_eq!(decode_utf8_aligned(&incomplete_tail, false), "ok");
-
-        // 构造超过 64 KiB 且切点落在多字节中文与 emoji 中间的大日志文件
-        let dir = tempfile::tempdir().unwrap();
-        let paths = DataPaths::from_root(dir.path().to_path_buf());
-        paths.ensure_dirs().expect("ensure dirs");
-        let log_path = paths.upstream_log_file("big-utf8");
-
-        let mut content = String::with_capacity(200 * 1024);
-        for idx in 0..1600usize {
-            content.push_str(&format!(
-                "[2026-01-01 12:00:00] 行号={idx:04} 多字节载荷=数据库🚀连接正常中文校验段落\n"
-            ));
-        }
-        assert!(content.len() as u64 > LOG_TAIL_WINDOW_BYTES * 2);
-        fs::write(&log_path, content.as_bytes()).unwrap();
-
-        let tail = read_upstream_log_tail(&paths, "big-utf8", 10);
-        assert_eq!(tail.len(), 10);
-        assert!(tail[0].contains("行号=1590"));
-        assert!(tail[9].contains("行号=1599"));
-        assert!(tail.iter().all(|l| !l.contains('\u{FFFD}')));
-
-        // 截断头部读取全部窗口内行时，首行必须完整无腰斩残行
-        let full_window = read_file_tail_lines(&log_path, 5000, LOG_TAIL_WINDOW_BYTES);
-        assert!(!full_window.is_empty());
-        assert!(
-            full_window[0].starts_with("[2026-01-01 12:00:00] 行号="),
-            "truncated head leaked partial line: {}",
-            full_window[0]
-        );
-    }
-
-    /// 校验并发写同路径日志轮转与 rename 失败回退截断
-    #[test]
-    fn stderr_log_concurrent_writers_and_rename_failure_truncate_fallback() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = DataPaths::from_root(dir.path().to_path_buf());
-        paths.ensure_dirs().expect("ensure dirs");
-
-        // 多线程并发写入同一路径共享锁协调轮转
-        let log_path = paths.upstream_log_file("conc-cli");
-        let max_bytes = 2048u64;
-        let handles: Vec<_> = (0..4)
-            .map(|worker| {
-                let p = log_path.clone();
-                std::thread::spawn(move || {
-                    let state = acquire_upstream_log_state(&p);
-                    for seq in 0..40 {
-                        let line = format!("[w{worker}] seq={seq:02} {}\n", "x".repeat(48));
-                        append_stderr_log_line(&state, &p, max_bytes, &line);
-                    }
-                })
-            })
-            .collect();
-        for h in handles {
-            h.join().unwrap();
-        }
-        assert!(fs::metadata(&log_path).unwrap().len() <= max_bytes);
-        assert!(rotated_upstream_log_path(&log_path).exists());
-
-        // 构造 rename 目标为非空目录模拟 Windows 改名失败，验证回退截断防止无界膨胀
-        let blocked_log = paths.upstream_log_file("blocked-rot");
-        let blocked_rot = rotated_upstream_log_path(&blocked_log);
-        fs::create_dir_all(&blocked_rot).unwrap();
-        fs::write(blocked_rot.join("keep"), b"busy").unwrap();
-
-        let state = acquire_upstream_log_state(&blocked_log);
-        for seq in 0..20 {
-            let line = format!("fallback-line-{seq:02}-{}\n", "y".repeat(64));
-            append_stderr_log_line(&state, &blocked_log, 256, &line);
-        }
-        drop(state);
-
-        let final_len = fs::metadata(&blocked_log).unwrap().len();
-        assert!(
-            final_len <= 256,
-            "rename failure fallback must cap file size, got {final_len}"
-        );
-        let content = fs::read_to_string(&blocked_log).unwrap();
-        assert!(content.contains("fallback-line-19-"));
+        let stored_entry = CatalogEntry {
+            fingerprint: "fp-demo".into(),
+            upstream: "demo".into(),
+            project: String::new(),
+            fetched_at: 1,
+            server_info: None,
+            instructions: Some("ok".into()),
+            tools: crate::store::canonicalize_tools(std::slice::from_ref(&raw_tool)),
+        };
+        let fresh_canonical = crate::store::canonicalize_tools(&[raw_tool]);
+        assert!(!catalog_entry_differs(
+            &stored_entry,
+            &fresh_canonical,
+            &Some("ok".into())
+        ));
+        assert!(catalog_entry_differs(
+            &stored_entry,
+            &fresh_canonical,
+            &Some("changed".into())
+        ));
     }
 }

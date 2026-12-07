@@ -23,9 +23,9 @@ use crate::{
     error::{ZevanError, ZevanResult},
 };
 
-pub const ZEVAN_SERVER_KEY: &str = "zevan";
-pub const MAX_SNAPSHOTS_PER_TARGET: usize = 10;
-pub const SNAPSHOT_PREVIEW_MAX_BYTES: usize = 512 * 1024;
+const ZEVAN_SERVER_KEY: &str = "zevan";
+const MAX_SNAPSHOTS_PER_TARGET: usize = 10;
+const SNAPSHOT_PREVIEW_MAX_BYTES: usize = 512 * 1024;
 const MAX_APPLY_CAS_ATTEMPTS: usize = 3;
 
 static SNAPSHOT_INDEX_LOCK: Mutex<()> = Mutex::new(());
@@ -68,7 +68,7 @@ fn read_optional_file(path: &Path) -> ZevanResult<Option<Vec<u8>>> {
 
 /// 客户端配置目录环境
 #[derive(Debug, Clone)]
-pub struct ClientEnv {
+pub(crate) struct ClientEnv {
     // 用户主目录
     pub home_dir: PathBuf,
     // 系统应用数据目录
@@ -77,7 +77,7 @@ pub struct ClientEnv {
 
 impl ClientEnv {
     /// 探测本机主目录与应用数据目录
-    pub fn detect() -> ZevanResult<Self> {
+    pub(crate) fn detect() -> ZevanResult<Self> {
         let home_dir = dirs::home_dir()
             .ok_or_else(|| ZevanError::Internal("无法定位当前用户主目录".into()))?;
         let app_data_dir = dirs::config_dir().unwrap_or_else(|| home_dir.join(".config"));
@@ -136,129 +136,15 @@ fn client_spec_from_shared(base: &'static SupportedClientConfigSpec) -> ClientSp
 
 const UNSUPPORTED_PRESETS: &[&str] = &["dsh", "cline", "zed"];
 
-/// 单个候选路径探测状态
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClientPathState {
-    // 目标配置文件路径
-    pub path: String,
-    // 文件是否存在
-    pub file_exists: bool,
-    // 是否已接入 Zevan
-    pub zevan_configured: bool,
-    // 同名旧散装服务列表
-    pub reusable_old_mcps: Vec<String>,
-}
-
-/// 单个客户端接入状态
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClientSetupStatus {
-    // 规范客户端标识
-    pub client: String,
-    // 是否支持一键写入
-    pub supported: bool,
-    // 默认配置路径
-    pub default_path: Option<String>,
-    // 白名单候选路径列表
-    pub candidate_paths: Vec<String>,
-    // 默认路径是否存在
-    pub file_exists: bool,
-    // 是否已配置 Zevan
-    pub zevan_configured: bool,
-    // 可归档同名旧服务
-    pub reusable_old_mcps: Vec<String>,
-    // 各候选路径明细
-    pub path_states: Vec<ClientPathState>,
-}
-
-/// 快照生成来源类型
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SnapshotKind {
-    // 一键接入写前备份
-    Apply,
-    // 回退前自动保护备份
-    PreRestore,
-}
-
-/// 客户端配置快照元数据
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClientConfigSnapshot {
-    // 快照唯一标识
-    pub id: String,
-    // 规范客户端标识
-    pub client: String,
-    // 目标配置文件路径
-    pub target_path: String,
-    // 相对备份文件路径
-    pub backup_file: Option<String>,
-    // 写入前文件是否存在
-    pub existed_before: bool,
-    // 写入前内容哈希
-    pub sha256_before: Option<String>,
-    // 创建时间戳毫秒
-    pub created_at: i64,
-    // 已归档旧服务列表
-    pub archived_upstreams: Vec<String>,
-    // 写入服务键名
-    pub server_key: String,
-    // 快照生成来源
-    pub kind: SnapshotKind,
-}
-
-/// 快照列表展示项
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClientSnapshotListItem {
-    // 快照基础元数据
-    #[serde(flatten)]
-    pub snapshot: ClientConfigSnapshot,
-    // 是否与当前磁盘一致
-    pub matches_current: bool,
-}
-
-/// 快照内容与对比预览响应
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SnapshotContentView {
-    // 快照唯一标识
-    pub id: String,
-    // 规范客户端标识
-    pub client: String,
-    // 目标配置文件路径
-    pub target_path: String,
-    // 快照生成来源
-    pub kind: SnapshotKind,
-    // 写入前文件是否存在
-    pub existed_before: bool,
-    // 是否与当前磁盘一致
-    pub matches_current: bool,
-    // 创建时间戳毫秒
-    pub created_at: i64,
-    // 已归档旧服务列表
-    pub archived_upstreams: Vec<String>,
-    // 快照文本内容
-    pub snapshot_content: Option<String>,
-    // 当前文件文本内容
-    pub current_content: Option<String>,
-    // 首次创建回退预期文本
-    pub restored_preview_content: Option<String>,
-    // 快照原始字节数
-    pub snapshot_bytes: usize,
-    // 当前文件原始字节数
-    pub current_bytes: usize,
-    // 是否发生长度截断
-    pub truncated: bool,
-    // 是否包含二进制内容
-    pub binary: bool,
-}
+pub(crate) use crate::client_setup_dto::{
+    ClientConfigSnapshot, ClientPathState, ClientSetupStatus, ClientSnapshotListItem,
+    SnapshotContentView, SnapshotKind,
+};
 
 /// 一键接入执行结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ApplyClientResult {
+pub(crate) struct ApplyClientResult {
     // 规范客户端标识
     pub client: String,
     // 实际写入路径
@@ -276,7 +162,7 @@ pub struct ApplyClientResult {
 /// 一键接入只读预检结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PreviewClientResult {
+pub(crate) struct PreviewClientResult {
     // 规范客户端标识
     pub client: String,
     // 目标配置文件路径
@@ -294,7 +180,7 @@ pub struct PreviewClientResult {
 /// 快照回退执行结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RestoreSnapshotResult {
+pub(crate) struct RestoreSnapshotResult {
     // 已恢复快照标识
     pub restored_id: String,
     // 规范客户端标识
@@ -316,7 +202,7 @@ pub struct RestoreSnapshotResult {
 /// 快照删除与清理结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DeleteSnapshotsResult {
+pub(crate) struct DeleteSnapshotsResult {
     // 已清理快照数量
     pub deleted_count: usize,
     // 单条删除快照标识
@@ -331,7 +217,7 @@ fn find_supported_spec(raw_client: &str) -> Option<ClientSpec> {
 }
 
 /// 返回客户端白名单路径列表
-pub fn candidate_paths_for_client(client_id: &str, env: &ClientEnv) -> Vec<PathBuf> {
+fn candidate_paths_for_client(client_id: &str, env: &ClientEnv) -> Vec<PathBuf> {
     resolve_user_client_targets(client_id, &env.home_dir, Some(&env.app_data_dir))
         .into_iter()
         .map(|(_, path)| path)
@@ -572,7 +458,10 @@ fn probe_single_path(
 }
 
 /// 探测全部预设客户端接入状态
-pub fn probe_all_clients_status(snap: &ConfigSnapshot, env: &ClientEnv) -> Vec<ClientSetupStatus> {
+pub(crate) fn probe_all_clients_status(
+    snap: &ConfigSnapshot,
+    env: &ClientEnv,
+) -> Vec<ClientSetupStatus> {
     let enabled_keys = collect_enabled_upstream_keys(snap);
     let mut out = Vec::with_capacity(SUPPORTED_CLIENT_SPECS.len() + UNSUPPORTED_PRESETS.len());
 
@@ -1235,7 +1124,7 @@ fn evaluate_client_merge(
 }
 
 /// 只读预检客户端一键接入变更状态
-pub fn preview_client_config(
+pub(crate) fn preview_client_config(
     snap: &ConfigSnapshot,
     raw_client: &str,
     target_path_opt: Option<&str>,
@@ -1285,7 +1174,7 @@ pub fn preview_client_config(
 }
 
 /// 执行客户端一键接入配置写入
-pub fn apply_client_config(
+pub(crate) fn apply_client_config(
     backups_dir: &Path,
     raw_client: &str,
     target_path_opt: Option<&str>,
@@ -1400,7 +1289,7 @@ where
 }
 
 /// 列出客户端配置快照并计算当前匹配态
-pub fn list_client_snapshots(
+pub(crate) fn list_client_snapshots(
     backups_dir: &Path,
     client_filter: Option<&str>,
     env: &ClientEnv,
@@ -1429,7 +1318,7 @@ pub fn list_client_snapshots(
 }
 
 /// 读取快照备份与当前文件对比内容
-pub fn get_client_snapshot_content(
+pub(crate) fn get_client_snapshot_content(
     backups_dir: &Path,
     snapshot_id: &str,
     env: &ClientEnv,
@@ -1526,7 +1415,7 @@ pub fn get_client_snapshot_content(
 }
 
 /// 删除单条快照记录及其备份文件
-pub fn delete_client_snapshot(
+pub(crate) fn delete_client_snapshot(
     backups_dir: &Path,
     snapshot_id: &str,
 ) -> ZevanResult<DeleteSnapshotsResult> {
@@ -1546,7 +1435,7 @@ pub fn delete_client_snapshot(
 }
 
 /// 清空全部或指定客户端配置快照
-pub fn clear_client_snapshots(
+pub(crate) fn clear_client_snapshots(
     backups_dir: &Path,
     client_filter: Option<&str>,
 ) -> ZevanResult<DeleteSnapshotsResult> {
@@ -1661,7 +1550,7 @@ fn remove_json_key_and_prune(
 }
 
 /// 按快照记录执行安全回退
-pub fn restore_client_snapshot(
+pub(crate) fn restore_client_snapshot(
     backups_dir: &Path,
     snapshot_id: &str,
     env: &ClientEnv,
@@ -2036,7 +1925,7 @@ command = "uvx"
             .insert("github".into(), mk_http_upstream(true));
         global
             .upstreams
-            .insert("zevan".into(), mk_http_upstream(true));
+            .insert("zevan-gateway".into(), mk_http_upstream(true));
         global
             .upstreams
             .insert("my-local-gw".into(), mk_http_upstream(true));
@@ -2906,5 +2795,88 @@ command = "uvx"
         .unwrap();
         assert!(!with_archive.up_to_date);
         assert_eq!(fs::read(&codex_path).unwrap(), bytes_after_apply);
+    }
+
+    /// 构造固定初始配置文本用于客户端写入快照测试
+    fn build_snapshot_fixture(spec: &SupportedClientConfigSpec) -> String {
+        match spec.format {
+            ConfigFormat::CodexToml => {
+                "# 保留顶部注释\nmodel = \"o3\"\n\n[mcp_servers.old-gh]\ncommand = \"npx\"\nargs = [\"-y\", \"gh-mcp\"]\n\n[mcp_servers.keep-local]\ncommand = \"uvx\"\n".to_string()
+            }
+            ConfigFormat::Json => {
+                let mut root = JsonMap::new();
+                root.insert("theme".into(), json!("dark"));
+                let mut servers = JsonMap::new();
+                servers.insert(
+                    "old-gh".into(),
+                    json!({ "command": "npx", "args": ["-y", "gh-mcp"] }),
+                );
+                servers.insert(
+                    "keep-local".into(),
+                    json!({ "command": "uvx", "args": ["keep-mcp"] }),
+                );
+                let mut nested = JsonValue::Object(servers);
+                for seg in spec.container_path.iter().rev() {
+                    let mut wrapper = JsonMap::new();
+                    wrapper.insert((*seg).to_string(), nested);
+                    nested = JsonValue::Object(wrapper);
+                }
+                if let JsonValue::Object(top) = nested {
+                    for (k, v) in top {
+                        root.insert(k, v);
+                    }
+                }
+                format!(
+                    "{}\n",
+                    serde_json::to_string_pretty(&JsonValue::Object(root)).unwrap()
+                )
+            }
+        }
+    }
+
+    /// 为全部 16 个受支持客户端建立配置写入结果快照
+    #[test]
+    fn all_16_supported_clients_apply_snapshots() {
+        assert_eq!(SUPPORTED_CLIENT_SPECS.len(), 16);
+        let gateway_url = "http://127.0.0.1:18765/gateway";
+        let entry_token = "zv_ent_snapshot_test_0001";
+
+        for spec in SUPPORTED_CLIENT_SPECS {
+            let (_root, env, paths) = mk_temp_env(&format!("snap-{}", spec.id));
+            let targets =
+                resolve_user_client_targets(spec.id, &env.home_dir, Some(&env.app_data_dir));
+            assert!(
+                !targets.is_empty(),
+                "客户端 {} 应至少解析出一个默认目标路径",
+                spec.id
+            );
+            let target_path = &targets[0].1;
+            if let Some(parent) = target_path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(target_path, build_snapshot_fixture(spec)).unwrap();
+
+            let applied = apply_client_config(
+                &paths.backups_dir,
+                spec.id,
+                None,
+                gateway_url,
+                entry_token,
+                &["old-gh".into()],
+                &env,
+            )
+            .unwrap();
+            assert_eq!(applied.client, spec.id);
+            assert_eq!(applied.archived_upstreams, vec!["old-gh".to_string()]);
+
+            let rendered = fs::read_to_string(target_path)
+                .unwrap()
+                .replace("\r\n", "\n");
+            insta::with_settings!({
+                omit_expression => true,
+            }, {
+                insta::assert_snapshot!(format!("client_setup_{}", spec.id), rendered);
+            });
+        }
     }
 }

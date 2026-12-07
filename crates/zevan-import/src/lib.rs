@@ -2,7 +2,16 @@
 //!
 //! 仅产出候选定义，不启动进程也不发起网络请求
 
+mod display_redact;
+mod file_io;
 pub mod redact;
+mod toml_scan;
+
+pub use display_redact::{
+    REDACTED_DISPLAY_MASK, RedactedImportDisplay, build_redacted_import_display, redact_config_text,
+};
+use file_io::{MAX_CONFIG_FILE_BYTES, read_file_bounded};
+pub use file_io::{parse_jsonc, strip_jsonc};
 
 use std::{
     collections::BTreeMap,
@@ -17,6 +26,7 @@ use sha2::{Digest, Sha256};
 
 /// 归一化的传输协议类型
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum ImportedTransport {
     Stdio,
@@ -48,6 +58,7 @@ fn default_true() -> bool {
 
 /// 单个被扫描文件的摘要状态
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ScannedFileReport {
     pub source_kind: String,
@@ -55,12 +66,13 @@ pub struct ScannedFileReport {
     pub path: String,
     pub exists: bool,
     pub entry_count: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
 /// 归一化后的候选服务定义
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ImportCandidate {
     /// 原始配置键名
@@ -68,45 +80,50 @@ pub struct ImportCandidate {
     /// 符合 16 位以内 `[a-z0-9-]` 约束的建议上游名
     pub suggested_name: String,
     /// 名称规整前的原始标题
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// 建议归属范围，取 `"global"` 或项目标识
     pub suggested_scope: String,
     /// 来源项目根目录
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_root: Option<String>,
     /// 配置来源标签
     pub source_label: String,
     /// 来源文件完整路径
     pub source_path: String,
     /// 来源文件最后修改毫秒时间戳
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_modified_at: Option<u64>,
     pub transport: ImportedTransport,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
+    #[cfg_attr(feature = "ts-export", ts(type = "'global' | 'project' | 'session'"))]
     pub suggested_share: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup_timeout_sec: Option<u64>,
     pub enabled: bool,
     /// 定义内容指纹
     pub fingerprint: String,
     #[serde(default)]
     pub warnings: Vec<String>,
+    /// 供管理面直接展示的脱敏副本
+    #[serde(default)]
+    pub redacted: RedactedImportDisplay,
 }
 
 /// 同名多来源汇总组
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ConflictGroup {
     pub suggested_scope: String,
@@ -117,11 +134,12 @@ pub struct ConflictGroup {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ConflictSourceItem {
     pub source_label: String,
     pub source_path: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_modified_at: Option<u64>,
     pub fingerprint: String,
     pub endpoint_summary: String,
@@ -129,6 +147,7 @@ pub struct ConflictSourceItem {
 
 /// 完整扫描结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ScanResult {
     pub files: Vec<ScannedFileReport>,
@@ -567,7 +586,7 @@ fn scan_claude_user_file(
         return;
     }
 
-    let raw = match fs::read_to_string(path) {
+    let raw = match read_file_bounded(path, MAX_CONFIG_FILE_BYTES) {
         Ok(s) => s,
         Err(e) => {
             files.push(ScannedFileReport {
@@ -576,7 +595,7 @@ fn scan_claude_user_file(
                 path: path_str,
                 exists: true,
                 entry_count: 0,
-                error: Some(e.to_string()),
+                error: Some(e),
             });
             return;
         }
@@ -691,7 +710,7 @@ fn scan_json_table_file(
         return;
     }
 
-    let raw = match fs::read_to_string(path) {
+    let raw = match read_file_bounded(path, MAX_CONFIG_FILE_BYTES) {
         Ok(s) => s,
         Err(e) => {
             files.push(ScannedFileReport {
@@ -700,7 +719,7 @@ fn scan_json_table_file(
                 path: path_str,
                 exists: true,
                 entry_count: 0,
-                error: Some(e.to_string()),
+                error: Some(e),
             });
             return;
         }
@@ -786,11 +805,16 @@ fn scan_agents_servers_dir(
     };
 
     let mut count = 0usize;
+    let mut child_errors = Vec::new();
     for entry in entries.flatten() {
         let p = entry.path();
-        if p.extension().and_then(|s| s.to_str()) != Some("json") {
+        if p.extension().and_then(|s| s.to_str()) != Some("json") || p.is_dir() {
             continue;
         }
+        let file_name = p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("server.json");
         let file_stem = p
             .file_stem()
             .and_then(|s| s.to_str())
@@ -798,31 +822,26 @@ fn scan_agents_servers_dir(
             .to_string();
         let p_str = normalize_slashes(&p);
         let mtime = file_modified_ms(&p);
-        if let Ok(raw) = fs::read_to_string(&p)
-            && let Ok(doc) = parse_jsonc(&raw)
-        {
-            // 支持单文件直接写服务对象，或内嵌单条 mcpServers
-            if let Some(servers) = table_at(&doc, &["mcpServers"]) {
-                for (name, def) in servers {
-                    let cand = convert_json_entry(
-                        name,
-                        def,
-                        "通用 (.agents/servers)",
-                        &p_str,
-                        mtime,
-                        scope,
-                        Some(project_root),
-                    );
-                    push_candidate_if_external(cand, candidates, &mut count);
-                }
-            } else {
-                let name = doc
-                    .get("name")
-                    .and_then(JsonValue::as_str)
-                    .unwrap_or(&file_stem);
+        let raw = match read_file_bounded(&p, MAX_CONFIG_FILE_BYTES) {
+            Ok(s) => s,
+            Err(err) => {
+                child_errors.push(format!("{file_name}: {err}"));
+                continue;
+            }
+        };
+        let doc = match parse_jsonc(&raw) {
+            Ok(v) => v,
+            Err(err) => {
+                child_errors.push(format!("{file_name}: {err}"));
+                continue;
+            }
+        };
+        // 支持单文件直接写服务对象，或内嵌单条 mcpServers
+        if let Some(servers) = table_at(&doc, &["mcpServers"]) {
+            for (name, def) in servers {
                 let cand = convert_json_entry(
                     name,
-                    &doc,
+                    def,
                     "通用 (.agents/servers)",
                     &p_str,
                     mtime,
@@ -831,16 +850,32 @@ fn scan_agents_servers_dir(
                 );
                 push_candidate_if_external(cand, candidates, &mut count);
             }
+        } else {
+            let name = doc
+                .get("name")
+                .and_then(JsonValue::as_str)
+                .unwrap_or(&file_stem);
+            let cand = convert_json_entry(
+                name,
+                &doc,
+                "通用 (.agents/servers)",
+                &p_str,
+                mtime,
+                scope,
+                Some(project_root),
+            );
+            push_candidate_if_external(cand, candidates, &mut count);
         }
     }
 
+    child_errors.sort();
     files.push(ScannedFileReport {
         source_kind: "通用 (.agents/servers/*.json)".into(),
         scope_hint: scope.into(),
         path: dir_str,
         exists: true,
         entry_count: count,
-        error: None,
+        error: (!child_errors.is_empty()).then(|| child_errors.join("; ")),
     });
 }
 
@@ -865,7 +900,7 @@ fn scan_toml_file(
         return;
     }
 
-    let raw = match fs::read_to_string(path) {
+    let raw = match read_file_bounded(path, MAX_CONFIG_FILE_BYTES) {
         Ok(s) => s,
         Err(e) => {
             files.push(ScannedFileReport {
@@ -874,14 +909,14 @@ fn scan_toml_file(
                 path: path_str,
                 exists: true,
                 entry_count: 0,
-                error: Some(e.to_string()),
+                error: Some(e),
             });
             return;
         }
     };
 
-    let doc: toml::Value = match toml::from_str(&raw) {
-        Ok(v) => v,
+    let servers = match toml_scan::parse_codex_mcp_servers(&raw) {
+        Ok(list) => list,
         Err(e) => {
             files.push(ScannedFileReport {
                 source_kind: label.into(),
@@ -889,39 +924,25 @@ fn scan_toml_file(
                 path: path_str,
                 exists: true,
                 entry_count: 0,
-                error: Some(e.to_string()),
+                error: Some(e),
             });
             return;
         }
     };
 
-    let Some(servers) = doc.get("mcp_servers").and_then(toml::Value::as_table) else {
-        files.push(ScannedFileReport {
-            source_kind: label.into(),
-            scope_hint: scope.into(),
-            path: path_str,
-            exists: true,
-            entry_count: 0,
-            error: None,
-        });
-        return;
-    };
-
     let mtime = file_modified_ms(path);
     let mut count = 0usize;
-    for (name, def) in servers {
-        if let Ok(json_val) = serde_json::to_value(def) {
-            let cand = convert_codex_entry(
-                name,
-                &json_val,
-                label,
-                &path_str,
-                mtime,
-                scope,
-                project_root,
-            );
-            push_candidate_if_external(cand, candidates, &mut count);
-        }
+    for (name, json_val) in servers {
+        let cand = convert_codex_entry(
+            &name,
+            &json_val,
+            label,
+            &path_str,
+            mtime,
+            scope,
+            project_root,
+        );
+        push_candidate_if_external(cand, candidates, &mut count);
     }
 
     files.push(ScannedFileReport {
@@ -973,6 +994,14 @@ fn convert_codex_entry(
     }
     if !headers.is_empty() {
         merged.insert("headers".into(), JsonValue::Object(headers));
+    }
+    for key in [
+        "http_headers",
+        "httpHeaders",
+        "env_http_headers",
+        "bearer_token_env_var",
+    ] {
+        merged.remove(key);
     }
 
     // 将 Codex `env_vars` 中的父进程变量引用转为 `${env:VAR}`
@@ -1059,18 +1088,8 @@ fn convert_json_entry(
         _ => (None, Vec::new()),
     };
 
-    let url = obj
-        .get("url")
-        .or_else(|| obj.get("httpUrl"))
-        .or_else(|| obj.get("serverUrl"))
-        .and_then(JsonValue::as_str)
-        .or_else(|| {
-            nested_transport
-                .and_then(|t| t.get("url"))
-                .and_then(JsonValue::as_str)
-        })
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let url = first_non_empty_str(obj, &["url", "httpUrl", "serverUrl"])
+        .or_else(|| nested_transport.and_then(|t| first_non_empty_str(t, &["url"])))
         .map(String::from);
 
     let transport = match (type_str.as_deref(), command.is_some(), url.as_ref()) {
@@ -1127,15 +1146,8 @@ fn convert_json_entry(
         || obj.get("enabled").and_then(JsonValue::as_bool) == Some(false)
         || obj.get("enable").and_then(JsonValue::as_bool) == Some(false));
 
-    let startup_timeout_sec = obj
-        .get("startupTimeoutSec")
-        .or_else(|| obj.get("startup_timeout_sec"))
-        .and_then(JsonValue::as_u64)
-        .or_else(|| {
-            obj.get("timeout")
-                .and_then(JsonValue::as_u64)
-                .map(|ms| (ms / 1000).max(1))
-        });
+    let startup_timeout_sec = first_u64(obj, &["startupTimeoutSec", "startup_timeout_sec"])
+        .or_else(|| first_u64(obj, &["timeout"]).map(|ms| (ms / 1000).max(1)));
 
     let suggested_share = match transport {
         ImportedTransport::Stdio => "session".to_string(),
@@ -1175,6 +1187,16 @@ fn convert_json_entry(
         &headers,
     );
 
+    let redacted = build_redacted_import_display(
+        transport,
+        command.as_deref(),
+        &args,
+        cwd.as_deref(),
+        url.as_deref(),
+        &env,
+        &headers,
+    );
+
     Some(ImportCandidate {
         raw_name: raw_name.to_string(),
         suggested_name,
@@ -1196,6 +1218,7 @@ fn convert_json_entry(
         enabled,
         fingerprint,
         warnings,
+        redacted,
     })
 }
 
@@ -1358,7 +1381,7 @@ fn build_conflict_groups(candidates: &[ImportCandidate]) -> Vec<ConflictGroup> {
                 source_path: item.source_path.clone(),
                 source_modified_at: item.source_modified_at,
                 fingerprint: item.fingerprint.clone(),
-                endpoint_summary: summarize_endpoint(item),
+                endpoint_summary: display_redact::summarize_endpoint(item),
             })
             .collect();
         out.push(ConflictGroup {
@@ -1371,43 +1394,8 @@ fn build_conflict_groups(candidates: &[ImportCandidate]) -> Vec<ConflictGroup> {
     out
 }
 
-/// 脱敏无法按标准 URL 解析的远程地址摘要
-fn redact_unparsed_url_summary(raw_url: &str) -> String {
-    let without_frag = raw_url.split('#').next().unwrap_or(raw_url);
-    let without_query = without_frag.split('?').next().unwrap_or(without_frag);
-    redact::redact_url_with(without_query, redact::REDACTED_PLACEHOLDER, true, false)
-}
-
-fn summarize_endpoint(c: &ImportCandidate) -> String {
-    match c.transport {
-        ImportedTransport::Stdio => {
-            let cmd = c.command.as_deref().unwrap_or("");
-            if c.args.is_empty() {
-                cmd.to_string()
-            } else {
-                let safe_args =
-                    redact::redact_args_with(&c.args, redact::REDACTED_PLACEHOLDER, true);
-                format!("{cmd} {}", safe_args.join(" "))
-            }
-        }
-        ImportedTransport::Http | ImportedTransport::Sse => {
-            let raw_url = c.url.as_deref().unwrap_or("");
-            if let Ok(parsed) = url::Url::parse(raw_url) {
-                format!(
-                    "{}://{}{}",
-                    parsed.scheme(),
-                    parsed.host_str().unwrap_or(""),
-                    match parsed.port() {
-                        Some(p) => format!(":{p}{}", parsed.path()),
-                        None => parsed.path().to_string(),
-                    }
-                )
-            } else {
-                redact_unparsed_url_summary(raw_url)
-            }
-        }
-    }
-}
+#[cfg(test)]
+use display_redact::summarize_endpoint;
 
 fn table_at<'a>(
     doc: &'a JsonValue,
@@ -1420,101 +1408,23 @@ fn table_at<'a>(
     cur.as_object()
 }
 
-/// 剥离 JSONC 文本中的 UTF-8 BOM、单行与块注释及尾随逗号
-pub fn strip_jsonc(raw: &str) -> String {
-    let without_bom = raw.strip_prefix('\u{feff}').unwrap_or(raw);
-    strip_jsonc_comments_and_commas(without_bom)
+/// 按优先级读取对象中首个非空字符串字段
+fn first_non_empty_str<'a>(
+    obj: &'a serde_json::Map<String, JsonValue>,
+    keys: &[&str],
+) -> Option<&'a str> {
+    keys.iter().find_map(|k| {
+        obj.get(*k)
+            .and_then(JsonValue::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    })
 }
 
-/// 解析兼容 BOM、注释与尾随逗号的 JSONC 文本
-pub fn parse_jsonc(raw: &str) -> Result<JsonValue, String> {
-    let stripped = strip_jsonc(raw);
-    serde_json::from_str(&stripped).map_err(|e| format!("JSON 解析失败: {e}"))
-}
-
-fn strip_jsonc_comments_and_commas(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut no_comments = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'"' {
-            no_comments.push(b'"');
-            i += 1;
-            while i < bytes.len() {
-                let b = bytes[i];
-                no_comments.push(b);
-                if b == b'\\' && i + 1 < bytes.len() {
-                    i += 1;
-                    no_comments.push(bytes[i]);
-                } else if b == b'"' {
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            continue;
-        }
-        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-            i += 2;
-            while i < bytes.len() && bytes[i] != b'\n' {
-                if bytes[i] == b'\r' {
-                    no_comments.push(b'\r');
-                }
-                i += 1;
-            }
-            continue;
-        }
-        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
-            i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                if bytes[i] == b'\n' || bytes[i] == b'\r' {
-                    no_comments.push(bytes[i]);
-                }
-                i += 1;
-            }
-            i = (i + 2).min(bytes.len());
-            continue;
-        }
-        no_comments.push(bytes[i]);
-        i += 1;
-    }
-
-    // 清理对象或数组闭合前的尾随逗号
-    let mut out = Vec::with_capacity(no_comments.len());
-    let mut j = 0;
-    while j < no_comments.len() {
-        if no_comments[j] == b'"' {
-            out.push(b'"');
-            j += 1;
-            while j < no_comments.len() {
-                let b = no_comments[j];
-                out.push(b);
-                if b == b'\\' && j + 1 < no_comments.len() {
-                    j += 1;
-                    out.push(no_comments[j]);
-                } else if b == b'"' {
-                    j += 1;
-                    break;
-                }
-                j += 1;
-            }
-            continue;
-        }
-        if no_comments[j] == b',' {
-            let mut k = j + 1;
-            while k < no_comments.len() && no_comments[k].is_ascii_whitespace() {
-                k += 1;
-            }
-            if k < no_comments.len() && (no_comments[k] == b'}' || no_comments[k] == b']') {
-                j += 1;
-                continue;
-            }
-        }
-        out.push(no_comments[j]);
-        j += 1;
-    }
-
-    String::from_utf8_lossy(&out).into_owned()
+/// 按优先级读取对象中首个无符号整数字段
+fn first_u64(obj: &serde_json::Map<String, JsonValue>, keys: &[&str]) -> Option<u64> {
+    keys.iter()
+        .find_map(|k| obj.get(*k).and_then(JsonValue::as_u64))
 }
 
 fn normalize_slashes(p: &Path) -> String {
@@ -1887,5 +1797,142 @@ mod tests {
         assert_eq!(nr.transport, ImportedTransport::Http);
         assert_eq!(nr.url.as_deref(), Some("https://mcp.example.com/v2/mcp"));
         assert_eq!(nr.headers.get("X-Client").map(String::as_str), Some("kimi"));
+    }
+
+    #[test]
+    fn codex_headers_preserve_env_and_bearer_precedence_over_http_headers() {
+        let codex_val = serde_json::json!({
+            "url": "https://mcp.example.com/v1",
+            "headers": {
+                "X-Shared": "from-headers",
+                "Authorization": "Bearer static-old"
+            },
+            "http_headers": {
+                "X-Shared": "from-http-headers",
+                "X-Static": "keep-me",
+                "Authorization": "Bearer from-http-headers"
+            },
+            "env_http_headers": {
+                "X-Shared": "ENV_SHARED_TOKEN"
+            },
+            "bearer_token_env_var": "CODEX_API_TOKEN"
+        });
+        let cand = convert_codex_entry(
+            "codex-remote",
+            &codex_val,
+            "Codex",
+            "/tmp/config.toml",
+            None,
+            "global",
+            None,
+        )
+        .expect("codex candidate");
+        assert_eq!(
+            cand.headers.get("X-Shared").map(String::as_str),
+            Some("${env:ENV_SHARED_TOKEN}")
+        );
+        assert_eq!(
+            cand.headers.get("Authorization").map(String::as_str),
+            Some("Bearer ${env:CODEX_API_TOKEN}")
+        );
+        assert_eq!(
+            cand.headers.get("X-Static").map(String::as_str),
+            Some("keep-me")
+        );
+    }
+
+    #[test]
+    fn null_or_blank_url_and_timeout_do_not_shadow_fallback_keys() {
+        let cases = [
+            (
+                serde_json::json!({ "url": null, "httpUrl": "https://a.example.com/mcp", "startupTimeoutSec": null, "startup_timeout_sec": 45 }),
+                Some("https://a.example.com/mcp"),
+                Some(45),
+            ),
+            (
+                serde_json::json!({ "url": "   ", "serverUrl": "https://b.example.com/mcp", "startupTimeoutSec": null, "timeout": 30_000 }),
+                Some("https://b.example.com/mcp"),
+                Some(30),
+            ),
+            (
+                serde_json::json!({ "url": "", "httpUrl": null, "transport": { "type": "http", "url": "https://c.example.com/mcp" } }),
+                Some("https://c.example.com/mcp"),
+                None,
+            ),
+        ];
+        for (idx, (val, expected_url, expected_timeout)) in cases.into_iter().enumerate() {
+            let cand = convert_json_entry(
+                &format!("svc-{idx}"),
+                &val,
+                "Test",
+                "/tmp/mcp.json",
+                None,
+                "global",
+                None,
+            )
+            .expect("candidate");
+            assert_eq!(cand.url.as_deref(), expected_url);
+            assert_eq!(cand.startup_timeout_sec, expected_timeout);
+        }
+    }
+
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "测试夹具写入临时目录")]
+    fn bounded_read_and_agents_servers_dir_handle_oversize_subdirs_and_malformed_json() {
+        let unique = format!(
+            "zevan-import-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let root = std::env::temp_dir().join(unique);
+        struct CleanupGuard(PathBuf);
+        impl Drop for CleanupGuard {
+            #[expect(clippy::disallowed_methods, reason = "测试结束后清理临时目录")]
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _guard = CleanupGuard(root.clone());
+
+        let servers_dir = root.join(".agents").join("servers");
+        fs::create_dir_all(servers_dir.join("nested.json")).unwrap();
+        fs::write(
+            servers_dir.join("good.json"),
+            r#"{ "name": "ok-svc", "url": "https://good.example.com/mcp" }"#,
+        )
+        .unwrap();
+        fs::write(servers_dir.join("broken.json"), "{ invalid json").unwrap();
+
+        let big_file = root.join("oversized.json");
+        fs::write(&big_file, "x".repeat(64)).unwrap();
+        let err = read_file_bounded(&big_file, 32).expect_err("oversized file must fail");
+        assert!(err.contains("上限"), "unexpected error: {err}");
+        assert!(read_file_bounded(&servers_dir, 1024).is_err());
+
+        let mut files = Vec::new();
+        let mut candidates = Vec::new();
+        scan_agents_servers_dir(
+            &servers_dir,
+            "demo",
+            &normalize_slashes(&root),
+            &mut files,
+            &mut candidates,
+        );
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].raw_name, "ok-svc");
+        let report = files.last().expect("dir report");
+        assert_eq!(report.entry_count, 1);
+        let err_msg = report.error.as_deref().expect("child parse error recorded");
+        assert!(
+            err_msg.contains("broken.json"),
+            "unexpected report error: {err_msg}"
+        );
+        assert!(
+            !err_msg.contains("nested.json"),
+            "subdir must be skipped: {err_msg}"
+        );
     }
 }

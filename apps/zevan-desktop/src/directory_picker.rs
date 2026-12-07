@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 const PICK_DIRECTORY_TITLE: &str = "选择项目根目录";
+const PICK_COMPOSE_FILES_TITLE: &str = "选择 Docker Compose 文件";
 
 /// 解析原生目录选择器的有效起始目录
 pub(crate) fn resolve_initial_directory(raw: Option<&str>) -> Option<PathBuf> {
@@ -68,19 +69,187 @@ pub(crate) fn format_picked_directory(path: &Path) -> String {
     trim_trailing_slashes(&unified).to_string()
 }
 
+/// 在非 Linux 平台通过主线程构造并拉起原生异步选择器
+#[cfg(not(target_os = "linux"))]
+async fn run_rfd_dialog<T, F, Fut>(
+    window: &tauri::WebviewWindow,
+    title: &'static str,
+    filter: Option<(&'static str, &'static [&'static str])>,
+    initial_dir: Option<PathBuf>,
+    start: F,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+    Fut: std::future::Future<Output = T> + Send + 'static,
+    F: FnOnce(rfd::AsyncFileDialog) -> Fut + Send + 'static,
+{
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let win = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let mut dialog = rfd::AsyncFileDialog::new()
+                .set_title(title)
+                .set_parent(&win);
+            if let Some((name, exts)) = filter {
+                dialog = dialog.add_filter(name, exts);
+            }
+            if let Some(dir) = initial_dir {
+                dialog = dialog.set_directory(dir);
+            }
+            let _ = tx.send(start(dialog));
+        })
+        .map_err(|e| format!("派发文件选择器至主线程失败：{e}"))?;
+    let fut = rx
+        .await
+        .map_err(|_| "文件选择器主线程回调已取消".to_string())?;
+    Ok(fut.await)
+}
+
+/// 在 Linux 平台复用 Tauri GTK 主线程拉起原生文件选择器
+#[cfg(target_os = "linux")]
+async fn pick_with_gtk_dialog(
+    window: &tauri::WebviewWindow,
+    title: &'static str,
+    action: gtk::FileChooserAction,
+    select_multiple: bool,
+    filter: Option<(&'static str, &'static [&'static str])>,
+    initial_dir: Option<PathBuf>,
+) -> Result<Vec<PathBuf>, String> {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gtk::prelude::{FileChooserExt, NativeDialogExt};
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let win = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let parent = win.gtk_window().ok();
+            let dialog =
+                gtk::FileChooserNative::new(Some(title), parent.as_ref(), action, None, None);
+            dialog.set_modal(true);
+            dialog.set_select_multiple(select_multiple);
+            if let Some((name, exts)) = filter {
+                let gtk_filter = gtk::FileFilter::new();
+                gtk_filter.set_name(Some(name));
+                for ext in exts {
+                    gtk_filter.add_pattern(&format!("*.{ext}"));
+                }
+                dialog.add_filter(gtk_filter);
+            }
+            if let Some(dir) = initial_dir {
+                let _ = dialog.set_current_folder(&dir);
+            }
+
+            let holder = Rc::new(RefCell::new(Some(dialog.clone())));
+            let tx_cell = RefCell::new(Some(tx));
+            dialog.connect_response(move |d, resp| {
+                let paths = if resp == gtk::ResponseType::Accept {
+                    if select_multiple {
+                        d.filenames()
+                    } else {
+                        d.filename().into_iter().collect()
+                    }
+                } else {
+                    Vec::new()
+                };
+                if let Some(sender) = tx_cell.borrow_mut().take() {
+                    let _ = sender.send(paths);
+                }
+                if let Some(owned) = holder.borrow_mut().take() {
+                    owned.destroy();
+                }
+            });
+            dialog.show();
+        })
+        .map_err(|e| format!("派发文件选择器至主线程失败：{e}"))?;
+
+    rx.await
+        .map_err(|_| "文件选择器主线程回调已取消".to_string())
+}
+
+/// 在阻塞线程池解析起始目录
+async fn resolve_initial_directory_async(initial_dir: Option<String>) -> Option<PathBuf> {
+    tauri::async_runtime::spawn_blocking(move || resolve_initial_directory(initial_dir.as_deref()))
+        .await
+        .unwrap_or(None)
+}
+
 /// 打开系统文件夹选择器并返回规范化目录路径
 pub(crate) async fn pick_project_directory(
     window: &tauri::WebviewWindow,
     initial_dir: Option<String>,
 ) -> Result<Option<String>, String> {
-    let mut dialog = rfd::AsyncFileDialog::new()
-        .set_title(PICK_DIRECTORY_TITLE)
-        .set_parent(window);
-    if let Some(dir) = resolve_initial_directory(initial_dir.as_deref()) {
-        dialog = dialog.set_directory(dir);
+    let dir = resolve_initial_directory_async(initial_dir).await;
+    #[cfg(not(target_os = "linux"))]
+    {
+        let picked =
+            run_rfd_dialog(window, PICK_DIRECTORY_TITLE, None, dir, |d| d.pick_folder()).await?;
+        Ok(picked.map(|handle| format_picked_directory(handle.path())))
     }
-    let picked = dialog.pick_folder().await;
-    Ok(picked.map(|handle| format_picked_directory(handle.path())))
+    #[cfg(target_os = "linux")]
+    {
+        let paths = pick_with_gtk_dialog(
+            window,
+            PICK_DIRECTORY_TITLE,
+            gtk::FileChooserAction::SelectFolder,
+            false,
+            None,
+            dir,
+        )
+        .await?;
+        Ok(paths
+            .into_iter()
+            .next()
+            .map(|p| format_picked_directory(&p)))
+    }
+}
+
+/// 打开系统文件夹选择器命令
+#[tauri::command]
+pub(crate) async fn pick_directory(
+    window: tauri::WebviewWindow,
+    initial_dir: Option<String>,
+) -> Result<Option<String>, String> {
+    pick_project_directory(&window, initial_dir).await
+}
+
+/// 打开系统文件选择器多选 Docker Compose 编排文件并返回规范化路径列表
+#[tauri::command]
+pub(crate) async fn pick_compose_files(
+    window: tauri::WebviewWindow,
+    initial_dir: Option<String>,
+) -> Result<Vec<String>, String> {
+    let dir = resolve_initial_directory_async(initial_dir).await;
+    let filter = ("Docker Compose (*.yml, *.yaml)", &["yml", "yaml"][..]);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let picked = run_rfd_dialog(&window, PICK_COMPOSE_FILES_TITLE, Some(filter), dir, |d| {
+            d.pick_files()
+        })
+        .await?
+        .unwrap_or_default();
+        Ok(picked
+            .into_iter()
+            .map(|handle| format_picked_directory(handle.path()))
+            .collect())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let paths = pick_with_gtk_dialog(
+            &window,
+            PICK_COMPOSE_FILES_TITLE,
+            gtk::FileChooserAction::Open,
+            true,
+            Some(filter),
+            dir,
+        )
+        .await?;
+        Ok(paths
+            .into_iter()
+            .map(|p| format_picked_directory(&p))
+            .collect())
+    }
 }
 
 #[cfg(test)]
