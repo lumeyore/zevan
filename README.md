@@ -7,7 +7,7 @@
 将分散在 Claude Code、Cursor、Codex 等客户端的 MCP 服务统一管理，一处配置多端共享。
 
 <p>
-  <img src="https://img.shields.io/badge/version-v0.2.0--rc0-4d6bfe" alt="version">
+  <img src="https://img.shields.io/badge/version-v0.2.0-4d6bfe" alt="version">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="license"></a>
   <a href="#兼容性"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4d6bfe" alt="platform"></a>
   <a href="#兼容性"><img src="https://img.shields.io/badge/MCP-2025--03--26%20%7C%202026--07--28-339933" alt="MCP"></a>
