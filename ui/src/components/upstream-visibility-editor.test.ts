@@ -1,6 +1,9 @@
-import { createElement } from 'react';
+import fs from 'node:fs';
+import path from 'node:path';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   resolveUpstreamVisibilityMeta,
   resolveVisibilityIconSummary,
@@ -15,7 +18,9 @@ import {
   validateAgentVisibilityState,
 } from '@/components/upstream-visibility-editor';
 import type { TokensResponse } from '@/lib/api';
+import * as api from '@/lib/api';
 import { parseSingleUpstreamJson, serializeUpstreamToJson } from '@/lib/upstream-json';
+import { installMiniDom } from '@/test-utils/mini-dom';
 
 function mkToken(
   overrides: Partial<TokensResponse['entryTokens'][number]>,
@@ -216,5 +221,97 @@ describe('upstream-visibility', () => {
       }),
     );
     expect(customOnlyHtml).toContain('data-client-monogram="true"');
+  });
+
+  it('uses updated 客户端接入 copy without legacy 访问令牌 term in visibility editor', () => {
+    const src = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/upstream-visibility-editor.tsx'),
+      'utf8',
+    );
+    expect(src).toContain('客户端接入');
+    expect(src).not.toContain('访问令牌');
+  });
+});
+
+describe('UpstreamVisibilityPopover SSE refresh stability', () => {
+  let teardownDom: (() => void) | null = null;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    teardownDom?.();
+    teardownDom = null;
+  });
+
+  it('keeps popover open and preserves draft across SSE rerenders with new agents array refs, closing only on upstream switch', async () => {
+    const fetchTokensSpy = vi.spyOn(api, 'fetchTokens').mockResolvedValue({
+      revision: '',
+      listen: '127.0.0.1:18765',
+      mcpBaseUrl: 'http://127.0.0.1:18765/gateway',
+      adminToken: 'zv_adm_test',
+      entryTokens: [
+        mkToken({ id: 'tok_cc', name: 'Claude Code', clientKind: 'claude-code' }),
+        mkToken({ id: 'tok_cur', name: 'Cursor', clientKind: 'cursor' }),
+      ],
+    });
+    const env = installMiniDom({
+      rafMode: 'manual',
+      matchMediaDefault: true,
+      canvasContext: false,
+    });
+    teardownDom = env.cleanup;
+    const container = env.doc.createElement('div');
+    env.doc.body.appendChild(container);
+    const root = createRoot(container as unknown as HTMLElement);
+
+    const renderPopover = (upstreamKey: string, only: string[]) =>
+      act(async () => {
+        root.render(
+          createElement(UpstreamVisibilityPopover, {
+            upstreamKey,
+            agents: { only: [...only] },
+            isDark: false,
+            onSave: async () => {},
+          }),
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+    await renderPopover('global/demo', ['claude-code']);
+    const trigger = container.findFirst((el) => el.getAttribute('aria-haspopup') === 'dialog');
+    await act(async () => {
+      trigger?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const getDialog = () =>
+      env.doc.body.findFirst((el) => el.getAttribute('aria-label') === '快速配置客户端可见性');
+    expect(getDialog()).not.toBeNull();
+    expect(fetchTokensSpy).toHaveBeenCalledTimes(1);
+
+    // 勾选第二个客户端形成未保存草稿
+    const cursorBtn = getDialog()?.findFirst(
+      (el) => el.getAttribute('data-client-id') === 'cursor',
+    );
+    act(() => {
+      cursorBtn?.click();
+    });
+    expect(getDialog()?.textContent).toContain('已选 2 项');
+
+    // 模拟 SSE 刷新父组件传入全新 agents.only 数组引用：浮层不关闭、草稿不丢失、不重复拉取令牌
+    await renderPopover('global/demo', ['claude-code']);
+    expect(getDialog()).not.toBeNull();
+    expect(getDialog()?.textContent).toContain('已选 2 项');
+    expect(fetchTokensSpy).toHaveBeenCalledTimes(1);
+
+    // 切换到另一服务时自动关闭浮层
+    await renderPopover('global/other', []);
+    expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+
+    await act(async () => {
+      root.unmount();
+      await Promise.resolve();
+    });
   });
 });

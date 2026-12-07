@@ -5,8 +5,8 @@ import { animate, motion, useReducedMotion } from 'motion/react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { cn } from '@/lib/utils';
 
-// 水平滑动弹簧参数
-const THUMB_SPRING = { type: 'spring', stiffness: 700, damping: 38, mass: 1 } as const;
+// 水平滑动临界偏快阻尼弹簧参数
+const THUMB_SPRING = { type: 'spring', stiffness: 760, damping: 48, mass: 0.85 } as const;
 
 export interface SwitchProps {
   /** Whether the switch is on. */
@@ -19,6 +19,8 @@ export interface SwitchProps {
   label?: string;
   /** Accessible name when there is no visible `label`. */
   ariaLabel?: string;
+  /** Native box-model size variant: default or compact sm. */
+  size?: 'default' | 'sm';
   /** Classes merged onto the root element. */
   className?: string;
 }
@@ -29,6 +31,7 @@ export function Switch({
   disabled,
   label,
   ariaLabel,
+  size = 'default',
   className,
 }: SwitchProps) {
   const id = useId();
@@ -46,9 +49,10 @@ export function Switch({
 
   const squish = !disabled && isPressed && !reduce;
   const thumbTransition = reduce ? { duration: 0 } : THUMB_SPRING;
+  const isSm = size === 'sm';
 
   return (
-    <span className={cn('inline-flex items-center gap-3', className)}>
+    <span className={cn('inline-flex items-center', isSm ? 'gap-2' : 'gap-3', className)}>
       <button
         id={id}
         type="button"
@@ -64,8 +68,12 @@ export function Switch({
         onPointerUp={() => setIsPressed(false)}
         onPointerLeave={() => setIsPressed(false)}
         data-state={checked ? 'checked' : 'unchecked'}
+        data-size={size}
         className={cn(
-          'group peer inline-flex h-7 w-12 shrink-0 cursor-pointer items-center justify-start px-1 rounded-full outline-none transition-colors duration-200',
+          'group peer relative inline-flex shrink-0 cursor-pointer items-center justify-start rounded-full outline-none transition-colors duration-200',
+          isSm
+            ? "h-5 w-9 px-0.5 after:content-[''] after:absolute after:-inset-y-1.5 after:-inset-x-1"
+            : 'h-7 w-12 px-1',
           'focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
           'disabled:cursor-not-allowed disabled:opacity-60',
           checked ? 'bg-primary' : 'bg-muted-foreground/60',
@@ -75,14 +83,17 @@ export function Switch({
           initial={false}
           animate={{ x: checked ? '100%' : '0%' }}
           transition={thumbTransition}
-          className="pointer-events-none block h-5 w-5"
+          className={cn('pointer-events-none block', isSm ? 'size-4' : 'h-5 w-5')}
         >
           <motion.span
             ref={thumbRef}
             initial={false}
             animate={{ scale: squish ? 0.9 : 1 }}
             transition={thumbTransition}
-            className="block h-5 w-5 rounded-full bg-background shadow-md"
+            className={cn(
+              'block rounded-full bg-background',
+              isSm ? 'size-4 shadow-sm' : 'h-5 w-5 shadow-md',
+            )}
           />
         </motion.span>
       </button>

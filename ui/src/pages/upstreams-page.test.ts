@@ -1,25 +1,54 @@
-import { describe, expect, it } from 'vitest';
-import type { UpstreamSummary } from '@/lib/api';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resolveInstanceDisplay, UpstreamInstancesList } from '@/components/upstream-runtime-panel';
+import type { InstanceInfo, UpstreamSummary } from '@/lib/api';
 import { groupUpstreamsByScope as sharedGroupUpstreamsByScope } from '@/lib/upstream-groups';
 import {
   groupUpstreamsByScope,
+  resolveRuntimeStatusLabel,
   resolveToolAnnotationBadges,
   type UpstreamScopeGroupMeta,
 } from '@/pages/upstreams-page';
+import { installMiniDom } from '@/test-utils/mini-dom';
 
 function mkUpstream(scope: string, name: string): UpstreamSummary {
   return {
+    serviceId: `${scope}/${name}`,
     scope,
     name,
+    title: null,
+    description: null,
+    icon: null,
     transport: 'stdio',
     share: 'global',
     enabled: true,
+    managed: false,
+    sleepPolicy: 'on_demand',
+    idleSleepSec: 600,
     status: 'standby',
+    health: 'ready',
+    lifecycle: {
+      state: 'stopped',
+      managed: false,
+      sleepPolicy: 'on_demand',
+      idleSleepSec: 600,
+      pid: null,
+      containerName: null,
+      memoryBytes: null,
+      lastActiveAt: null,
+      startedAt: null,
+      restartCount: 0,
+      lastError: null,
+    },
     exposedTools: 3,
     totalTools: 3,
+    estimatedTokens: 0,
+    originalEstimatedTokens: 0,
     runningInstances: 0,
     calls7d: 0,
     failed7d: 0,
+    agents: {},
     definition: { transport: 'stdio', command: 'npx' },
   };
 }
@@ -37,14 +66,8 @@ describe('upstreams-page tool annotation badges', () => {
     expect(badges[0].className).not.toMatch(/red-|destructive|danger/);
   });
 
-  it('renders neutral readonly badge for readOnlyHint', () => {
-    const badges = resolveToolAnnotationBadges({ readOnlyHint: true });
-    expect(badges).toHaveLength(1);
-    expect(badges[0]).toMatchObject({
-      key: 'readonly',
-      label: '只读',
-    });
-    expect(badges[0].className).toContain('bg-secondary');
+  it('omits readonly badge under exception-only annotation discipline', () => {
+    expect(resolveToolAnnotationBadges({ readOnlyHint: true })).toEqual([]);
   });
 
   it('ignores non-display hints and empty annotations without extra badge noise', () => {
@@ -60,14 +83,14 @@ describe('upstreams-page tool annotation badges', () => {
     ).toEqual([]);
   });
 
-  it('keeps modify before readonly when both hints are present', () => {
+  it('shows only modify badge when both destructiveHint and readOnlyHint are present', () => {
     const badges = resolveToolAnnotationBadges({
       destructiveHint: true,
       readOnlyHint: true,
       idempotentHint: true,
       openWorldHint: true,
     });
-    expect(badges.map((item) => item.label)).toEqual(['修改', '只读']);
+    expect(badges.map((item) => item.label)).toEqual(['修改']);
   });
 });
 
@@ -154,5 +177,156 @@ describe('upstreams-page scoped list grouping', () => {
       ],
     );
     expect(groups[3]?.colorHex).toMatch(/^#/);
+  });
+});
+
+describe('upstreams-page runtime status labels', () => {
+  it('maps runtime lifecycle states cleanly without typo', () => {
+    expect(resolveRuntimeStatusLabel('running', false)).toBe('运行中');
+    expect(resolveRuntimeStatusLabel('ready', false)).toBe('已休眠');
+    expect(resolveRuntimeStatusLabel('sleeping', false)).toBe('已休眠');
+    expect(resolveRuntimeStatusLabel('starting', false)).toBe('启动中…');
+    expect(resolveRuntimeStatusLabel('stopping', false)).toBe('停止中…');
+    expect(resolveRuntimeStatusLabel('stopped', false)).toBe('已休眠');
+    expect(resolveRuntimeStatusLabel('unprobed', false)).toBe('待连接');
+    expect(resolveRuntimeStatusLabel('failed', false)).toBe('离线');
+    expect(resolveRuntimeStatusLabel('exited', false)).toBe('离线');
+    expect(resolveRuntimeStatusLabel('disabled', false)).toBe('已停用');
+    expect(resolveRuntimeStatusLabel('running', true)).toBe('已停用');
+    expect(resolveRuntimeStatusLabel('standby', false)).toBe('已休眠');
+  });
+
+  it('formats instance display without truncating client-name pool keys', () => {
+    const base: InstanceInfo = {
+      key: 'session:antigravity:cua-driver',
+      upstream: 'cua-driver',
+      definedIn: 'global',
+      share: 'session',
+      transport: 'stdio',
+      pid: 1234,
+      containerName: null,
+      runtime: null,
+      managed: false,
+      startedAt: 1700000000,
+      lastUsedAt: 1700000010,
+      ownerSession: 'antigravity',
+      clientName: 'Antigravity',
+      running: true,
+    };
+    expect(resolveInstanceDisplay(base)).toEqual({
+      headline: 'Antigravity',
+      sessionTail: '共享实例',
+    });
+    expect(
+      resolveInstanceDisplay({
+        ...base,
+        ownerSession: '550e8400-e29b-41d4-a716-446655449a3f',
+      }),
+    ).toEqual({
+      headline: 'Antigravity',
+      sessionTail: '会话 ···9a3f',
+    });
+    expect(
+      resolveInstanceDisplay({
+        ...base,
+        share: 'global',
+        ownerSession: null,
+        clientName: null,
+      }),
+    ).toEqual({
+      headline: '全局共享实例',
+      sessionTail: null,
+    });
+  });
+});
+
+describe('UpstreamInstancesList countdown timer lifecycle', () => {
+  let teardownDom: (() => void) | null = null;
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    teardownDom?.();
+    teardownDom = null;
+  });
+
+  it('skips 1s interval for always_on/manual policies and pauses countdown when document hides', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(1700000100 * 1000));
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    const env = installMiniDom({
+      rafMode: 'manual',
+      matchMediaDefault: true,
+      canvasContext: false,
+    });
+    teardownDom = env.cleanup;
+    const container = env.doc.createElement('div');
+    env.doc.body.appendChild(container);
+    const root = createRoot(container as unknown as HTMLElement);
+
+    const inst: InstanceInfo = {
+      key: 'global:demo',
+      upstream: 'demo',
+      definedIn: 'global',
+      share: 'global',
+      transport: 'stdio',
+      pid: 42,
+      containerName: null,
+      runtime: null,
+      managed: false,
+      startedAt: 1700000000,
+      lastUsedAt: 1700000100,
+      ownerSession: null,
+      clientName: null,
+      running: true,
+    };
+
+    const renderList = (sleepPolicy: string) =>
+      act(async () => {
+        root.render(
+          createElement(UpstreamInstancesList, {
+            instances: [inst],
+            sleepPolicy,
+            idleSleepSec: 120,
+            active: true,
+            stoppingInstanceKeys: {},
+            onStopInstance: () => {},
+          }),
+        );
+        await Promise.resolve();
+      });
+
+    // always_on 与 manual 策略不启动 1s 定时器
+    await renderList('always_on');
+    await renderList('manual');
+    expect(setIntervalSpy).not.toHaveBeenCalled();
+
+    // on_demand 启动 1s 定时器，隐藏后停表，恢复可见立即同步最新倒计时
+    await renderList('on_demand');
+    expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('约 2m 0s 后休眠');
+
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(container.textContent).toContain('约 1m 55s 后休眠');
+
+    env.doc.dispatchVisibility(true);
+    act(() => {
+      vi.advanceTimersByTime(10000);
+    });
+    // 隐藏期间停表，界面不额外刷新
+    expect(container.textContent).toContain('约 1m 55s 后休眠');
+
+    // 切回前台立刻同步真实经过的 10s
+    act(() => {
+      env.doc.dispatchVisibility(false);
+    });
+    expect(container.textContent).toContain('约 1m 45s 后休眠');
+
+    await act(async () => {
+      root.unmount();
+      await Promise.resolve();
+    });
   });
 });

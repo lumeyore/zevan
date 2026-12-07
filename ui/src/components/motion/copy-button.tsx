@@ -1,11 +1,11 @@
 'use client';
 // beui.dev/micro-interactions/copy-button
 
-import { Copy } from 'lucide-react';
+import { Copy } from '@phosphor-icons/react';
 import { AnimatePresence, type HTMLMotionProps, motion, useReducedMotion } from 'motion/react';
 import { useEffect, useRef, useState } from 'react';
 import { TextMorph } from '@/components/motion/text-morph';
-import { EASE_OUT, SPRING_PRESS, SPRING_SWAP } from '@/lib/ease';
+import { EASE_OUT, SPRING_PRESS } from '@/lib/ease';
 import { useMessages } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 
@@ -30,26 +30,19 @@ export interface CopyButtonProps
   labels?: Partial<CopyButtonMessages>;
 }
 
-const EXIT = { duration: 0.12, ease: EASE_OUT } as const;
-// Faces fade in fast so the swap never shows an empty slot.
-const FADE_IN = { duration: 0.12, ease: EASE_OUT } as const;
-// The check's stroke draws a beat after it starts to appear.
-const DRAW = { duration: 0.28, ease: EASE_OUT, delay: 0.06 } as const;
+const SWAP_ICON = { duration: 0.12, ease: EASE_OUT } as const;
+const DRAW = { duration: 0.18, ease: EASE_OUT, delay: 0.02 } as const;
 
-// In from a little smaller and blurred, out the same way, so the change
-// reads as one gesture in both directions.
 const ICON_VARIANTS = {
   enter: (reduce: boolean) => ({
     opacity: 0,
-    scale: reduce ? 1 : 0.5,
-    filter: reduce ? 'blur(0px)' : 'blur(4px)',
+    scale: reduce ? 1 : 0.8,
   }),
-  center: { opacity: 1, scale: 1, filter: 'blur(0px)' },
+  center: { opacity: 1, scale: 1 },
   exit: (reduce: boolean) => ({
     opacity: 0,
-    scale: reduce ? 1 : 0.5,
-    filter: reduce ? 'blur(0px)' : 'blur(4px)',
-    transition: EXIT,
+    scale: reduce ? 1 : 0.8,
+    transition: reduce ? { duration: 0 } : SWAP_ICON,
   }),
 };
 
@@ -80,7 +73,7 @@ export function CopyButton({
       <motion.button
         type="button"
         aria-label={showLabel ? undefined : t('copy')}
-        whileTap={reduce ? undefined : { scale: 0.95 }}
+        whileTap={reduce ? undefined : { scale: 0.96 }}
         transition={SPRING_PRESS}
         onClick={async (event) => {
           onClick?.(event);
@@ -119,7 +112,7 @@ export function CopyButton({
               initial="enter"
               animate="center"
               exit="exit"
-              transition={{ ...SPRING_SWAP, opacity: FADE_IN }}
+              transition={reduce ? { duration: 0 } : SWAP_ICON}
               className="absolute inset-0 inline-flex items-center justify-center"
             >
               {copied ? (

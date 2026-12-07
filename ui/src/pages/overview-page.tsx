@@ -1,18 +1,18 @@
 import {
   ArrowRight,
   ArrowsClockwise,
-  Check,
+  CaretRight,
   Copy,
-  Key,
+  Info,
   Lightning,
   PencilSimple,
   Plus,
   X,
   XCircle,
 } from '@phosphor-icons/react';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { DesktopSwitch } from '@/components/desktop-switch';
-import { InfoTooltip } from '@/components/info-tooltip';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { SectionErrorBoundary } from '@/components/error-boundary';
 import { type ButtonState, StatefulButton } from '@/components/motion/button/stateful';
 import {
   ContextMenu,
@@ -23,8 +23,12 @@ import {
   ContextMenuTrigger,
 } from '@/components/motion/context-menu';
 import { Tooltip } from '@/components/motion/tooltip';
+import {
+  OverviewCardLink,
+  OverviewClientsCard,
+  OverviewSectionCard,
+} from '@/components/overview-clients-card';
 import { ProjectRootInput } from '@/components/project-root-input';
-import { RouteColorPicker, RouteColorPreviewTag } from '@/components/route-color-picker';
 import { RouteTopology } from '@/components/route-topology';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -36,27 +40,30 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  getPopoverMotionProps,
 } from '@/components/ui/overlays';
 import { UpstreamIcon } from '@/components/upstream-icon';
-import { UpstreamSheet } from '@/components/upstream-sheet';
 import { UpstreamFailureTooltipContent } from '@/components/upstream-status-badge';
 import { type NavTab, ZevanGlyph } from '@/components/zevan-glyph';
 import {
-  apiRequest,
+  clearRejectedItem,
+  createProject,
   type GatewayEvent,
   type OverviewResponse,
   recheckOfflineUpstreams,
-  type TestConnectionResult,
-  type UpstreamDetail,
+  testUpstreamConnection,
   type UpstreamStatus,
   type UpstreamSummary,
 } from '@/lib/api';
 import {
   formatConnectionError,
   formatTime,
+  formatTokensK,
+  formatTokensTooltip,
   formatUpstreamEndpoint,
   getErrorMessage,
   getUpstreamStatusMeta,
+  SERVICE_TOKEN_WARN_THRESHOLD,
 } from '@/lib/format';
 import {
   DEFAULT_ROUTE_COLOR_HEX,
@@ -64,16 +71,31 @@ import {
   resolveProjectTagStyle,
 } from '@/lib/palette';
 import { useTheme } from '@/lib/theme';
-import { appToast, copyWithToast, notifyRecheckOfflineResult, useCopyFeedback } from '@/lib/toast';
+import { appToast, copyWithToast, notifyRecheckOfflineResult } from '@/lib/toast';
 import {
   countActiveOfflineRemoteUpstreams,
   filterActiveOverviewPending,
 } from '@/lib/upstream-alerts';
 import { groupUpstreamsByScope } from '@/lib/upstream-groups';
+import {
+  getHealthDotClass,
+  isTrueOfflineUpstream,
+  resolveUpstreamHealth,
+} from '@/lib/upstream-health';
 import { cn } from '@/lib/utils';
 
 const DISMISSED_PENDING_STORAGE_KEY = 'zevan_overview_dismissed_pending';
 const MAX_DISMISSED_PENDING_KEYS = 200;
+
+const LazyUpstreamSheet = lazy(() =>
+  import('@/components/upstream-sheet').then((m) => ({ default: m.UpstreamSheet })),
+);
+const LazyRouteColorPicker = lazy(() =>
+  import('@/components/route-color-picker').then((m) => ({ default: m.RouteColorPicker })),
+);
+const LazyRouteColorPreviewTag = lazy(() =>
+  import('@/components/route-color-picker').then((m) => ({ default: m.RouteColorPreviewTag })),
+);
 
 function getReloadErrorKey(err: string): string {
   return `reload:${err}`;
@@ -81,10 +103,6 @@ function getReloadErrorKey(err: string): string {
 
 function getUnregisteredProjectKey(detail: string): string {
   return `unregistered:${detail}`;
-}
-
-function getUnprobedUpstreamKey(scope: string, name: string): string {
-  return `unprobed:${scope}:${name}`;
 }
 
 function getFailedInstanceKey(scope: string, name: string): string {
@@ -135,13 +153,21 @@ export function OverviewPage({
   onNavigateTab,
   onOpenUpstream,
 }: OverviewPageProps) {
+  const reduce = useReducedMotion();
   const { resolved } = useTheme();
   const isDark = resolved === 'dark';
-  const [probeStates, setProbeStates] = useState<Record<string, ButtonState>>({});
   const [recheckingOffline, setRecheckingOffline] = useState(false);
-  const [togglingKeys, setTogglingKeys] = useState<Record<string, boolean>>({});
+  const [tokenPopoverOpen, setTokenPopoverOpen] = useState(false);
+  const [showZeroTokenRows, setShowZeroTokenRows] = useState(false);
   const [ignoringProjectId, setIgnoringProjectId] = useState<string | null>(null);
   const [addSheetOpen, setAddSheetOpen] = useState(false);
+  const [addSheetMounted, setAddSheetMounted] = useState(false);
+  const tokenPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  const openAddSheet = () => {
+    setAddSheetMounted(true);
+    setAddSheetOpen(true);
+  };
 
   const [regModalId, setRegModalId] = useState<string | null>(null);
   const [regName, setRegName] = useState('');
@@ -152,20 +178,14 @@ export function OverviewPage({
   const [regState, setRegState] = useState<ButtonState>('idle');
 
   const mountedRef = useRef(true);
-  const probeTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const regTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const registeringRef = useRef(false);
-  const togglingKeysRef = useRef<Record<string, boolean>>({});
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       registeringRef.current = false;
-      for (const timer of Object.values(probeTimersRef.current)) {
-        clearTimeout(timer);
-      }
-      probeTimersRef.current = {};
       if (regTimerRef.current) {
         clearTimeout(regTimerRef.current);
         regTimerRef.current = null;
@@ -173,10 +193,31 @@ export function OverviewPage({
     };
   }, []);
 
-  const { copied: entryCopied, copy: handleCopyEntry } = useCopyFeedback();
   const [dismissedPendingKeys, setDismissedPendingKeys] = useState<Set<string>>(() =>
     readDismissedPendingKeys(),
   );
+
+  // 点击外部或按 Escape 关闭上下文占用气泡
+  useEffect(() => {
+    if (!tokenPopoverOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (tokenPopoverRef.current && !tokenPopoverRef.current.contains(target)) {
+        setTokenPopoverOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setTokenPopoverOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [tokenPopoverOpen]);
 
   // 异常上游恢复正常且非 standby 过渡态时
   // 从已忽略集合剔除旧键
@@ -184,9 +225,6 @@ export function OverviewPage({
     if (!data) return;
     const activeFailedKeys = new Set(
       (data.pending.failedInstances || []).map((f) => getFailedInstanceKey(f.scope, f.name)),
-    );
-    const activeUnprobedKeys = new Set(
-      (data.pending.unprobedUpstreams || []).map((u) => getUnprobedUpstreamKey(u.scope, u.name)),
     );
     const transientRemoteStandbyKeys = new Set<string>();
     for (const s of data.servers || []) {
@@ -219,14 +257,10 @@ export function OverviewPage({
           } else {
             mutated = true;
           }
-        } else if (key.startsWith('unprobed:')) {
-          if (activeUnprobedKeys.has(key)) {
-            next.add(key);
-          } else {
-            mutated = true;
-          }
-        } else {
+        } else if (!key.startsWith('unprobed:')) {
           next.add(key);
+        } else {
+          mutated = true;
         }
       }
       if (!mutated) return prev;
@@ -296,13 +330,6 @@ export function OverviewPage({
       ),
     [activePending.unregisteredProjects, dismissedPendingKeys],
   );
-  const visibleUnprobedUpstreams = useMemo(
-    () =>
-      activePending.unprobedUpstreams.filter(
-        (u) => !dismissedPendingKeys.has(getUnprobedUpstreamKey(u.scope, u.name)),
-      ),
-    [activePending.unprobedUpstreams, dismissedPendingKeys],
-  );
   const visibleFailedInstances = useMemo(
     () =>
       activePending.failedInstances.filter(
@@ -311,10 +338,52 @@ export function OverviewPage({
     [activePending.failedInstances, dismissedPendingKeys],
   );
   const visiblePendingCount =
+    activePending.compatibilityNotices.length +
     visibleReloadErrors.length +
     visibleUnregisteredProjects.length +
-    visibleUnprobedUpstreams.length +
     visibleFailedInstances.length;
+
+  // 缓存总览统计与按作用域分栏的上下文占用排行
+  const overviewMetrics = useMemo(() => {
+    const enabledUpstreams = upstreams.filter((u) => u.enabled);
+    const totalExposedTools = enabledUpstreams.reduce((acc, u) => acc + u.exposedTools, 0);
+    const enabledGlobalUpstreams = enabledUpstreams.filter((u) => u.scope === 'global');
+    const enabledProjectUpstreams = enabledUpstreams.filter((u) => u.scope !== 'global');
+    const globalEnabledTokens =
+      data?.tokenSummary?.globalEnabledTokens ??
+      enabledGlobalUpstreams.reduce((acc, u) => acc + (u.estimatedTokens ?? 0), 0);
+    const projectEnabledTokens =
+      data?.tokenSummary?.projectEnabledTokens ??
+      enabledProjectUpstreams.reduce((acc, u) => acc + (u.estimatedTokens ?? 0), 0);
+    const totalEnabledTokens =
+      data?.tokenSummary?.totalEnabledTokens ?? globalEnabledTokens + projectEnabledTokens;
+
+    const enabledGlobalRanked = enabledGlobalUpstreams
+      .filter((u) => (u.estimatedTokens ?? 0) > 0)
+      .sort((a, b) => (b.estimatedTokens ?? 0) - (a.estimatedTokens ?? 0));
+    const enabledProjectRanked = enabledProjectUpstreams
+      .filter((u) => (u.estimatedTokens ?? 0) > 0)
+      .sort((a, b) => (b.estimatedTokens ?? 0) - (a.estimatedTokens ?? 0));
+    const zeroTokenUpstreams = enabledUpstreams.filter((u) => (u.estimatedTokens ?? 0) <= 0);
+    const maxGlobalTokens = Math.max(1, enabledGlobalRanked[0]?.estimatedTokens ?? 0);
+    const maxProjectTokens = Math.max(1, enabledProjectRanked[0]?.estimatedTokens ?? 0);
+    const offlineUpstreams = upstreams.filter((u) => isTrueOfflineUpstream(u));
+
+    return {
+      enabledUpstreams,
+      enabledGlobalUpstreams,
+      totalExposedTools,
+      globalEnabledTokens,
+      projectEnabledTokens,
+      totalEnabledTokens,
+      enabledGlobalRanked,
+      enabledProjectRanked,
+      zeroTokenUpstreams,
+      maxGlobalTokens,
+      maxProjectTokens,
+      offlineUpstreams,
+    };
+  }, [upstreams, data?.tokenSummary]);
 
   if (!data) {
     return (
@@ -331,84 +400,17 @@ export function OverviewPage({
   const pending = data.pending;
 
   const handleQuickProbe = async (scope: string, name: string) => {
-    const key = `${scope}/${name}`;
-    if (probeTimersRef.current[key]) {
-      clearTimeout(probeTimersRef.current[key]);
-      delete probeTimersRef.current[key];
-    }
-    setProbeStates((prev) => ({ ...prev, [key]: 'loading' }));
     try {
-      const res = await apiRequest<TestConnectionResult>('/upstreams/test', {
-        method: 'POST',
-        body: JSON.stringify({ scope, name }),
-      });
+      const res = await testUpstreamConnection({ scope, name });
       if (!mountedRef.current) return;
       if (res.ok) {
-        setProbeStates((prev) => ({ ...prev, [key]: 'success' }));
         appToast.success(`${name} 探测通过`, `已缓存 ${res.tools.length} 项工具`);
-        probeTimersRef.current[key] = setTimeout(() => {
-          delete probeTimersRef.current[key];
-          if (!mountedRef.current) return;
-          setProbeStates((prev) => ({ ...prev, [key]: 'idle' }));
-          onRefresh();
-        }, 600);
+        onRefresh();
       } else {
-        setProbeStates((prev) => ({ ...prev, [key]: 'error' }));
         appToast.error(`${name} 探测失败`, formatConnectionError(res.error).summary);
-        probeTimersRef.current[key] = setTimeout(() => {
-          delete probeTimersRef.current[key];
-          if (!mountedRef.current) return;
-          setProbeStates((prev) => ({ ...prev, [key]: 'idle' }));
-        }, 1800);
       }
     } catch (err: unknown) {
-      if (!mountedRef.current) return;
-      setProbeStates((prev) => ({ ...prev, [key]: 'error' }));
-      appToast.error('探测请求异常', getErrorMessage(err));
-      probeTimersRef.current[key] = setTimeout(() => {
-        delete probeTimersRef.current[key];
-        if (!mountedRef.current) return;
-        setProbeStates((prev) => ({ ...prev, [key]: 'idle' }));
-      }, 1800);
-    }
-  };
-
-  const handleToggleUpstream = async (u: UpstreamSummary, nextEnabled: boolean) => {
-    const key = `${u.scope}/${u.name}`;
-    if (togglingKeysRef.current[key]) return;
-    togglingKeysRef.current[key] = true;
-    setTogglingKeys((prev) => ({ ...prev, [key]: true }));
-    try {
-      const detail = await apiRequest<UpstreamDetail>(
-        `/upstreams/${encodeURIComponent(u.scope)}/${encodeURIComponent(u.name)}`,
-      );
-      await apiRequest(`/upstreams/${encodeURIComponent(u.scope)}/${encodeURIComponent(u.name)}`, {
-        method: 'PUT',
-        body: JSON.stringify({
-          revision: detail.revision,
-          definition: {
-            ...detail.definition,
-            enabled: nextEnabled,
-          },
-        }),
-      });
-      if (!mountedRef.current) return;
-      appToast.success(nextEnabled ? `已启用 ${u.title || u.name}` : `已停用 ${u.title || u.name}`);
-      onRefresh();
-    } catch (err: unknown) {
-      if (mountedRef.current) {
-        appToast.error('切换服务状态失败', getErrorMessage(err));
-      }
-    } finally {
-      delete togglingKeysRef.current[key];
-      if (mountedRef.current) {
-        setTogglingKeys((prev) => {
-          if (!prev[key]) return prev;
-          const next = { ...prev };
-          delete next[key];
-          return next;
-        });
-      }
+      if (mountedRef.current) appToast.error('探测请求异常', getErrorMessage(err));
     }
   };
 
@@ -429,15 +431,12 @@ export function OverviewPage({
     setRegState('loading');
     const targetId = regModalId;
     try {
-      await apiRequest('/projects', {
-        method: 'POST',
-        body: JSON.stringify({
-          id: targetId,
-          name: regName.trim(),
-          root: regRoot.trim(),
-          note: regNote.trim() || null,
-          color: regColor,
-        }),
+      await createProject({
+        id: targetId,
+        name: regName.trim(),
+        root: regRoot.trim(),
+        note: regNote.trim() || null,
+        color: regColor,
       });
       if (!mountedRef.current) return;
       setRegState('success');
@@ -462,11 +461,6 @@ export function OverviewPage({
         if (mountedRef.current) setRegState('idle');
       }, 1500);
     }
-  };
-
-  const projectToolTotal = (toolsByAgent: Record<string, number>) => {
-    const vals = Object.values(toolsByAgent || {});
-    return vals.length > 0 ? Math.max(...vals) : 0;
   };
 
   // 首次空态：0 上游居中展示并附 3 步指引条
@@ -498,7 +492,7 @@ export function OverviewPage({
                 <Button size="default" onClick={() => onNavigateTab('import')}>
                   扫描本机配置
                 </Button>
-                <Button size="default" variant="outline" onClick={() => setAddSheetOpen(true)}>
+                <Button size="default" variant="outline" onClick={openAddSheet}>
                   添加 MCP 服务
                 </Button>
               </div>
@@ -529,80 +523,320 @@ export function OverviewPage({
           </div>
         </div>
 
-        <UpstreamSheet
-          open={addSheetOpen}
-          onOpenChange={setAddSheetOpen}
-          detail={null}
-          defaultScope="global"
-          projects={projectIds}
-          onSaved={onRefresh}
-        />
+        {renderAddSheet()}
         {renderRegisterDialog()}
       </div>
     );
   }
 
-  const enabledUpstreams = upstreams.filter((u) => u.enabled);
-  const totalExposedTools = enabledUpstreams.reduce((acc, u) => acc + u.exposedTools, 0);
-  const entryUrlButtonClass = (copied: boolean) =>
-    cn(
-      'group inline-flex items-center gap-1.5 rounded-[6px] border px-2 py-[3px] font-mono text-[0.71875rem] transition-colors cursor-pointer',
-      copied
-        ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-        : 'border-border bg-card text-foreground hover:border-border-strong',
-    );
+  const {
+    enabledUpstreams,
+    enabledGlobalUpstreams,
+    totalExposedTools,
+    globalEnabledTokens,
+    projectEnabledTokens,
+    enabledGlobalRanked,
+    enabledProjectRanked,
+    zeroTokenUpstreams,
+    maxGlobalTokens,
+    maxProjectTokens,
+    offlineUpstreams,
+  } = overviewMetrics;
+  const onlineClientCount = (data.activeClients || []).filter((c) => c.online).length;
+  const tokenSummaryTooltip =
+    projectEnabledTokens > 0
+      ? `全局约 ${formatTokensK(globalEnabledTokens)} · 项目按需 ${formatTokensK(projectEnabledTokens)}（估算值）`
+      : `全局约 ${formatTokensK(globalEnabledTokens)}（估算值）`;
 
   return (
     <div className="space-y-4">
-      {/* 顶部一体化总览摘要条 */}
-      <section className="flex min-h-[46px] flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-[11px] border border-border bg-card-subtle px-3.5 py-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5">
-          <h2 className="shrink-0 text-[0.8125rem] font-semibold tabular-nums text-foreground">
+      {/* 顶部清爽单行总览栏 */}
+      <section className="flex min-h-[44px] flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-[11px] border border-border bg-card-subtle px-3.5 py-1.5 lg:flex-nowrap">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <h2 className="shrink-0 whitespace-nowrap text-[0.8125rem] font-semibold tabular-nums text-foreground">
             {enabledUpstreams.length} 服务已启用 · {totalExposedTools} 工具
           </h2>
-          <span
-            aria-hidden="true"
-            className="hidden h-3.5 w-px shrink-0 bg-border sm:inline-block"
-          />
-          <div className="inline-flex min-w-0 items-center gap-1.5 text-[0.75rem] text-ink-2">
-            <span className="inline-flex shrink-0 items-center gap-1">
-              <span>网关地址</span>
-              <InfoTooltip
-                ariaLabel="网关地址自动路由说明"
-                side="bottom"
-                content="默认支持自动项目路由：全局配置此入口即可按当前打开的项目目录按需加载项目专属 MCP。"
-              />
-            </span>
+
+          {/* 中性上下文占用入口与分栏对账明细浮层 */}
+          <div ref={tokenPopoverRef} className="relative flex shrink-0 items-center">
             <button
               type="button"
-              onClick={() => void handleCopyEntry(data.mcpBaseUrl, '已复制统一 MCP 网关地址')}
-              className={entryUrlButtonClass(entryCopied)}
+              aria-expanded={tokenPopoverOpen}
+              aria-haspopup="dialog"
+              onClick={() => setTokenPopoverOpen((v) => !v)}
+              title={tokenSummaryTooltip}
+              className="inline-flex h-7 items-center gap-1 rounded-[8px] border border-border bg-card px-2.5 text-[0.71875rem] font-medium whitespace-nowrap text-foreground transition-colors hover:bg-surface-hover/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer select-none"
             >
-              <span className="truncate">{data.mcpBaseUrl}</span>
-              {entryCopied ? (
-                <Check
-                  weight="bold"
-                  className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400"
-                />
-              ) : (
-                <Copy className="size-3 shrink-0 text-ink-3 transition-colors group-hover:text-foreground" />
-              )}
+              <span className="font-mono tabular-nums">{formatTokensK(globalEnabledTokens)}</span>
+              <Info className="size-3 shrink-0 text-ink-3" />
             </button>
+
+            <AnimatePresence>
+              {tokenPopoverOpen && (
+                <motion.div
+                  key="overview-token-popover"
+                  role="dialog"
+                  aria-label="当前上下文占用"
+                  {...getPopoverMotionProps(reduce)}
+                  className="absolute left-0 top-[calc(100%+6px)] z-40 w-[min(92vw,336px)] origin-top-left rounded-[10px] border border-border-strong bg-popover p-3.5 text-popover-foreground shadow-[0_12px_32px_-8px_rgba(15,23,42,0.22)] dark:shadow-[0_14px_36px_-8px_rgba(0,0,0,0.65)]"
+                >
+                  <div className="mb-2.5 flex items-center justify-between gap-2">
+                    <span className="text-[0.78125rem] font-semibold text-foreground">
+                      当前上下文占用
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="关闭当前上下文占用"
+                      onClick={() => setTokenPopoverOpen(false)}
+                      className="relative inline-flex size-5 items-center justify-center rounded-[5px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-1.5"
+                    >
+                      <X className="size-3" />
+                    </button>
+                  </div>
+
+                  {/* 段落一：全局常驻 */}
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between gap-2 text-[0.6875rem]">
+                      <span className="font-medium text-ink-2">
+                        全局常驻 ({enabledGlobalUpstreams.length})
+                      </span>
+                      <span
+                        title={formatTokensTooltip(globalEnabledTokens, '全局常驻约')}
+                        className="shrink-0 font-mono font-semibold tabular-nums text-foreground"
+                      >
+                        {formatTokensK(globalEnabledTokens)}
+                      </span>
+                    </div>
+
+                    {enabledGlobalRanked.length === 0 ? (
+                      <div className="py-2 text-center text-[0.71875rem] text-ink-3">暂无占用</div>
+                    ) : (
+                      <div className="max-h-[208px] space-y-1.5 overflow-y-auto pr-0.5">
+                        {enabledGlobalRanked.map((u) => {
+                          const tk = u.estimatedTokens ?? 0;
+                          const pct = Math.min(100, Math.round((tk / maxGlobalTokens) * 100));
+                          const isHigh = tk >= SERVICE_TOKEN_WARN_THRESHOLD;
+                          const health = resolveUpstreamHealth(u);
+                          return (
+                            <button
+                              key={`global/${u.name}`}
+                              type="button"
+                              onClick={() => {
+                                setTokenPopoverOpen(false);
+                                onOpenUpstream(u.scope, u.name);
+                              }}
+                              className="group flex w-full flex-col gap-1 rounded-[6px] px-1 py-0.5 text-left transition-colors hover:bg-surface-hover/70 cursor-pointer"
+                            >
+                              <div className="flex items-center justify-between gap-2 text-[0.75rem]">
+                                <span className="inline-flex min-w-0 items-center gap-1.5">
+                                  <span
+                                    className={cn(
+                                      'size-[6px] shrink-0 rounded-full',
+                                      getHealthDotClass(health),
+                                    )}
+                                  />
+                                  <span className="truncate font-medium text-foreground">
+                                    {u.title || u.name}
+                                  </span>
+                                </span>
+                                <span
+                                  title={formatTokensTooltip(tk)}
+                                  className={cn(
+                                    'shrink-0 font-mono text-[0.71875rem] tabular-nums',
+                                    isHigh
+                                      ? 'font-medium text-amber-700 dark:text-amber-300'
+                                      : 'text-ink-2',
+                                  )}
+                                >
+                                  {formatTokensK(tk)}
+                                </span>
+                              </div>
+                              <div className="h-[3px] w-full overflow-hidden rounded-[3px] bg-secondary">
+                                <div
+                                  className={cn(
+                                    'h-full rounded-[3px]',
+                                    isHigh ? 'bg-amber-500/85' : 'bg-foreground',
+                                  )}
+                                  style={{ width: `${Math.max(4, pct)}%` }}
+                                />
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 段落二：项目按需 */}
+                  {enabledProjectRanked.length > 0 && (
+                    <div className="mt-2.5 border-t border-border pt-2.5">
+                      <div className="mb-1.5 flex items-center justify-between gap-2 text-[0.6875rem]">
+                        <span className="font-medium text-ink-3">项目按需</span>
+                        <span
+                          title={formatTokensTooltip(projectEnabledTokens, '项目按需约')}
+                          className="shrink-0 font-mono font-medium tabular-nums text-ink-2"
+                        >
+                          {formatTokensK(projectEnabledTokens)}
+                        </span>
+                      </div>
+                      <div className="max-h-[136px] space-y-1.5 overflow-y-auto pr-0.5">
+                        {enabledProjectRanked.map((u) => {
+                          const tk = u.estimatedTokens ?? 0;
+                          const pct = Math.min(100, Math.round((tk / maxProjectTokens) * 100));
+                          const health = resolveUpstreamHealth(u);
+                          const projMeta = projectMetaMap.get(u.scope);
+                          const projTagStyle = resolveProjectTagStyle(projMeta?.color, isDark);
+                          return (
+                            <button
+                              key={`${u.scope}/${u.name}`}
+                              type="button"
+                              onClick={() => {
+                                setTokenPopoverOpen(false);
+                                onOpenUpstream(u.scope, u.name);
+                              }}
+                              className="group flex w-full flex-col gap-1 rounded-[6px] px-1 py-0.5 text-left transition-colors hover:bg-surface-hover/70 cursor-pointer"
+                            >
+                              <div className="flex items-center justify-between gap-2 text-[0.75rem]">
+                                <span className="inline-flex min-w-0 items-center gap-1.5">
+                                  <span
+                                    className={cn(
+                                      'size-[6px] shrink-0 rounded-full',
+                                      getHealthDotClass(health),
+                                    )}
+                                  />
+                                  <span className="truncate font-normal text-ink-2 group-hover:text-foreground">
+                                    {u.title || u.name}
+                                  </span>
+                                  <span
+                                    className="inline-flex max-w-[84px] shrink-0 items-center gap-1 rounded-[4px] border px-1 py-0 text-[0.59375rem] font-medium"
+                                    style={{
+                                      backgroundColor: projTagStyle.backgroundColor,
+                                      borderColor: projTagStyle.borderColor,
+                                      color: projTagStyle.color,
+                                    }}
+                                  >
+                                    <span
+                                      className="size-[4px] shrink-0 rounded-full"
+                                      style={{ backgroundColor: projTagStyle.hex }}
+                                    />
+                                    <span className="truncate">{projMeta?.name || u.scope}</span>
+                                  </span>
+                                </span>
+                                <span
+                                  title={formatTokensTooltip(tk)}
+                                  className="shrink-0 font-mono text-[0.71875rem] tabular-nums text-ink-3"
+                                >
+                                  {formatTokensK(tk)}
+                                </span>
+                              </div>
+                              <div className="h-[3px] w-full overflow-hidden rounded-[3px] bg-secondary">
+                                <div
+                                  className="h-full rounded-[3px] bg-ink-3/40"
+                                  style={{ width: `${Math.max(4, pct)}%` }}
+                                />
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {zeroTokenUpstreams.length > 0 && (
+                    <div className="mt-2.5 border-t border-border pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowZeroTokenRows((v) => !v)}
+                        className="inline-flex items-center gap-1 px-1 text-[0.6875rem] text-ink-3 transition-colors hover:text-foreground cursor-pointer"
+                      >
+                        <CaretRight
+                          weight="bold"
+                          className={cn(
+                            'size-2.5 transition-transform',
+                            showZeroTokenRows && 'rotate-90',
+                          )}
+                        />
+                        <span>
+                          {showZeroTokenRows
+                            ? `收起其余 ${zeroTokenUpstreams.length} 项 (~0k)`
+                            : `其余 ${zeroTokenUpstreams.length} 项 (~0k)`}
+                        </span>
+                      </button>
+                      {showZeroTokenRows && (
+                        <div className="mt-1 max-h-[120px] space-y-1 overflow-y-auto pl-2">
+                          {zeroTokenUpstreams.map((u) => {
+                            const health = resolveUpstreamHealth(u);
+                            return (
+                              <button
+                                key={`zero-${u.scope}/${u.name}`}
+                                type="button"
+                                onClick={() => {
+                                  setTokenPopoverOpen(false);
+                                  onOpenUpstream(u.scope, u.name);
+                                }}
+                                className="flex w-full items-center justify-between gap-2 rounded-[5px] px-1.5 py-1 text-left text-[0.71875rem] text-ink-3 transition-colors hover:bg-surface-hover/70 hover:text-foreground cursor-pointer"
+                              >
+                                <span className="inline-flex min-w-0 items-center gap-1.5">
+                                  <span
+                                    className={cn(
+                                      'size-[6px] shrink-0 rounded-full',
+                                      getHealthDotClass(health),
+                                    )}
+                                  />
+                                  <span className="truncate">{u.title || u.name}</span>
+                                </span>
+                                <span className="shrink-0 font-mono text-[0.6875rem]">
+                                  {health === 'unprobed'
+                                    ? '待连接'
+                                    : health === 'offline'
+                                      ? '离线'
+                                      : '~0k'}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
-          {data.onlineSessions > 0 && (
+
+          {(onlineClientCount > 0 || data.onlineSessions > 0) && (
             <>
               <span
                 aria-hidden="true"
-                className="hidden h-3.5 w-px shrink-0 bg-border sm:inline-block"
+                className="hidden h-3.5 w-px shrink-0 bg-border xl:inline-block"
               />
-              <span className="shrink-0 text-[0.75rem] tabular-nums text-ink-3">
-                {data.onlineSessions} 活跃会话
+              <span className="hidden shrink-0 whitespace-nowrap text-[0.75rem] tabular-nums text-ink-3 xl:inline">
+                {onlineClientCount} 客户端 · {data.onlineSessions} 会话
               </span>
             </>
           )}
+
+          {offlineUpstreams.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const first = offlineUpstreams[0];
+                if (first) onOpenUpstream(first.scope, first.name);
+              }}
+              className="inline-flex max-w-[220px] shrink-0 items-center gap-1 text-[0.75rem] font-medium tabular-nums text-[#ea580c] transition-opacity hover:opacity-80 dark:text-orange-400 cursor-pointer"
+            >
+              <span className="truncate">
+                •{' '}
+                {offlineUpstreams.length === 1
+                  ? `${offlineUpstreams[0].title || offlineUpstreams[0].name} 离线`
+                  : `${offlineUpstreams.length} 项离线`}{' '}
+                ›
+              </span>
+            </button>
+          )}
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
           {(offlineRemoteCount > 0 || recheckingOffline) && (
             <Button
               size="xs"
@@ -612,18 +846,11 @@ export function OverviewPage({
             >
               <ArrowsClockwise className={cn('size-3', recheckingOffline && 'animate-spin')} />
               <span className="tabular-nums">
-                {recheckingOffline ? '重检中…' : `重检离线服务 (${offlineRemoteCount})`}
+                {recheckingOffline ? '重检中…' : `重检离线 (${offlineRemoteCount})`}
               </span>
             </Button>
           )}
-          <Button size="xs" variant="outline" onClick={() => onNavigateTab('tokens')}>
-            <Key className="size-3" />
-            访问令牌
-          </Button>
-          <Button size="xs" variant="outline" onClick={() => onNavigateTab('import')}>
-            导入配置
-          </Button>
-          <Button size="xs" onClick={() => setAddSheetOpen(true)}>
+          <Button size="xs" onClick={openAddSheet}>
             <Plus weight="bold" className="size-3" />
             添加服务
           </Button>
@@ -634,30 +861,33 @@ export function OverviewPage({
       {visiblePendingCount > 0 && renderPendingStrip()}
 
       {/* 实时路由画布 */}
-      <RouteTopology
-        clients={data.activeClients || []}
-        servers={data.servers || []}
-        upstreams={upstreams}
-        projects={data.projects || []}
-        entryTokens={data.entryTokens || []}
-        recentCall={data.recentCall}
-        onRefresh={onRefresh}
-        onSubscribeGatewayEvent={onSubscribeGatewayEvent}
-        onNavigateTab={onNavigateTab}
-        onOpenUpstream={onOpenUpstream}
-      />
+      <SectionErrorBoundary title="路由拓扑视图">
+        <RouteTopology
+          clients={data.activeClients || []}
+          servers={data.servers || []}
+          upstreams={upstreams}
+          projects={data.projects || []}
+          entryTokens={data.entryTokens || []}
+          mcpBaseUrl={data.mcpBaseUrl}
+          recentCall={data.recentCall}
+          onRefresh={onRefresh}
+          onSubscribeGatewayEvent={onSubscribeGatewayEvent}
+          onNavigateTab={onNavigateTab}
+          onOpenUpstream={onOpenUpstream}
+        />
+      </SectionErrorBoundary>
 
       {/* 非对称双栏桌面 Bento */}
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[1.35fr_1fr]">
         {/* 左栏：托管服务 */}
-        <section className="overflow-hidden rounded-[11px] border border-border bg-card">
-          <div className="flex items-center justify-between border-b border-border px-[15px] py-3">
-            <span className="text-[0.78125rem] font-semibold text-foreground">托管服务</span>
+        <OverviewSectionCard
+          title="托管服务"
+          right={
             <span className="text-[0.75rem] tabular-nums text-ink-3">
               {enabledUpstreams.length} / {upstreams.length} 启用
             </span>
-          </div>
-
+          }
+        >
           <div>
             {groupedUpstreams.map((group, groupIndex) => (
               <div
@@ -699,14 +929,15 @@ export function OverviewPage({
                   const failureItem = pending.failedInstances?.find(
                     (f) => f.scope === u.scope && f.name === u.name,
                   );
-                  const isOnline = u.enabled && (u.status === 'running' || u.status === 'ready');
-                  const isErrorState =
-                    u.enabled && (u.status === 'failed' || u.status === 'exited');
-                  const isRemote = u.transport === 'http' || u.transport === 'sse';
+                  const health = resolveUpstreamHealth(u);
+                  const effStatus: UpstreamStatus = u.enabled ? u.status : 'disabled';
+                  const statusMeta = getUpstreamStatusMeta(effStatus, u.transport, u.managed);
+                  const isOffline = health === 'offline';
+                  const srvTokens = u.estimatedTokens ?? 0;
                   const errorTip = failureItem ? (
                     <UpstreamFailureTooltipContent failure={failureItem} />
                   ) : (
-                    getUpstreamStatusMeta(u.status, u.transport).tip
+                    statusMeta.tip
                   );
 
                   return (
@@ -715,9 +946,9 @@ export function OverviewPage({
                         <div
                           onClick={() => onOpenUpstream(u.scope, u.name)}
                           className={cn(
-                            'flex items-center justify-between gap-3 px-4 py-[7px] transition-colors hover:bg-card-subtle cursor-pointer',
+                            'flex items-center justify-between gap-3 px-4 py-2 transition-colors hover:bg-card-subtle cursor-pointer',
                             itemIndex > 0 && 'border-t border-border/50',
-                            !u.enabled && 'opacity-55',
+                            !u.enabled && 'opacity-50',
                           )}
                         >
                           <div className="flex min-w-0 items-center gap-2.5">
@@ -727,42 +958,54 @@ export function OverviewPage({
                               className="size-6 rounded-[6px]"
                             />
                             <div className="flex min-w-0 items-center gap-1.5">
-                              <span className="truncate text-[0.8125rem] font-semibold leading-snug text-foreground">
+                              <span className="truncate text-[0.8125rem] font-normal leading-snug text-foreground">
                                 {u.title || u.name}
                               </span>
-                              {isOnline && (
-                                <span
-                                  role="img"
-                                  title="在线"
-                                  aria-label="在线"
-                                  className="size-[6px] shrink-0 rounded-full bg-status"
-                                />
-                              )}
-                              {isErrorState && (
-                                <Tooltip content={errorTip} side="top" sideOffset={6}>
-                                  <span
-                                    onClick={(e) => e.stopPropagation()}
-                                    className="shrink-0 rounded-[5px] border border-destructive/25 bg-destructive/10 px-1.5 py-[1px] text-[0.65625rem] font-medium leading-tight text-destructive cursor-help"
-                                  >
-                                    {isRemote ? '离线' : '异常'}
-                                  </span>
-                                </Tooltip>
-                              )}
+                              <span
+                                role="img"
+                                title={statusMeta.label}
+                                aria-label={statusMeta.label}
+                                className={cn(
+                                  'size-[6px] shrink-0 rounded-full',
+                                  statusMeta.dotClass,
+                                )}
+                              />
                             </div>
                           </div>
 
-                          <div className="flex shrink-0 items-center gap-3">
-                            <span className="text-[0.71875rem] tabular-nums text-ink-3">
-                              {u.exposedTools} 工具
-                            </span>
-                            <div className="flex items-center" onClick={(e) => e.stopPropagation()}>
-                              <DesktopSwitch
-                                checked={u.enabled}
-                                disabled={Boolean(togglingKeys[key])}
-                                onCheckedChange={(checked) => void handleToggleUpstream(u, checked)}
-                                ariaLabel={`切换 ${u.title || u.name}`}
-                              />
-                            </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            {health === 'disabled' ? (
+                              <span className="text-[0.71875rem] text-ink-3">已停用</span>
+                            ) : health === 'unprobed' ? (
+                              <span className="text-[0.71875rem] text-ink-3">待连接</span>
+                            ) : isOffline ? (
+                              <Tooltip content={errorTip} side="top" sideOffset={6}>
+                                <span
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="text-[0.71875rem] font-medium text-[#ea580c] dark:text-orange-400 cursor-help"
+                                >
+                                  离线
+                                </span>
+                              </Tooltip>
+                            ) : (
+                              <span
+                                title={formatTokensTooltip(srvTokens)}
+                                className="text-[0.71875rem] tabular-nums text-ink-3"
+                              >
+                                {u.exposedTools} 工具 ·{' '}
+                                <span
+                                  className={cn(
+                                    'font-mono',
+                                    u.enabled &&
+                                      srvTokens >= SERVICE_TOKEN_WARN_THRESHOLD &&
+                                      'font-medium text-amber-700 dark:text-amber-300',
+                                  )}
+                                >
+                                  {formatTokensK(srvTokens)}
+                                </span>
+                              </span>
+                            )}
+                            <CaretRight className="size-3 text-ink-3/70" />
                           </div>
                         </div>
                       </ContextMenuTrigger>
@@ -791,103 +1034,117 @@ export function OverviewPage({
               </div>
             ))}
           </div>
-        </section>
+        </OverviewSectionCard>
 
-        {/* 右栏：项目视图 */}
-        <section className="overflow-hidden rounded-[11px] border border-border bg-card">
-          <div className="flex items-center justify-between border-b border-border px-[15px] py-3">
-            <span className="text-[0.78125rem] font-semibold text-foreground">项目视图</span>
-            <button
-              type="button"
-              onClick={() => onNavigateTab('projects')}
-              className="inline-flex items-center gap-1 text-[0.75rem] font-medium text-ink-3 transition-colors hover:text-foreground cursor-pointer"
-            >
-              <span>管理</span>
-              <ArrowRight className="size-3" />
-            </button>
-          </div>
+        {/* 右栏：项目管理与已接入客户端 */}
+        <div className="space-y-4">
+          <OverviewSectionCard
+            title="项目管理"
+            right={<OverviewCardLink label="管理" onClick={() => onNavigateTab('projects')} />}
+          >
+            <div className="divide-y divide-border">
+              {data.projects.map((proj) => {
+                const trimmedNote = proj.note?.trim() || '';
+                const tagStyle = resolveProjectTagStyle(proj.color, isDark);
+                const projExclusive = upstreams.filter((u) => u.scope === proj.id);
+                const allExclusiveDisabled =
+                  projExclusive.length > 0 && projExclusive.every((u) => !u.enabled);
+                const projExclusiveTools = projExclusive.reduce(
+                  (sum, u) => sum + (u.enabled ? u.exposedTools : 0),
+                  0,
+                );
+                const hasUnprobedExclusive =
+                  projExclusive.length > 0 &&
+                  projExclusiveTools === 0 &&
+                  projExclusive.some((u) => resolveUpstreamHealth(u) === 'unprobed');
+                const showIdTag = proj.name.trim().toLowerCase() !== proj.id.trim().toLowerCase();
+                const rightSummary =
+                  projExclusive.length === 0
+                    ? '0 服务'
+                    : allExclusiveDisabled
+                      ? `${projExclusive.length} 服务 · 已停用`
+                      : hasUnprobedExclusive
+                        ? `${projExclusive.length} 服务 · 待连接`
+                        : `${projExclusive.length} 服务 · ${projExclusiveTools} 工具`;
 
-          <div className="divide-y divide-border">
-            {data.projects.map((proj) => {
-              const trimmedNote = proj.note?.trim() || '';
-              const tagStyle = resolveProjectTagStyle(proj.color, isDark);
-              return (
-                <div
-                  key={proj.id}
-                  onClick={() => onNavigateTab('projects', proj.id)}
-                  className="flex items-center justify-between gap-3 px-[15px] py-[11px] transition-colors hover:bg-card-subtle cursor-pointer"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <span
-                        className="size-2 shrink-0 rounded-full"
-                        style={{ backgroundColor: tagStyle.hex }}
-                      />
-                      <span
-                        className={cn(
-                          'truncate text-[0.8125rem] font-semibold text-foreground',
-                          trimmedNote && 'shrink-0 max-w-[45%]',
-                        )}
-                      >
-                        {proj.name}
-                      </span>
-                      <span
-                        className="shrink-0 rounded-[5px] border px-1.5 py-[1px] text-[0.65625rem] font-medium"
-                        style={{
-                          backgroundColor: tagStyle.backgroundColor,
-                          borderColor: tagStyle.borderColor,
-                          color: tagStyle.color,
-                        }}
-                      >
-                        {proj.id}
-                      </span>
-                      {trimmedNote && (
-                        <>
-                          <span className="shrink-0 text-[0.6875rem] text-ink-3/70">·</span>
+                return (
+                  <div
+                    key={proj.id}
+                    onClick={() => onNavigateTab('projects', proj.id)}
+                    className="flex items-center justify-between gap-3 px-[15px] py-[11px] transition-colors hover:bg-card-subtle cursor-pointer"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className="size-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: tagStyle.hex }}
+                        />
+                        <span
+                          className={cn(
+                            'truncate text-[0.8125rem] font-normal text-foreground',
+                            trimmedNote && 'shrink-0 max-w-[45%]',
+                          )}
+                        >
+                          {proj.name}
+                        </span>
+                        {showIdTag && (
                           <span
-                            title={trimmedNote}
-                            className="min-w-0 truncate text-[0.71875rem] text-ink-2"
+                            className="shrink-0 rounded-[5px] border px-1.5 py-[1px] text-[0.65625rem] font-medium"
+                            style={{
+                              backgroundColor: tagStyle.backgroundColor,
+                              borderColor: tagStyle.borderColor,
+                              color: tagStyle.color,
+                            }}
                           >
-                            <span className="text-ink-3">备注：</span>
-                            {trimmedNote}
+                            {proj.id}
                           </span>
-                        </>
-                      )}
+                        )}
+                        {trimmedNote && (
+                          <>
+                            <span className="shrink-0 text-[0.6875rem] text-ink-3/70">·</span>
+                            <span
+                              title={trimmedNote}
+                              className="min-w-0 truncate text-[0.71875rem] text-ink-2"
+                            >
+                              {trimmedNote}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      <div
+                        title={proj.root}
+                        className="mt-0.5 truncate font-mono text-[0.6875rem] text-ink-3"
+                      >
+                        {proj.root}
+                      </div>
                     </div>
-                    <div
-                      title={proj.root}
-                      className="mt-0.5 truncate font-mono text-[0.6875rem] text-ink-3"
-                    >
-                      {proj.root}
-                    </div>
+                    <span className="shrink-0 text-[0.71875rem] font-medium tabular-nums text-ink-2">
+                      {rightSummary}
+                    </span>
                   </div>
-                  <span className="shrink-0 text-[0.75rem] font-medium tabular-nums text-ink-2">
-                    {proj.toolCount ?? projectToolTotal(proj.toolsByAgent)} 工具
-                  </span>
-                </div>
-              );
-            })}
+                );
+              })}
 
-            {data.projects.length === 0 && (
-              <div className="flex items-center justify-between px-[15px] py-3.5 text-[0.75rem] text-ink-3">
-                <span>暂未添加独立项目</span>
-                <Button size="xs" variant="outline" onClick={() => onNavigateTab('projects')}>
-                  添加项目
-                </Button>
-              </div>
-            )}
-          </div>
-        </section>
+              {data.projects.length === 0 && (
+                <div className="flex items-center justify-between px-[15px] py-3.5 text-[0.75rem] text-ink-3">
+                  <span>暂未添加独立项目</span>
+                  <Button size="xs" variant="outline" onClick={() => onNavigateTab('projects')}>
+                    添加项目
+                  </Button>
+                </div>
+              )}
+            </div>
+          </OverviewSectionCard>
+
+          <OverviewClientsCard
+            entryTokens={data.entryTokens || []}
+            activeClients={data.activeClients || []}
+            onNavigateTokens={() => onNavigateTab('tokens')}
+          />
+        </div>
       </div>
 
-      <UpstreamSheet
-        open={addSheetOpen}
-        onOpenChange={setAddSheetOpen}
-        detail={null}
-        defaultScope="global"
-        projects={projectIds}
-        onSaved={onRefresh}
-      />
+      {renderAddSheet()}
       {renderRegisterDialog()}
     </div>
   );
@@ -900,7 +1157,7 @@ export function OverviewPage({
           aria-label="关闭提醒"
           onClick={() => handleDismissPending(pendingKey)}
           className={cn(
-            'press inline-flex size-6.5 shrink-0 items-center justify-center rounded-[6px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer',
+            'press inline-flex size-6.5 shrink-0 items-center justify-center rounded-[6px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer',
             tone === 'destructive'
               ? 'text-destructive/75 hover:bg-destructive/12 hover:text-destructive'
               : 'text-ink-3 hover:bg-surface-hover hover:text-foreground',
@@ -915,6 +1172,18 @@ export function OverviewPage({
   function renderPendingStrip() {
     return (
       <section className="divide-y divide-border overflow-hidden rounded-[11px] border border-amber-500/25 bg-card">
+        {activePending.compatibilityNotices.map((notice) => (
+          <div
+            key={`compat-${notice}`}
+            className="flex items-center gap-2 bg-amber-500/8 px-4 py-2.5 text-[0.75rem] text-foreground"
+          >
+            <Badge variant="warning" dot className="shrink-0">
+              只读保护
+            </Badge>
+            <span className="min-w-0 truncate">{notice}</span>
+          </div>
+        ))}
+
         {visibleReloadErrors.map((err) => (
           <div
             key={`re-${err}`}
@@ -951,8 +1220,11 @@ export function OverviewPage({
                 未登记项目
               </Badge>
               <span className="truncate font-semibold text-foreground">{item.detail}</span>
+              <Badge variant="secondary" className="shrink-0 tabular-nums">
+                {item.count} 次
+              </Badge>
               <span className="shrink-0 text-[0.71875rem] tabular-nums text-ink-3">
-                拦截 {item.count} 次 · {formatTime(item.lastTs)}
+                最近 {formatTime(item.lastTs)}
               </span>
             </div>
             <div className="flex shrink-0 items-center gap-1">
@@ -978,9 +1250,9 @@ export function OverviewPage({
                   if (ignoringProjectId) return;
                   setIgnoringProjectId(item.detail);
                   try {
-                    await apiRequest('/rejected/clear', {
-                      method: 'POST',
-                      body: JSON.stringify({ kind: 'unregistered_project', detail: item.detail }),
+                    await clearRejectedItem({
+                      kind: 'unregistered_project',
+                      detail: item.detail,
                     });
                     appToast.neutral(`已忽略未登记项目 ${item.detail}`);
                     onRefresh();
@@ -998,46 +1270,11 @@ export function OverviewPage({
           </div>
         ))}
 
-        {visibleUnprobedUpstreams.map((u) => {
-          const k = `${u.scope}/${u.name}`;
-          const unprobedMeta = getUpstreamStatusMeta('unprobed');
-          return (
-            <div
-              key={`pr-${k}`}
-              className="flex items-center justify-between gap-3 px-4 py-2.5 text-[0.78125rem]"
-            >
-              <div className="flex min-w-0 flex-1 items-center gap-2">
-                <Badge variant={unprobedMeta.variant} dot className="shrink-0">
-                  {unprobedMeta.label}
-                </Badge>
-                <span className="truncate font-semibold text-foreground">{u.name}</span>
-              </div>
-              <div className="flex shrink-0 items-center gap-1">
-                <StatefulButton
-                  variant="outline"
-                  size="sm"
-                  state={probeStates[k] || 'idle'}
-                  loadingText="探测中"
-                  successText="已就绪"
-                  errorText="失败"
-                  icon={<Lightning weight="regular" className="size-3.5" />}
-                  onClick={() => void handleQuickProbe(u.scope, u.name)}
-                  className="h-6.5 rounded-[7px] px-2.5 text-[0.71875rem]"
-                >
-                  立即测试
-                </StatefulButton>
-                {renderDismissButton(getUnprobedUpstreamKey(u.scope, u.name))}
-              </div>
-            </div>
-          );
-        })}
-
         {visibleFailedInstances.map((f) => {
           const statusKey: UpstreamStatus = f.kind === 'exited' ? 'exited' : 'failed';
-          const transport =
-            f.transport ??
-            upstreams.find((u) => u.scope === f.scope && u.name === f.name)?.transport;
-          const failMeta = getUpstreamStatusMeta(statusKey, transport);
+          const matched = upstreams.find((u) => u.scope === f.scope && u.name === f.name);
+          const transport = f.transport ?? matched?.transport;
+          const failMeta = getUpstreamStatusMeta(statusKey, transport, matched?.managed);
           const failInfo = formatConnectionError(f.message);
           return (
             <div
@@ -1073,23 +1310,36 @@ export function OverviewPage({
     );
   }
 
-  function renderRegisterDialog() {
+  function renderAddSheet() {
+    if (!addSheetMounted && !addSheetOpen) return null;
     return (
-      <Dialog
-        open={Boolean(regModalId)}
-        onOpenChange={(o) => {
-          if (!o) {
-            if (regTimerRef.current) {
-              clearTimeout(regTimerRef.current);
-              regTimerRef.current = null;
-            }
-            registeringRef.current = false;
-            setRegState('idle');
-            setRegModalId(null);
-          }
-        }}
-      >
-        <DialogContent className="w-[min(92vw,468px)] max-w-[468px] overflow-visible rounded-[10px]">
+      <Suspense fallback={null}>
+        <LazyUpstreamSheet
+          open={addSheetOpen}
+          onOpenChange={setAddSheetOpen}
+          detail={null}
+          defaultScope="global"
+          projects={projectIds}
+          onSaved={onRefresh}
+        />
+      </Suspense>
+    );
+  }
+
+  function renderRegisterDialog() {
+    if (!regModalId) return null;
+    const closeRegisterDialog = () => {
+      if (regTimerRef.current) {
+        clearTimeout(regTimerRef.current);
+        regTimerRef.current = null;
+      }
+      registeringRef.current = false;
+      setRegState('idle');
+      setRegModalId(null);
+    };
+    return (
+      <Dialog open onOpenChange={(o) => !o && closeRegisterDialog()}>
+        <DialogContent className="w-[min(92vw,468px)] max-w-[468px] overflow-visible">
           <DialogHeader>
             <DialogTitle>添加项目 · {regModalId}</DialogTitle>
             <DialogDescription>
@@ -1123,22 +1373,24 @@ export function OverviewPage({
               <Input
                 value={regNote}
                 onChange={(e) => setRegNote(e.target.value)}
-                placeholder="选填，仅在界面展示，不会下发给 Agent"
+                placeholder="选填，仅界面展示，不下发给 AI"
               />
             </div>
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <Label>路由色标</Label>
-                <RouteColorPreviewTag
-                  color={regColor}
-                  label={`项目 · ${regName.trim() || regModalId || '示例'}`}
-                />
-              </div>
-              <RouteColorPicker value={regColor} onChange={setRegColor} />
+              <Suspense fallback={null}>
+                <div className="flex items-center justify-between gap-2">
+                  <Label>路由色标</Label>
+                  <LazyRouteColorPreviewTag
+                    color={regColor}
+                    label={`项目 · ${regName.trim() || regModalId || '示例'}`}
+                  />
+                </div>
+                <LazyRouteColorPicker value={regColor} onChange={setRegColor} />
+              </Suspense>
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setRegModalId(null)}>
+            <Button variant="outline" size="sm" onClick={closeRegisterDialog}>
               取消
             </Button>
             <StatefulButton

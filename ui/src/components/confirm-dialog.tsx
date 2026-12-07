@@ -20,6 +20,8 @@ interface ConfirmDialogProps {
   description: React.ReactNode;
   // 确认按钮文案
   confirmText: string;
+  // 取消按钮文案
+  cancelText?: string;
   // 提交中按钮文案
   busyText?: string;
   // 提交执行中状态
@@ -37,6 +39,7 @@ export function ConfirmDialog({
   title,
   description,
   confirmText,
+  cancelText = '取消',
   busyText = '处理中…',
   busy = false,
   destructive = true,
@@ -58,7 +61,7 @@ export function ConfirmDialog({
         </DialogHeader>
         <DialogFooter className="pt-3">
           <Button variant="outline" size="sm" disabled={busy} onClick={() => onOpenChange(false)}>
-            取消
+            {cancelText}
           </Button>
           <Button
             variant={destructive ? 'destructive' : 'default'}

@@ -1,13 +1,11 @@
 import {
   ArrowCounterClockwise,
-  ArrowRight,
   ArrowSquareOut,
   ArrowsClockwise,
   CheckCircle,
   DownloadSimple,
   FloppyDisk,
   GithubLogo,
-  Key,
   Minus,
   Plus,
   UploadSimple,
@@ -16,14 +14,31 @@ import {
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ConfirmDialog } from '@/components/confirm-dialog';
-import { DesktopSwitch } from '@/components/desktop-switch';
 import { FontSelector } from '@/components/font-selector';
 import { type ButtonState, StatefulButton } from '@/components/motion/button/stateful';
+import {
+  buildBackupFileName,
+  formatMegabytes,
+  formatReleaseDate,
+  renderDiffGroup,
+  validateIntSetting,
+  validateListenAddress,
+} from '@/components/settings-helpers';
+import {
+  type RuntimeDraftValues,
+  type RuntimeFieldErrors,
+  type RuntimeFieldKey,
+  SETTINGS_ROW_DESC_CLS,
+  SETTINGS_ROW_LABEL_CLS,
+  SettingsCard,
+  SettingsRuntimeCard,
+  SettingsToggleRow,
+} from '@/components/settings-runtime-card';
 import { ThemeSegmented } from '@/components/theme-segmented';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/controls';
-import { FieldError, Input, Label } from '@/components/ui/input';
+import { Input } from '@/components/ui/input';
 import {
   Dialog,
   DialogContent,
@@ -35,18 +50,20 @@ import {
 import {
   type AppConfig,
   type AutostartStatus,
-  apiRequest,
-  type BackupDiffBucket,
   type BackupMode,
   type BackupPreviewResult,
   exportBackup,
+  getSettings,
   importBackup,
   previewBackup,
   type SettingsResponse,
+  syncSessionTools,
   updateAutostart,
+  updateSettings,
 } from '@/lib/api';
-import { preloadAvailableSystemFonts } from '@/lib/fonts';
+import { updateCacheProtectionState, useCacheProtectionState } from '@/lib/cache-protection';
 import { getErrorMessage } from '@/lib/format';
+import { readPageCache, writePageCache } from '@/lib/page-cache';
 import { createSerialWriteQueue } from '@/lib/serial-queue';
 import {
   type AppUpdateCheckResult,
@@ -79,171 +96,43 @@ type UpdateStage =
 
 const DEFAULT_REPOSITORY_URL = 'https://github.com/lumeyore/zevan';
 
-/** 格式化字节大小为 MB 文本 */
-function formatMegabytes(bytes: number): string {
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-/** 提取发行日期的年月日片段 */
-function formatReleaseDate(raw?: string | null): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const match = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed);
-  return match ? match[1] : trimmed;
-}
-
-type RuntimeFieldKey = 'listen' | 'idleStop' | 'sessionIdle' | 'toolNameBudget' | 'retentionDays';
-
-type RuntimeFieldErrors = Record<RuntimeFieldKey, string | null>;
-
 const EMPTY_RUNTIME_ERRORS: RuntimeFieldErrors = {
   listen: null,
-  idleStop: null,
-  sessionIdle: null,
-  toolNameBudget: null,
   retentionDays: null,
 };
 
-/** 校验本机回环监听地址与端口范围 */
-export function validateListenAddress(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return '请填写监听地址（如 127.0.0.1:18765）';
-  }
-  const match = /^127\.0\.0\.1:(\d+)$/.exec(trimmed);
-  if (!match) {
-    return '须为 127.0.0.1 回环地址加端口（如 127.0.0.1:18765）';
-  }
-  const port = Number(match[1]);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    return '监听端口须为 1 到 65535 之间的整数';
-  }
-  return null;
-}
-
-/** 校验基础运行整数参数范围 */
-export function validateIntSetting(
-  raw: string,
-  min: number,
-  max: number | null,
-  label: string,
-): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return `请填写${label}`;
-  }
-  if (!/^\d+$/.test(trimmed)) {
-    return `${label}须为整数`;
-  }
-  const num = Number(trimmed);
-  if (max !== null && (num < min || num > max)) {
-    return `${label}须在 ${min} 到 ${max} 之间`;
-  }
-  if (num < min) {
-    return `${label}须不小于 ${min}`;
-  }
-  return null;
-}
-
-/** 生成备份导出文件名 */
-function buildBackupFileName(): string {
-  const now = new Date();
-  const yyyy = String(now.getFullYear());
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const dd = String(now.getDate()).padStart(2, '0');
-  return `zevan-backup-${yyyy}${mm}${dd}.json`;
-}
-
-/** 渲染单组差异明细 */
-function renderDiffGroup(title: string, bucket: BackupDiffBucket) {
-  // 判断当前组是否为空
-  const total = bucket.added.length + bucket.overwritten.length + bucket.skipped.length;
+/** 统计基础运行表单草稿与已落盘配置的差异项数 */
+function countDirtyRuntimeFields(drafts: RuntimeDraftValues, cfg: AppConfig): number {
   return (
-    <div className="space-y-2 rounded-[8px] border border-border bg-card-subtle px-3 py-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[0.75rem] font-semibold text-foreground">{title}</span>
-        <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem] tabular-nums">
-          <span className="rounded-[6px] bg-emerald-500/12 px-1.5 py-0.5 font-medium text-emerald-700 dark:text-emerald-300">
-            新增 {bucket.added.length}
-          </span>
-          <span className="rounded-[6px] bg-amber-500/15 px-1.5 py-0.5 font-medium text-amber-700 dark:text-amber-300">
-            覆盖 {bucket.overwritten.length}
-          </span>
-          <span className="rounded-[6px] bg-secondary px-1.5 py-0.5 font-medium text-ink-2">
-            跳过 {bucket.skipped.length}
-          </span>
-        </div>
-      </div>
-
-      {total === 0 ? (
-        <div className="text-[0.71875rem] text-ink-3">备份包未包含此类项</div>
-      ) : (
-        <div className="space-y-1.5 text-[0.71875rem]">
-          {bucket.added.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1">
-              <span className="shrink-0 text-ink-3">新增：</span>
-              {bucket.added.map((item) => (
-                <span
-                  key={`add-${item}`}
-                  className="rounded-[6px] border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[0.6875rem] text-emerald-700 dark:text-emerald-300"
-                >
-                  {item}
-                </span>
-              ))}
-            </div>
-          )}
-          {bucket.overwritten.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1">
-              <span className="shrink-0 text-ink-3">覆盖：</span>
-              {bucket.overwritten.map((item) => (
-                <span
-                  key={`over-${item}`}
-                  className="rounded-[6px] border border-amber-500/25 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[0.6875rem] text-amber-700 dark:text-amber-300"
-                >
-                  {item}
-                </span>
-              ))}
-            </div>
-          )}
-          {bucket.skipped.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1">
-              <span className="shrink-0 text-ink-3">跳过：</span>
-              {bucket.skipped.map((item) => (
-                <span
-                  key={`skip-${item}`}
-                  className="rounded-[6px] border border-border bg-card px-1.5 py-0.5 font-mono text-[0.6875rem] text-ink-2"
-                >
-                  {item}
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-    </div>
+    Number(drafts.listen !== cfg.listen) +
+    Number(drafts.retentionDays !== String(cfg.callLogRetentionDays)) +
+    Number(drafts.recordPayloads !== cfg.recordCallPayloads) +
+    Number(drafts.freezeSessionTools !== cfg.freezeSessionTools)
   );
 }
+
+export { validateIntSetting, validateListenAddress };
 
 export function SettingsPage({
   refreshTrigger,
   onSaved,
-  onNavigateTokens,
+  onDirtyChange,
 }: {
   refreshTrigger: number;
   onSaved: () => void;
-  onNavigateTokens?: () => void;
+  onDirtyChange?: (dirtyCount: number) => void;
 }) {
   const { customFont, setCustomFont, fontSize, setFontSize, resetTypography } = useTheme();
   const inTauri = isTauriDesktop();
 
-  const [data, setData] = useState<SettingsResponse | null>(null);
-  const [cfg, setCfg] = useState<AppConfig | null>(null);
+  const [data, setData] = useState<SettingsResponse | null>(
+    () => readPageCache<SettingsResponse>('settings:data') ?? null,
+  );
+  const [cfg, setCfg] = useState<AppConfig | null>(() => data?.config ?? null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [autostart, setAutostart] = useState<AutostartStatus>({
-    supported: false,
-    enabled: false,
-  });
+  const [autostart, setAutostart] = useState<AutostartStatus>(
+    () => data?.autostart ?? { supported: false, enabled: false },
+  );
   const [savingCloseToTray, setSavingCloseToTray] = useState(false);
   const [savingAutostart, setSavingAutostart] = useState(false);
   const [savingAutoCheck, setSavingAutoCheck] = useState(false);
@@ -267,11 +156,18 @@ export function SettingsPage({
   const [installConfirmOpen, setInstallConfirmOpen] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [fontSizeDraft, setFontSizeDraft] = useState<string>(String(fontSize));
-  const [listenDraft, setListenDraft] = useState('');
-  const [idleStopDraft, setIdleStopDraft] = useState('');
-  const [sessionIdleDraft, setSessionIdleDraft] = useState('');
-  const [toolNameBudgetDraft, setToolNameBudgetDraft] = useState('');
-  const [retentionDaysDraft, setRetentionDaysDraft] = useState('');
+  const [listenDraft, setListenDraft] = useState(() => data?.config.listen ?? '');
+  const [retentionDaysDraft, setRetentionDaysDraft] = useState(() =>
+    data ? String(data.config.callLogRetentionDays) : '',
+  );
+  const [recordPayloadsDraft, setRecordPayloadsDraft] = useState(
+    () => data?.config.recordCallPayloads ?? true,
+  );
+  const [freezeSessionToolsDraft, setFreezeSessionToolsDraft] = useState(
+    () => data?.config.freezeSessionTools ?? false,
+  );
+  const [syncingTools, setSyncingTools] = useState(false);
+  const cacheProtection = useCacheProtectionState();
   const [runtimeErrors, setRuntimeErrors] = useState<RuntimeFieldErrors>(EMPTY_RUNTIME_ERRORS);
 
   // 导出脱敏勾选态
@@ -303,22 +199,16 @@ export function SettingsPage({
   // 保存状态重置定时器引用
   const saveResetTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // 最新已落盘设置快照引用
-  const latestDataRef = useRef<SettingsResponse | null>(null);
+  const latestDataRef = useRef<SettingsResponse | null>(data);
   // 表单草稿实时引用
-  const runtimeDraftsRef = useRef({
-    listen: '',
-    idleStop: '',
-    sessionIdle: '',
-    toolNameBudget: '',
-    retentionDays: '',
-  });
-  runtimeDraftsRef.current = {
+  const runtimeDrafts: RuntimeDraftValues = {
     listen: listenDraft,
-    idleStop: idleStopDraft,
-    sessionIdle: sessionIdleDraft,
-    toolNameBudget: toolNameBudgetDraft,
     retentionDays: retentionDaysDraft,
+    recordPayloads: recordPayloadsDraft,
+    freezeSessionTools: freezeSessionToolsDraft,
   };
+  const runtimeDraftsRef = useRef(runtimeDrafts);
+  runtimeDraftsRef.current = runtimeDrafts;
   // 全量保存提交中防重入标记
   const savingAllRef = useRef(false);
 
@@ -329,7 +219,6 @@ export function SettingsPage({
 
   useEffect(() => {
     mountedRef.current = true;
-    preloadAvailableSystemFonts();
     return () => {
       mountedRef.current = false;
       clearTimeout(saveResetTimerRef.current);
@@ -340,43 +229,50 @@ export function SettingsPage({
     setFontSizeDraft(String(fontSize));
   }, [fontSize]);
 
-  const loadSettings = useCallback(async (options?: { forceResetDrafts?: boolean }) => {
-    const seq = ++settingsSeqRef.current;
-    try {
-      const res = await apiRequest<SettingsResponse>('/settings');
-      if (!mountedRef.current || seq !== settingsSeqRef.current) return;
-      const prevCfg = latestDataRef.current?.config;
-      const hasDirtyDraft =
-        !options?.forceResetDrafts &&
-        prevCfg !== undefined &&
-        (runtimeDraftsRef.current.listen !== prevCfg.listen ||
-          runtimeDraftsRef.current.idleStop !== String(prevCfg.idleStopMinutes) ||
-          runtimeDraftsRef.current.sessionIdle !== String(prevCfg.sessionIdleMinutes) ||
-          runtimeDraftsRef.current.toolNameBudget !== String(prevCfg.toolNameBudget) ||
-          runtimeDraftsRef.current.retentionDays !== String(prevCfg.callLogRetentionDays));
-
-      latestDataRef.current = res;
-      setLoadError(null);
-      setData(res);
-      setCfg(res.config);
-      if (!hasDirtyDraft) {
-        setListenDraft(res.config.listen);
-        setIdleStopDraft(String(res.config.idleStopMinutes));
-        setSessionIdleDraft(String(res.config.sessionIdleMinutes));
-        setToolNameBudgetDraft(String(res.config.toolNameBudget));
-        setRetentionDaysDraft(String(res.config.callLogRetentionDays));
-        setRuntimeErrors(EMPTY_RUNTIME_ERRORS);
-      }
-      if (res.autostart) {
-        setAutostart(res.autostart);
-      }
-    } catch (err: unknown) {
-      if (!mountedRef.current || seq !== settingsSeqRef.current) return;
-      const msg = getErrorMessage(err);
-      setLoadError(msg);
-      appToast.error('加载设置失败', msg);
-    }
+  const resetRuntimeDrafts = useCallback((nextCfg: AppConfig) => {
+    setListenDraft(nextCfg.listen);
+    setRetentionDaysDraft(String(nextCfg.callLogRetentionDays));
+    setRecordPayloadsDraft(nextCfg.recordCallPayloads);
+    setFreezeSessionToolsDraft(nextCfg.freezeSessionTools);
+    setRuntimeErrors(EMPTY_RUNTIME_ERRORS);
   }, []);
+
+  const loadSettings = useCallback(
+    async (options?: { forceResetDrafts?: boolean }) => {
+      const seq = ++settingsSeqRef.current;
+      try {
+        const res = await getSettings();
+        if (!mountedRef.current || seq !== settingsSeqRef.current) return;
+        const prevCfg = latestDataRef.current?.config;
+        const hasDirtyDraft =
+          !options?.forceResetDrafts &&
+          prevCfg !== undefined &&
+          countDirtyRuntimeFields(runtimeDraftsRef.current, prevCfg) > 0;
+
+        latestDataRef.current = res;
+        writePageCache('settings:data', res);
+        updateCacheProtectionState({
+          freezeSessionTools: res.freezeSessionTools,
+          frozenPendingSessions: res.frozenPendingSessions,
+        });
+        setLoadError(null);
+        setData(res);
+        setCfg(res.config);
+        if (!hasDirtyDraft) {
+          resetRuntimeDrafts(res.config);
+        }
+        if (res.autostart) {
+          setAutostart(res.autostart);
+        }
+      } catch (err: unknown) {
+        if (!mountedRef.current || seq !== settingsSeqRef.current) return;
+        const msg = getErrorMessage(err);
+        setLoadError(msg);
+        appToast.error('加载设置失败', msg);
+      }
+    },
+    [resetRuntimeDrafts],
+  );
 
   useEffect(() => {
     void refreshTrigger;
@@ -425,6 +321,28 @@ export function SettingsPage({
     };
   }, [inTauri, data, autoCheckConfigured]);
 
+  const dirtyFieldCount = useMemo(
+    () =>
+      cfg
+        ? countDirtyRuntimeFields(
+            {
+              listen: listenDraft,
+              retentionDays: retentionDaysDraft,
+              recordPayloads: recordPayloadsDraft,
+              freezeSessionTools: freezeSessionToolsDraft,
+            },
+            cfg,
+          )
+        : 0,
+    [cfg, listenDraft, retentionDaysDraft, recordPayloadsDraft, freezeSessionToolsDraft],
+  );
+
+  useEffect(() => {
+    onDirtyChange?.(dirtyFieldCount);
+  }, [dirtyFieldCount, onDirtyChange]);
+
+  useEffect(() => () => onDirtyChange?.(0), [onDirtyChange]);
+
   if (!data || !cfg) {
     if (loadError) {
       return (
@@ -458,6 +376,30 @@ export function SettingsPage({
   );
   const repositoryUrl = (data.repositoryUrl || DEFAULT_REPOSITORY_URL).replace(/\/+$/, '');
 
+  const persistSettingsUpdate = (buildConfig: (latest: SettingsResponse) => AppConfig) =>
+    enqueueSettingsWrite(async (latest) => {
+      const nextCfg = buildConfig(latest);
+      const res = await updateSettings({ revision: latest.revision, config: nextCfg });
+      const updated: SettingsResponse = {
+        ...latest,
+        revision: res.revision,
+        freezeSessionTools: nextCfg.freezeSessionTools,
+        frozenPendingSessions: nextCfg.freezeSessionTools ? latest.frozenPendingSessions : 0,
+        config: nextCfg,
+      };
+      latestDataRef.current = updated;
+      writePageCache('settings:data', updated);
+      updateCacheProtectionState({
+        freezeSessionTools: updated.freezeSessionTools,
+        frozenPendingSessions: updated.frozenPendingSessions,
+      });
+      if (mountedRef.current) {
+        setData(updated);
+        setCfg(nextCfg);
+      }
+      return res;
+    });
+
   const handleToggleAutoCheckUpdates = async (next: boolean) => {
     if (savingAutoCheck) return;
     // 推进请求序号防止在途旧刷新响应覆写新开关状态
@@ -466,31 +408,7 @@ export function SettingsPage({
     setSavingAutoCheck(true);
     setCfg((cur) => (cur ? { ...cur, autoCheckUpdates: next } : cur));
     try {
-      await enqueueSettingsWrite(async (latest) => {
-        const nextSavedCfg: AppConfig = {
-          ...latest.config,
-          autoCheckUpdates: next,
-        };
-        const res = await apiRequest<{ ok: boolean; revision: string; restartRequired: boolean }>(
-          '/settings',
-          {
-            method: 'PUT',
-            body: JSON.stringify({
-              revision: latest.revision,
-              config: nextSavedCfg,
-            }),
-          },
-        );
-        const updated: SettingsResponse = {
-          ...latest,
-          revision: res.revision,
-          config: nextSavedCfg,
-        };
-        latestDataRef.current = updated;
-        if (!mountedRef.current) return;
-        setData(updated);
-        setCfg(nextSavedCfg);
-      });
+      await persistSettingsUpdate((latest) => ({ ...latest.config, autoCheckUpdates: next }));
       if (!mountedRef.current) return;
       appToast.success(next ? '已开启启动时自动检查更新' : '已关闭启动时自动检查更新');
       onSaved();
@@ -578,31 +496,7 @@ export function SettingsPage({
     setCfg((cur) => (cur ? { ...cur, closeToTray: next } : cur));
     try {
       // 基于已落盘配置仅更新 closeToTray，不提交草稿项
-      await enqueueSettingsWrite(async (latest) => {
-        const nextSavedCfg: AppConfig = {
-          ...latest.config,
-          closeToTray: next,
-        };
-        const res = await apiRequest<{ ok: boolean; revision: string; restartRequired: boolean }>(
-          '/settings',
-          {
-            method: 'PUT',
-            body: JSON.stringify({
-              revision: latest.revision,
-              config: nextSavedCfg,
-            }),
-          },
-        );
-        const updated: SettingsResponse = {
-          ...latest,
-          revision: res.revision,
-          config: nextSavedCfg,
-        };
-        latestDataRef.current = updated;
-        if (!mountedRef.current) return;
-        setData(updated);
-        setCfg(nextSavedCfg);
-      });
+      await persistSettingsUpdate((latest) => ({ ...latest.config, closeToTray: next }));
       if (!mountedRef.current) return;
       appToast.success(
         next ? '已开启关闭窗口最小化到系统托盘' : '已关闭最小化到系统托盘',
@@ -629,11 +523,17 @@ export function SettingsPage({
     try {
       const res = await updateAutostart(next);
       if (!mountedRef.current) return;
-      setAutostart({
+      const nextAutostart: AutostartStatus = {
         supported: res.supported,
         enabled: res.enabled,
         reason: res.reason,
-      });
+      };
+      setAutostart(nextAutostart);
+      if (latestDataRef.current) {
+        const updated = { ...latestDataRef.current, autostart: nextAutostart };
+        latestDataRef.current = updated;
+        writePageCache('settings:data', updated);
+      }
       appToast.success(
         res.enabled ? '已开启开机自动启动' : '已关闭开机自动启动',
         res.enabled ? '登录系统后将静默启动并驻留系统托盘' : undefined,
@@ -653,9 +553,6 @@ export function SettingsPage({
     if (savingAllRef.current || saveState === 'loading') return;
     const nextErrors: RuntimeFieldErrors = {
       listen: validateListenAddress(listenDraft),
-      idleStop: validateIntSetting(idleStopDraft, 1, 1440, '实例空闲回收'),
-      sessionIdle: validateIntSetting(sessionIdleDraft, 1, 1440, '会话超时'),
-      toolNameBudget: validateIntSetting(toolNameBudgetDraft, 16, 64, '工具名长度上限'),
       retentionDays: validateIntSetting(retentionDaysDraft, 1, 3650, '日志保留'),
     };
     if (Object.values(nextErrors).some(Boolean)) {
@@ -664,9 +561,6 @@ export function SettingsPage({
     }
 
     const listenVal = listenDraft.trim();
-    const idleStopVal = Number(idleStopDraft.trim());
-    const sessionIdleVal = Number(sessionIdleDraft.trim());
-    const toolNameBudgetVal = Number(toolNameBudgetDraft.trim());
     const retentionDaysVal = Number(retentionDaysDraft.trim());
 
     settingsSeqRef.current += 1;
@@ -675,37 +569,13 @@ export function SettingsPage({
     savingAllRef.current = true;
     setSaveState('loading');
     try {
-      const res = await enqueueSettingsWrite(async (latest) => {
-        const nextCfg: AppConfig = {
-          ...latest.config,
-          listen: listenVal,
-          idleStopMinutes: idleStopVal,
-          sessionIdleMinutes: sessionIdleVal,
-          toolNameBudget: toolNameBudgetVal,
-          callLogRetentionDays: retentionDaysVal,
-        };
-        const resp = await apiRequest<{ ok: boolean; revision: string; restartRequired: boolean }>(
-          '/settings',
-          {
-            method: 'PUT',
-            body: JSON.stringify({
-              revision: latest.revision,
-              config: nextCfg,
-            }),
-          },
-        );
-        const updated: SettingsResponse = {
-          ...latest,
-          revision: resp.revision,
-          config: nextCfg,
-        };
-        latestDataRef.current = updated;
-        if (mountedRef.current) {
-          setData(updated);
-          setCfg(nextCfg);
-        }
-        return resp;
-      });
+      const res = await persistSettingsUpdate((latest) => ({
+        ...latest.config,
+        listen: listenVal,
+        callLogRetentionDays: retentionDaysVal,
+        recordCallPayloads: recordPayloadsDraft,
+        freezeSessionTools: freezeSessionToolsDraft,
+      }));
       if (!mountedRef.current || !res) return;
       setSaveState('success');
       appToast.success(
@@ -870,7 +740,7 @@ export function SettingsPage({
         res.projectUpstreams.added.length +
         res.projectUpstreams.overwritten.length;
       const changedProjects = res.projects.added.length + res.projects.overwritten.length;
-      appToast.success(
+      appToast.toolMutationSuccess(
         '配置包导入完成',
         `更新 ${changedServices} 个服务、${changedProjects} 个项目（原配置已备份至 ${res.backupDir}）`,
       );
@@ -896,291 +766,148 @@ export function SettingsPage({
       previewResult.projectUpstreams.skipped.length
     : 0;
 
+  /** 手动推送当前冻结中的在线会话工具更新 */
+  const handleSyncSessionTools = async () => {
+    if (syncingTools) return;
+    setSyncingTools(true);
+    try {
+      const res = await syncSessionTools();
+      if (!mountedRef.current) return;
+      updateCacheProtectionState({ frozenPendingSessions: 0 });
+      if (latestDataRef.current) {
+        const updated = { ...latestDataRef.current, frozenPendingSessions: 0 };
+        latestDataRef.current = updated;
+        writePageCache('settings:data', updated);
+        setData(updated);
+      }
+      appToast.success(`已同步 ${res.synced} 个进行中的对话`);
+      onSaved();
+    } catch (err: unknown) {
+      if (mountedRef.current) {
+        appToast.error('同步工具列表失败', getErrorMessage(err));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setSyncingTools(false);
+      }
+    }
+  };
+
+  /** 更新基础运行文本字段草稿并清除对应校验错误 */
+  const handleRuntimeTextChange = (key: RuntimeFieldKey, value: string) => {
+    if (key === 'listen') setListenDraft(value);
+    else setRetentionDaysDraft(value);
+    if (runtimeErrors[key]) {
+      setRuntimeErrors((prev) => ({ ...prev, [key]: null }));
+    }
+  };
+
+  const frozenPendingSessions = cfg.freezeSessionTools ? cacheProtection.frozenPendingSessions : 0;
+
   return (
     <div className="mx-auto w-full max-w-[780px] space-y-4">
-      {/* 卡片 1：基础运行 */}
-      <section className="overflow-hidden rounded-[10px] border border-border bg-card">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
-          <span className="text-[0.8125rem] font-semibold text-foreground">基础运行</span>
-          <span className="truncate font-mono text-[0.71875rem] text-ink-3">{data.dataDir}</span>
-        </div>
-
-        <div className="divide-y divide-border">
-          <div className="flex items-start justify-between gap-4 px-4 py-3">
-            <div className="pt-1">
-              <Label required className="text-[0.8125rem] font-medium text-foreground">
-                监听地址
-              </Label>
-              <div className="mt-0.5 text-[0.71875rem] text-ink-3">修改后需重启</div>
-            </div>
-            <div className="flex flex-col items-end gap-1">
-              <Input
-                value={listenDraft}
-                error={Boolean(runtimeErrors.listen)}
-                onChange={(e) => {
-                  setListenDraft(e.target.value);
-                  if (runtimeErrors.listen) {
-                    setRuntimeErrors((prev) => ({ ...prev, listen: null }));
-                  }
-                }}
-                placeholder="127.0.0.1:18765"
-                className="w-[12.5rem] font-mono text-[0.75rem]"
-              />
-              <FieldError message={runtimeErrors.listen} className="text-right" />
-            </div>
-          </div>
-
-          <div className="flex items-start justify-between gap-4 px-4 py-3">
-            <Label required className="pt-1.5 text-[0.8125rem] font-medium text-foreground">
-              实例空闲回收
-            </Label>
-            <div className="flex flex-col items-end gap-1 shrink-0">
-              <div className="flex items-center gap-2">
-                <Input
-                  type="number"
-                  min={1}
-                  step={1}
-                  value={idleStopDraft}
-                  error={Boolean(runtimeErrors.idleStop)}
-                  onChange={(e) => {
-                    setIdleStopDraft(e.target.value);
-                    if (runtimeErrors.idleStop) {
-                      setRuntimeErrors((prev) => ({ ...prev, idleStop: null }));
-                    }
-                  }}
-                  className="w-24 text-right tabular-nums"
-                />
-                <span className="w-8 shrink-0 text-left text-[0.75rem] text-ink-2">分钟</span>
-              </div>
-              <FieldError message={runtimeErrors.idleStop} className="text-right" />
-            </div>
-          </div>
-
-          <div className="flex items-start justify-between gap-4 px-4 py-3">
-            <Label required className="pt-1.5 text-[0.8125rem] font-medium text-foreground">
-              会话超时
-            </Label>
-            <div className="flex flex-col items-end gap-1 shrink-0">
-              <div className="flex items-center gap-2">
-                <Input
-                  type="number"
-                  min={1}
-                  step={1}
-                  value={sessionIdleDraft}
-                  error={Boolean(runtimeErrors.sessionIdle)}
-                  onChange={(e) => {
-                    setSessionIdleDraft(e.target.value);
-                    if (runtimeErrors.sessionIdle) {
-                      setRuntimeErrors((prev) => ({ ...prev, sessionIdle: null }));
-                    }
-                  }}
-                  className="w-24 text-right tabular-nums"
-                />
-                <span className="w-8 shrink-0 text-left text-[0.75rem] text-ink-2">分钟</span>
-              </div>
-              <FieldError message={runtimeErrors.sessionIdle} className="text-right" />
-            </div>
-          </div>
-
-          <div className="flex items-start justify-between gap-4 px-4 py-3">
-            <Label required className="pt-1.5 text-[0.8125rem] font-medium text-foreground">
-              工具名长度上限
-            </Label>
-            <div className="flex flex-col items-end gap-1 shrink-0">
-              <div className="flex items-center gap-2">
-                <Input
-                  type="number"
-                  min={16}
-                  max={64}
-                  step={1}
-                  value={toolNameBudgetDraft}
-                  error={Boolean(runtimeErrors.toolNameBudget)}
-                  onChange={(e) => {
-                    setToolNameBudgetDraft(e.target.value);
-                    if (runtimeErrors.toolNameBudget) {
-                      setRuntimeErrors((prev) => ({ ...prev, toolNameBudget: null }));
-                    }
-                  }}
-                  className="w-24 text-right tabular-nums"
-                />
-                <span className="w-8 shrink-0 text-left text-[0.75rem] text-ink-2">字符</span>
-              </div>
-              <FieldError message={runtimeErrors.toolNameBudget} className="text-right" />
-            </div>
-          </div>
-
-          <div className="flex items-start justify-between gap-4 px-4 py-3">
-            <Label required className="pt-1.5 text-[0.8125rem] font-medium text-foreground">
-              日志保留
-            </Label>
-            <div className="flex flex-col items-end gap-1 shrink-0">
-              <div className="flex items-center gap-2">
-                <Input
-                  type="number"
-                  min={1}
-                  step={1}
-                  value={retentionDaysDraft}
-                  error={Boolean(runtimeErrors.retentionDays)}
-                  onChange={(e) => {
-                    setRetentionDaysDraft(e.target.value);
-                    if (runtimeErrors.retentionDays) {
-                      setRuntimeErrors((prev) => ({ ...prev, retentionDays: null }));
-                    }
-                  }}
-                  className="w-24 text-right tabular-nums"
-                />
-                <span className="w-8 shrink-0 text-left text-[0.75rem] text-ink-2">天</span>
-              </div>
-              <FieldError message={runtimeErrors.retentionDays} className="text-right" />
-            </div>
-          </div>
-        </div>
-      </section>
+      <SettingsRuntimeCard
+        dataDir={data.dataDir}
+        drafts={runtimeDrafts}
+        errors={runtimeErrors}
+        savedFreezeSessionTools={cfg.freezeSessionTools}
+        frozenPendingSessions={frozenPendingSessions}
+        syncingTools={syncingTools}
+        onTextChange={handleRuntimeTextChange}
+        onRecordPayloadsChange={setRecordPayloadsDraft}
+        onFreezeSessionToolsChange={setFreezeSessionToolsDraft}
+        onSyncTools={() => void handleSyncSessionTools()}
+      />
 
       {/* 桌面常驻与启动卡片，切换即时生效 */}
-      <section className="overflow-hidden rounded-[10px] border border-border bg-card">
-        <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <span className="text-[0.8125rem] font-semibold text-foreground">桌面常驻与启动</span>
-          <span className="text-[0.6875rem] text-ink-3">即时生效</span>
-        </div>
-
-        <div className="divide-y divide-border">
-          <div className="flex items-center justify-between gap-4 px-4 py-3">
-            <div className="min-w-0">
-              <div className="text-[0.8125rem] font-medium text-foreground">
-                关闭窗口时最小化到系统托盘
-              </div>
-              <div className="mt-0.5 text-[0.71875rem] leading-relaxed text-ink-3">
-                保持后台 MCP 网关持续运行，避免正在工作的 Agent 断连；可从托盘右键彻底退出
-              </div>
-            </div>
-            <div className="shrink-0">
-              <DesktopSwitch
-                checked={closeToTrayEnabled}
-                disabled={savingCloseToTray}
-                onCheckedChange={(checked) => void handleToggleCloseToTray(checked)}
-                ariaLabel="关闭窗口时最小化到系统托盘"
-              />
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between gap-4 px-4 py-3">
-            <div className="min-w-0">
-              <div className="text-[0.8125rem] font-medium text-foreground">
-                开机自动启动（静默驻留托盘）
-              </div>
-              <div className="mt-0.5 text-[0.71875rem] leading-relaxed text-ink-3">
-                登录系统后在后台自动启动网关，不弹出主窗口
-                {!autostart.supported && autostart.reason ? `（${autostart.reason}）` : ''}
-              </div>
-            </div>
-            <div className="shrink-0">
-              <DesktopSwitch
-                checked={autostart.enabled}
-                disabled={!autostart.supported || savingAutostart}
-                onCheckedChange={(checked) => void handleToggleAutostart(checked)}
-                ariaLabel="开机自动启动（静默驻留托盘）"
-              />
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* 访问令牌快捷卡片，与独立令牌页共用数据 */}
-      <section className="flex items-center justify-between gap-4 rounded-[10px] border border-border bg-card px-4 py-3">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <Key className="size-4 shrink-0 text-ink-2" />
-          <div className="min-w-0">
-            <div className="text-[0.8125rem] font-semibold text-foreground">访问令牌</div>
-            <div className="text-[0.71875rem] tabular-nums text-ink-3">
-              {cfg.entryTokens.length} 个客户端接入令牌
-            </div>
-          </div>
-        </div>
-        {onNavigateTokens && (
-          <Button variant="outline" size="xs" onClick={onNavigateTokens}>
-            前往管理
-            <ArrowRight className="size-3" />
-          </Button>
-        )}
-      </section>
+      <SettingsCard
+        title="桌面常驻与启动"
+        right={<span className="text-[0.6875rem] text-ink-3">即时生效</span>}
+      >
+        <SettingsToggleRow
+          title="关闭窗口时最小化到系统托盘"
+          description="关窗保留后台网关，可从托盘退出"
+          checked={closeToTrayEnabled}
+          disabled={savingCloseToTray}
+          onCheckedChange={(checked) => void handleToggleCloseToTray(checked)}
+        />
+        <SettingsToggleRow
+          title="开机自动启动（静默驻留托盘）"
+          description={`登录后后台静默启动${!autostart.supported && autostart.reason ? `（${autostart.reason}）` : ''}`}
+          checked={autostart.enabled}
+          disabled={!autostart.supported || savingAutostart}
+          onCheckedChange={(checked) => void handleToggleAutostart(checked)}
+        />
+      </SettingsCard>
 
       {/* 卡片 3.5：配置备份与迁移 */}
-      <section className="overflow-hidden rounded-[10px] border border-border bg-card">
-        <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <span className="text-[0.8125rem] font-semibold text-foreground">配置备份与迁移</span>
-          <span className="text-[0.6875rem] text-ink-3">安全迁移</span>
+      <SettingsCard
+        title="配置备份与迁移"
+        right={<span className="text-[0.6875rem] text-ink-3">安全迁移</span>}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3">
+          <div className="min-w-0 space-y-1.5">
+            <div className={SETTINGS_ROW_LABEL_CLS}>导出服务与项目配置（不含令牌密钥）</div>
+            <label
+              htmlFor="zevan-backup-redact"
+              className="inline-flex cursor-pointer items-center gap-2 select-none text-[0.75rem] text-ink-2 hover:text-foreground"
+            >
+              <Checkbox
+                id="zevan-backup-redact"
+                checked={redactOnExport}
+                onCheckedChange={(checked) => setRedactOnExport(checked === true)}
+                aria-label="脱敏敏感字段（环境变量、请求头与 URL 凭据）"
+                className="rounded-[6px]"
+              />
+              <span>脱敏敏感字段（环境变量、请求头与 URL 凭据）</span>
+            </label>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={exportingBackup}
+            onClick={() => void handleExportBackup()}
+            className="shrink-0"
+          >
+            <DownloadSimple className="size-3.5" />
+            {exportingBackup ? '导出中…' : '导出配置包'}
+          </Button>
         </div>
 
-        <div className="divide-y divide-border">
-          <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3">
-            <div className="min-w-0 space-y-1.5">
-              <div className="text-[0.8125rem] font-medium text-foreground">
-                导出全局服务与项目配置，不含访问令牌与管理密钥
-              </div>
-              <label
-                htmlFor="zevan-backup-redact"
-                className="inline-flex cursor-pointer items-center gap-2 select-none text-[0.75rem] text-ink-2 hover:text-foreground"
-              >
-                <Checkbox
-                  id="zevan-backup-redact"
-                  checked={redactOnExport}
-                  onCheckedChange={(checked) => setRedactOnExport(checked === true)}
-                  aria-label="脱敏敏感字段（环境变量、请求头与 URL 凭据）"
-                  className="rounded-[6px]"
-                />
-                <span>脱敏敏感字段（环境变量、请求头与 URL 凭据）</span>
-              </label>
-            </div>
+        <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3">
+          <div className="min-w-0">
+            <div className={SETTINGS_ROW_LABEL_CLS}>配置导入</div>
+            <div className={SETTINGS_ROW_DESC_CLS}>导入服务与项目配置，不清空现有项</div>
+          </div>
+          <div className="shrink-0">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,application/json"
+              aria-label="选择配置备份 JSON 文件"
+              className="hidden"
+              onChange={(e) => void handleSelectBackupFile(e)}
+            />
             <Button
               type="button"
               variant="outline"
               size="sm"
-              disabled={exportingBackup}
-              onClick={() => void handleExportBackup()}
-              className="shrink-0"
+              disabled={previewLoading || importingBackup}
+              onClick={() => fileInputRef.current?.click()}
             >
-              <DownloadSimple className="size-3.5" />
-              {exportingBackup ? '导出中…' : '导出配置包'}
+              <UploadSimple className="size-3.5" />
+              {previewLoading && !importDialogOpen ? '预检中…' : '导入配置包'}
             </Button>
           </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3">
-            <div className="min-w-0">
-              <div className="text-[0.8125rem] font-medium text-foreground">从备份包恢复或合并</div>
-              <div className="mt-0.5 text-[0.71875rem] leading-relaxed text-ink-3">
-                支持增量合并与覆盖同名项，落盘前自动备份当前配置且绝不清空其他现有服务
-              </div>
-            </div>
-            <div className="shrink-0">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".json,application/json"
-                aria-label="选择配置备份 JSON 文件"
-                className="hidden"
-                onChange={(e) => void handleSelectBackupFile(e)}
-              />
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={previewLoading || importingBackup}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <UploadSimple className="size-3.5" />
-                {previewLoading && !importDialogOpen ? '预检中…' : '导入配置包'}
-              </Button>
-            </div>
-          </div>
         </div>
-      </section>
+      </SettingsCard>
 
       {/* 卡片 4：外观偏好 */}
-      <section className="overflow-hidden rounded-[10px] border border-border bg-card">
-        <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <span className="text-[0.8125rem] font-semibold text-foreground">外观偏好</span>
-          {isCustomTypography && (
+      <SettingsCard
+        title="外观偏好"
+        right={
+          isCustomTypography ? (
             <Button
               variant="ghost"
               size="xs"
@@ -1192,399 +919,396 @@ export function SettingsPage({
               <ArrowCounterClockwise className="size-3.5" />
               恢复默认
             </Button>
-          )}
+          ) : undefined
+        }
+      >
+        <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5">
+          <div className={SETTINGS_ROW_LABEL_CLS}>主题</div>
+          <ThemeSegmented className="w-[14rem]" />
         </div>
 
-        <div className="divide-y divide-border">
-          <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5">
-            <div className="text-[0.8125rem] font-medium text-foreground">主题</div>
-            <ThemeSegmented layoutId="zevan-settings-theme" className="w-[14rem]" />
+        <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5">
+          <div className="flex items-baseline gap-2">
+            <span className={SETTINGS_ROW_LABEL_CLS}>字号</span>
+            <span className="text-[0.71875rem] tabular-nums text-ink-3">
+              {MIN_FONT_SIZE}–{MAX_FONT_SIZE}px
+            </span>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5">
-            <div className="flex items-baseline gap-2">
-              <span className="text-[0.8125rem] font-medium text-foreground">字号</span>
-              <span className="text-[0.71875rem] tabular-nums text-ink-3">
-                {MIN_FONT_SIZE}–{MAX_FONT_SIZE}px
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                aria-label="减小字号"
-                disabled={fontSize <= MIN_FONT_SIZE}
-                onClick={() => setFontSize(fontSize - 1)}
-              >
-                <Minus className="size-3.5" weight="bold" />
-              </Button>
-              <Input
-                type="number"
-                min={MIN_FONT_SIZE}
-                max={MAX_FONT_SIZE}
-                value={fontSizeDraft}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setFontSizeDraft(val);
-                  const n = Number(val);
-                  if (Number.isFinite(n) && n >= MIN_FONT_SIZE && n <= MAX_FONT_SIZE) {
-                    setFontSize(n);
-                  }
-                }}
-                onBlur={() => commitFontSizeDraft(fontSizeDraft)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') commitFontSizeDraft(fontSizeDraft);
-                }}
-                aria-label="字号像素值"
-                className="w-16 text-center tabular-nums"
-              />
-              <span className="w-5 text-[0.75rem] text-ink-2">px</span>
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                aria-label="增大字号"
-                disabled={fontSize >= MAX_FONT_SIZE}
-                onClick={() => setFontSize(fontSize + 1)}
-              >
-                <Plus className="size-3.5" weight="bold" />
-              </Button>
-            </div>
-          </div>
-
-          <div className="space-y-2.5 px-4 py-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-[0.8125rem] font-medium text-foreground">字体</div>
-              {customFont.trim() && (
-                <Button variant="ghost" size="xs" onClick={() => setCustomFont('')}>
-                  恢复默认
-                </Button>
-              )}
-            </div>
-
-            <FontSelector value={customFont} onChange={setCustomFont} />
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              aria-label="减小字号"
+              disabled={fontSize <= MIN_FONT_SIZE}
+              onClick={() => setFontSize(fontSize - 1)}
+            >
+              <Minus className="size-3.5" weight="bold" />
+            </Button>
+            <Input
+              type="number"
+              min={MIN_FONT_SIZE}
+              max={MAX_FONT_SIZE}
+              value={fontSizeDraft}
+              onChange={(e) => {
+                const val = e.target.value;
+                setFontSizeDraft(val);
+                const n = Number(val);
+                if (Number.isFinite(n) && n >= MIN_FONT_SIZE && n <= MAX_FONT_SIZE) {
+                  setFontSize(n);
+                }
+              }}
+              onBlur={() => commitFontSizeDraft(fontSizeDraft)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commitFontSizeDraft(fontSizeDraft);
+              }}
+              aria-label="字号像素值"
+              className="w-16 text-center tabular-nums"
+            />
+            <span className="w-5 text-[0.75rem] text-ink-2">px</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              aria-label="增大字号"
+              disabled={fontSize >= MAX_FONT_SIZE}
+              onClick={() => setFontSize(fontSize + 1)}
+            >
+              <Plus className="size-3.5" weight="bold" />
+            </Button>
           </div>
         </div>
-      </section>
+
+        <div className="space-y-2.5 px-4 py-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className={SETTINGS_ROW_LABEL_CLS}>字体</div>
+            {customFont.trim() && (
+              <Button variant="ghost" size="xs" onClick={() => setCustomFont('')}>
+                恢复默认
+              </Button>
+            )}
+          </div>
+
+          <FontSelector value={customFont} onChange={setCustomFont} />
+        </div>
+      </SettingsCard>
 
       {/* 卡片 5：关于与版本更新 */}
-      <section className="overflow-hidden rounded-[10px] border border-border bg-card">
-        <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <div className="flex items-center gap-2">
-            <span className="text-[0.8125rem] font-semibold text-foreground">关于与版本更新</span>
-            <Badge variant="secondary" className="font-mono text-[0.6875rem] tabular-nums">
-              v{currentVersion}
-            </Badge>
-          </div>
-          {!inTauri && <span className="text-[0.6875rem] text-ink-3">浏览器模式</span>}
-        </div>
-
-        <div className="divide-y divide-border">
-          {/* 当前版本与检查更新操作行 */}
-          <div className="space-y-3 px-4 py-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 text-[0.8125rem] font-medium text-foreground">
-                  <span>当前版本</span>
-                  <span className="font-mono text-[0.78125rem] tabular-nums text-ink-2">
-                    v{currentVersion}
-                  </span>
-                </div>
-                <div className="mt-0.5 text-[0.71875rem] text-ink-3">
-                  {!inTauri
-                    ? '当前为浏览器预览模式，请前往 GitHub Releases 获取桌面安装包'
-                    : updateStage === 'checking'
-                      ? '正在向 GitHub Releases 检查最新版本…'
-                      : updateStage === 'up_to_date'
-                        ? '当前已是最新版本'
-                        : updateStage === 'available' && updateInfo
-                          ? `发现新版本 v${updateInfo.latestVersion}`
-                          : updateStage === 'downloading' && updateInfo
-                            ? `正在下载 v${updateInfo.latestVersion} 更新包…`
-                            : updateStage === 'downloaded' && updateInfo
-                              ? `v${updateInfo.latestVersion} 已下载就绪，可立即安装并重启`
-                              : '支持应用内检查、验签下载与覆盖升级'}
-                </div>
+      <SettingsCard
+        title="关于与版本更新"
+        right={
+          !inTauri ? <span className="text-[0.6875rem] text-ink-3">浏览器模式</span> : undefined
+        }
+      >
+        {/* 当前版本与检查更新操作行 */}
+        <div className="space-y-3 px-4 py-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 text-[0.8125rem] font-medium text-foreground">
+                <span>当前版本</span>
+                <Badge variant="secondary" className="font-mono text-[0.6875rem] tabular-nums">
+                  v{currentVersion}
+                </Badge>
               </div>
-
-              {inTauri ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={
-                    updateStage === 'checking' || updateStage === 'downloading' || installingUpdate
-                  }
-                  onClick={() => void handleCheckUpdate()}
-                  className="shrink-0"
-                >
-                  <ArrowsClockwise
-                    className={cn('size-3.5', updateStage === 'checking' && 'animate-spin')}
-                  />
-                  {updateStage === 'checking' ? '检查中…' : '检查更新'}
-                </Button>
-              ) : (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void handleOpenExternalLink(`${repositoryUrl}/releases`)}
-                  className="shrink-0"
-                >
-                  <ArrowSquareOut className="size-3.5" />
-                  前往 GitHub Releases
-                </Button>
-              )}
+              <div className="mt-0.5 text-[0.71875rem] text-ink-3">
+                {!inTauri ? (
+                  '浏览器模式，桌面端请从 Releases 下载'
+                ) : updateStage === 'checking' ? (
+                  '正在检查新版本…'
+                ) : updateStage === 'up_to_date' ? (
+                  <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-300">
+                    <CheckCircle weight="fill" className="size-3.5 shrink-0" />
+                    <span>已是最新版本</span>
+                  </span>
+                ) : updateStage === 'available' && updateInfo ? (
+                  `发现新版本 v${updateInfo.latestVersion}`
+                ) : updateStage === 'downloading' && updateInfo ? (
+                  `正在下载 v${updateInfo.latestVersion}…`
+                ) : updateStage === 'downloaded' && updateInfo ? (
+                  `v${updateInfo.latestVersion} 已就绪，可安装重启`
+                ) : (
+                  '支持应用内检查与升级'
+                )}
+              </div>
             </div>
 
-            {/* 状态 1：已是最新 */}
-            {inTauri && updateStage === 'up_to_date' && (
-              <div className="flex items-center gap-2 rounded-[8px] border border-emerald-500/25 bg-emerald-500/8 px-3 py-2 text-[0.75rem] text-emerald-700 dark:text-emerald-300">
-                <CheckCircle weight="fill" className="size-4 shrink-0" />
-                <span>Zevan v{updateInfo?.latestVersion || currentVersion} 已是最新版本</span>
-              </div>
+            {inTauri ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={
+                  updateStage === 'checking' || updateStage === 'downloading' || installingUpdate
+                }
+                onClick={() => void handleCheckUpdate()}
+                className="shrink-0"
+              >
+                <ArrowsClockwise
+                  className={cn('size-3.5', updateStage === 'checking' && 'animate-spin')}
+                />
+                {updateStage === 'checking' ? '检查中…' : '检查更新'}
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void handleOpenExternalLink(`${repositoryUrl}/releases`)}
+                className="shrink-0"
+              >
+                <ArrowSquareOut className="size-3.5" />
+                前往 GitHub Releases
+              </Button>
             )}
+          </div>
 
-            {/* 状态 2：发现新版本 */}
-            {inTauri && updateStage === 'available' && updateInfo && (
-              <div className="space-y-2.5 rounded-[8px] border border-border-strong bg-card-subtle p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant="info" className="font-mono tabular-nums">
-                      v{updateInfo.latestVersion}
-                    </Badge>
-                    <span className="text-[0.78125rem] font-semibold text-foreground">
-                      发现可用新版本
+          {/* 状态：发现新版本 */}
+          {inTauri && updateStage === 'available' && updateInfo && (
+            <div className="space-y-2.5 rounded-[8px] border border-border-strong bg-card-subtle p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant="info" className="font-mono tabular-nums">
+                    v{updateInfo.latestVersion}
+                  </Badge>
+                  <span className="text-[0.78125rem] font-semibold text-foreground">
+                    发现可用新版本
+                  </span>
+                  {formatReleaseDate(updateInfo.pubDate) && (
+                    <span className="text-[0.6875rem] tabular-nums text-ink-3">
+                      发布于 {formatReleaseDate(updateInfo.pubDate)}
                     </span>
-                    {formatReleaseDate(updateInfo.pubDate) && (
-                      <span className="text-[0.6875rem] tabular-nums text-ink-3">
-                        发布于 {formatReleaseDate(updateInfo.pubDate)}
-                      </span>
-                    )}
-                    {updateInfo.downloadSize && updateInfo.downloadSize > 0 && (
-                      <span className="text-[0.6875rem] tabular-nums text-ink-3">
-                        · {formatMegabytes(updateInfo.downloadSize)}
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                {updateInfo.notes?.trim() && (
-                  <div className="max-h-36 overflow-y-auto whitespace-pre-wrap rounded-[7px] border border-border bg-card px-3 py-2 text-[0.75rem] leading-relaxed text-ink-2">
-                    {updateInfo.notes.trim()}
-                  </div>
-                )}
-
-                {!updateInfo.canAutoInstall && (
-                  <p className="text-[0.71875rem] leading-relaxed text-ink-3">
-                    当前构建未注入签名公钥，请前往 Releases 页面下载对应安装包手动覆盖升级
-                  </p>
-                )}
-
-                <div className="flex flex-wrap items-center gap-2">
-                  {updateInfo.canAutoInstall ? (
-                    <Button
-                      type="button"
-                      variant="default"
-                      size="sm"
-                      onClick={() => void handleDownloadUpdate()}
-                    >
-                      <DownloadSimple className="size-3.5" />
-                      下载更新包
-                    </Button>
-                  ) : (
-                    <Button
-                      type="button"
-                      variant="default"
-                      size="sm"
-                      onClick={() => void handleOpenExternalLink(updateInfo.releaseUrl)}
-                    >
-                      <ArrowSquareOut className="size-3.5" />
-                      前往 Releases 下载
-                    </Button>
                   )}
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void handleOpenExternalLink(updateInfo.releaseUrl)}
-                  >
-                    <ArrowSquareOut className="size-3.5" />
-                    查看完整日志
-                  </Button>
+                  {updateInfo.downloadSize && updateInfo.downloadSize > 0 && (
+                    <span className="text-[0.6875rem] tabular-nums text-ink-3">
+                      · {formatMegabytes(updateInfo.downloadSize)}
+                    </span>
+                  )}
                 </div>
               </div>
-            )}
 
-            {/* 状态 3：下载中 */}
-            {inTauri && updateStage === 'downloading' && updateInfo && (
-              <div className="space-y-2 rounded-[8px] border border-border bg-card-subtle p-3">
-                <div className="flex items-center justify-between gap-2 text-[0.75rem]">
-                  <span className="font-medium text-foreground">
-                    正在下载 v{updateInfo.latestVersion} 更新包…
-                  </span>
-                  <span className="font-mono text-[0.71875rem] tabular-nums text-ink-2">
-                    {formatMegabytes(downloadProgress.downloaded)}
-                    {downloadProgress.total && downloadProgress.total > 0
-                      ? ` / ${formatMegabytes(downloadProgress.total)}`
-                      : ''}
-                    {downloadProgress.percent != null
-                      ? ` (${Math.round(downloadProgress.percent)}%)`
-                      : ''}
-                  </span>
+              {updateInfo.notes?.trim() && (
+                <div className="max-h-36 overflow-y-auto whitespace-pre-wrap rounded-[7px] border border-border bg-card px-3 py-2 text-[0.75rem] leading-relaxed text-ink-2">
+                  {updateInfo.notes.trim()}
                 </div>
-                <div className="h-2 w-full overflow-hidden rounded-[6px] bg-secondary">
-                  <div
-                    className="h-full rounded-[6px] bg-primary transition-[width] duration-150"
-                    style={{
-                      width: `${Math.min(100, Math.max(4, downloadProgress.percent ?? 8))}%`,
-                    }}
-                  />
-                </div>
-              </div>
-            )}
+              )}
 
-            {/* 状态 4：下载完成 */}
-            {inTauri && updateStage === 'downloaded' && updateInfo && (
-              <div className="space-y-2.5 rounded-[8px] border border-emerald-500/25 bg-emerald-500/8 p-3">
-                <div className="flex items-center gap-2 text-[0.78125rem] font-medium text-emerald-700 dark:text-emerald-300">
-                  <CheckCircle weight="fill" className="size-4 shrink-0" />
-                  <span>v{updateInfo.latestVersion} 更新包已下载并完成签名校验</span>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
+              {!updateInfo.canAutoInstall && (
+                <p className="text-[0.71875rem] leading-relaxed text-ink-3">
+                  当前构建未注入签名公钥，请前往 Releases 页面下载对应安装包手动覆盖升级
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                {updateInfo.canAutoInstall ? (
                   <Button
                     type="button"
                     variant="default"
                     size="sm"
-                    disabled={installingUpdate}
-                    onClick={() => setInstallConfirmOpen(true)}
+                    onClick={() => void handleDownloadUpdate()}
                   >
                     <DownloadSimple className="size-3.5" />
-                    {installingUpdate ? '正在准备安装…' : '安装并重启'}
+                    下载更新包
                   </Button>
+                ) : (
                   <Button
                     type="button"
-                    variant="outline"
+                    variant="default"
                     size="sm"
-                    disabled={installingUpdate}
                     onClick={() => void handleOpenExternalLink(updateInfo.releaseUrl)}
                   >
                     <ArrowSquareOut className="size-3.5" />
-                    查看完整日志
+                    前往 Releases 下载
                   </Button>
-                </div>
-              </div>
-            )}
-
-            {/* 状态 5：下载失败 */}
-            {inTauri && updateStage === 'download_error' && (
-              <div className="space-y-2 rounded-[8px] border border-destructive/30 bg-destructive/8 p-3">
-                <div className="flex items-start gap-2 text-[0.75rem] text-destructive">
-                  <WarningCircle weight="fill" className="mt-0.5 size-4 shrink-0" />
-                  <span>{updateError || '下载更新包失败，请检查网络连接后重试'}</span>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void handleDownloadUpdate()}
-                  >
-                    <ArrowsClockwise className="size-3.5" />
-                    重新下载
-                  </Button>
-                  {updateInfo && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => void handleOpenExternalLink(updateInfo.releaseUrl)}
-                    >
-                      <ArrowSquareOut className="size-3.5" />
-                      前往 Releases 下载
-                    </Button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* 手动检查失败提示 */}
-            {inTauri && updateStage === 'check_error' && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-destructive/30 bg-destructive/8 px-3 py-2 text-[0.75rem] text-destructive">
-                <div className="flex items-center gap-2 min-w-0">
-                  <WarningCircle weight="fill" className="size-4 shrink-0" />
-                  <span className="break-all">{updateError || '检查更新失败'}</span>
-                </div>
+                )}
                 <Button
                   type="button"
                   variant="outline"
-                  size="xs"
-                  onClick={() => void handleCheckUpdate()}
-                  className="shrink-0"
+                  size="sm"
+                  onClick={() => void handleOpenExternalLink(updateInfo.releaseUrl)}
                 >
-                  重试
+                  <ArrowSquareOut className="size-3.5" />
+                  查看完整日志
                 </Button>
               </div>
-            )}
-          </div>
+            </div>
+          )}
 
-          {/* 桌面端自动检查更新开关 */}
-          {inTauri && (
-            <div className="flex items-center justify-between gap-4 px-4 py-3">
-              <div className="min-w-0">
-                <div className="text-[0.8125rem] font-medium text-foreground">
-                  启动时自动检查更新
-                </div>
-                <div className="mt-0.5 text-[0.71875rem] leading-relaxed text-ink-3">
-                  后台静默检测新版本发布，离线或网络异常时不打扰当前工作
-                </div>
+          {/* 状态 3：下载中 */}
+          {inTauri && updateStage === 'downloading' && updateInfo && (
+            <div className="space-y-2 rounded-[8px] border border-border bg-card-subtle p-3">
+              <div className="flex items-center justify-between gap-2 text-[0.75rem]">
+                <span className="font-medium text-foreground">
+                  正在下载 v{updateInfo.latestVersion} 更新包…
+                </span>
+                <span className="font-mono text-[0.71875rem] tabular-nums text-ink-2">
+                  {formatMegabytes(downloadProgress.downloaded)}
+                  {downloadProgress.total && downloadProgress.total > 0
+                    ? ` / ${formatMegabytes(downloadProgress.total)}`
+                    : ''}
+                  {downloadProgress.percent != null
+                    ? ` (${Math.round(downloadProgress.percent)}%)`
+                    : ''}
+                </span>
               </div>
-              <div className="shrink-0">
-                <DesktopSwitch
-                  checked={autoCheckUpdatesEnabled}
-                  disabled={savingAutoCheck}
-                  onCheckedChange={(checked) => void handleToggleAutoCheckUpdates(checked)}
-                  ariaLabel="启动时自动检查更新"
+              <div className="h-2 w-full overflow-hidden rounded-[6px] bg-secondary">
+                <div
+                  className="h-full rounded-[6px] bg-primary transition-[width] duration-150"
+                  style={{
+                    width: `${Math.min(100, Math.max(4, downloadProgress.percent ?? 8))}%`,
+                  }}
                 />
               </div>
             </div>
           )}
 
-          {/* 开源仓库入口 */}
-          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-            <span className="text-[0.75rem] text-ink-3">开源仓库</span>
+          {/* 状态 4：下载完成 */}
+          {inTauri && updateStage === 'downloaded' && updateInfo && (
+            <div className="space-y-2.5 rounded-[8px] border border-emerald-500/25 bg-emerald-500/8 p-3">
+              <div className="flex items-center gap-2 text-[0.78125rem] font-medium text-emerald-700 dark:text-emerald-300">
+                <CheckCircle weight="fill" className="size-4 shrink-0" />
+                <span>v{updateInfo.latestVersion} 更新包已下载并完成签名校验</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="default"
+                  size="sm"
+                  disabled={installingUpdate}
+                  onClick={() => setInstallConfirmOpen(true)}
+                >
+                  <DownloadSimple className="size-3.5" />
+                  {installingUpdate ? '正在准备安装…' : '安装并重启'}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={installingUpdate}
+                  onClick={() => void handleOpenExternalLink(updateInfo.releaseUrl)}
+                >
+                  <ArrowSquareOut className="size-3.5" />
+                  查看完整日志
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {/* 状态 5：下载失败 */}
+          {inTauri && updateStage === 'download_error' && (
+            <div className="space-y-2 rounded-[8px] border border-destructive/30 bg-destructive/8 p-3">
+              <div className="flex items-start gap-2 text-[0.75rem] text-destructive">
+                <WarningCircle weight="fill" className="mt-0.5 size-4 shrink-0" />
+                <span>{updateError || '下载更新包失败，请检查网络连接后重试'}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleDownloadUpdate()}
+                >
+                  <ArrowsClockwise className="size-3.5" />
+                  重新下载
+                </Button>
+                {updateInfo && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void handleOpenExternalLink(updateInfo.releaseUrl)}
+                  >
+                    <ArrowSquareOut className="size-3.5" />
+                    前往 Releases 下载
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 手动检查失败提示 */}
+          {inTauri && updateStage === 'check_error' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-destructive/30 bg-destructive/8 px-3 py-2 text-[0.75rem] text-destructive">
+              <div className="flex items-center gap-2 min-w-0">
+                <WarningCircle weight="fill" className="size-4 shrink-0" />
+                <span className="break-all">{updateError || '检查更新失败'}</span>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() => void handleCheckUpdate()}
+                className="shrink-0"
+              >
+                重试
+              </Button>
+            </div>
+          )}
+        </div>
+
+        {/* 桌面端自动检查更新开关 */}
+        {inTauri && (
+          <SettingsToggleRow
+            title="启动时自动检查更新"
+            description="启动时静默检查新版本"
+            checked={autoCheckUpdatesEnabled}
+            disabled={savingAutoCheck}
+            onCheckedChange={(checked) => void handleToggleAutoCheckUpdates(checked)}
+          />
+        )}
+
+        {/* 开源仓库入口 */}
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <span className="text-[0.75rem] text-ink-3">开源仓库</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            onClick={() => void handleOpenExternalLink(repositoryUrl)}
+          >
+            <GithubLogo className="size-3.5" />
+            仓库主页
+            <ArrowSquareOut className="size-3 text-ink-3" />
+          </Button>
+        </div>
+      </SettingsCard>
+
+      {/* 脏态或保存反馈期间显示的吸底保存条 */}
+      {(dirtyFieldCount > 0 || saveState !== 'idle') && (
+        <div className="sticky bottom-2 z-20 flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-border-strong bg-popover px-4 py-2.5 shadow-[0_12px_32px_-8px_rgba(15,23,42,0.22)] dark:shadow-[0_14px_36px_-8px_rgba(0,0,0,0.65)]">
+          <span className="text-[0.78125rem] font-medium tabular-nums text-foreground">
+            {dirtyFieldCount > 0
+              ? `基础运行有 ${dirtyFieldCount} 项未保存修改`
+              : saveState === 'success'
+                ? '基础运行设置已保存'
+                : '正在同步基础运行设置'}
+          </span>
+          <div className="flex items-center gap-2">
             <Button
               type="button"
               variant="outline"
-              size="xs"
-              onClick={() => void handleOpenExternalLink(repositoryUrl)}
+              size="sm"
+              disabled={dirtyFieldCount === 0 || saveState === 'loading'}
+              onClick={() => resetRuntimeDrafts(cfg)}
+              className="h-7.5 rounded-[7px] px-3 text-[0.75rem]"
             >
-              <GithubLogo className="size-3.5" />
-              仓库主页
-              <ArrowSquareOut className="size-3 text-ink-3" />
+              放弃
             </Button>
+            <StatefulButton
+              size="sm"
+              state={saveState}
+              loadingText="保存中"
+              successText="已保存"
+              errorText="保存失败"
+              icon={<FloppyDisk weight="fill" className="size-3.5" />}
+              onClick={() => void handleSaveAll()}
+              className="h-7.5 rounded-[7px] px-3.5 text-[0.75rem]"
+            >
+              保存
+            </StatefulButton>
           </div>
         </div>
-      </section>
-
-      {/* 底部保存栏 */}
-      <div className="flex items-center justify-between gap-3 rounded-[10px] border border-border bg-card-subtle px-4 py-3">
-        <span className="text-[0.75rem] text-ink-3">常驻启动、自动更新与外观偏好即时生效</span>
-        <StatefulButton
-          size="sm"
-          state={saveState}
-          loadingText="保存中"
-          successText="已保存"
-          errorText="保存失败"
-          icon={<FloppyDisk weight="fill" className="size-3.5" />}
-          onClick={() => void handleSaveAll()}
-          className="h-8 rounded-[8px] px-4 text-[0.78125rem]"
-        >
-          保存设置
-        </StatefulButton>
-      </div>
+      )}
 
       {/* 配置包导入二次确认弹窗 */}
       <Dialog
@@ -1594,7 +1318,7 @@ export function SettingsPage({
           setImportDialogOpen(nextOpen);
         }}
       >
-        <DialogContent className="max-w-[32rem] rounded-[10px]">
+        <DialogContent className="max-w-[32rem]">
           <DialogHeader>
             <DialogTitle>确认导入配置包</DialogTitle>
             <DialogDescription>
@@ -1614,41 +1338,34 @@ export function SettingsPage({
                 aria-label="导入合并模式"
                 className="grid grid-cols-2 gap-1 rounded-[8px] border border-border bg-card-subtle p-0.5"
               >
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={importMode === 'merge'}
-                  disabled={importingBackup}
-                  onClick={() => void handleSwitchImportMode('merge')}
-                  className={cn(
-                    'rounded-[6px] px-3 py-1.5 text-[0.75rem] font-medium transition-colors cursor-pointer select-none',
-                    importMode === 'merge'
-                      ? 'bg-card text-foreground shadow-[var(--nav-shadow)]'
-                      : 'text-ink-2 hover:text-foreground',
-                  )}
-                >
-                  增量合并（默认）
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={importMode === 'overwrite'}
-                  disabled={importingBackup}
-                  onClick={() => void handleSwitchImportMode('overwrite')}
-                  className={cn(
-                    'rounded-[6px] px-3 py-1.5 text-[0.75rem] font-medium transition-colors cursor-pointer select-none',
-                    importMode === 'overwrite'
-                      ? 'bg-card text-foreground shadow-[var(--nav-shadow)]'
-                      : 'text-ink-2 hover:text-foreground',
-                  )}
-                >
-                  覆盖同名项
-                </button>
+                {(
+                  [
+                    ['merge', '增量合并（默认）'],
+                    ['overwrite', '覆盖同名项'],
+                  ] as const
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    role="radio"
+                    aria-checked={importMode === mode}
+                    disabled={importingBackup}
+                    onClick={() => void handleSwitchImportMode(mode)}
+                    className={cn(
+                      'rounded-[6px] px-3 py-1.5 text-[0.75rem] font-medium transition-colors cursor-pointer select-none',
+                      importMode === mode
+                        ? 'bg-card text-foreground shadow-[var(--nav-shadow)]'
+                        : 'text-ink-2 hover:text-foreground',
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
               <div className="text-[0.71875rem] text-ink-3">
                 {importMode === 'merge'
-                  ? '仅补入本机不存在的全局服务、项目与专属服务，已有同名项原样保留。'
-                  : '覆盖同名全局服务、项目与专属服务，未在备份包中出现的本机其他项绝不删除。'}
+                  ? '仅导入本机不存在的项，保留已有同名配置。'
+                  : '覆盖同名项，不删除本机其他配置。'}
               </div>
             </div>
 

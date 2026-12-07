@@ -26,7 +26,7 @@ import {
   DialogTitle,
 } from '@/components/ui/overlays';
 import {
-  type ClientConfigSnapshot,
+  type ClientSnapshotListItem,
   clearClientSnapshots,
   deleteClientSnapshot,
   fetchClientSnapshotContent,
@@ -34,26 +34,21 @@ import {
   type SnapshotContentResponse,
 } from '@/lib/api';
 import { formatTime, formatVisibilityClientLabel, getErrorMessage } from '@/lib/format';
-import {
-  buildFoldedDiffBlocks,
-  computeLineDiff,
-  maskSensitiveLine,
-  splitNormalizedLines,
-} from '@/lib/snapshot-diff';
+import { buildFoldedDiffBlocks, computeLineDiff, splitNormalizedLines } from '@/lib/snapshot-diff';
 import { appToast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
 type ViewMode = 'diff' | 'raw';
 
 type SnapshotConfirmAction =
-  | { kind: 'restore'; snapshot: ClientConfigSnapshot }
-  | { kind: 'delete'; snapshot: ClientConfigSnapshot }
+  | { kind: 'restore'; snapshot: ClientSnapshotListItem }
+  | { kind: 'delete'; snapshot: ClientSnapshotListItem }
   | { kind: 'clear'; client: string | null; count: number };
 
 const ALL_CLIENTS_VALUE = '__all__';
 
 /** 计算快照来源标签文案与色系 */
-function resolveSourceBadge(snap: ClientConfigSnapshot): { label: string; className: string } {
+function resolveSourceBadge(snap: ClientSnapshotListItem): { label: string; className: string } {
   if (!snap.existedBefore) {
     return {
       label: '首次创建',
@@ -75,7 +70,7 @@ function resolveSourceBadge(snap: ClientConfigSnapshot): { label: string; classN
 }
 
 /** 挑选列表打开后的默认选中快照 */
-function pickDefaultSnapshotId(items: ClientConfigSnapshot[]): string | null {
+function pickDefaultSnapshotId(items: ClientSnapshotListItem[]): string | null {
   if (items.length === 0) return null;
   const firstDiff = items.find((item) => item.matchesCurrent !== true);
   return (firstDiff ?? items[0]).id;
@@ -93,7 +88,7 @@ export function ClientSnapshotsDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  snapshots: ClientConfigSnapshot[];
+  snapshots: ClientSnapshotListItem[];
   filterClient: string | null;
   onChangeFilterClient: (client: string | null) => void;
   isDark: boolean;
@@ -161,12 +156,12 @@ export function ClientSnapshotsDialog({
   );
 
   // 拉取当前选中快照的完整对比内容
-  const loadSelectedContent = useCallback(async (snapshotId: string) => {
+  const loadSelectedContent = useCallback(async (snapshotId: string, includeSecrets: boolean) => {
     const seq = ++contentReqSeqRef.current;
     setContentLoading(true);
     setContentError(null);
     try {
-      const res = await fetchClientSnapshotContent(snapshotId);
+      const res = await fetchClientSnapshotContent(snapshotId, includeSecrets);
       if (seq !== contentReqSeqRef.current) return;
       setContent(res);
     } catch (err: unknown) {
@@ -181,25 +176,29 @@ export function ClientSnapshotsDialog({
   }, []);
 
   useEffect(() => {
+    if (!open || !selectedId) return;
+    setExpandedFolds({});
+  }, [open, selectedId]);
+
+  useEffect(() => {
     if (!open || !selectedId) {
       setContent(null);
       setContentError(null);
       return;
     }
     void contentReloadSeq;
-    setExpandedFolds({});
-    void loadSelectedContent(selectedId);
-  }, [open, selectedId, contentReloadSeq, loadSelectedContent]);
+    void loadSelectedContent(selectedId, !maskSecrets);
+  }, [open, selectedId, maskSecrets, contentReloadSeq, loadSelectedContent]);
 
   const diffResult = useMemo(() => {
     if (!content || content.binary) {
       return { rows: [], added: 0, removed: 0 };
     }
-    const oldText = content.existedBefore
+    const currentText = content.currentContent ?? '';
+    const restoredText = content.existedBefore
       ? (content.snapshotContent ?? '')
       : (content.restoredPreviewContent ?? '');
-    const newText = content.currentContent ?? '';
-    return computeLineDiff(oldText, newText);
+    return computeLineDiff(currentText, restoredText);
   }, [content]);
 
   const diffBlocks = useMemo(() => buildFoldedDiffBlocks(diffResult.rows, 3), [diffResult.rows]);
@@ -211,11 +210,6 @@ export function ClientSnapshotsDialog({
       text,
     }));
   }, [content]);
-
-  const formatLine = useCallback(
-    (line: string) => (maskSecrets ? maskSensitiveLine(line) : line),
-    [maskSecrets],
-  );
 
   const toggleFold = (foldId: string) => {
     setExpandedFolds((prev) => ({ ...prev, [foldId]: !prev[foldId] }));
@@ -242,6 +236,7 @@ export function ClientSnapshotsDialog({
           );
         }
         await onMutated();
+        setExpandedFolds({});
         setContentReloadSeq((n) => n + 1);
       } else if (confirmAction.kind === 'delete') {
         const snap = confirmAction.snapshot;
@@ -281,7 +276,7 @@ export function ClientSnapshotsDialog({
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="w-[min(94vw,56rem)] md:w-[min(calc(100vw-var(--zv-sidebar-width)-2rem),56rem)] max-w-[56rem] max-h-[88dvh] gap-0 overflow-hidden rounded-[10px] p-0">
+        <DialogContent className="w-[min(94vw,56rem)] md:w-[min(calc(100vw-var(--zv-sidebar-width)-2rem),56rem)] max-w-[56rem] max-h-[88dvh] gap-0 overflow-hidden p-0">
           {/* 弹窗标题栏 */}
           <DialogHeader className="border-b border-border px-5 pt-4 pb-3.5 pr-11">
             <DialogTitle className="flex items-center gap-2">
@@ -353,7 +348,7 @@ export function ClientSnapshotsDialog({
                           type="button"
                           title={snap.targetPath}
                           onClick={() => setSelectedId(snap.id)}
-                          className="block w-full cursor-pointer py-[7px] pr-7 pl-[9px] text-left focus:outline-none"
+                          className="block w-full cursor-pointer rounded-[6px] py-[7px] pr-7 pl-[9px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/35"
                         >
                           <div className="flex min-w-0 items-center gap-1.5">
                             <ClientAvatar
@@ -367,7 +362,7 @@ export function ClientSnapshotsDialog({
                             </span>
                             <span
                               className={cn(
-                                'inline-flex h-[17px] shrink-0 items-center rounded-[5px] border px-1.5 text-[10.5px] font-medium leading-none',
+                                'inline-flex h-[17px] shrink-0 items-center rounded-[5px] border px-1.5 text-[0.65625rem] font-medium leading-none',
                                 badge.className,
                               )}
                             >
@@ -375,17 +370,17 @@ export function ClientSnapshotsDialog({
                             </span>
                           </div>
 
-                          <div className="mt-1 flex items-center justify-between gap-1.5 pl-6 text-[11px] tabular-nums text-ink-3">
+                          <div className="mt-1 flex items-center justify-between gap-1.5 pl-6 text-[0.6875rem] tabular-nums text-ink-3">
                             <span className="truncate">
                               {formatTime(Math.floor(snap.createdAt / 1000))}
                             </span>
                             {matched ? (
-                              <span className="inline-flex shrink-0 items-center gap-1 text-[10.5px] font-medium text-emerald-700 dark:text-emerald-400">
+                              <span className="inline-flex shrink-0 items-center gap-1 text-[0.65625rem] font-medium text-emerald-700 dark:text-emerald-400">
                                 <span className="size-[5px] shrink-0 rounded-full bg-current" />
                                 当前一致
                               </span>
                             ) : snap.archivedUpstreams.length > 0 ? (
-                              <span className="shrink-0 text-[10.5px] text-ink-2">
+                              <span className="shrink-0 text-[0.65625rem] text-ink-2">
                                 归档 {snap.archivedUpstreams.length} 项
                               </span>
                             ) : null}
@@ -401,7 +396,7 @@ export function ClientSnapshotsDialog({
                             setConfirmAction({ kind: 'delete', snapshot: snap });
                           }}
                           className={cn(
-                            'absolute top-1/2 right-1.5 grid size-[22px] -translate-y-1/2 cursor-pointer place-items-center rounded-[5px] text-ink-3 transition-all hover:bg-destructive/12 hover:text-destructive hover:opacity-100 focus-visible:opacity-100',
+                            "absolute top-1/2 right-1.5 grid size-[22px] -translate-y-1/2 cursor-pointer place-items-center rounded-[5px] text-ink-3 transition-[opacity,background-color,color] hover:bg-destructive/12 hover:text-destructive hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 after:content-[''] after:absolute after:-inset-[5px]",
                             selected ? 'opacity-75' : 'opacity-0 group-hover:opacity-75',
                           )}
                         >
@@ -436,7 +431,7 @@ export function ClientSnapshotsDialog({
                       </span>
                       <div className="flex items-center gap-1.5 font-mono text-[0.71875rem] tabular-nums">
                         <span className="font-sans text-[0.6875rem] text-ink-3">
-                          此快照 → 当前文件
+                          当前文件 → 回退后快照
                         </span>
                         <span className="font-semibold text-emerald-700 dark:text-emerald-400">
                           +{diffResult.added}
@@ -574,7 +569,7 @@ export function ClientSnapshotsDialog({
                   )}
 
                   {/* 代码与差异滚动查看区 */}
-                  <div className="mt-2.5 min-h-0 flex-1 overflow-auto border-t border-border bg-card-subtle/60 font-mono text-[12px] leading-[1.55]">
+                  <div className="mt-2.5 min-h-0 flex-1 overflow-auto border-t border-border bg-card-subtle/60 font-mono text-[0.75rem] leading-[1.55]">
                     {contentLoading ? (
                       <div className="space-y-2 p-4">
                         <div className="h-4 w-2/3 animate-pulse rounded-[5px] bg-secondary" />
@@ -625,15 +620,15 @@ export function ClientSnapshotsDialog({
                                         <tr
                                           key={`${block.id}-${row.oldLine ?? 'x'}-${row.newLine ?? 'x'}`}
                                         >
-                                          <td className="select-none border-r border-border bg-secondary/45 px-1.5 text-right text-[11px] tabular-nums text-ink-3">
+                                          <td className="select-none border-r border-border bg-secondary/45 px-1.5 text-right text-[0.6875rem] tabular-nums text-ink-3">
                                             {row.oldLine ?? ''}
                                           </td>
-                                          <td className="select-none border-r border-border bg-secondary/45 px-1.5 text-right text-[11px] tabular-nums text-ink-3">
+                                          <td className="select-none border-r border-border bg-secondary/45 px-1.5 text-right text-[0.6875rem] tabular-nums text-ink-3">
                                             {row.newLine ?? ''}
                                           </td>
                                           <td className="select-none text-center text-ink-3" />
                                           <td className="px-2 pr-4 whitespace-pre text-foreground/90">
-                                            {formatLine(row.text)}
+                                            {row.text}
                                           </td>
                                         </tr>
                                       ))}
@@ -645,7 +640,7 @@ export function ClientSnapshotsDialog({
                                         <button
                                           type="button"
                                           onClick={() => toggleFold(block.id)}
-                                          className="sticky left-0 block w-fit cursor-pointer px-4 py-1 font-sans text-[11.5px] text-ink-2 transition-colors hover:text-blue-600 dark:hover:text-blue-400"
+                                          className="sticky left-0 block w-fit cursor-pointer px-4 py-1 font-sans text-[0.71875rem] text-ink-2 transition-colors hover:text-blue-600 dark:hover:text-blue-400"
                                         >
                                           {isExpanded
                                             ? `收起 ${block.lines.length} 行未变更上下文`
@@ -665,7 +660,7 @@ export function ClientSnapshotsDialog({
                                 <tr key={`${row.type}-${row.oldLine ?? 'x'}-${row.newLine ?? 'x'}`}>
                                   <td
                                     className={cn(
-                                      'select-none border-r border-border px-1.5 text-right text-[11px] tabular-nums',
+                                      'select-none border-r border-border px-1.5 text-right text-[0.6875rem] tabular-nums',
                                       isAdd
                                         ? 'bg-emerald-500/18 text-emerald-800 dark:bg-emerald-500/22 dark:text-emerald-300'
                                         : isDel
@@ -677,7 +672,7 @@ export function ClientSnapshotsDialog({
                                   </td>
                                   <td
                                     className={cn(
-                                      'select-none border-r border-border px-1.5 text-right text-[11px] tabular-nums',
+                                      'select-none border-r border-border px-1.5 text-right text-[0.6875rem] tabular-nums',
                                       isAdd
                                         ? 'bg-emerald-500/18 text-emerald-800 dark:bg-emerald-500/22 dark:text-emerald-300'
                                         : isDel
@@ -709,7 +704,7 @@ export function ClientSnapshotsDialog({
                                           : 'text-foreground/90',
                                     )}
                                   >
-                                    {formatLine(row.text)}
+                                    {row.text}
                                   </td>
                                 </tr>
                               );
@@ -735,11 +730,11 @@ export function ClientSnapshotsDialog({
                         <tbody>
                           {rawLines.map((item) => (
                             <tr key={`raw-${item.no}`}>
-                              <td className="select-none border-r border-border bg-secondary/45 px-2 text-right text-[11px] tabular-nums text-ink-3">
+                              <td className="select-none border-r border-border bg-secondary/45 px-2 text-right text-[0.6875rem] tabular-nums text-ink-3">
                                 {item.no}
                               </td>
                               <td className="px-3 pr-4 whitespace-pre text-foreground/90">
-                                {formatLine(item.text)}
+                                {item.text}
                               </td>
                             </tr>
                           ))}

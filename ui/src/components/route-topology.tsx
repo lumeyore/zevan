@@ -1,7 +1,9 @@
-import { ArrowCounterClockwise, CaretDown } from '@phosphor-icons/react';
+import { CaretDown } from '@phosphor-icons/react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ClientAvatar } from '@/components/client-icon';
+import { FlightTextSlot } from '@/components/flight-text-slot';
 import { Tooltip } from '@/components/motion/tooltip';
+import { RouteTopologyFooter, RouteTopologyHeader } from '@/components/route-topology-chrome';
 import { UpstreamIcon } from '@/components/upstream-icon';
 import { type NavTab, ZevanGlyph } from '@/components/zevan-glyph';
 import {
@@ -15,7 +17,12 @@ import {
   subscribeGatewayEvents,
   type UpstreamSummary,
 } from '@/lib/api';
-import { formatDuration, formatDurationExactMs, getUpstreamStatusMeta } from '@/lib/format';
+import {
+  formatDuration,
+  formatDurationExactMs,
+  formatMemoryBytes,
+  getUpstreamStatusMeta,
+} from '@/lib/format';
 import {
   resolveProjectColorHex,
   resolveProjectTagStyle,
@@ -24,9 +31,6 @@ import {
   withHexAlpha,
 } from '@/lib/palette';
 import {
-  buildLinkCurve,
-  computeConcentricRingRadii,
-  computeSymmetricHubCenterY,
   computeTopologyNodeGap,
   DEFAULT_FLIGHT_TIMING,
   drawConcentricRings,
@@ -34,7 +38,6 @@ import {
   type FlightJobBase,
   getServerKey,
   getTopologyWirePalette,
-  type HubGeometry,
   IDLE_DASHED_WIRE_WIDTH,
   type Point,
   renderTopologyFlights,
@@ -45,6 +48,18 @@ import {
 } from '@/lib/route-ripples';
 import { useTheme } from '@/lib/theme';
 import { appToast } from '@/lib/toast';
+import {
+  createStyledDomTracker,
+  measureRouteTopologyLayout,
+  pruneExpiredFlightJobs,
+  type RouteTopologyLayoutCache,
+  resetStyledDomNodes,
+} from '@/lib/topology-layout';
+import {
+  isTrueOfflineUpstream,
+  resolveUpstreamHealth,
+  UPSTREAM_STATUS_META,
+} from '@/lib/upstream-health';
 import { cn } from '@/lib/utils';
 
 interface RouteTopologyProps {
@@ -53,6 +68,7 @@ interface RouteTopologyProps {
   upstreams: UpstreamSummary[];
   projects?: OverviewResponse['projects'];
   entryTokens: OverviewEntryTokenSummary[];
+  mcpBaseUrl?: string;
   recentCall?: RecentCallSummary | null;
   onRefresh: () => void;
   onSubscribeGatewayEvent?: (listener: (ev: GatewayEvent) => void) => () => void;
@@ -133,6 +149,7 @@ export function RouteTopology({
   upstreams,
   projects = [],
   entryTokens,
+  mcpBaseUrl,
   recentCall,
   onRefresh,
   onSubscribeGatewayEvent,
@@ -145,6 +162,7 @@ export function RouteTopology({
   const [hoverTarget, setHoverTarget] = useState<TopologyHoverTarget>(null);
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
   const [lastLiveCall, setLastLiveCall] = useState<RecentCallSummary | null>(null);
+  const [wakingServerKeys, setWakingServerKeys] = useState<Record<string, boolean>>({});
   const [reducedMotion, setReducedMotion] = useState(false);
 
   // Refs for 60fps Canvas & direct DOM feedback without React state thrashing
@@ -173,12 +191,17 @@ export function RouteTopology({
 
   const jobsRef = useRef<FlightJob[]>([]);
   const rafRef = useRef<number | null>(null);
+  const resizeRafRef = useRef<number | null>(null);
   const transitionUntilRef = useRef<number>(0);
+  const layoutCacheRef = useRef<RouteTopologyLayoutCache | null>(null);
+  const appliedLeftShiftRef = useRef<number>(0);
+  const styledNodesRef = useRef(createStyledDomTracker());
   const hoverTargetRef = useRef<TopologyHoverTarget>(null);
   const expandedProjectsRef = useRef<Record<string, boolean>>({});
   const isDarkRef = useRef<boolean>(isDark);
   const reducedRef = useRef<boolean>(reducedMotion);
   const refreshTimerRef = useRef<number | null>(null);
+  const wakingTimersRef = useRef<Record<string, number>>({});
 
   // 项目 ID 到展示名与色标的映射表
   const projectNameMap = useMemo(() => {
@@ -244,10 +267,15 @@ export function RouteTopology({
           icon: u.icon ?? u.definition?.icon ?? null,
           transport: u.transport,
           enabled: u.enabled,
+          managed: u.managed,
+          sleepPolicy: u.sleepPolicy,
           toolCount: u.exposedTools,
+          estimatedTokens: u.estimatedTokens,
           lastTool: null,
           lastLatencyMs: null,
           status: u.status,
+          health: u.health,
+          lifecycle: u.lifecycle,
         });
       }
     }
@@ -436,6 +464,10 @@ export function RouteTopology({
       if (refreshTimerRef.current !== null) {
         window.clearTimeout(refreshTimerRef.current);
       }
+      for (const timer of Object.values(wakingTimersRef.current)) {
+        window.clearTimeout(timer);
+      }
+      wakingTimersRef.current = {};
     };
   }, []);
 
@@ -552,29 +584,67 @@ export function RouteTopology({
     [],
   );
 
-  // 单帧 Canvas 绘制函数
+  // 严格按先读后写顺序测量拓扑布局并缓存曲线，消除帧内强制回流
+  const measureLayout = useCallback((): RouteTopologyLayoutCache | null => {
+    const activeRightNodes = rightNodesRef.current;
+    const descriptors = activeRightNodes.map((node) =>
+      node.kind === 'single'
+        ? { kind: 'single' as const, serverKey: getServerKey(node.server) }
+        : {
+            kind: 'project-group' as const,
+            projectId: node.projectId,
+            expanded: Boolean(expandedProjectsRef.current[node.projectId]),
+            childKeys: node.servers.map(getServerKey),
+          },
+    );
+    const cache = measureRouteTopologyLayout({
+      vp: vpRef.current,
+      canvas: canvasRef.current,
+      hubAnchor: hubAnchorRef.current,
+      hubCircle: hubCircleRef.current,
+      leftStack: leftStackRef.current,
+      leftEmpty: leftEmptyRef.current,
+      rightEmpty: rightEmptyRef.current,
+      prevLeftShift: appliedLeftShiftRef.current,
+      rightNodes: descriptors,
+      clientCards: clientCardRefs.current,
+      serverCards: serverCardRefs.current,
+      serverPorts: serverPortRefs.current,
+      groupCards: projectGroupRefs.current,
+      groupWraps: projectGroupWrapRefs.current,
+      groupPorts: projectGroupPortRefs.current,
+    });
+    layoutCacheRef.current = cache;
+    if (cache) {
+      appliedLeftShiftRef.current = cache.appliedLeftShift;
+    }
+    return cache;
+  }, []);
+
+  // 单帧 Canvas 绘制函数（稳态 60fps 零 DOM 布局读取）
   const drawFrame = useCallback(
-    (now: number) => {
-      const vp = vpRef.current;
+    (now: number): boolean => {
       const cv = canvasRef.current;
       const hubCircle = hubCircleRef.current;
-      if (!vp || !cv || !hubCircle) return;
+      const isHidden = typeof document !== 'undefined' && document.hidden;
+      const needsMeasure =
+        !isHidden && (layoutCacheRef.current === null || now < transitionUntilRef.current);
+      const layout = !isHidden ? (needsMeasure ? measureLayout() : layoutCacheRef.current) : null;
+      if (isHidden || !cv || !hubCircle || !layout) {
+        pruneExpiredFlightJobs(jobsRef.current, now, reducedRef.current);
+        if (now >= transitionUntilRef.current) {
+          transitionUntilRef.current = 0;
+        }
+        return false;
+      }
       const ctx = cv.getContext('2d');
-      if (!ctx) return;
-
-      const rect = vp.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-
-      const dpr = window.devicePixelRatio || 1;
-      const targetW = Math.round(rect.width * dpr);
-      const targetH = Math.round(rect.height * dpr);
-      if (cv.width !== targetW || cv.height !== targetH) {
-        cv.width = targetW;
-        cv.height = targetH;
+      if (!ctx) {
+        pruneExpiredFlightJobs(jobsRef.current, now, reducedRef.current);
+        return false;
       }
 
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, rect.width, rect.height);
+      ctx.setTransform(layout.dpr, 0, 0, layout.dpr, 0, 0);
+      ctx.clearRect(0, 0, layout.width, layout.height);
 
       const dark = isDarkRef.current;
       const wirePalette = getTopologyWirePalette(dark);
@@ -584,87 +654,9 @@ export function RouteTopology({
       const activeClients = clientsRef.current;
       const activeServers = serversRef.current;
       const activeRightNodes = rightNodesRef.current;
+      const hubGeom = layout.hub;
 
-      // 同步展开分组外框左缘端口纵坐标并计算右侧可见端口几何中点
-      const rightPortYs: number[] = [];
-      for (const node of activeRightNodes) {
-        if (node.kind === 'single') {
-          const cardEl = serverCardRefs.current.get(getServerKey(node.server));
-          if (cardEl) {
-            const rS = cardEl.getBoundingClientRect();
-            if (rS.height > 0) {
-              rightPortYs.push(rS.top + rS.height / 2 - rect.top);
-            }
-          }
-        } else {
-          const isExpanded = Boolean(expandedProjectsRef.current[node.projectId]);
-          if (!isExpanded) {
-            const grpEl = projectGroupRefs.current.get(node.projectId);
-            if (grpEl) {
-              const rG = grpEl.getBoundingClientRect();
-              if (rG.height > 0) {
-                rightPortYs.push(rG.top + rG.height / 2 - rect.top);
-              }
-            }
-          } else {
-            const wrapEl = projectGroupWrapRefs.current.get(node.projectId);
-            const wrapRect = wrapEl?.getBoundingClientRect();
-            for (const s of node.servers) {
-              const sKey = getServerKey(s);
-              const cardEl = serverCardRefs.current.get(sKey);
-              if (!cardEl) continue;
-              const rS = cardEl.getBoundingClientRect();
-              if (rS.height <= 0) continue;
-              const centerY = rS.top + rS.height / 2;
-              rightPortYs.push(centerY - rect.top);
-              const portEl = serverPortRefs.current.get(sKey);
-              if (portEl && wrapRect) {
-                portEl.style.top = `${(centerY - wrapRect.top).toFixed(2)}px`;
-              }
-            }
-          }
-        }
-      }
-
-      const targetHubY =
-        rightPortYs.length > 0
-          ? computeSymmetricHubCenterY(rightPortYs, rect.height, 52)
-          : rect.height / 2;
-      if (hubAnchorRef.current) {
-        hubAnchorRef.current.style.top = `${targetHubY.toFixed(2)}px`;
-      }
-      if (leftStackRef.current) {
-        const stackH = leftStackRef.current.offsetHeight;
-        const maxShift = Math.max(0, (rect.height - 40 - stackH) / 2);
-        const rawShift = targetHubY - rect.height / 2;
-        const clampedShift = Math.max(-maxShift, Math.min(maxShift, rawShift));
-        leftStackRef.current.style.transform =
-          Math.abs(clampedShift) > 0.25 ? `translateY(${clampedShift.toFixed(2)}px)` : '';
-      }
-
-      const rH = hubCircle.getBoundingClientRect();
-      const hC: Point = {
-        x: rH.left + rH.width / 2 - rect.left,
-        y: rH.top + rH.height / 2 - rect.top,
-      };
-      const hubGeom: HubGeometry = {
-        cx: hC.x,
-        cy: hC.y,
-        r: rH.width / 2,
-      };
-      const hL: Point = { x: hC.x - rH.width / 2, y: hC.y };
-      const hR: Point = { x: hC.x + rH.width / 2, y: hC.y };
-
-      // 以 Hub 实际圆心为圆心绘制背景同心刻度环，保持 ≥16px 安全边距防裁切
-      const verticalClearance = Math.min(hC.y, rect.height - hC.y);
-      const horizontalClearance = Math.min(hC.x, rect.width - hC.x);
-      drawConcentricRings(
-        ctx,
-        hC.x,
-        hC.y,
-        ringCol,
-        computeConcentricRingRadii(hubGeom.r, verticalClearance, horizontalClearance, 16),
-      );
+      drawConcentricRings(ctx, hubGeom.cx, hubGeom.cy, ringCol, layout.ringRadii);
 
       const currentHover = hoverTargetRef.current;
       const hoveredClient =
@@ -684,74 +676,18 @@ export function RouteTopology({
           : null;
       const hasHover = Boolean(hoveredClient || hoveredServer || hoveredGroup);
 
-      // 重置所有卡片与接线端高亮，保证默认静止态完全回归浅灰中性色
-      clientCardRefs.current.forEach((el) => {
-        el.style.borderColor = '';
-        el.style.boxShadow = '';
-      });
-      serverCardRefs.current.forEach((el) => {
-        el.style.borderColor = '';
-        el.style.boxShadow = '';
-      });
-      projectGroupRefs.current.forEach((el) => {
-        el.style.borderColor = el.dataset.hoverBorder || '';
-        el.style.boxShadow = '';
-      });
-      projectGroupWrapRefs.current.forEach((el) => {
-        el.style.borderColor = el.dataset.hoverBorder || '';
-      });
-      clientPortRefs.current.forEach((el) => {
-        el.style.borderColor = '';
-        el.style.background = '';
-      });
-      serverPortRefs.current.forEach((el) => {
-        el.style.borderColor = '';
-        el.style.background = '';
-      });
-      projectGroupPortRefs.current.forEach((el) => {
-        el.style.borderColor = '';
-        el.style.background = '';
-      });
-
-      hubCircle.style.transform = '';
-      hubCircle.style.boxShadow = '';
+      const styled = styledNodesRef.current;
+      resetStyledDomNodes(styled, hubCircle);
 
       const highlightPort = (port: HTMLSpanElement | undefined, col: string) => {
         if (!port) return;
         port.style.borderColor = col;
         port.style.background = col;
-      };
-
-      const buildInCurveFromElement = (el: HTMLElement | null | undefined): Point[] | null => {
-        if (!el) return null;
-        const rC = el.getBoundingClientRect();
-        if (rC.width <= 0 || rC.height <= 0) return null;
-        return buildLinkCurve(rC.right - rect.left, rC.top + rC.height / 2 - rect.top, hL.x, hL.y);
-      };
-
-      const buildOutCurveFromAnchor = (
-        portEl: HTMLElement | null | undefined,
-        fallbackEl: HTMLElement | null | undefined,
-      ): Point[] | null => {
-        if (portEl) {
-          const rP = portEl.getBoundingClientRect();
-          if (rP.width > 0 && rP.height > 0) {
-            return buildLinkCurve(
-              hR.x,
-              hR.y,
-              rP.left + rP.width / 2 - rect.left,
-              rP.top + rP.height / 2 - rect.top,
-            );
-          }
-        }
-        if (!fallbackEl) return null;
-        const rS = fallbackEl.getBoundingClientRect();
-        if (rS.width <= 0 || rS.height <= 0) return null;
-        return buildLinkCurve(hR.x, hR.y, rS.left - rect.left, rS.top + rS.height / 2 - rect.top);
+        styled.ports.add(port);
       };
 
       const getClientInCurve = (cid: string): Point[] | null =>
-        buildInCurveFromElement(clientCardRefs.current.get(cid));
+        layout.clientInCurves.get(cid) ?? null;
 
       // 按分组折叠态解析右侧锚点
       const resolveServerAnchor = (
@@ -836,7 +772,7 @@ export function RouteTopology({
 
       // 绘制静息连线与全向悬停透视，空态用淡虚线贯通
       if (activeClients.length === 0) {
-        strokeTopologyWire(ctx, buildInCurveFromElement(leftEmptyRef.current), {
+        strokeTopologyWire(ctx, layout.emptyInCurve, {
           color: wirePalette.idle,
           width: IDLE_DASHED_WIRE_WIDTH,
           dashed: true,
@@ -869,7 +805,7 @@ export function RouteTopology({
       }
 
       if (activeServers.length === 0 || activeRightNodes.length === 0) {
-        strokeTopologyWire(ctx, buildOutCurveFromAnchor(null, rightEmptyRef.current), {
+        strokeTopologyWire(ctx, layout.emptyOutCurve, {
           color: wirePalette.idle,
           width: IDLE_DASHED_WIRE_WIDTH,
           dashed: true,
@@ -880,7 +816,7 @@ export function RouteTopology({
             const s = node.server;
             const sKey = getServerKey(s);
             const portEl = serverPortRefs.current.get(sKey);
-            const outPts = buildOutCurveFromAnchor(portEl, serverCardRefs.current.get(sKey));
+            const outPts = layout.serverOutCurves.get(sKey) ?? null;
             const highlighted = hoveredClient
               ? isServerReachableByClient(hoveredClient, s)
               : hoveredServer
@@ -899,10 +835,7 @@ export function RouteTopology({
             );
             if (!isExpanded) {
               const portEl = projectGroupPortRefs.current.get(node.projectId);
-              const outPts = buildOutCurveFromAnchor(
-                portEl,
-                projectGroupRefs.current.get(node.projectId),
-              );
+              const outPts = layout.groupOutCurves.get(node.projectId) ?? null;
               const groupEnabled = node.servers.some((s) => s.enabled);
               const highlighted = hoveredClient
                 ? node.servers.some((s) => isServerReachableByClient(hoveredClient, s))
@@ -919,10 +852,9 @@ export function RouteTopology({
             } else {
               for (const s of node.servers) {
                 const sKey = getServerKey(s);
-                const el = serverCardRefs.current.get(sKey);
-                if (!el) continue;
                 const portEl = serverPortRefs.current.get(sKey);
-                const outPts = buildOutCurveFromAnchor(portEl, el);
+                const outPts = layout.serverOutCurves.get(sKey) ?? null;
+                if (!outPts) continue;
                 const highlighted = hoveredClient
                   ? isServerReachableByClient(hoveredClient, s)
                   : hoveredServer
@@ -944,6 +876,10 @@ export function RouteTopology({
       // 悬停高亮连线统一后绘于顶层，避免汇合段被淡灰底线覆盖
       for (const item of deferredHighlightWires) {
         strokeTopologyWire(ctx, item.pts, item.style);
+      }
+
+      if (jobsRef.current.length > 0) {
+        styled.hub = true;
       }
 
       renderTopologyFlights({
@@ -1010,7 +946,7 @@ export function RouteTopology({
           const activeChipLabel =
             sAnchor.grouped && j.serverId ? `${j.serverId} · ${j.toolName}` : j.toolName;
 
-          let baseChipText = '—';
+          let baseChipText = '';
           let baseStatText: string | undefined;
           let baseStatTitle = '';
           if (sAnchor.grouped && sAnchor.projectId) {
@@ -1021,7 +957,7 @@ export function RouteTopology({
             if (groupNode) {
               baseChipText = groupNode.latestServer?.lastTool
                 ? `${groupNode.latestServer.rawName} · ${groupNode.latestServer.lastTool}`
-                : '—';
+                : '';
               const latestMs = groupNode.latestServer?.lastLatencyMs ?? null;
               baseStatText =
                 latestMs != null
@@ -1032,18 +968,11 @@ export function RouteTopology({
           } else if (sAnchor.serverKey) {
             const srvObj = activeServers.find((s) => getServerKey(s) === sAnchor.serverKey);
             if (srvObj) {
-              baseChipText = srvObj.lastTool || '—';
-              const meta = getUpstreamStatusMeta(srvObj.status, srvObj.transport);
-              const isErrored = srvObj.status === 'failed' || srvObj.status === 'exited';
-              baseStatText = isErrored
-                ? meta.label
-                : srvObj.lastLatencyMs != null
-                  ? formatDuration(srvObj.lastLatencyMs)
-                  : meta.label;
-              baseStatTitle =
-                !isErrored && srvObj.lastLatencyMs != null
-                  ? (formatDurationExactMs(srvObj.lastLatencyMs) ?? '')
-                  : '';
+              baseChipText = srvObj.lastTool || '';
+              const meta = getUpstreamStatusMeta(srvObj.status, srvObj.transport, srvObj.managed);
+              const latencyMs = !isTrueOfflineUpstream(srvObj) ? srvObj.lastLatencyMs : null;
+              baseStatText = latencyMs != null ? formatDuration(latencyMs) : meta.label;
+              baseStatTitle = latencyMs != null ? (formatDurationExactMs(latencyMs) ?? '') : '';
             }
           }
 
@@ -1064,15 +993,32 @@ export function RouteTopology({
               ? projectGroupWrapRefs.current.get(groupedPid)
               : undefined;
 
+          const cCard = clientCardRefs.current.get(j.clientId);
+          const cPort = clientPortRefs.current.get(j.clientId);
+          if (cCard) styled.cards.add(cCard);
+          if (cPort) styled.ports.add(cPort);
+          if (sAnchor.card) {
+            if (sAnchor.grouped) styled.groups.add(sAnchor.card);
+            else styled.cards.add(sAnchor.card);
+          }
+          if (sAnchor.port) styled.ports.add(sAnchor.port);
+          if (groupWrap) styled.groupWraps.add(groupWrap);
+
           const inPts = getClientInCurve(j.clientId);
-          const outPts = inPts ? buildOutCurveFromAnchor(sAnchor.port, sAnchor.card) : null;
+          const outPts = inPts
+            ? sAnchor.grouped && sAnchor.projectId
+              ? (layout.groupOutCurves.get(sAnchor.projectId) ?? null)
+              : sAnchor.serverKey
+                ? (layout.serverOutCurves.get(sAnchor.serverKey) ?? null)
+                : null
+            : null;
 
           return {
             inPts,
             outPts,
             disconnected,
-            clientCard: clientCardRefs.current.get(j.clientId),
-            clientPort: clientPortRefs.current.get(j.clientId),
+            clientCard: cCard,
+            clientPort: cPort,
             clientStat: clientStatRefs.current.get(j.clientId),
             baseClientStatText,
             baseClientStatTitle,
@@ -1093,16 +1039,29 @@ export function RouteTopology({
           };
         },
       });
+      return true;
     },
-    [resolveClientVisual, resolveServerKeyFromCall, resolveServerNodeColorHex],
+    [measureLayout, resolveClientVisual, resolveServerKeyFromCall, resolveServerNodeColorHex],
   );
 
   // 按需启动/停止 rAF 动画循环
   const ensureAnimationLoop = useCallback(() => {
+    if (typeof document !== 'undefined' && document.hidden) {
+      pruneExpiredFlightJobs(jobsRef.current, performance.now(), reducedRef.current);
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      return;
+    }
     if (rafRef.current !== null) return;
     const step = (now: number) => {
-      drawFrame(now);
-      if (jobsRef.current.length > 0 || now < transitionUntilRef.current) {
+      const painted = drawFrame(now);
+      if (
+        painted &&
+        !(typeof document !== 'undefined' && document.hidden) &&
+        (jobsRef.current.length > 0 || now < transitionUntilRef.current)
+      ) {
         rafRef.current = window.requestAnimationFrame(step);
       } else {
         rafRef.current = null;
@@ -1127,17 +1086,21 @@ export function RouteTopology({
 
   // 状态、分组展开态或列间距变化时同步端口与静态层，避免首帧闪烁
   useLayoutEffect(() => {
-    void isDark;
-    void hoverTarget;
-    void visibleClients;
-    void visibleServers;
-    void rightNodes;
-    void expandedProjects;
-    void projectColorMap;
-    void leftGapPx;
-    void rightGapPx;
+    void [
+      isDark,
+      hoverTarget,
+      visibleClients,
+      visibleServers,
+      rightNodes,
+      expandedProjects,
+      projectColorMap,
+      leftGapPx,
+      rightGapPx,
+    ];
+    measureLayout();
     drawFrame(performance.now());
   }, [
+    measureLayout,
     drawFrame,
     isDark,
     hoverTarget,
@@ -1155,18 +1118,49 @@ export function RouteTopology({
     let ro: ResizeObserver | null = null;
     if (vp && typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver(() => {
-        drawFrame(performance.now());
+        if (resizeRafRef.current !== null) return;
+        resizeRafRef.current = window.requestAnimationFrame(() => {
+          resizeRafRef.current = null;
+          measureLayout();
+          const now = performance.now();
+          const painted = drawFrame(now);
+          if (painted && (jobsRef.current.length > 0 || now < transitionUntilRef.current)) {
+            ensureAnimationLoop();
+          }
+        });
       });
       ro.observe(vp);
     }
+    const handleVisibility = () => {
+      const now = performance.now();
+      if (document.hidden) {
+        pruneExpiredFlightJobs(jobsRef.current, now, reducedRef.current);
+        if (rafRef.current !== null) {
+          window.cancelAnimationFrame(rafRef.current);
+          rafRef.current = null;
+        }
+        return;
+      }
+      measureLayout();
+      const painted = drawFrame(now);
+      if (painted && (jobsRef.current.length > 0 || now < transitionUntilRef.current)) {
+        ensureAnimationLoop();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
       ro?.disconnect();
+      if (resizeRafRef.current !== null) {
+        window.cancelAnimationFrame(resizeRafRef.current);
+        resizeRafRef.current = null;
+      }
       if (rafRef.current !== null) {
         window.cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
       }
     };
-  }, [drawFrame]);
+  }, [measureLayout, drawFrame, ensureAnimationLoop]);
 
   // 推送一次光束任务
   const enqueueFlight = useCallback(
@@ -1234,6 +1228,39 @@ export function RouteTopology({
   useEffect(() => {
     let hasSyncedOnce = false;
     const handleEvent = (ev: GatewayEvent) => {
+      if (ev.type === 'upstream_waking') {
+        const sKey = `${ev.scope}/${ev.name}`;
+        if (wakingTimersRef.current[sKey]) {
+          window.clearTimeout(wakingTimersRef.current[sKey]);
+        }
+        setWakingServerKeys((prev) => (prev[sKey] ? prev : { ...prev, [sKey]: true }));
+        wakingTimersRef.current[sKey] = window.setTimeout(() => {
+          delete wakingTimersRef.current[sKey];
+          setWakingServerKeys((prev) => {
+            if (!prev[sKey]) return prev;
+            const next = { ...prev };
+            delete next[sKey];
+            return next;
+          });
+        }, 15000);
+        return;
+      }
+      if (ev.type === 'upstream_status_changed') {
+        const sKey = `${ev.scope}/${ev.name}`;
+        if (ev.status !== 'starting') {
+          if (wakingTimersRef.current[sKey]) {
+            window.clearTimeout(wakingTimersRef.current[sKey]);
+            delete wakingTimersRef.current[sKey];
+          }
+          setWakingServerKeys((prev) => {
+            if (!prev[sKey]) return prev;
+            const next = { ...prev };
+            delete next[sKey];
+            return next;
+          });
+        }
+        return;
+      }
       if (ev.type === 'session_connected') {
         triggerImmediateOverviewRefresh();
         return;
@@ -1547,8 +1574,6 @@ export function RouteTopology({
 
   // 当前在线客户端总数
   const onlineCount = onlineClients.length;
-  // 顶部状态徽章文案
-  const statusPillText = `${onlineCount} 已连接`;
 
   const hoveredClientObj =
     hoverTarget?.kind === 'client'
@@ -1568,7 +1593,7 @@ export function RouteTopology({
   const hasAnyHover = Boolean(hoveredClientObj || hoveredServerObj || hoveredGroupObj);
 
   const canReplayOrPreview =
-    Boolean(effectiveRecentCall) || (visibleClients.length > 0 && visibleServers.length > 0);
+    onlineCount > 0 && (Boolean(effectiveRecentCall) || visibleServers.length > 0);
 
   return (
     <section
@@ -1579,66 +1604,22 @@ export function RouteTopology({
           : 'border-[#111214]/[0.085] bg-white text-[#111214] shadow-[0_1px_2px_rgba(15,23,42,0.04),0_12px_30px_-18px_rgba(15,23,42,0.14)]',
       )}
     >
-      {/* 顶栏标题、状态徽章与回放按钮 */}
-      <header className="mb-3 flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex items-center gap-[9px]">
-          <span className="text-[13.5px] font-semibold tracking-[-0.01em]">实时路由</span>
-          <span
-            className={cn(
-              'inline-flex items-center gap-[5px] rounded-[6px] px-2 py-[2px] text-[11px] font-medium tabular-nums',
-              onlineCount > 0
-                ? isDark
-                  ? 'bg-[#10b981]/[0.14] text-[#34d399]'
-                  : 'bg-[#059669]/[0.11] text-[#047857]'
-                : isDark
-                  ? 'bg-white/[0.07] text-[#b0b7c6]'
-                  : 'bg-[#f1f2f5] text-[#4b505c]',
-            )}
-          >
-            <span
-              className={cn(
-                'size-[6px] rounded-full bg-current',
-                onlineCount > 0 && !reducedMotion && 'animate-pulse',
-              )}
-            />
-            {statusPillText}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2.5">
-          {onlineCount > 0 && (
-            <span
-              className={cn(
-                'hidden text-[11px] sm:inline',
-                isDark ? 'text-[#757e91]' : 'text-[#7d8494]',
-              )}
-            >
-              悬停节点透视可达链路
-            </span>
-          )}
-          <button
-            type="button"
-            disabled={!canReplayOrPreview}
-            onClick={handleReplayOrPreview}
-            className={cn(
-              'inline-flex h-[26px] items-center gap-1.5 rounded-[7px] border px-2.5 text-[11.5px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed',
-              isDark
-                ? 'border-white/[0.11] bg-[#1b1d25] text-[#f3f4f6] hover:bg-[#232631]'
-                : 'border-[#111214]/[0.11] bg-white text-[#111214] hover:bg-[#f4f4f5]',
-            )}
-          >
-            <ArrowCounterClockwise className="size-3" />
-            {effectiveRecentCall ? '回放最近调用' : '路由预览'}
-          </button>
-        </div>
-      </header>
+      <RouteTopologyHeader
+        onlineCount={onlineCount}
+        mcpBaseUrl={mcpBaseUrl}
+        isDark={isDark}
+        reducedMotion={reducedMotion}
+        hasRecentCall={Boolean(effectiveRecentCall)}
+        canReplayOrPreview={canReplayOrPreview}
+        onReplayOrPreview={handleReplayOrPreview}
+      />
 
       {/* 主拓扑画布：严格对称三栏 + 圆心绝对锁死 50% / 50% */}
       <div
         ref={vpRef}
         className={cn(
-          'relative flex w-full items-stretch justify-between overflow-hidden rounded-[12px] border p-5',
-          onlineCount === 0 ? 'min-h-[224px]' : 'min-h-[316px]',
+          'relative flex w-full items-stretch justify-between overflow-hidden rounded-[12px] border',
+          onlineCount === 0 ? 'min-h-[140px] px-5 py-4' : 'min-h-[316px] p-5',
           isDark ? 'border-white/[0.085] bg-[#171920]' : 'border-[#111214]/[0.085] bg-[#f8f9fa]',
         )}
       >
@@ -1660,7 +1641,7 @@ export function RouteTopology({
                 type="button"
                 onClick={() => onNavigateTab('tokens')}
                 className={cn(
-                  'relative flex h-[46px] w-full items-center justify-center gap-2 rounded-[9px] border px-3.5 text-[12px] font-medium transition-colors cursor-pointer',
+                  'relative flex min-h-[46px] w-full items-center justify-center gap-2 rounded-[9px] border px-3.5 py-2 text-[0.71875rem] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer',
                   isDark
                     ? 'border-white/[0.11] bg-[#1b1d25]/85 text-[#c7cdd9] hover:border-white/[0.2] hover:bg-[#20232d]'
                     : 'border-[#111214]/[0.11] bg-white/95 text-[#4b505c] shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-[#111214]/[0.2] hover:bg-white',
@@ -1754,11 +1735,11 @@ export function RouteTopology({
                         />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-1.5">
-                            <div className="truncate text-[12.5px] leading-[1.2] font-semibold">
+                            <div className="truncate text-[0.75rem] leading-[1.2] font-semibold">
                               {client.name}
                             </div>
                           </div>
-                          <div className="mt-[3px] flex min-w-0 items-center gap-1 text-[10px] leading-[1.2] tabular-nums">
+                          <div className="mt-[3px] flex min-w-0 items-center gap-1 text-[0.59375rem] leading-[1.2] tabular-nums">
                             <div className="flex min-w-0 items-center gap-1 overflow-hidden">
                               {visibleScopes.map((sc) => {
                                 const isGlobalScope = sc.scope === 'global' || !sc.projectId;
@@ -1773,7 +1754,7 @@ export function RouteTopology({
                                     key={sc.scope}
                                     title={sc.label}
                                     className={cn(
-                                      'inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-[1px] text-[10px] leading-[1.2] font-medium',
+                                      'inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-[1px] text-[0.59375rem] leading-[1.2] font-medium',
                                       scopeTagMaxWidth,
                                       isGlobalScope &&
                                         (isDark
@@ -1808,7 +1789,7 @@ export function RouteTopology({
                                 >
                                   <span
                                     className={cn(
-                                      'inline-flex shrink-0 items-center rounded-md border px-1 py-[1px] text-[10px] leading-[1.2] font-medium',
+                                      'inline-flex shrink-0 items-center rounded-md border px-1 py-[1px] text-[0.59375rem] leading-[1.2] font-medium',
                                       isDark
                                         ? 'border-white/[0.1] bg-white/[0.06] text-[#b0b7c6]'
                                         : 'border-[#111214]/[0.1] bg-[#f1f2f5] text-[#4b505c]',
@@ -1836,13 +1817,13 @@ export function RouteTopology({
                     {/* 虚线分隔底栏，左右等高 22px */}
                     <div
                       className={cn(
-                        'mt-[7px] flex h-[22px] items-center justify-between gap-1.5 border-t border-dashed pt-[5px] text-[10.5px]',
+                        'mt-[7px] flex min-h-[22px] items-center justify-between gap-1.5 border-t border-dashed pt-[5px] text-[0.625rem]',
                         isDark ? 'border-white/[0.085]' : 'border-[#111214]/[0.085]',
                       )}
                     >
                       <span
                         className={cn(
-                          'max-w-[132px] truncate rounded-[4px] px-[6px] py-[1px] font-mono text-[10px]',
+                          'max-w-[132px] truncate rounded-[4px] px-[6px] py-[1px] font-mono text-[0.59375rem]',
                           isDark ? 'bg-white/[0.07] text-[#b0b7c6]' : 'bg-[#f1f2f5] text-[#4b505c]',
                         )}
                       >
@@ -1859,13 +1840,15 @@ export function RouteTopology({
                             : undefined
                         }
                         className={cn(
-                          'shrink-0 whitespace-nowrap text-[10.5px] tabular-nums',
+                          'shrink-0 whitespace-nowrap text-[0.625rem] tabular-nums',
                           isDark ? 'text-[#757e91]' : 'text-[#7d8494]',
                         )}
                       >
-                        {client.lastLatencyMs != null
-                          ? formatDuration(client.lastLatencyMs)
-                          : '待命'}
+                        <FlightTextSlot>
+                          {client.lastLatencyMs != null
+                            ? formatDuration(client.lastLatencyMs)
+                            : '待命'}
+                        </FlightTextSlot>
                       </span>
                     </div>
                   </div>
@@ -1883,7 +1866,7 @@ export function RouteTopology({
           <div
             ref={hubTagRef}
             className={cn(
-              'absolute bottom-[calc(100%+10px)] left-1/2 whitespace-nowrap rounded-[6px] border px-2 py-[2px] font-mono text-[10.5px] font-medium tabular-nums shadow-[0_4px_12px_-4px_rgba(0,0,0,0.14)] transition-[opacity,transform,border-color,color] duration-180',
+              'absolute bottom-[calc(100%+10px)] left-1/2 whitespace-nowrap rounded-[6px] border px-2 py-[2px] font-mono text-[0.625rem] font-medium tabular-nums shadow-[0_4px_12px_-4px_rgba(0,0,0,0.14)] transition-[opacity,transform,border-color,color] duration-180',
               isDark
                 ? 'border-white/[0.19] bg-[#1b1d25] text-[#f3f4f6]'
                 : 'border-[#111214]/[0.18] bg-white text-[#111214]',
@@ -1902,10 +1885,12 @@ export function RouteTopology({
             <ZevanGlyph variant={isDark ? 'monochrome' : 'gloss'} className="size-[46px]" />
           </div>
           <div className="absolute top-full left-1/2 mt-1.5 flex -translate-x-1/2 flex-col items-center whitespace-nowrap">
-            <div className="text-[13px] leading-[1.15] font-bold tracking-[-0.02em]">Zevan</div>
+            <div className="text-[0.78125rem] leading-[1.15] font-bold tracking-[-0.02em]">
+              Zevan
+            </div>
             <div
               className={cn(
-                'mt-[2px] font-mono text-[10.5px]',
+                'mt-[2px] font-mono text-[0.625rem]',
                 isDark ? 'text-[#757e91]' : 'text-[#7d8494]',
               )}
             >
@@ -1925,7 +1910,7 @@ export function RouteTopology({
               type="button"
               onClick={() => onNavigateTab('upstreams')}
               className={cn(
-                'relative flex h-[46px] w-full items-center justify-center rounded-[9px] border border-dashed px-3.5 text-[12px] font-medium transition-colors cursor-pointer',
+                'relative flex min-h-[46px] w-full items-center justify-center rounded-[9px] border border-dashed px-3.5 py-2 text-[0.71875rem] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer',
                 isDark
                   ? 'border-white/[0.13] bg-[#1b1d25]/55 text-[#8f97a8] hover:border-white/[0.24] hover:bg-[#1f222c] hover:text-[#d1d5db]'
                   : 'border-[#111214]/[0.14] bg-white/65 text-[#6b7280] hover:border-[#111214]/[0.26] hover:bg-white hover:text-[#374151]',
@@ -1951,7 +1936,8 @@ export function RouteTopology({
                       isDark,
                     )
                   : null;
-                const col = projTone ? projTone.hex : resolveServerColorHex(srv.rawName || srv.id);
+                const health = resolveUpstreamHealth(srv);
+                const hasTools = srv.enabled && health !== 'unprobed';
                 const matchedHover = hoveredClientObj
                   ? isServerReachableByClient(hoveredClientObj, srv)
                   : hoveredServerObj
@@ -1963,8 +1949,15 @@ export function RouteTopology({
                 const scopeTagText = isGlobal
                   ? '全局'
                   : `项目 · ${srv.projectName || projectNameMap.get(srv.scope) || srv.projectId || srv.scope}`;
-                const statusMeta = getUpstreamStatusMeta(srv.status, srv.transport);
-                const isErrored = srv.status === 'failed' || srv.status === 'exited';
+                const statusMeta = getUpstreamStatusMeta(srv.status, srv.transport, srv.managed);
+                const isErrored = isTrueOfflineUpstream(srv);
+                const isWaking = Boolean(wakingServerKeys[sKey]) || srv.status === 'starting';
+                const dotMeta = isWaking ? UPSTREAM_STATUS_META.starting : statusMeta;
+                const isSleeping = srv.status === 'sleeping';
+                const memLabel =
+                  srv.lifecycle?.memoryBytes != null
+                    ? formatMemoryBytes(srv.lifecycle.memoryBytes)
+                    : null;
 
                 return (
                   <div
@@ -2016,34 +2009,30 @@ export function RouteTopology({
                             <div
                               className={cn(
                                 'truncate leading-[1.2] font-semibold',
-                                isGroupChild ? 'text-[12px]' : 'text-[12.5px]',
+                                isGroupChild ? 'text-[0.71875rem]' : 'text-[0.75rem]',
                               )}
                             >
                               {srv.name}
                             </div>
                             {!isGroupChild && (
                               <span
-                                className="size-[7px] shrink-0 rounded-full"
-                                style={{ backgroundColor: col }}
+                                role="img"
+                                title={dotMeta.label}
+                                aria-label={dotMeta.label}
+                                className={cn('size-[7px] shrink-0 rounded-full', dotMeta.dotClass)}
                               />
                             )}
                           </div>
                           <div
                             className={cn(
-                              'mt-[3px] flex items-center gap-[5px] text-[10.5px] leading-[1.2] tabular-nums',
+                              'mt-[3px] flex items-center gap-[5px] text-[0.625rem] leading-[1.2] tabular-nums',
                               isDark ? 'text-[#757e91]' : 'text-[#7d8494]',
                             )}
                           >
-                            {!isGroupChild && (
+                            {!isGroupChild && !isGlobal && (
                               <span
                                 title={scopeTagText}
-                                className={cn(
-                                  'inline-flex max-w-[104px] shrink-0 items-center gap-1 rounded-md border px-1.5 py-[1px] text-[10px] leading-[1.2] font-medium',
-                                  isGlobal &&
-                                    (isDark
-                                      ? 'border-white/[0.1] bg-white/[0.06] text-[#c7cdd9]'
-                                      : 'border-[#111214]/[0.1] bg-[#f1f2f5] text-[#4b505c]'),
-                                )}
+                                className="inline-flex max-w-[104px] shrink-0 items-center gap-1 rounded-md border px-1.5 py-[1px] text-[0.59375rem] leading-[1.2] font-medium"
                                 style={
                                   projTone
                                     ? {
@@ -2064,7 +2053,8 @@ export function RouteTopology({
                               </span>
                             )}
                             <span className="truncate">
-                              {srv.transport.toUpperCase()} · {srv.toolCount} 工具
+                              {srv.transport.toUpperCase()} ·{' '}
+                              {hasTools ? `${srv.toolCount} 工具` : statusMeta.label}
                             </span>
                           </div>
                         </div>
@@ -2074,8 +2064,10 @@ export function RouteTopology({
                     {/* 虚线分隔底栏 */}
                     <div
                       className={cn(
-                        'flex items-center justify-between gap-1.5 border-t border-dashed text-[10.5px]',
-                        isGroupChild ? 'mt-[6px] h-[20px] pt-[4px]' : 'mt-[7px] h-[22px] pt-[5px]',
+                        'flex items-center justify-between gap-1.5 border-t border-dashed text-[0.625rem]',
+                        isGroupChild
+                          ? 'mt-[6px] min-h-[20px] pt-[4px]'
+                          : 'mt-[7px] min-h-[22px] pt-[5px]',
                         isDark ? 'border-white/[0.085]' : 'border-[#111214]/[0.085]',
                       )}
                     >
@@ -2085,11 +2077,14 @@ export function RouteTopology({
                           else serverChipRefs.current.delete(sKey);
                         }}
                         className={cn(
-                          'max-w-[132px] truncate rounded-[4px] border border-transparent px-[6px] py-[1px] font-mono text-[10px] transition-colors',
-                          isDark ? 'bg-white/[0.07] text-[#b0b7c6]' : 'bg-[#f1f2f5] text-[#4b505c]',
+                          'max-w-[132px] truncate rounded-[4px] border border-transparent px-[6px] py-[1px] font-mono text-[0.59375rem] transition-colors',
+                          srv.lastTool &&
+                            (isDark
+                              ? 'bg-white/[0.07] text-[#b0b7c6]'
+                              : 'bg-[#f1f2f5] text-[#4b505c]'),
                         )}
                       >
-                        {srv.lastTool || '—'}
+                        <FlightTextSlot>{srv.lastTool ?? ''}</FlightTextSlot>
                       </span>
                       <span
                         ref={(el) => {
@@ -2097,26 +2092,54 @@ export function RouteTopology({
                           else serverStatRefs.current.delete(sKey);
                         }}
                         title={
-                          !isErrored && srv.lastLatencyMs != null
-                            ? formatDurationExactMs(srv.lastLatencyMs)
-                            : undefined
+                          isWaking
+                            ? '正在启动服务'
+                            : !isErrored && srv.lastLatencyMs != null
+                              ? [
+                                  formatDurationExactMs(srv.lastLatencyMs),
+                                  memLabel ? `内存 ${memLabel}` : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')
+                              : memLabel
+                                ? `内存 ${memLabel}`
+                                : undefined
                         }
                         className={cn(
-                          'shrink-0 whitespace-nowrap text-[10.5px] tabular-nums',
-                          isErrored
+                          'inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[0.625rem] tabular-nums',
+                          isWaking
                             ? isDark
-                              ? 'text-[#fb7185]'
-                              : 'text-[#e11d48]'
-                            : isDark
-                              ? 'text-[#757e91]'
-                              : 'text-[#7d8494]',
+                              ? 'font-medium text-amber-300'
+                              : 'font-medium text-amber-700'
+                            : isErrored
+                              ? isDark
+                                ? 'text-[#fb7185]'
+                                : 'text-[#e11d48]'
+                              : isDark
+                                ? 'text-[#757e91]'
+                                : 'text-[#7d8494]',
                         )}
                       >
-                        {isErrored
-                          ? statusMeta.label
-                          : srv.lastLatencyMs != null
-                            ? formatDuration(srv.lastLatencyMs)
-                            : statusMeta.label}
+                        <FlightTextSlot baseClassName="inline-flex items-center gap-1">
+                          {isWaking ? (
+                            <>
+                              <span
+                                aria-hidden="true"
+                                className={cn(
+                                  'size-[5px] rounded-full bg-amber-500',
+                                  !reducedMotion && 'animate-pulse',
+                                )}
+                              />
+                              {dotMeta.label}
+                            </>
+                          ) : isErrored || isSleeping ? (
+                            statusMeta.label
+                          ) : srv.lastLatencyMs != null ? (
+                            formatDuration(srv.lastLatencyMs)
+                          ) : (
+                            statusMeta.label
+                          )}
+                        </FlightTextSlot>
                       </span>
                     </div>
                   </div>
@@ -2144,7 +2167,7 @@ export function RouteTopology({
                     : '';
                 const latestCallLabel = node.latestServer?.lastTool
                   ? `${node.latestServer.rawName} · ${node.latestServer.lastTool}`
-                  : '—';
+                  : '';
                 const latestLatencyMs = node.latestServer?.lastLatencyMs ?? null;
                 const groupIcon = node.latestServer?.icon ?? node.servers[0]?.icon;
 
@@ -2216,14 +2239,14 @@ export function RouteTopology({
                             className="size-[7px] shrink-0 rounded-full"
                             style={{ backgroundColor: projTone.hex }}
                           />
-                          <span className="truncate text-[12px] leading-[1.2] font-semibold">
+                          <span className="truncate text-[0.71875rem] leading-[1.2] font-semibold">
                             {node.projectName}
                           </span>
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">
                           <span
                             className={cn(
-                              'text-[10px] tabular-nums',
+                              'text-[0.59375rem] tabular-nums',
                               isDark ? 'text-[#8f97a8]' : 'text-[#6b7280]',
                             )}
                           >
@@ -2300,7 +2323,7 @@ export function RouteTopology({
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-1">
                             <div className="flex min-w-0 items-center gap-1.5">
-                              <span className="truncate text-[12.5px] leading-[1.2] font-semibold">
+                              <span className="truncate text-[0.75rem] leading-[1.2] font-semibold">
                                 {node.projectName}
                               </span>
                               <span
@@ -2310,7 +2333,7 @@ export function RouteTopology({
                             </div>
                             <div className="flex shrink-0 items-center gap-1">
                               <span
-                                className="rounded-[6px] border px-1.5 py-[1px] text-[10px] leading-[1.2] font-medium tabular-nums"
+                                className="rounded-[6px] border px-1.5 py-[1px] text-[0.59375rem] leading-[1.2] font-medium tabular-nums"
                                 style={{
                                   backgroundColor: projTone.backgroundColor,
                                   borderColor: projTone.borderColor,
@@ -2331,7 +2354,7 @@ export function RouteTopology({
                           </div>
                           <div
                             className={cn(
-                              'mt-[3px] truncate text-[10.5px] leading-[1.2] tabular-nums',
+                              'mt-[3px] truncate text-[0.625rem] leading-[1.2] tabular-nums',
                               isDark ? 'text-[#757e91]' : 'text-[#7d8494]',
                             )}
                           >
@@ -2343,7 +2366,7 @@ export function RouteTopology({
                       {/* 分组底栏：最新活跃调用与耗时 */}
                       <div
                         className={cn(
-                          'mt-[7px] flex h-[22px] items-center justify-between gap-1.5 border-t border-dashed pt-[5px] text-[10.5px]',
+                          'mt-[7px] flex min-h-[22px] items-center justify-between gap-1.5 border-t border-dashed pt-[5px] text-[0.625rem]',
                           isDark ? 'border-white/[0.085]' : 'border-[#111214]/[0.085]',
                         )}
                       >
@@ -2352,15 +2375,16 @@ export function RouteTopology({
                             if (el) projectGroupChipRefs.current.set(node.projectId, el);
                             else projectGroupChipRefs.current.delete(node.projectId);
                           }}
-                          title={latestCallLabel !== '—' ? latestCallLabel : undefined}
+                          title={latestCallLabel || undefined}
                           className={cn(
-                            'max-w-[132px] truncate rounded-[4px] border border-transparent px-[6px] py-[1px] font-mono text-[10px] transition-colors',
-                            isDark
-                              ? 'bg-white/[0.07] text-[#b0b7c6]'
-                              : 'bg-[#f1f2f5] text-[#4b505c]',
+                            'max-w-[132px] truncate rounded-[4px] border border-transparent px-[6px] py-[1px] font-mono text-[0.59375rem] transition-colors',
+                            latestCallLabel &&
+                              (isDark
+                                ? 'bg-white/[0.07] text-[#b0b7c6]'
+                                : 'bg-[#f1f2f5] text-[#4b505c]'),
                           )}
                         >
-                          {latestCallLabel}
+                          <FlightTextSlot>{latestCallLabel}</FlightTextSlot>
                         </span>
                         <span
                           ref={(el) => {
@@ -2373,13 +2397,15 @@ export function RouteTopology({
                               : undefined
                           }
                           className={cn(
-                            'shrink-0 whitespace-nowrap text-[10.5px] tabular-nums',
+                            'shrink-0 whitespace-nowrap text-[0.625rem] tabular-nums',
                             isDark ? 'text-[#757e91]' : 'text-[#7d8494]',
                           )}
                         >
-                          {latestLatencyMs != null
-                            ? formatDuration(latestLatencyMs)
-                            : `${node.readyCount}/${node.servers.length} 就绪`}
+                          <FlightTextSlot>
+                            {latestLatencyMs != null
+                              ? formatDuration(latestLatencyMs)
+                              : `${node.readyCount}/${node.servers.length} 就绪`}
+                          </FlightTextSlot>
                         </span>
                       </div>
                     </div>
@@ -2391,42 +2417,14 @@ export function RouteTopology({
         </div>
       </div>
 
-      {/* 底部：最近调用摘要与实时状态回执 */}
-      <footer
-        className={cn(
-          'mt-3 flex min-w-0 items-center justify-start border-t pt-2.5 text-[11.5px]',
-          isDark
-            ? 'border-white/[0.085] text-[#b0b7c6]'
-            : 'border-[#111214]/[0.085] text-[#4b505c]',
-        )}
-      >
-        <div className="flex min-h-[18px] min-w-0 max-w-full items-center gap-1.5">
-          {effectiveRecentCall && (
-            <ClientAvatar
-              name={effectiveRecentCall.clientName}
-              clientKind={effectiveRecentCall.clientKind}
-              isDark={isDark}
-              size="xs"
-            />
-          )}
-          <span
-            ref={footLogRef}
-            title={recentCallSummaryTitle}
-            className={cn(
-              'min-w-0 truncate font-mono text-[11px] tabular-nums',
-              effectiveRecentCall
-                ? isDark
-                  ? 'text-[#b0b7c6]'
-                  : 'text-[#4b505c]'
-                : isDark
-                  ? 'text-[#757e91]'
-                  : 'text-[#7d8494]',
-            )}
-          >
-            {recentCallSummaryText || '暂无最近调用'}
-          </span>
-        </div>
-      </footer>
+      <RouteTopologyFooter
+        effectiveRecentCall={effectiveRecentCall}
+        recentCallSummaryText={recentCallSummaryText}
+        recentCallSummaryTitle={recentCallSummaryTitle}
+        isDark={isDark}
+        footLogRef={footLogRef}
+        onOpenCalls={() => onNavigateTab('calls')}
+      />
     </section>
   );
 }

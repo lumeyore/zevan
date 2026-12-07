@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { ImportCandidate, UpstreamSummary } from '@/lib/api';
 import { validateProjectId } from '@/lib/format';
@@ -5,6 +7,7 @@ import {
   buildImportCardGroups,
   buildImportNormalizeTooltip,
   buildSideBySideConfigComparison,
+  canSelectImportRow,
   detectDuplicateSelectedKeys,
   type EditableImportCardState,
   extractImportClientName,
@@ -12,13 +15,15 @@ import {
   formatRedactedImportEndpoint,
   formatVariantClientsLabel,
   formatVariantPathSummary,
-  redactImportText,
+  isImportRowEffectivelySelected,
+  patchImportRowTarget,
   resolveImportCardPrimaryBadge,
   shortenImportPath,
+  toRedactedComparableConfig,
 } from '@/pages/import-page';
 
 function makeCandidate(overrides: Partial<ImportCandidate>): ImportCandidate {
-  return {
+  const base: ImportCandidate = {
     rawName: 'postgres-dev',
     suggestedName: 'postgres-dev',
     suggestedScope: 'acme-api',
@@ -33,23 +38,55 @@ function makeCandidate(overrides: Partial<ImportCandidate>): ImportCandidate {
     enabled: true,
     fingerprint: 'fp_pg_1',
     warnings: [],
+    redacted: {
+      command: 'npx',
+      args: ['-y', '@example/postgres-mcp', 'postgresql://app:••••••••@127.0.0.1:5432/acme'],
+      env: {},
+      headers: {},
+      endpointSummary: 'npx -y @example/postgres-mcp postgresql://app:••••••••@127.0.0.1:5432/acme',
+    },
     ...overrides,
   };
+  return base;
 }
 
 function makeExistingUpstream(overrides: Partial<UpstreamSummary>): UpstreamSummary {
   return {
+    serviceId: 'global/openviking',
     scope: 'global',
     name: 'openviking',
+    title: null,
+    description: null,
+    icon: null,
     transport: 'http',
     share: 'global',
     enabled: true,
+    managed: false,
+    sleepPolicy: 'on_demand',
+    idleSleepSec: 600,
     status: 'ready',
+    health: 'ready',
+    lifecycle: {
+      state: 'stopped',
+      managed: false,
+      sleepPolicy: 'on_demand',
+      idleSleepSec: 600,
+      pid: null,
+      containerName: null,
+      memoryBytes: null,
+      lastActiveAt: null,
+      startedAt: null,
+      restartCount: 0,
+      lastError: null,
+    },
     exposedTools: 6,
     totalTools: 6,
+    estimatedTokens: 0,
+    originalEstimatedTokens: 0,
     runningInstances: 0,
     calls7d: 0,
     failed7d: 0,
+    agents: {},
     definition: {
       transport: 'http',
       url: 'https://ov.example.com/mcp',
@@ -153,6 +190,16 @@ describe('import-page deduplication, mtime preselection, diff redaction and coll
         Authorization: 'Bearer zv_secret_live_token_999999',
         'X-Profile': 'staging',
       },
+      redacted: {
+        args: [],
+        url: 'https://ov.example.com/mcp',
+        env: {},
+        headers: {
+          Authorization: '••••••••',
+          'X-Profile': 'staging',
+        },
+        endpointSummary: 'https://ov.example.com/mcp',
+      },
       fingerprint: 'fp_ov_scan',
     });
 
@@ -160,9 +207,10 @@ describe('import-page deduplication, mtime preselection, diff redaction and coll
     expect(groups[0]?.initialManagedUpstream?.name).toBe('openviking');
     expect(findManagedUpstream('global', 'OpenViking', existing)?.name).toBe('openviking');
 
-    const comparison = buildSideBySideConfigComparison([existingItem.definition, scannedManaged], {
-      normalizeAllSecretsToMask: true,
-    });
+    const comparison = buildSideBySideConfigComparison([
+      existingItem.definition,
+      toRedactedComparableConfig(scannedManaged),
+    ]);
     const serialized = JSON.stringify(comparison);
     expect(serialized).not.toContain('zv_secret_live_token_999999');
     const diffFields = comparison.filter((r) => r.differs);
@@ -172,15 +220,9 @@ describe('import-page deduplication, mtime preselection, diff redaction and coll
       values: ['prod', 'staging'],
       differs: true,
     });
-
-    expect(
-      redactImportText(
-        'npx @example/pg postgresql://app:my_pass_123@127.0.0.1/acme --token=abc123',
-      ),
-    ).toBe('npx @example/pg postgresql://app:••••••••@127.0.0.1/acme --token=••••••••');
   });
 
-  it('redacts space-separated CLI secret flags, -H Authorization headers and preserves templates in endpoint and comparison', () => {
+  it('reads backend-redacted endpoint summary and fields without exposing raw candidate secrets', () => {
     const candidate = makeCandidate({
       transport: 'stdio',
       command: 'npx',
@@ -190,16 +232,6 @@ describe('import-page deduplication, mtime preselection, diff redaction and coll
         'https://mcp.example.com/sse?token=test_q_tok',
         '--token',
         'test_space_tok',
-        '--api-key',
-        'test_space_apikey',
-        '-p',
-        'test_short_pw',
-        '-H',
-        'Authorization: Bearer test_hdr_bearer',
-        '--token',
-        `\${env:KEEP_TOK}`,
-        '-H',
-        `Authorization: Bearer \${env:KEEP_AUTH}`,
       ],
       env: {
         DATABASE_URL: 'postgres://app:test_env_pw@127.0.0.1:5432/core',
@@ -207,28 +239,37 @@ describe('import-page deduplication, mtime preselection, diff redaction and coll
       headers: {
         Cookie: 'sid=test_cookie_val',
       },
+      redacted: {
+        command: 'npx',
+        args: [
+          '-y',
+          'mcp-remote',
+          'https://mcp.example.com/sse?token=••••••••',
+          '--token',
+          '••••••••',
+        ],
+        env: {
+          DATABASE_URL: 'postgres://app:••••••••@127.0.0.1:5432/core',
+        },
+        headers: {
+          Cookie: '••••••••',
+        },
+        endpointSummary:
+          'npx -y mcp-remote https://mcp.example.com/sse?token=•••••••• --token ••••••••',
+      },
     });
 
     const endpoint = formatRedactedImportEndpoint(candidate);
     expect(endpoint).toBe(
-      `npx -y mcp-remote https://mcp.example.com/sse?token=•••••••• --token •••••••• --api-key •••••••• -p •••••••• -H Authorization: Bearer •••••••• --token \${env:KEEP_TOK} -H Authorization: Bearer \${env:KEEP_AUTH}`,
+      'npx -y mcp-remote https://mcp.example.com/sse?token=•••••••• --token ••••••••',
     );
-    for (const secret of [
-      'test_q_tok',
-      'test_space_tok',
-      'test_space_apikey',
-      'test_short_pw',
-      'test_hdr_bearer',
-    ]) {
-      expect(endpoint).not.toContain(secret);
-    }
+    expect(endpoint).not.toContain('test_q_tok');
+    expect(endpoint).not.toContain('test_space_tok');
 
-    const rows = buildSideBySideConfigComparison([candidate], {
-      normalizeAllSecretsToMask: true,
-    });
+    const rows = buildSideBySideConfigComparison([toRedactedComparableConfig(candidate)]);
     const byKey = new Map(rows.map((r) => [r.key, r]));
     expect(byKey.get('args')?.values[0]).toBe(
-      `-y mcp-remote https://mcp.example.com/sse?token=•••••••• --token •••••••• --api-key •••••••• -p •••••••• -H Authorization: Bearer •••••••• --token \${env:KEEP_TOK} -H Authorization: Bearer \${env:KEEP_AUTH}`,
+      '-y mcp-remote https://mcp.example.com/sse?token=•••••••• --token ••••••••',
     );
     expect(byKey.get('env.DATABASE_URL')?.values[0]).toBe(
       'postgres://app:••••••••@127.0.0.1:5432/core',
@@ -308,11 +349,23 @@ describe('import-page deduplication, mtime preselection, diff redaction and coll
         'X-Profile': 'staging',
         'X-Region': 'cn',
       },
+      redacted: {
+        args: [],
+        url: 'https://ov.example.com/mcp',
+        env: {},
+        headers: {
+          Authorization: '••••••••',
+          'X-Profile': 'staging',
+          'X-Region': 'cn',
+        },
+        endpointSummary: 'https://ov.example.com/mcp',
+      },
     });
 
-    const rows = buildSideBySideConfigComparison([existingItem.definition, incoming], {
-      normalizeAllSecretsToMask: true,
-    });
+    const rows = buildSideBySideConfigComparison([
+      existingItem.definition,
+      toRedactedComparableConfig(incoming),
+    ]);
     const byKey = new Map(rows.map((r) => [r.key, r]));
 
     expect(byKey.get('transport')).toEqual({
@@ -419,103 +472,83 @@ describe('import-page deduplication, mtime preselection, diff redaction and coll
     ).toBeNull();
   });
 
-  it('redacts all secret keys and quoted or multiline values when normalizeAllSecretsToMask is false', () => {
-    const left = makeCandidate({
-      transport: 'http',
-      command: undefined,
-      args: [],
-      url: 'https://api.example.com/mcp',
-      env: {
-        OPENAI_KEY: 'sk-proj-leftsecret123456',
-        API_CREDENTIAL: 'cred-"left_quoted"_9876',
-        HMAC_SIG: 'sig_left_line1\nsig_left_line2',
-        DB_PWD: 'left_db_pwd_987654',
-        GH_PAT: 'pat_left_secret_5555',
-        AUTH_JWT: 'eyJhbGciOiJIUzI1NiJ9.leftpayload.leftsig',
-      },
-      headers: {
-        Cookie: 'theme=dark; JSESSIONID=raw_left_cookie_9999',
-        Authorization: 'Bearer zv_ent_left_token_1234',
-      },
-    });
-    const right = makeCandidate({
-      transport: 'http',
-      command: undefined,
-      args: [],
-      url: 'https://api.example.com/mcp',
-      env: {
-        OPENAI_KEY: 'sk-proj-rightsecret654321',
-        API_CREDENTIAL: 'cred-"right_quoted"_4321',
-        HMAC_SIG: 'sig_right_line1\nsig_right_line2',
-        DB_PWD: 'right_db_pwd_112233',
-        GH_PAT: 'pat_right_secret_8888',
-        AUTH_JWT: 'eyJhbGciOiJIUzI1NiJ9.rightpayload.rightsig',
-      },
-      headers: {
-        Cookie: 'theme=light; JSESSIONID=raw_right_cookie_7777',
-        Authorization: 'Bearer zv_ent_right_token_5678',
-      },
-    });
-
-    const rows = buildSideBySideConfigComparison([left, right], {
-      normalizeAllSecretsToMask: false,
-    });
-    const byKey = new Map(rows.map((r) => [r.key, r]));
-    expect(byKey.get('env.OPENAI_KEY')?.values).toEqual([
-      'sk-pro••••••••••••3456',
-      'sk-pro••••••••••••4321',
-    ]);
-    expect(byKey.get('env.HMAC_SIG')?.values).toEqual(['••••••••', '••••••••']);
-    expect(byKey.get('headers.Authorization')?.values).toEqual([
-      'Bearer zv_ent••••••••••••1234',
-      'Bearer zv_ent••••••••••••5678',
-    ]);
-
-    const serialized = JSON.stringify(rows);
-    for (const secret of [
-      'leftsecret123456',
-      'rightsecret654321',
-      'left_quoted',
-      'right_quoted',
-      'sig_left_line1',
-      'sig_left_line2',
-      'sig_right_line1',
-      'sig_right_line2',
-      'left_db_pwd_987654',
-      'right_db_pwd_112233',
-      'pat_left_secret_5555',
-      'pat_right_secret_8888',
-      'leftpayload',
-      'rightpayload',
-      'raw_left_cookie_9999',
-      'raw_right_cookie_7777',
-      'zv_ent_left_token_1234',
-      'zv_ent_right_token_5678',
-    ]) {
-      expect(serialized).not.toContain(secret);
-    }
-  });
-
-  it('redacts Windows drive-letter command lines without misclassifying them as headers', () => {
-    expect(redactImportText('C:\\tools\\mcp.exe --token my_secret')).toBe(
-      'C:\\tools\\mcp.exe --token ••••••••',
-    );
-    expect(redactImportText('D:\\bin\\server.exe --api-key=raw_win_key -p raw_win_pw')).toBe(
-      'D:\\bin\\server.exe --api-key=•••••••• -p ••••••••',
-    );
-    expect(redactImportText('"C:\\Program Files\\mcp.exe" --token "my secret value"')).toBe(
-      '"C:\\Program Files\\mcp.exe" --token ••••••••',
-    );
-    expect(redactImportText('Authorization: Bearer raw_hdr_secret')).toBe(
-      'Authorization: Bearer ••••••••',
-    );
-  });
-
   it('rejects reserved global and __global__ project IDs case-insensitively', () => {
     expect(validateProjectId('global')).toContain('保留名称');
     expect(validateProjectId('Global')).toContain('保留名称');
     expect(validateProjectId('__global__')).toContain('__global__');
     expect(validateProjectId('__GLOBAL__')).toContain('__global__');
     expect(validateProjectId('my_project-01')).toBeNull();
+  });
+
+  it('prevents ghost selection when editing scope/name into an existing managed upstream', () => {
+    const existing = [
+      makeExistingUpstream({ scope: 'global', name: 'openviking' }),
+      makeExistingUpstream({ scope: 'acme-api', name: 'postgres-dev' }),
+    ];
+    const projects = [{ id: 'acme-api' }];
+    const baseRow: EditableImportCardState = {
+      selected: true,
+      scope: 'global',
+      name: 'fresh-svc',
+      share: 'global',
+      chosenVariantIndex: 0,
+      editOpen: true,
+      diffOpen: false,
+      diffTab: 'managed',
+      testState: 'idle',
+    };
+
+    expect(canSelectImportRow(baseRow, existing, projects)).toBe(true);
+    expect(isImportRowEffectivelySelected(baseRow, existing, projects)).toBe(true);
+
+    // 改名命中已托管服务（含大小写差异）立即归零 selected
+    const collidedByName = patchImportRowTarget(
+      baseRow,
+      { name: 'OpenViking' },
+      existing,
+      projects,
+    );
+    expect(collidedByName.selected).toBe(false);
+    expect(canSelectImportRow(collidedByName, existing, projects)).toBe(false);
+    expect(isImportRowEffectivelySelected(collidedByName, existing, projects)).toBe(false);
+
+    // 改作用域命中已托管项目服务同样立即归零 selected
+    const collidedByScope = patchImportRowTarget(
+      { ...baseRow, name: 'postgres-dev', selected: true },
+      { scope: 'ACME-API' },
+      existing,
+      projects,
+    );
+    expect(collidedByScope.selected).toBe(false);
+
+    // 改回不冲突名称后重新允许勾选，且不会恢复幽灵勾选
+    const renamedBack = patchImportRowTarget(
+      collidedByName,
+      { name: 'openviking-v2' },
+      existing,
+      projects,
+    );
+    expect(renamedBack.selected).toBe(false);
+    expect(canSelectImportRow(renamedBack, existing, projects)).toBe(true);
+
+    // 即使存在历史脏 selected: true，统一判定与重复检测也将其排除
+    const ghostRow: EditableImportCardState = { ...collidedByName, selected: true };
+    expect(isImportRowEffectivelySelected(ghostRow, existing, projects)).toBe(false);
+    const groups = buildImportCardGroups([
+      makeCandidate({ suggestedScope: 'global', suggestedName: 'openviking', fingerprint: 'fp1' }),
+      makeCandidate({ suggestedScope: 'global', suggestedName: 'other', fingerprint: 'fp2' }),
+    ]);
+    const dupes = detectDuplicateSelectedKeys(
+      groups,
+      { [groups[0].id]: ghostRow, [groups[1].id]: { ...ghostRow } },
+      projects,
+      existing,
+    );
+    expect(dupes.size).toBe(0);
+
+    // 对比卡片徽章文案与已托管禁用勾选交互保持一致
+    const src = fs.readFileSync(path.resolve(process.cwd(), 'src/pages/import-page.tsx'), 'utf8');
+    expect(src).not.toContain('勾选导入后将覆盖');
+    expect(src).toContain('改名或改作用域后可导入');
   });
 });

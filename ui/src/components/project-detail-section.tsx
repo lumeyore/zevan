@@ -1,0 +1,500 @@
+import { ArrowLeft, Code, PencilSimple, Trash } from '@phosphor-icons/react';
+import { useReducedMotion } from 'motion/react';
+import { ClientAvatar } from '@/components/client-icon';
+import { ConfirmDialog } from '@/components/confirm-dialog';
+import { CopyStateIcon } from '@/components/copy-state-icon';
+import { SectionErrorBoundary } from '@/components/error-boundary';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/motion/tabs';
+import { ProjectEditDialog } from '@/components/project-form-dialogs';
+import { ProjectIsolatedAccessDialog } from '@/components/project-isolated-access-dialog';
+import { ProjectRouteCanvas } from '@/components/project-route-canvas';
+import { ProjectServicesTab } from '@/components/project-services-tab';
+import { ProjectToolsTab } from '@/components/project-tools-tab';
+import { ToolOverrideDialog } from '@/components/tool-override-dialog';
+import { ToolPlaygroundCard } from '@/components/tool-playground-dialog';
+import { Button } from '@/components/ui/button';
+import { IconPickerDialog } from '@/components/upstream-icon';
+import { type UpstreamSavedContext, UpstreamSheet } from '@/components/upstream-sheet';
+import { useProjectDetailController } from '@/components/use-project-detail-controller';
+import { deleteProject, type GatewayEvent } from '@/lib/api';
+import { formatTime, getErrorMessage } from '@/lib/format';
+import { resolveProjectTagStyle } from '@/lib/palette';
+import {
+  formatProjectToolsTabLabel,
+  isProjectToolEnabled,
+  type ProjectDetailTab,
+} from '@/lib/project-helpers';
+import { useTheme } from '@/lib/theme';
+import { appToast } from '@/lib/toast';
+import { cn } from '@/lib/utils';
+
+export interface ProjectDetailSectionProps {
+  projectId: string;
+  onBack: () => void;
+  onRenamed: (nextId: string) => void;
+  refreshTrigger: number;
+  onSubscribeGatewayEvent?: (listener: (ev: GatewayEvent) => void) => () => void;
+  onOpenUpstream?: (scope: string, name: string) => void;
+  onChanged?: () => void;
+}
+
+/** 渲染项目详情页头、三页签切换壳层与关联弹窗 */
+export function ProjectDetailSection({
+  projectId,
+  onBack,
+  onRenamed,
+  refreshTrigger,
+  onSubscribeGatewayEvent,
+  onOpenUpstream,
+  onChanged,
+}: ProjectDetailSectionProps) {
+  const reduce = useReducedMotion();
+  const { resolved } = useTheme();
+  const isDark = resolved === 'dark';
+
+  const ctrl = useProjectDetailController({
+    projectId,
+    refreshTrigger,
+    onSubscribeGatewayEvent,
+    onChanged,
+  });
+
+  if (!ctrl.detail) {
+    if (ctrl.detailError) {
+      return (
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-5">
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="xs" onClick={onBack}>
+              <ArrowLeft className="size-3.5" />
+              返回
+            </Button>
+          </div>
+          <section className="flex flex-col items-center justify-center gap-2.5 rounded-[11px] border border-border bg-card py-12 text-center">
+            <p className="text-[0.8125rem] font-medium text-foreground">加载项目详情失败</p>
+            <p className="text-[0.75rem] text-ink-3">{ctrl.detailError}</p>
+            <Button size="sm" variant="outline" onClick={() => void ctrl.loadDetail(projectId)}>
+              重试
+            </Button>
+          </section>
+        </div>
+      );
+    }
+    return (
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-5">
+        <div className="h-24 animate-pulse rounded-[10px] bg-card-subtle" />
+        <div className="h-56 animate-pulse rounded-[10px] bg-card-subtle" />
+      </div>
+    );
+  }
+
+  const { detail } = ctrl;
+  const projectUpstreamEntries = Object.entries(detail.manifest.upstreams || {});
+  const projectTagStyle = resolveProjectTagStyle(detail.manifest.color, isDark);
+  const displayProjectName = detail.manifest.name.trim() || detail.id;
+  const trimmedNote = detail.manifest.note?.trim() || '';
+  const hasEnabledUpstreams = ctrl.exclusiveSummary.enabledCount > 0;
+  const toolsTabLabel = formatProjectToolsTabLabel({
+    totalTools: ctrl.preview?.tools.length ?? 0,
+    enabledTools: ctrl.totalEnabledTools,
+    unprobedCount: ctrl.exclusiveSummary.unprobedNames.length,
+  });
+
+  const testingToolKey = ctrl.playgroundTool
+    ? `${ctrl.playgroundTool.definedIn}/${ctrl.playgroundTool.upstream}::${ctrl.playgroundTool.originalName}`
+    : null;
+  const playgroundUpstreamDisabled = ctrl.playgroundTool
+    ? ctrl.disabledUpstreams.has(`${ctrl.playgroundTool.definedIn}/${ctrl.playgroundTool.upstream}`)
+    : false;
+  const playgroundUpstreamTitle = ctrl.playgroundTool
+    ? (detail.manifest.upstreams?.[ctrl.playgroundTool.upstream]?.title ??
+      ctrl.upstreamStatusMap[ctrl.playgroundTool.upstream]?.title ??
+      null)
+    : null;
+
+  return (
+    <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      <div className="min-h-0 flex-1 overflow-y-auto pb-6">
+        <Tabs
+          value={ctrl.detailTab}
+          onValueChange={(v) => ctrl.setDetailTab(v as ProjectDetailTab)}
+          variant="underline"
+          className="flex min-w-0 flex-1 flex-col"
+        >
+          {/* 一体化项目头：返回 + 名称备注 + 根目录 + 紧凑操作组 + 3 分段下划线 Tab */}
+          <header className="border-b border-border bg-card-subtle/30 px-6 pt-4 pb-0">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={onBack}
+                  className="h-7 shrink-0 rounded-[7px] px-2 text-[0.71875rem]"
+                >
+                  <ArrowLeft className="size-3.5" />
+                  返回
+                </Button>
+                <span
+                  className="size-2.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: projectTagStyle.hex }}
+                />
+                <h2 className="truncate text-[0.9375rem] font-semibold text-foreground">
+                  {displayProjectName}
+                </h2>
+                {displayProjectName.toLowerCase() !== detail.id.trim().toLowerCase() && (
+                  <span
+                    className="shrink-0 rounded-[5px] border px-1.5 py-[1px] font-mono text-[0.65625rem] font-medium"
+                    style={{
+                      backgroundColor: projectTagStyle.backgroundColor,
+                      borderColor: projectTagStyle.borderColor,
+                      color: projectTagStyle.color,
+                    }}
+                  >
+                    {detail.id}
+                  </span>
+                )}
+                {trimmedNote && (
+                  <span
+                    title={trimmedNote}
+                    className="min-w-0 max-w-[20rem] truncate text-[0.75rem] text-ink-3"
+                  >
+                    {trimmedNote}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() => ctrl.setEditDialogOpen(true)}
+                  className="h-7 rounded-[7px] px-2.5 text-[0.71875rem]"
+                >
+                  <PencilSimple className="size-3.5" />
+                  编辑
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() => ctrl.setSnippetOpen(true)}
+                  className="h-7 rounded-[7px] px-2.5 text-[0.71875rem]"
+                >
+                  <Code className="size-3.5" />
+                  独立接入
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() => ctrl.setDeleteOpen(true)}
+                  className="h-7 rounded-[7px] px-2.5 text-[0.71875rem] text-ink-2 hover:border-destructive/40 hover:text-destructive"
+                >
+                  <Trash className="size-3.5" />
+                  删除
+                </Button>
+              </div>
+            </div>
+
+            {/* 单行根目录路径与轻量复制按钮 */}
+            <div className="mt-2 flex min-w-0 items-center gap-2 text-[0.71875rem]">
+              <code
+                title={detail.manifest.root}
+                className="min-w-0 truncate font-mono text-ink-2 select-text"
+              >
+                {detail.manifest.root}
+              </code>
+              <button
+                type="button"
+                onClick={() => void ctrl.copyRootPath(detail.manifest.root, '已复制项目根目录')}
+                className={cn(
+                  'inline-flex h-5 shrink-0 items-center gap-1 rounded-[5px] px-1.5 text-[0.65625rem] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer',
+                  ctrl.rootCopied
+                    ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                    : 'text-ink-3 hover:bg-surface-hover hover:text-foreground',
+                )}
+              >
+                <CopyStateIcon copied={ctrl.rootCopied} className="size-3" />
+                <span>{ctrl.rootCopied ? '已复制' : '复制'}</span>
+              </button>
+            </div>
+
+            <TabsList className="mt-3 w-full gap-4 border-b-0">
+              <TabsTrigger value="services" className="min-h-0 py-2 text-[0.78125rem] tabular-nums">
+                专属服务 ({projectUpstreamEntries.length})
+              </TabsTrigger>
+              <TabsTrigger value="route" className="min-h-0 py-2 text-[0.78125rem]">
+                <span className="inline-flex items-center gap-1.5">
+                  <span>实时路由</span>
+                  {ctrl.boundClientIds.size > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="size-[6px] shrink-0 rounded-full bg-emerald-500"
+                    />
+                  )}
+                </span>
+              </TabsTrigger>
+              <TabsTrigger value="tools" className="min-h-0 py-2 text-[0.78125rem] tabular-nums">
+                {toolsTabLabel}
+              </TabsTrigger>
+            </TabsList>
+          </header>
+
+          {/* Tab 1：专属服务（首屏核心） */}
+          <TabsContent value="services" className="mt-0 px-6 py-5">
+            <ProjectServicesTab
+              projectId={projectId}
+              entries={projectUpstreamEntries}
+              exclusiveSummary={ctrl.exclusiveSummary}
+              upstreamStatusMap={ctrl.upstreamStatusMap}
+              overviewSnapshot={ctrl.overviewSnapshot}
+              upstreamFailures={ctrl.upstreamFailures}
+              testStates={ctrl.testStates}
+              togglingUpstreams={ctrl.togglingUpstreams}
+              batchTestingUnprobed={ctrl.batchTestingUnprobed}
+              offlineProjectRemoteCount={ctrl.offlineProjectRemoteCount}
+              recheckingOffline={ctrl.recheckingOffline}
+              onOpenAddUpstream={ctrl.openAddUpstreamSheet}
+              onBatchTestUnprobed={(names) => void ctrl.handleBatchTestUnprobed(names)}
+              onRecheckOffline={() => void ctrl.handleRecheckProjectOffline()}
+              onPickIcon={ctrl.setIconPickerTarget}
+              onTestUpstream={(uname, displayName) =>
+                void ctrl.handleTestProjectUpstream(uname, displayName)
+              }
+              onEditUpstream={(uname) => void ctrl.handleOpenEditUpstream(uname)}
+              onToggleUpstream={(uname, displayName, checked) =>
+                void ctrl.handleToggleProjectUpstreamEnabled(uname, displayName, checked)
+              }
+              onOpenUpstream={onOpenUpstream}
+            />
+          </TabsContent>
+
+          {/* Tab 2：实时路由（全宽大舞台） */}
+          <TabsContent value="route" className="mt-0 space-y-5 px-6 py-5">
+            <SectionErrorBoundary title="实时路由画布" resetKey={detail.id}>
+              <ProjectRouteCanvas
+                key={detail.id}
+                projectId={detail.id}
+                projectColor={detail.manifest.color}
+                onlineClients={ctrl.mergedOnlineClients}
+                boundClientIds={ctrl.boundClientIds}
+                projectServers={ctrl.projectCanvasServers}
+                otherProjectsCount={ctrl.otherProjectsCount}
+                otherUpstreamsCount={ctrl.otherUpstreamsCount}
+                latestProjectCall={ctrl.effectiveLatestProjectCall}
+                onSubscribeGatewayEvent={onSubscribeGatewayEvent}
+                onOpenUpstream={(uname) => onOpenUpstream?.(projectId, uname)}
+                onAddUpstream={ctrl.openAddUpstreamSheet}
+              />
+            </SectionErrorBoundary>
+
+            {detail.onlineSessions.length > 0 && (
+              <section className="space-y-2">
+                <div className="text-[0.75rem] font-semibold tabular-nums text-ink-2">
+                  当前绑定会话 ({detail.onlineSessions.length})
+                </div>
+                <div className="divide-y divide-border overflow-hidden rounded-[10px] border border-border bg-card">
+                  {detail.onlineSessions.map((s) => (
+                    <div
+                      key={s.id}
+                      className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-[0.75rem]"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <ClientAvatar
+                          name={s.agent || s.clientName || 'MCP Client'}
+                          clientKind={s.clientKind}
+                          isDark={isDark}
+                          size="xs"
+                        />
+                        <span className="font-medium text-foreground">
+                          {s.clientName || s.agent || 'MCP Client'}
+                        </span>
+                        {s.clientVersion && (
+                          <span className="text-[0.6875rem] text-ink-3">{s.clientVersion}</span>
+                        )}
+                        <span className="truncate font-mono text-[0.6875rem] text-ink-3">
+                          {s.id}
+                        </span>
+                      </div>
+                      <span className="text-[0.71875rem] tabular-nums text-ink-3">
+                        最近活跃 {formatTime(s.lastActiveTs)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+          </TabsContent>
+
+          {/* Tab 3：暴露工具（高呼吸感 + 待连接一步引导） */}
+          <TabsContent value="tools" className="mt-0 space-y-4 px-6 py-5">
+            <ProjectToolsTab
+              projectId={projectId}
+              preview={ctrl.preview}
+              previewAgent={ctrl.previewAgent}
+              previewAgentOptions={ctrl.previewAgentOptions}
+              previewSearch={ctrl.previewSearch}
+              groupedPreviewTools={ctrl.groupedPreviewTools}
+              collapsedGroups={ctrl.collapsedGroups}
+              expandedPreviewTools={ctrl.expandedPreviewTools}
+              togglingToolKeys={ctrl.togglingToolKeys}
+              totalEnabledTools={ctrl.totalEnabledTools}
+              totalEnabledPreviewTokens={ctrl.totalEnabledPreviewTokens}
+              knownProjectUpstreams={ctrl.knownProjectUpstreams}
+              exclusiveSummary={ctrl.exclusiveSummary}
+              projectUpstreamCount={projectUpstreamEntries.length}
+              hasEnabledUpstreams={hasEnabledUpstreams}
+              batchTestingUnprobed={ctrl.batchTestingUnprobed}
+              reduceMotion={Boolean(reduce)}
+              testingToolKey={testingToolKey}
+              disabledUpstreams={ctrl.disabledUpstreams}
+              onPreviewAgentChange={(nextVal) => void ctrl.handlePreviewAgentChange(nextVal)}
+              onPreviewSearchChange={ctrl.setPreviewSearch}
+              onToggleGroup={(upstream) =>
+                ctrl.setCollapsedGroups((prev) => ({
+                  ...prev,
+                  [upstream]: !prev[upstream],
+                }))
+              }
+              onToggleExpandTool={(exposedName) =>
+                ctrl.setExpandedPreviewTools((prev) => ({
+                  ...prev,
+                  [exposedName]: !prev[exposedName],
+                }))
+              }
+              onToggleProjectTool={(toolKey, exposedName, checked) =>
+                void ctrl.toggleProjectTool(toolKey, exposedName, checked)
+              }
+              onOpenOverride={ctrl.setOverrideTool}
+              onOpenPlayground={ctrl.setPlaygroundTool}
+              onBatchTestUnprobed={(names) => void ctrl.handleBatchTestUnprobed(names)}
+              onOpenAddUpstream={ctrl.openAddUpstreamSheet}
+            />
+          </TabsContent>
+        </Tabs>
+      </div>
+
+      {/* 右下角非阻塞单工具试运行悬浮卡片 */}
+      <ToolPlaygroundCard
+        open={ctrl.playgroundTool !== null}
+        onOpenChange={(open) => {
+          if (!open) ctrl.setPlaygroundTool(null);
+        }}
+        scope={ctrl.playgroundTool?.definedIn ?? projectId}
+        upstreamName={ctrl.playgroundTool?.upstream ?? ''}
+        upstreamTitle={playgroundUpstreamTitle}
+        upstreamDisabled={playgroundUpstreamDisabled}
+        tool={ctrl.playgroundTool}
+        isToolAllowed={
+          ctrl.playgroundTool ? isProjectToolEnabled(ctrl.playgroundTool, ctrl.disabledTools) : true
+        }
+        onAfterRun={() => {
+          void ctrl.loadDetail();
+          onChanged?.();
+        }}
+      />
+
+      {/* 单工具自定义居中轻弹窗 */}
+      <ToolOverrideDialog
+        open={ctrl.overrideTool !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) ctrl.setOverrideTool(null);
+        }}
+        scope={ctrl.overrideTool?.definedIn ?? projectId}
+        upstreamName={ctrl.overrideTool?.upstream ?? ''}
+        tool={ctrl.overrideTool}
+        onSaved={() => {
+          void ctrl.loadDetail();
+          onChanged?.();
+        }}
+      />
+
+      {/* 统一编辑项目弹窗 */}
+      <ProjectEditDialog
+        open={ctrl.editDialogOpen}
+        onOpenChange={ctrl.setEditDialogOpen}
+        projectId={detail.id}
+        revision={detail.revision}
+        initialName={detail.manifest.name}
+        initialRoot={detail.manifest.root}
+        initialNote={detail.manifest.note}
+        initialColor={detail.manifest.color}
+        disabledTools={detail.manifest.disabledTools}
+        onSaved={(finalId) => {
+          if (finalId !== detail.id) {
+            onRenamed(finalId);
+          } else {
+            void ctrl.loadDetail(finalId);
+          }
+          onChanged?.();
+        }}
+      />
+
+      {/* 独立接入配置弹窗 */}
+      <ProjectIsolatedAccessDialog
+        open={ctrl.snippetOpen}
+        onOpenChange={ctrl.setSnippetOpen}
+        projectId={detail.id}
+        projectName={displayProjectName}
+        entryUrl={detail.entryUrl}
+        entryTokens={ctrl.registeredTokens}
+        hasEnabledUpstreams={hasEnabledUpstreams}
+      />
+
+      {/* 删除项目二次确认弹窗 */}
+      <ConfirmDialog
+        open={ctrl.deleteOpen}
+        onOpenChange={ctrl.setDeleteOpen}
+        title={`确认删除项目 ${detail.id}`}
+        description="删除后将关闭关联实例，旧配置自动备份。"
+        confirmText="确认删除"
+        busyText="删除中…"
+        busy={ctrl.deletingProject}
+        onConfirm={async () => {
+          if (ctrl.deletingProject) return;
+          ctrl.setDeletingProject(true);
+          try {
+            await deleteProject(detail.id, detail.revision);
+            appToast.success(`已删除项目 ${detail.id}`);
+            ctrl.setDeleteOpen(false);
+            onChanged?.();
+            onBack();
+          } catch (err: unknown) {
+            appToast.error('删除项目失败', getErrorMessage(err));
+          } finally {
+            ctrl.setDeletingProject(false);
+          }
+        }}
+      />
+
+      <IconPickerDialog
+        open={ctrl.iconPickerTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !ctrl.savingUpstreamIcon) {
+            ctrl.setIconPickerTarget(null);
+          }
+        }}
+        serviceName={ctrl.iconPickerTarget?.name}
+        value={ctrl.iconPickerTarget?.icon}
+        saving={ctrl.savingUpstreamIcon}
+        onSave={ctrl.handleSaveProjectUpstreamIcon}
+      />
+
+      <UpstreamSheet
+        open={ctrl.sheetOpen}
+        onOpenChange={ctrl.setSheetOpen}
+        detail={ctrl.editingUpstream}
+        defaultScope={projectId}
+        projects={[projectId]}
+        onSaved={(saved: UpstreamSavedContext | undefined) => {
+          void ctrl.loadDetail();
+          onChanged?.();
+          if (saved?.autoProbing) {
+            ctrl.scheduleAutoProbeRefresh(projectId);
+          }
+        }}
+      />
+    </div>
+  );
+}

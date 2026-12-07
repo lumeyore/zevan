@@ -1,7 +1,9 @@
 import { CaretDown, Check, X } from '@phosphor-icons/react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ClientIcon, findPresetClient } from '@/components/client-icon';
 import { Tooltip } from '@/components/motion/tooltip';
+import { OVERLAY_ENTER_TRANSITION, OVERLAY_EXIT_TRANSITION } from '@/components/ui/overlays';
 import { GLOBAL_PROJECT_SENTINEL, normalizeCallProjectQueryValue } from '@/lib/api';
 import { resolveClientIconId } from '@/lib/format';
 import { useDismiss } from '@/lib/hooks/use-dismiss';
@@ -66,6 +68,7 @@ export function MultiFilterCombobox({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const optionRefs = useRef<Array<HTMLDivElement | null>>([]);
   const listboxId = useId();
+  const reduce = useReducedMotion();
   const [open, setOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const [internalDraft, setInternalDraft] = useState('');
@@ -172,7 +175,7 @@ export function MultiFilterCombobox({
                     e.stopPropagation();
                     handleRemoveValue(val);
                   }}
-                  className="inline-flex h-[22px] shrink-0 items-center gap-0.5 rounded-[5px] border border-border-strong bg-card-subtle pr-1 pl-1 text-foreground transition-colors hover:border-destructive/50 hover:bg-destructive/8 cursor-pointer select-none"
+                  className="inline-flex h-[22px] shrink-0 items-center gap-0.5 rounded-[5px] border border-border-strong bg-card-subtle pr-1 pl-1 text-foreground transition-colors hover:border-destructive/50 hover:bg-destructive/8 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer select-none"
                 >
                   {iconId ? (
                     <ClientIcon id={iconId} className="size-3.5" />
@@ -226,7 +229,7 @@ export function MultiFilterCombobox({
                     e.stopPropagation();
                     handleRemoveValue(val);
                   }}
-                  className="inline-flex size-3.5 shrink-0 items-center justify-center rounded-[3px] opacity-65 transition-opacity hover:opacity-100 cursor-pointer"
+                  className="relative inline-flex size-3.5 shrink-0 items-center justify-center rounded-[3px] opacity-65 transition-opacity hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-y-2 after:-inset-x-1.5"
                 >
                   <X className="size-2.5" />
                 </button>
@@ -258,7 +261,7 @@ export function MultiFilterCombobox({
                   e.stopPropagation();
                   handleRemoveValue(val);
                 }}
-                className="inline-flex size-3.5 shrink-0 items-center justify-center rounded-[3px] opacity-65 transition-opacity hover:opacity-100 cursor-pointer"
+                className="relative inline-flex size-3.5 shrink-0 items-center justify-center rounded-[3px] opacity-65 transition-opacity hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-y-2 after:-inset-x-1.5"
               >
                 <X className="size-2.5" />
               </button>
@@ -332,85 +335,101 @@ export function MultiFilterCombobox({
       </div>
 
       {/* 下拉多选菜单 */}
-      {open && (
-        <div
-          id={listboxId}
-          role="listbox"
-          aria-multiselectable="true"
-          aria-label={`${ariaLabel}候选列表`}
-          className={cn(
-            'absolute top-[calc(100%+4px)] left-0 right-0 z-40 max-h-56 overflow-y-auto rounded-[9px] border border-border-strong bg-popover p-1 text-popover-foreground shadow-[0_18px_40px_-14px_rgba(15,23,42,0.22)]',
-            isDark && 'shadow-[0_20px_44px_-14px_rgba(0,0,0,0.65)]',
-          )}
-        >
-          {filteredOptions.length === 0 ? (
-            <div className="px-2.5 py-2 text-[0.71875rem] text-ink-3">
-              {draft.trim()
-                ? `按回车添加自由筛选标签 “${draft.trim()}”`
-                : '暂无预设项，可直接输入后回车添加'}
-            </div>
-          ) : (
-            filteredOptions.map((opt, idx) => {
-              const picked = values.includes(opt.value);
-              const active = idx === highlightedIndex;
-              const clientIconId =
-                variant === 'client' ? resolveClientIconId(opt.value, opt.label) : null;
-              return (
-                <div
-                  key={opt.value}
-                  id={`${listboxId}-opt-${idx}`}
-                  ref={(el) => {
-                    optionRefs.current[idx] = el;
-                  }}
-                  role="option"
-                  tabIndex={-1}
-                  aria-selected={picked}
-                  onMouseEnter={() => setHighlightedIndex(idx)}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    handleToggleValue(opt.value);
-                  }}
-                  className={cn(
-                    'flex items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-[0.75rem] transition-colors cursor-pointer select-none',
-                    picked
-                      ? active
-                        ? 'bg-indigo-500/18 font-semibold text-foreground dark:bg-indigo-400/22'
-                        : 'bg-indigo-500/10 font-semibold text-foreground dark:bg-indigo-400/14'
-                      : active
-                        ? 'bg-surface-hover text-foreground'
-                        : 'text-foreground hover:bg-surface-hover',
-                  )}
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    {variant === 'client' &&
-                      (clientIconId ? (
-                        <ClientIcon id={clientIconId} className="size-4" />
-                      ) : (
-                        <span className="grid size-4 shrink-0 place-items-center rounded-[4px] bg-secondary text-[9px] font-bold text-ink-2">
-                          {buildNodeMonogram(opt.label)}
-                        </span>
-                      ))}
-                    {variant === 'project' && opt.colorHex && (
-                      <span
-                        className="size-1.5 shrink-0 rounded-full"
-                        style={{ backgroundColor: opt.colorHex }}
-                      />
-                    )}
-                    <span className={cn('truncate', opt.mono && 'font-mono')}>{opt.label}</span>
-                  </span>
-                  <Check
-                    weight="bold"
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            key="multi-filter-listbox"
+            id={listboxId}
+            role="listbox"
+            aria-multiselectable="true"
+            aria-label={`${ariaLabel}候选列表`}
+            initial={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.97, y: -3 }}
+            animate={{
+              opacity: 1,
+              scale: 1,
+              y: 0,
+              transition: reduce ? { duration: 0 } : OVERLAY_ENTER_TRANSITION,
+            }}
+            exit={
+              reduce
+                ? { opacity: 0, transition: { duration: 0 } }
+                : { opacity: 0, scale: 0.97, y: -3, transition: OVERLAY_EXIT_TRANSITION }
+            }
+            style={{ transformOrigin: 'top center' }}
+            className={cn(
+              'absolute top-[calc(100%+4px)] left-0 right-0 z-40 max-h-56 overflow-y-auto rounded-[10px] border border-border-strong bg-popover p-1 text-popover-foreground shadow-[0_18px_40px_-14px_rgba(15,23,42,0.22)]',
+              isDark && 'shadow-[0_20px_44px_-14px_rgba(0,0,0,0.65)]',
+            )}
+          >
+            {filteredOptions.length === 0 ? (
+              <div className="px-2.5 py-2 text-[0.71875rem] text-ink-3">
+                {draft.trim()
+                  ? `按回车添加自由筛选标签 “${draft.trim()}”`
+                  : '暂无预设项，可直接输入后回车添加'}
+              </div>
+            ) : (
+              filteredOptions.map((opt, idx) => {
+                const picked = values.includes(opt.value);
+                const active = idx === highlightedIndex;
+                const clientIconId =
+                  variant === 'client' ? resolveClientIconId(opt.value, opt.label) : null;
+                return (
+                  <div
+                    key={opt.value}
+                    id={`${listboxId}-opt-${idx}`}
+                    ref={(el) => {
+                      optionRefs.current[idx] = el;
+                    }}
+                    role="option"
+                    tabIndex={-1}
+                    aria-selected={picked}
+                    onMouseEnter={() => setHighlightedIndex(idx)}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleToggleValue(opt.value);
+                    }}
                     className={cn(
-                      'size-3.5 shrink-0',
-                      picked ? 'text-indigo-600 dark:text-indigo-400' : 'text-transparent',
+                      'flex items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-[0.75rem] transition-colors cursor-pointer select-none',
+                      picked
+                        ? active
+                          ? 'bg-indigo-500/18 font-semibold text-foreground dark:bg-indigo-400/22'
+                          : 'bg-indigo-500/10 font-semibold text-foreground dark:bg-indigo-400/14'
+                        : active
+                          ? 'bg-surface-hover text-foreground'
+                          : 'text-foreground hover:bg-surface-hover',
                     )}
-                  />
-                </div>
-              );
-            })
-          )}
-        </div>
-      )}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      {variant === 'client' &&
+                        (clientIconId ? (
+                          <ClientIcon id={clientIconId} className="size-4" />
+                        ) : (
+                          <span className="grid size-4 shrink-0 place-items-center rounded-[4px] bg-secondary text-[9px] font-bold text-ink-2">
+                            {buildNodeMonogram(opt.label)}
+                          </span>
+                        ))}
+                      {variant === 'project' && opt.colorHex && (
+                        <span
+                          className="size-1.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: opt.colorHex }}
+                        />
+                      )}
+                      <span className={cn('truncate', opt.mono && 'font-mono')}>{opt.label}</span>
+                    </span>
+                    <Check
+                      weight="bold"
+                      className={cn(
+                        'size-3.5 shrink-0',
+                        picked ? 'text-indigo-600 dark:text-indigo-400' : 'text-transparent',
+                      )}
+                    />
+                  </div>
+                );
+              })
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

@@ -97,7 +97,7 @@ export function ProjectRootInput({
         className="h-8 shrink-0 rounded-[8px] px-2.5 text-[0.75rem]"
       >
         <FolderOpen className="size-3.5 shrink-0" />
-        <span>选择</span>
+        <span>选择目录</span>
       </Button>
     </div>
   );

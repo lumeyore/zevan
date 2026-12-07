@@ -1,0 +1,122 @@
+import { type ComponentProps, type ComponentType, createElement, lazy } from 'react';
+import type { NavTab } from '@/components/zevan-glyph';
+
+/** 构造预热后可同步直出且类型恒定的懒加载条目 */
+function createLazyEntry<P extends object>(loader: () => Promise<ComponentType<P>>) {
+  let active: ComponentType<P> | null = null;
+  let pending: Promise<{ default: ComponentType<P> }> | null = null;
+
+  const load = () => {
+    if (!pending) {
+      pending = loader().then(
+        (comp) => {
+          if (!active) active = comp;
+          return { default: comp };
+        },
+        (err) => {
+          pending = null;
+          throw err;
+        },
+      );
+    }
+    return pending;
+  };
+
+  const Lazy = lazy(load);
+  return {
+    render(props: ComponentProps<typeof Lazy>) {
+      if (!active) active = Lazy;
+      return createElement(active, props as P);
+    },
+    preload: () => load().then(() => undefined),
+  };
+}
+
+export const upstreamsEntry = createLazyEntry(() =>
+  import('@/pages/upstreams-page').then((m) => m.UpstreamsPage),
+);
+export const projectsEntry = createLazyEntry(() =>
+  import('@/pages/projects-page').then((m) => m.ProjectsPage),
+);
+export const tokensEntry = createLazyEntry(() =>
+  import('@/pages/tokens-page').then((m) => m.TokensPage),
+);
+export const importEntry = createLazyEntry(() =>
+  import('@/pages/import-page').then((m) => m.ImportPage),
+);
+export const callsEntry = createLazyEntry(() =>
+  import('@/pages/calls-page').then((m) => m.CallsPage),
+);
+export const settingsEntry = createLazyEntry(() =>
+  import('@/pages/settings-page').then((m) => m.SettingsPage),
+);
+export const commandPaletteEntry = createLazyEntry(() =>
+  import('@/components/motion/command-palette').then((m) => m.CommandPalette),
+);
+
+export const TAB_PRELOADERS: Partial<Record<NavTab, () => Promise<unknown>>> = {
+  upstreams: upstreamsEntry.preload,
+  projects: projectsEntry.preload,
+  tokens: tokensEntry.preload,
+  import: importEntry.preload,
+  calls: callsEntry.preload,
+  settings: settingsEntry.preload,
+};
+
+const IDLE_PRELOAD_TIMEOUT_MS = 1200;
+const IDLE_PRELOAD_FALLBACK_MS = 400;
+const preloadedTabs = new Set<NavTab>();
+
+type IdleWindow = Window & {
+  requestIdleCallback?: (cb: () => void, options?: { timeout?: number }) => number;
+  cancelIdleCallback?: (handle: number) => void;
+};
+
+/** 幂等预加载指定视图分包 */
+export function preloadTab(key: NavTab): void {
+  const loader = TAB_PRELOADERS[key];
+  if (!loader || preloadedTabs.has(key)) return;
+  preloadedTabs.add(key);
+  void loader().catch(() => {
+    preloadedTabs.delete(key);
+  });
+}
+
+/** 幂等预加载命令面板分包 */
+export function preloadCommandPalette(): void {
+  void commandPaletteEntry.preload().catch(() => {});
+}
+
+/** 首屏稳定后在空闲时段静默预热其余视图分包 */
+export function scheduleIdleTabPreload(
+  preload: (key: NavTab) => void = preloadTab,
+  host: IdleWindow | undefined = typeof window !== 'undefined' ? (window as IdleWindow) : undefined,
+): () => void {
+  if (!host) return () => {};
+  let cancelled = false;
+  const run = () => {
+    if (cancelled) return;
+    for (const key of Object.keys(TAB_PRELOADERS) as NavTab[]) {
+      preload(key);
+    }
+  };
+
+  if (typeof host.requestIdleCallback === 'function') {
+    const id = host.requestIdleCallback(run, { timeout: IDLE_PRELOAD_TIMEOUT_MS });
+    return () => {
+      cancelled = true;
+      host.cancelIdleCallback?.(id);
+    };
+  }
+
+  const timer = host.setTimeout(run, IDLE_PRELOAD_FALLBACK_MS);
+  return () => {
+    cancelled = true;
+    host.clearTimeout(timer);
+  };
+}
+
+/** 重置预加载幂等记录 */
+export function resetTabPreloadState(): void {
+  preloadedTabs.clear();
+}

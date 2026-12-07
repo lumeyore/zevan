@@ -12,7 +12,8 @@
       "!!**/dist",
       "!!**/node_modules",
       "!!**/*.tsbuildinfo",
-      "!!**/public/favicon.svg"
+      "!!**/public/favicon.svg",
+      "!!**/src/lib/generated"
     ]
   },
   "formatter": {

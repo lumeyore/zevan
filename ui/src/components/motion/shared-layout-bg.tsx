@@ -23,7 +23,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { SPRING_LAYOUT } from '@/lib/ease';
+import { EASE_OUT, SPRING_LAYOUT } from '@/lib/ease';
 import { cn } from '@/lib/utils';
 
 export interface SharedLayoutBgProps extends Omit<HTMLAttributes<HTMLElement>, 'children'> {
@@ -38,13 +38,9 @@ export interface SharedLayoutBgProps extends Omit<HTMLAttributes<HTMLElement>, '
   pillContainerClassName?: string;
 }
 
-const variants: Variants = {
-  initial: { opacity: 0, filter: 'blur(6px)' },
-  animate: { opacity: 1, filter: 'blur(0px)' },
-  exit: (isActive: boolean) => (!isActive ? { opacity: 0, filter: 'blur(6px)' } : {}),
-};
+const FADE_TRANSITION = { duration: 0.12, ease: EASE_OUT } as const;
 
-const reducedVariants: Variants = {
+const variants: Variants = {
   initial: { opacity: 0 },
   animate: { opacity: 1 },
   exit: (isActive: boolean) => (!isActive ? { opacity: 0 } : {}),
@@ -102,10 +98,11 @@ export const SharedLayoutBg = forwardRef<HTMLElement, SharedLayoutBgProps>(funct
           <AnimatePresence custom={activeId !== null}>
             {activeId !== null ? (
               <motion.div
-                variants={reduce ? reducedVariants : variants}
+                variants={variants}
                 initial="initial"
                 animate="animate"
                 exit="exit"
+                transition={reduce ? { duration: 0 } : FADE_TRANSITION}
                 custom={activeId !== null}
                 className={cn('pointer-events-none absolute inset-y-0', pillContainerClassName)}
                 style={{ left: -inset, right: -inset }}

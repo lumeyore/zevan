@@ -2,23 +2,28 @@ import {
   ArrowsClockwise,
   ArrowsInSimple,
   ArrowsOutSimple,
-  Check,
   Code,
-  Copy,
   Play,
   WarningCircle,
   X,
 } from '@phosphor-icons/react';
+import { motion, useReducedMotion } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CopyStateIcon } from '@/components/copy-state-icon';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Label, Textarea } from '@/components/ui/input';
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/overlays';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  getPopoverMotionProps,
+} from '@/components/ui/overlays';
 import {
   type CallUpstreamToolResult,
   callUpstreamTool,
   type PlaygroundContentBlock,
-  type UpstreamToolItem,
 } from '@/lib/api';
 import { formatDuration, formatDurationExactMs } from '@/lib/format';
 import { useCopyFeedback } from '@/lib/toast';
@@ -69,10 +74,7 @@ function resolveSchemaTypeLabel(prop: Record<string, unknown>): string {
   return 'any';
 }
 
-/**
- * 解析 MCP 工具 JSON Schema 的 `properties` 与 `required`
- * 将必填参数排在前面并保持原有声明顺序
- */
+/** 解析 MCP 工具 JSON Schema 的 properties 与 required 并前置必填项 */
 export function parseToolSchemaParams(
   inputSchema?: Record<string, unknown> | null,
 ): ParsedSchemaParam[] {
@@ -311,24 +313,21 @@ export function formatPlaygroundOutput(result: CallUpstreamToolResult): string {
   return '（工具返回空内容）';
 }
 
+export interface ToolPlaygroundTarget {
+  originalName: string;
+  description?: string | null;
+  inputSchema?: Record<string, unknown> | null;
+}
+
 export interface ToolPlaygroundCardProps {
-  // 悬浮卡开启状态
   open: boolean;
-  // 开启状态变更回调
   onOpenChange: (open: boolean) => void;
-  // 所属作用域
   scope: string;
-  // 上游服务标识
   upstreamName: string;
-  // 上游展示标题
   upstreamTitle?: string | null;
-  // 上游是否已停用
   upstreamDisabled: boolean;
-  // 当前试运行工具
-  tool: UpstreamToolItem | null;
-  // 工具是否对客户端放行
+  tool: ToolPlaygroundTarget | null;
   isToolAllowed: boolean;
-  // 执行后刷新回调
   onAfterRun?: () => void;
 }
 
@@ -385,19 +384,11 @@ export function ToolPlaygroundCard({
 
   const validation = useMemo(() => validateArgsJson(argsText), [argsText]);
   const schemaParams = useMemo(() => parseToolSchemaParams(tool?.inputSchema), [tool?.inputSchema]);
-  const requiredFieldNames = useMemo(
-    () => schemaParams.filter((p) => p.required).map((p) => p.name),
-    [schemaParams],
-  );
   const formattedOutput = useMemo(() => (result ? formatPlaygroundOutput(result) : ''), [result]);
 
-  const handleResetTemplate = () => {
-    setArgsText(buildInitialArgsJson(tool?.inputSchema));
-  };
-
+  const handleResetTemplate = () => setArgsText(buildInitialArgsJson(tool?.inputSchema));
   const handleFormatArgs = () => {
-    if (!validation.valid) return;
-    setArgsText(JSON.stringify(validation.value, null, 2));
+    if (validation.valid) setArgsText(JSON.stringify(validation.value, null, 2));
   };
 
   const handleRun = useCallback(async () => {
@@ -434,53 +425,28 @@ export function ToolPlaygroundCard({
     await copyResult(formattedOutput, '已复制响应 JSON');
   };
 
+  const reduce = useReducedMotion();
+
   if (!open || !tool) return null;
 
   const renderStatusBadge = () => {
-    if (running) {
-      return (
-        <Badge variant="warning" className="rounded-[6px] font-mono tabular-nums">
-          调用中…
-        </Badge>
-      );
-    }
-    if (!result) {
-      return (
-        <Badge variant="secondary" className="rounded-[6px] font-mono tabular-nums">
-          待运行
-        </Badge>
-      );
-    }
-    const dur = formatDuration(result.durationMs);
-    if (result.ok) {
-      return (
-        <Badge
-          variant="success"
-          title={formatDurationExactMs(result.durationMs)}
-          className="rounded-[6px] font-mono tabular-nums"
-        >
-          {dur} · 200 OK
-        </Badge>
-      );
-    }
-    if (result.isError) {
-      return (
-        <Badge
-          variant="warning"
-          title={formatDurationExactMs(result.durationMs)}
-          className="rounded-[6px] font-mono tabular-nums"
-        >
-          {dur} · 工具错误
-        </Badge>
-      );
-    }
+    const dur = result ? formatDuration(result.durationMs) : '';
+    const [variant, text] = running
+      ? (['warning', '调用中…'] as const)
+      : !result
+        ? (['secondary', '待运行'] as const)
+        : result.ok
+          ? (['success', `${dur} · 200 OK`] as const)
+          : result.isError
+            ? (['warning', `${dur} · 工具错误`] as const)
+            : (['danger', `${dur} · 调用失败`] as const);
     return (
       <Badge
-        variant="danger"
-        title={formatDurationExactMs(result.durationMs)}
+        variant={variant}
+        title={result ? formatDurationExactMs(result.durationMs) : undefined}
         className="rounded-[6px] font-mono tabular-nums"
       >
-        {dur} · 调用失败
+        {text}
       </Badge>
     );
   };
@@ -513,13 +479,13 @@ export function ToolPlaygroundCard({
             type="button"
             onClick={() => void handleCopyResult()}
             className={cn(
-              'inline-flex h-5.5 items-center gap-1 rounded-[5px] border px-1.5 text-[0.65625rem] font-medium transition-colors cursor-pointer',
+              'inline-flex h-5.5 items-center gap-1 rounded-[5px] border px-1.5 text-[0.65625rem] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer',
               copied
                 ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                 : 'border-border bg-card text-ink-2 hover:border-border-strong hover:text-foreground',
             )}
           >
-            {copied ? <Check weight="bold" className="size-3" /> : <Copy className="size-3" />}
+            <CopyStateIcon copied={copied} className="size-3" />
             <span>{copied ? '已复制' : '复制 JSON'}</span>
           </button>
         </div>
@@ -544,9 +510,10 @@ export function ToolPlaygroundCard({
   return (
     <>
       {!expanded && (
-        <section
+        <motion.section
           aria-label={`单工具试运行 ${tool.originalName}`}
-          className="absolute right-3.5 bottom-3.5 z-30 flex w-[468px] max-w-[calc(100%-28px)] flex-col gap-2.5 rounded-[11px] border border-border-strong bg-popover p-4 text-popover-foreground shadow-[0_20px_44px_-14px_rgba(15,23,42,0.22),0_0_0_1px_rgba(17,18,20,0.08)] dark:shadow-[0_22px_48px_-14px_rgba(0,0,0,0.65),0_0_0_1px_rgba(255,255,255,0.1)]"
+          {...getPopoverMotionProps(reduce)}
+          className="absolute right-3.5 bottom-3.5 z-30 flex w-[468px] max-w-[calc(100%-28px)] origin-bottom-right flex-col gap-2.5 rounded-[10px] border border-border-strong bg-popover p-4 text-popover-foreground shadow-[0_20px_44px_-14px_rgba(15,23,42,0.22),0_0_0_1px_rgba(17,18,20,0.08)] dark:shadow-[0_22px_48px_-14px_rgba(0,0,0,0.65),0_0_0_1px_rgba(255,255,255,0.1)]"
         >
           {/* 顶栏标题、状态徽章与展开关闭 */}
           <div className="flex items-center justify-between gap-2">
@@ -580,7 +547,7 @@ export function ToolPlaygroundCard({
                 type="button"
                 aria-label="关闭试运行卡"
                 onClick={() => onOpenChange(false)}
-                className="inline-flex size-6 items-center justify-center rounded-[6px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground cursor-pointer"
+                className="relative inline-flex size-6 items-center justify-center rounded-[6px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-1"
               >
                 <X className="size-3.5" />
               </button>
@@ -610,10 +577,32 @@ export function ToolPlaygroundCard({
           </div>
 
           {/* 入参编辑区 */}
-          <div className="space-y-1">
-            {requiredFieldNames.length > 0 && (
-              <div className="font-mono text-[0.65625rem] text-ink-3">
-                必填参数: {requiredFieldNames.join(', ')}
+          <div className="space-y-1.5">
+            {schemaParams.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1 text-[0.65625rem]">
+                {schemaParams.slice(0, 6).map((p) => (
+                  <span
+                    key={p.name}
+                    title={
+                      p.description
+                        ? `${p.name} (${p.typeLabel}): ${p.description}`
+                        : `${p.name} (${p.typeLabel})`
+                    }
+                    className={cn(
+                      'inline-flex items-center gap-0.5 rounded-[5px] border px-1.5 py-[1px] font-mono',
+                      p.required
+                        ? 'border-border-strong bg-card text-foreground'
+                        : 'border-border bg-card-subtle text-ink-3',
+                    )}
+                  >
+                    <span>{p.name}</span>
+                    {p.required && <span className="text-amber-600 dark:text-amber-400">*</span>}
+                    <span className="opacity-70">:{p.typeLabel}</span>
+                  </span>
+                ))}
+                {schemaParams.length > 6 && (
+                  <span className="text-ink-3">+{schemaParams.length - 6}</span>
+                )}
               </div>
             )}
             <Textarea
@@ -664,7 +653,7 @@ export function ToolPlaygroundCard({
               {running ? (
                 <ArrowsClockwise className="size-3.5 animate-spin" />
               ) : (
-                <Play weight="fill" className="size-3" />
+                <Play weight="fill" className="size-3 translate-x-[0.5px]" />
               )}
               <span>{running ? '调用中…' : result ? '重新测试' : '运行测试'}</span>
             </Button>
@@ -672,7 +661,7 @@ export function ToolPlaygroundCard({
 
           {/* 三态结果反馈区 */}
           {renderFeedbackBody(false)}
-        </section>
+        </motion.section>
       )}
 
       {/* 展开宽大弹窗视图 */}
@@ -684,7 +673,7 @@ export function ToolPlaygroundCard({
           }
         }}
       >
-        <DialogContent className="w-[min(94vw,52rem)] max-w-[52rem] gap-3.5 rounded-[12px] p-5">
+        <DialogContent className="w-[min(94vw,52rem)] max-w-[52rem] gap-3.5 p-5">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3 pr-7">
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
@@ -725,14 +714,7 @@ export function ToolPlaygroundCard({
 
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <Label htmlFor="playground-wide-args">入参 JSON (arguments)</Label>
-                {requiredFieldNames.length > 0 && (
-                  <span className="rounded-[5px] border border-border bg-card-subtle px-1.5 py-[1px] font-mono text-[0.65625rem] text-ink-3">
-                    必填: {requiredFieldNames.join(', ')}
-                  </span>
-                )}
-              </div>
+              <Label htmlFor="playground-wide-args">入参 JSON (arguments)</Label>
               <div className="flex items-center gap-1.5">
                 <Button
                   type="button"
@@ -758,6 +740,22 @@ export function ToolPlaygroundCard({
                 </Button>
               </div>
             </div>
+
+            {schemaParams.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 rounded-[8px] border border-border bg-card-subtle/60 px-2.5 py-2 text-[0.6875rem]">
+                {schemaParams.map((p) => (
+                  <span
+                    key={p.name}
+                    title={p.description || `${p.name}: ${p.typeLabel}`}
+                    className="inline-flex items-center gap-1 rounded-[5px] border border-border bg-card px-1.5 py-[1px] font-mono text-[0.65625rem]"
+                  >
+                    <span className="font-medium text-foreground">{p.name}</span>
+                    {p.required && <span className="text-amber-600 dark:text-amber-400">*</span>}
+                    <span className="text-ink-3">{p.typeLabel}</span>
+                  </span>
+                ))}
+              </div>
+            )}
 
             <Textarea
               id="playground-wide-args"
@@ -807,7 +805,7 @@ export function ToolPlaygroundCard({
                   {running ? (
                     <ArrowsClockwise className="size-3.5 animate-spin" />
                   ) : (
-                    <Play weight="fill" className="size-3" />
+                    <Play weight="fill" className="size-3 translate-x-[0.5px]" />
                   )}
                   <span>{running ? '调用中…' : result ? '重新测试' : '运行测试'}</span>
                 </Button>

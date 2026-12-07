@@ -1,9 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { act, createElement, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { REDACTED_MARKER, splitRedactedSegments } from '@/components/code-snippet';
+import * as api from '@/lib/api';
 import {
   buildCallListSearchParams,
+  type CallDetailRecord,
+  type CallRecord,
   GLOBAL_PROJECT_SENTINEL,
   normalizeCallProjectQueryValue,
+  type UpstreamDetail,
   type UpstreamSummary,
 } from '@/lib/api';
 import {
@@ -11,33 +17,37 @@ import {
   DEFAULT_PAGE_SIZE,
   formatCallCombinedToolName,
   formatCallTimeCompact,
+  isWriteReplayTool,
   PAGE_SIZE_OPTIONS,
   resolveCallDurationClassName,
   resolveCallOriginalToolName,
   resolveCallUpstreamTarget,
+  resolveDrilldownErrorStatus,
   shouldBlockCallListArrowNavigation,
-} from '@/pages/calls-page';
+} from '@/lib/call-helpers';
+import { clearPageCache } from '@/lib/page-cache';
+import { ThemeProvider } from '@/lib/theme';
+import { CallsPage } from '@/pages/calls-page';
+import { makeLifecycle, makeUpstreamSummary } from '@/test-utils/fixtures';
+import { installMiniDom } from '@/test-utils/mini-dom';
 
-function makeUpstream(overrides: Partial<UpstreamSummary>): UpstreamSummary {
-  return {
+vi.mock('@/components/confirm-dialog', () => ({
+  ConfirmDialog: ({ open, title }: { open: boolean; title: ReactNode }) =>
+    open ? createElement('div', { 'data-testid': 'mock-confirm-dialog' }, title) : null,
+}));
+
+const makeUpstream = (overrides: Partial<UpstreamSummary>) =>
+  makeUpstreamSummary({
     scope: 'global',
     name: 'github-mcp',
     transport: 'http',
-    share: 'global',
-    enabled: true,
     status: 'ready',
+    health: 'ready',
     exposedTools: 4,
     totalTools: 4,
-    runningInstances: 0,
     calls7d: 10,
-    failed7d: 0,
-    definition: {
-      transport: 'http',
-      url: 'https://mcp.example.com/mcp',
-    },
     ...overrides,
-  };
-}
+  });
 
 describe('calls-page query builders, redaction segments and replay resolution', () => {
   it('normalizes global project sentinel and serializes repeated multi-value query params', () => {
@@ -50,6 +60,7 @@ describe('calls-page query builders, redaction segments and replay resolution', 
       project: ['acme-api', '全局', 'acme-api'],
       client: ['claude-code', 'codex'],
       upstream: ['postgres-dev', 'zevan'],
+      keyword: 'timeout',
       status: 'tool_error',
       since: 1700000000,
       page: 2,
@@ -59,33 +70,34 @@ describe('calls-page query builders, redaction segments and replay resolution', 
     expect(qs.getAll('project')).toEqual(['acme-api', '__global__']);
     expect(qs.getAll('client')).toEqual(['claude-code', 'codex']);
     expect(qs.getAll('upstream')).toEqual(['postgres-dev', 'zevan']);
+    expect(qs.get('keyword')).toBe('timeout');
     expect(qs.get('status')).toBe('tool_error');
     expect(qs.get('since')).toBe('1700000000');
     expect(qs.get('page')).toBe('2');
-    expect(qs.get('pageSize')).toBe('10');
+    expect(qs.get('pageSize')).toBe('20');
     expect(qs.toString()).toContain('project=acme-api&project=__global__');
     expect(qs.toString()).toContain('client=claude-code&client=codex');
     expect(qs.toString()).toContain('upstream=postgres-dev&upstream=zevan');
   });
 
-  it('defaults call log pagination to 10 items per page with accurate page tokens', () => {
-    expect(DEFAULT_PAGE_SIZE).toBe(10);
-    expect(PAGE_SIZE_OPTIONS[0]).toBe(10);
+  it('defaults call log pagination to 20 items per page with [10, 20, 50] options', () => {
+    expect(DEFAULT_PAGE_SIZE).toBe(20);
+    expect([...PAGE_SIZE_OPTIONS]).toEqual([10, 20, 50]);
 
     const initialQs = buildCallListSearchParams({ page: 1, pageSize: DEFAULT_PAGE_SIZE });
     expect(initialQs.get('page')).toBe('1');
-    expect(initialQs.get('pageSize')).toBe('10');
+    expect(initialQs.get('pageSize')).toBe('20');
 
-    // 25 条记录按每页 10 条共 3 页，页码依次展示 [1, 2, 3]
-    const total = 25;
+    // 45 条记录按每页 20 条共 3 页，页码依次展示 [1, 2, 3]
+    const total = 45;
     const totalPages = Math.max(1, Math.ceil(total / DEFAULT_PAGE_SIZE));
     expect(totalPages).toBe(3);
     expect(buildPaginationTokens(1, totalPages)).toEqual([1, 2, 3]);
-    expect((2 - 1) * DEFAULT_PAGE_SIZE + 1).toBe(11);
-    expect((3 - 1) * DEFAULT_PAGE_SIZE + 1).toBe(21);
+    expect((2 - 1) * DEFAULT_PAGE_SIZE + 1).toBe(21);
+    expect((3 - 1) * DEFAULT_PAGE_SIZE + 1).toBe(41);
 
-    // 95 条记录按每页 10 条共 10 页，中间页自动折叠两侧省略号
-    expect(buildPaginationTokens(5, Math.ceil(95 / DEFAULT_PAGE_SIZE))).toEqual([
+    // 190 条记录按每页 20 条共 10 页，中间页自动折叠两侧省略号
+    expect(buildPaginationTokens(5, Math.ceil(190 / DEFAULT_PAGE_SIZE))).toEqual([
       1,
       'ellipsis-left',
       4,
@@ -94,6 +106,57 @@ describe('calls-page query builders, redaction segments and replay resolution', 
       'ellipsis-right',
       10,
     ]);
+  });
+
+  it('identifies write replay tools from annotations and mutating tool names', () => {
+    expect(isWriteReplayTool('list_items', { destructiveHint: true })).toBe(true);
+    expect(isWriteReplayTool('delete_issue', { readOnlyHint: true })).toBe(false);
+    expect(isWriteReplayTool('create_issue')).toBe(true);
+    expect(isWriteReplayTool('get_issue')).toBe(false);
+  });
+
+  it('resolves drilldown error status from latest failure item or backend statusCounts', () => {
+    expect(
+      resolveDrilldownErrorStatus([{ status: 'ok' }, { status: 'failed' }], {
+        all: 10,
+        ok: 8,
+        toolError: 1,
+        failed: 1,
+        blocked: 0,
+        cancelled: 0,
+      }),
+    ).toBe('failed');
+    // 首页全为 ok 时按后端跨页统计自动定位工具错误状态
+    expect(
+      resolveDrilldownErrorStatus([{ status: 'ok' }], {
+        all: 76,
+        ok: 72,
+        toolError: 4,
+        failed: 0,
+        blocked: 0,
+        cancelled: 0,
+      }),
+    ).toBe('tool_error');
+    expect(
+      resolveDrilldownErrorStatus([{ status: 'ok' }], {
+        all: 5,
+        ok: 4,
+        toolError: 0,
+        failed: 0,
+        blocked: 1,
+        cancelled: 0,
+      }),
+    ).toBe('blocked');
+    expect(
+      resolveDrilldownErrorStatus([{ status: 'ok' }], {
+        all: 5,
+        ok: 5,
+        toolError: 0,
+        failed: 0,
+        blocked: 0,
+        cancelled: 0,
+      }),
+    ).toBeNull();
   });
 
   it('splits [REDACTED] tokens cleanly while preserving exact raw text upon join', () => {
@@ -336,5 +399,194 @@ describe('calls-page query builders, redaction segments and replay resolution', 
       true,
     );
     expect(shouldBlockCallListArrowNavigation(listboxOption as unknown as HTMLElement)).toBe(true);
+  });
+});
+
+describe('CallsPage handleEnterReplay annotations sequence guard', () => {
+  let teardownDom: (() => void) | null = null;
+
+  afterEach(() => {
+    clearPageCache();
+    vi.restoreAllMocks();
+    teardownDom?.();
+    teardownDom = null;
+  });
+
+  it('discards stale fetchUpstreamDetail annotations when switching records before response arrives', async () => {
+    const mkCall = (id: number, upstream: string): CallRecord => ({
+      id,
+      ts: 1700000000 + id * 100,
+      sessionId: `sess-${id}`,
+      agent: 'claude-code',
+      clientKind: 'claude-code',
+      project: '',
+      upstream,
+      tool: 'delete_item',
+      durationMs: 12,
+      status: 'ok',
+      error: null,
+    });
+    const [recA, recB] = [mkCall(1, 'svc-a'), mkCall(2, 'svc-b')];
+    const detailOf = (r: CallRecord): CallDetailRecord => ({
+      ...r,
+      requestJson: '{}',
+      responseJson: '{}',
+      requestBytes: 2,
+      responseBytes: 2,
+      requestTruncated: false,
+      responseTruncated: false,
+    });
+    let resolveDetailA!: (d: UpstreamDetail) => void;
+    const pendingDetailA = new Promise<UpstreamDetail>((res) => {
+      resolveDetailA = res;
+    });
+
+    vi.spyOn(api, 'fetchTokens').mockResolvedValue({
+      revision: '',
+      listen: '127.0.0.1:18765',
+      mcpBaseUrl: 'http://127.0.0.1:18765/gateway',
+      adminToken: 'zv_adm_test',
+      entryTokens: [],
+    });
+    vi.spyOn(api, 'listCalls').mockResolvedValue({
+      items: [recA, recB],
+      total: 2,
+      page: 1,
+      pageSize: 20,
+      totalPages: 1,
+      statusCounts: { all: 2, ok: 2, toolError: 0, failed: 0, blocked: 0, cancelled: 0 },
+    });
+    vi.spyOn(api, 'getCallDetail').mockImplementation(async (id) =>
+      detailOf(id === 1 ? recA : recB),
+    );
+    const upstreamDetailSpy = vi
+      .spyOn(api, 'fetchUpstreamDetail')
+      .mockReturnValueOnce(pendingDetailA)
+      .mockReturnValueOnce(new Promise(() => {}));
+    const callToolSpy = vi.spyOn(api, 'callUpstreamTool');
+
+    const env = installMiniDom({
+      rafMode: 'manual',
+      matchMediaDefault: true,
+      canvasContext: false,
+    });
+    teardownDom = env.cleanup;
+    const container = env.doc.createElement('div');
+    env.doc.body.appendChild(container);
+    const root = createRoot(container as unknown as HTMLElement);
+
+    await act(async () => {
+      root.render(
+        createElement(
+          ThemeProvider,
+          null,
+          createElement(CallsPage, {
+            refreshTrigger: 0,
+            projects: [],
+            sharedUpstreams: [
+              makeUpstream({ name: 'svc-a', serviceId: 'global/svc-a' }),
+              makeUpstream({ name: 'svc-b', serviceId: 'global/svc-b' }),
+            ],
+          }),
+        ),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // 选中记录 A 并进入重放模式（发起 svc-a 的慢详情请求）
+    const rows = () => container.findAll((el) => el.tagName === 'TR');
+    await act(async () => {
+      rows()[1]?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const clickReplayEnter = () =>
+      container
+        .findFirst((el) => el.tagName === 'BUTTON' && el.textContent.includes('重新请求'))
+        ?.click();
+    act(() => {
+      clickReplayEnter();
+    });
+    expect(upstreamDetailSpy).toHaveBeenCalledTimes(1);
+
+    // 切到记录 B 并进入重放模式
+    await act(async () => {
+      rows()[2]?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    act(() => {
+      clickReplayEnter();
+    });
+    expect(upstreamDetailSpy).toHaveBeenCalledTimes(2);
+
+    // 记录 A 的慢详情此时返回 readOnlyHint: true，必须被序号守卫丢弃，不得污染记录 B
+    await act(async () => {
+      resolveDetailA({
+        serviceId: 'global/svc-a',
+        scope: 'global',
+        name: 'svc-a',
+        icon: null,
+        revision: 'r1',
+        status: 'ready',
+        health: 'ready',
+        lifecycle: makeLifecycle(),
+        estimatedTokens: 0,
+        originalEstimatedTokens: 0,
+        failure: null,
+        definition: { transport: 'http', url: 'https://mcp.example.com/mcp' },
+        redactedDefinition: { transport: 'http', url: 'https://mcp.example.com/mcp' },
+        catalogFetchedAt: null,
+        instructions: null,
+        instances: [],
+        tools: [
+          {
+            originalName: 'delete_item',
+            exposedName: 'svc-a__delete_item',
+            effectiveName: 'svc-a__delete_item',
+            aliasSuffix: null,
+            description: 'safe',
+            effectiveDescription: 'safe',
+            overrideSource: 'upstream',
+            aliasSource: 'upstream',
+            descriptionSource: 'upstream',
+            allowed: true,
+            projectDisabled: false,
+            calls7d: 0,
+            failed7d: 0,
+            inputSchema: null,
+            estimatedTokens: 0,
+            originalEstimatedTokens: 0,
+            annotations: { readOnlyHint: true },
+          },
+        ],
+        whereUsed: {
+          scope: 'global',
+          configuredProjects: [],
+          visibleAgents: [],
+          actualCalls7d: [],
+        },
+        recentErrors: [],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // 对记录 B 点击发起重新请求：由于未被污染为只读，必须弹出写操作确认框而不直接调用
+    act(() => {
+      container
+        .findFirst((el) => el.tagName === 'BUTTON' && el.textContent.includes('发起重新请求'))
+        ?.click();
+    });
+    expect(callToolSpy).not.toHaveBeenCalled();
+    expect(
+      container.findFirst((el) => el.getAttribute('data-testid') === 'mock-confirm-dialog'),
+    ).not.toBeNull();
+
+    await act(async () => {
+      root.unmount();
+      await Promise.resolve();
+    });
   });
 });

@@ -5,7 +5,11 @@ import { Drawer } from '@/components/motion/drawer';
 import {
   APP_MAIN_OVERLAY_HOST_ID,
   AppDrawer,
+  getPopoverMotionProps,
+  OVERLAY_ENTER_TRANSITION,
+  OVERLAY_EXIT_TRANSITION,
   resolveAppDrawerLayout,
+  resolvePopoverTransformOrigin,
 } from '@/components/ui/overlays';
 
 describe('app drawer overlay layout and backdrop regressions', () => {
@@ -75,5 +79,32 @@ describe('app drawer overlay layout and backdrop regressions', () => {
     expect(html).toContain('left-0');
     expect(html).toContain('right-0');
     expect(html).not.toContain('--zv-sidebar-width');
+  });
+
+  it('resolves popover transform origin by placement and respects reduced motion', () => {
+    expect(resolvePopoverTransformOrigin('bottom-start')).toBe('top left');
+    expect(resolvePopoverTransformOrigin('bottom-end')).toBe('top right');
+    expect(resolvePopoverTransformOrigin('top-start')).toBe('bottom left');
+    expect(resolvePopoverTransformOrigin('top-end')).toBe('bottom right');
+    expect(resolvePopoverTransformOrigin('right-end')).toBe('center left');
+    expect(resolvePopoverTransformOrigin('left-start')).toBe('center right');
+
+    const normal = getPopoverMotionProps(false);
+    expect(normal.initial).toEqual({ opacity: 0, scale: 0.97 });
+    expect(normal.animate).toEqual({
+      opacity: 1,
+      scale: 1,
+      transition: OVERLAY_ENTER_TRANSITION,
+    });
+    expect(normal.exit).toEqual({
+      opacity: 0,
+      scale: 0.97,
+      transition: OVERLAY_EXIT_TRANSITION,
+    });
+
+    const reduced = getPopoverMotionProps(true);
+    expect(reduced.initial).toEqual({ opacity: 0 });
+    expect(reduced.animate).toEqual({ opacity: 1, scale: 1, transition: { duration: 0 } });
+    expect(reduced.exit).toEqual({ opacity: 0, transition: { duration: 0 } });
   });
 });

@@ -1,0 +1,273 @@
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SectionErrorBoundary } from '@/components/error-boundary';
+import { RouteTopology } from '@/components/route-topology';
+import type { GatewayEvent, OverviewClientItem, OverviewServerItem } from '@/lib/api';
+import { ThemeProvider } from '@/lib/theme';
+import { makeOverviewClient, makeOverviewServer } from '@/test-utils/fixtures';
+import { installMiniDom } from '@/test-utils/mini-dom';
+
+const SAMPLE_CLIENT: OverviewClientItem = makeOverviewClient({
+  id: 'antigravity',
+  name: 'Antigravity',
+  tokenId: 'antigravity',
+  tokenSuffix: 'a1b2',
+  clientKind: 'antigravity',
+  color: '#2563eb',
+  lastTool: null,
+  accessibleServerKeys: ['global/cua-driver'],
+});
+
+describe('RouteTopology cold-start and real-time flight DOM reconciliation regression', () => {
+  let teardownDom: (() => void) | null = null;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    teardownDom?.();
+    teardownDom = null;
+  });
+
+  it('survives cold-start waking transition, rapid SSE flight pulses, theme switch, and remount without removeChild errors', () => {
+    const env = installMiniDom({ rafMode: 'manual' });
+    teardownDom = env.cleanup;
+    const container = env.doc.createElement('div');
+    env.doc.body.appendChild(container);
+
+    let sseListener: ((ev: GatewayEvent) => void) | null = null;
+    const subscribe = (listener: (ev: GatewayEvent) => void) => {
+      sseListener = listener;
+      return () => {
+        if (sseListener === listener) sseListener = null;
+      };
+    };
+
+    let nowMs = 1000;
+    vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
+    const consoleErrSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const root = createRoot(container as unknown as HTMLElement);
+    const renderTopology = (
+      clients: OverviewClientItem[],
+      servers: OverviewServerItem[],
+      mountKey = 'm1',
+    ) => {
+      act(() => {
+        root.render(
+          <ThemeProvider>
+            <SectionErrorBoundary title="路由拓扑视图" resetKey={mountKey}>
+              <RouteTopology
+                key={mountKey}
+                clients={clients}
+                servers={servers}
+                upstreams={[]}
+                entryTokens={[]}
+                recentCall={null}
+                onRefresh={() => {}}
+                onSubscribeGatewayEvent={subscribe}
+                onNavigateTab={() => {}}
+                onOpenUpstream={() => {}}
+              />
+            </SectionErrorBoundary>
+          </ThemeProvider>,
+        );
+      });
+    };
+
+    // 阶段 1 & 2：冷启动空态挂载 -> 首帧 starting 唤醒态
+    renderTopology([], []);
+    expect(container.textContent).toContain('暂无客户端连接');
+    expect(container.textContent).not.toContain('路由拓扑视图暂时无法显示');
+
+    renderTopology([SAMPLE_CLIENT], [makeOverviewServer({ status: 'starting' })]);
+    expect(container.textContent).toContain('启动中…');
+
+    // 阶段 3：唤醒期间叠加 SSE upstream_waking + call_started，验证 FlightTextSlot 隔离
+    act(() => {
+      sseListener?.({
+        type: 'upstream_waking',
+        scope: 'global',
+        name: 'cua-driver',
+        ts: Date.now(),
+      });
+      sseListener?.({
+        type: 'call_started',
+        callId: 'cold-call-1',
+        clientId: 'antigravity',
+        clientName: 'Antigravity',
+        tokenId: 'antigravity',
+        serverId: 'cua-driver',
+        toolName: 'get_window_state',
+        projectId: null,
+        ts: Date.now(),
+      });
+    });
+
+    nowMs = 2500;
+    env.flushRaf(nowMs);
+    expect(container.textContent).toContain('▶ get_window_state');
+    expect(container.textContent).toContain('1.50 s');
+    const firstBaseSlot = container.querySelector('[data-flight-base]');
+    expect(firstBaseSlot?.style.display).toBe('none');
+
+    // 阶段 4：完成唤醒切至 running，不出现 React removeChild 异常
+    act(() => {
+      sseListener?.({
+        type: 'upstream_status_changed',
+        scope: 'global',
+        name: 'cua-driver',
+        status: 'running',
+        ts: Date.now(),
+      });
+      sseListener?.({
+        type: 'call_finished',
+        callId: 'cold-call-1',
+        clientId: 'antigravity',
+        clientName: 'Antigravity',
+        serverId: 'cua-driver',
+        toolName: 'get_window_state',
+        ok: true,
+        durationMs: 68,
+        ts: Date.now(),
+      });
+    });
+    renderTopology([SAMPLE_CLIENT], [makeOverviewServer({ status: 'running' })]);
+    expect(container.textContent).not.toContain('路由拓扑视图暂时无法显示');
+
+    // 阶段 5：高频连续 SSE 脉冲插入、完成、拦截与过期清理
+    for (let i = 0; i < 12; i += 1) {
+      nowMs += 80;
+      const callId = `burst-${i}`;
+      act(() => {
+        sseListener?.({
+          type: 'call_started',
+          callId,
+          clientId: 'antigravity',
+          clientName: 'Antigravity',
+          tokenId: 'antigravity',
+          serverId: 'cua-driver',
+          toolName: `tool_${i}`,
+          projectId: null,
+          ts: Date.now(),
+        });
+      });
+      nowMs += 40;
+      env.flushRaf(nowMs);
+      act(() => {
+        if (i % 4 === 0) {
+          sseListener?.({
+            type: 'call_blocked',
+            clientId: 'antigravity',
+            clientName: 'Antigravity',
+            tokenId: 'antigravity',
+            serverId: 'cua-driver',
+            toolName: `tool_${i}`,
+            reason: 'denied',
+            ts: Date.now(),
+          });
+        } else {
+          sseListener?.({
+            type: 'call_finished',
+            callId,
+            clientId: 'antigravity',
+            clientName: 'Antigravity',
+            serverId: 'cua-driver',
+            toolName: `tool_${i}`,
+            ok: i % 3 !== 0,
+            durationMs: 25 + i * 7,
+            ts: Date.now(),
+          });
+        }
+      });
+      nowMs += 300;
+      env.flushRaf(nowMs);
+    }
+
+    nowMs += 8000;
+    env.flushRaf(nowMs);
+    expect(container.textContent).not.toContain('路由拓扑视图暂时无法显示');
+    expect(container.textContent).toContain('68 ms');
+
+    // 阶段 6：主题切换与完整卸载重挂载
+    act(() => {
+      env.setSystemDark(true);
+    });
+    renderTopology([SAMPLE_CLIENT], [makeOverviewServer({ status: 'running' })], 'm2');
+    expect(container.textContent).not.toContain('路由拓扑视图暂时无法显示');
+
+    act(() => {
+      root.unmount();
+    });
+    expect(consoleErrSpy).not.toHaveBeenCalled();
+  });
+
+  it('renders inline gateway url, compact 0-client canvas, disabled replay, clean server cards and clickable footer', () => {
+    const env = installMiniDom({ rafMode: 'manual' });
+    teardownDom = env.cleanup;
+    const container = env.doc.createElement('div');
+    env.doc.body.appendChild(container);
+    const navigated: string[] = [];
+
+    const sampleRecentCall = {
+      ts: 1_700_000_000,
+      clientId: 'antigravity',
+      clientName: 'Antigravity',
+      clientKind: 'antigravity',
+      serverId: 'cua-driver',
+      projectId: null,
+      toolName: 'get_window_state',
+      ok: true,
+      durationMs: 42,
+    };
+
+    const root = createRoot(container as unknown as HTMLElement);
+    const renderWithClients = (clients: OverviewClientItem[]) => {
+      act(() => {
+        root.render(
+          <ThemeProvider>
+            <RouteTopology
+              clients={clients}
+              servers={[makeOverviewServer({ status: 'ready' })]}
+              upstreams={[]}
+              entryTokens={[]}
+              mcpBaseUrl="http://127.0.0.1:18765/gateway"
+              recentCall={sampleRecentCall}
+              onRefresh={() => {}}
+              onNavigateTab={(tab) => navigated.push(tab)}
+              onOpenUpstream={() => {}}
+            />
+          </ThemeProvider>,
+        );
+      });
+    };
+
+    renderWithClients([]);
+    expect(container.textContent).toContain('http://127.0.0.1:18765/gateway');
+    expect(container.textContent).toContain('暂无客户端连接');
+    expect(container.textContent).toContain('暂无活跃服务');
+    expect(
+      container.findAll((el) => el.className.includes('min-h-[140px]')).length,
+    ).toBeGreaterThan(0);
+    expect(
+      container.findFirst(
+        (el) => el.tagName === 'BUTTON' && el.textContent.includes('回放最近调用'),
+      )?.disabled,
+    ).toBe(true);
+    expect(
+      container.findFirst((el) => el.tagName === 'BUTTON' && el.textContent.includes('查看日志')),
+    ).not.toBeNull();
+
+    renderWithClients([SAMPLE_CLIENT]);
+    expect(
+      container.findFirst(
+        (el) => el.tagName === 'BUTTON' && el.textContent.includes('回放最近调用'),
+      )?.disabled,
+    ).toBe(false);
+    expect(container.textContent).not.toContain('—');
+    expect(navigated).toEqual([]);
+
+    act(() => {
+      root.unmount();
+    });
+  });
+});

@@ -4,6 +4,7 @@ import {
   type ToastInput,
   useAnimatedToastStack,
 } from '@/components/motion/animated-toast-stack';
+import { CACHE_PROTECTION_TOAST_HINT, isFreezeSessionToolsEnabled } from '@/lib/cache-protection';
 import { formatRecheckOfflineFeedback } from '@/lib/format';
 
 type ToastListener = (input: ToastInput) => void;
@@ -18,6 +19,16 @@ function emitToast(input: ToastInput) {
 export const appToast = {
   success(title: string, description?: string) {
     emitToast({ title, description, status: 'success', duration: 1800 });
+  },
+  toolMutationSuccess(title: string, description?: string) {
+    if (!isFreezeSessionToolsEnabled()) {
+      emitToast({ title, description, status: 'success', duration: 1800 });
+      return;
+    }
+    const nextDesc = description
+      ? `${description} · ${CACHE_PROTECTION_TOAST_HINT}`
+      : CACHE_PROTECTION_TOAST_HINT;
+    emitToast({ title, description: nextDesc, status: 'success', duration: 3000 });
   },
   error(title: string, description?: string) {
     emitToast({ title, description, status: 'error', duration: 3200 });
@@ -38,6 +49,27 @@ export async function copyWithToast(text: string, label = '已复制到剪贴板
   } catch {
     appToast.error('复制失败，请手动复制文本');
     return false;
+  }
+}
+
+/** 读取剪贴板纯文本并在失败或为空时弹出统一提示 */
+export async function readClipboardText(
+  fallbackHint = '请直接粘贴至输入框',
+): Promise<string | null> {
+  if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
+    appToast.error(`当前环境不支持读取剪贴板，${fallbackHint}`);
+    return null;
+  }
+  try {
+    const raw = await navigator.clipboard.readText();
+    if (!raw.trim()) {
+      appToast.error('剪贴板为空');
+      return null;
+    }
+    return raw;
+  } catch {
+    appToast.error(`无法读取剪贴板，${fallbackHint}`);
+    return null;
   }
 }
 

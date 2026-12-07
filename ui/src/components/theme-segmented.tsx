@@ -1,6 +1,7 @@
 import { Desktop, Moon, Sun } from '@phosphor-icons/react';
-import { motion, useReducedMotion } from 'motion/react';
+import { useReducedMotion } from 'motion/react';
 import type React from 'react';
+import { EASE_OUT_CSS } from '@/lib/ease';
 import { type ThemeMode, useTheme } from '@/lib/theme';
 import { cn } from '@/lib/utils';
 
@@ -10,15 +11,13 @@ const THEME_OPTIONS: Array<{ key: ThemeMode; icon: React.ElementType; label: str
   { key: 'dark', icon: Moon, label: '暗色' },
 ];
 
-export function ThemeSegmented({
-  layoutId = 'zevan-theme-pill',
-  className,
-}: {
-  layoutId?: string;
-  className?: string;
-}) {
+export function ThemeSegmented({ className }: { className?: string }) {
   const { mode, setMode } = useTheme();
   const reduce = useReducedMotion();
+  const activeIndex = Math.max(
+    0,
+    THEME_OPTIONS.findIndex((opt) => opt.key === mode),
+  );
 
   const handlePick = (event: React.MouseEvent<HTMLButtonElement>, nextMode: ThemeMode) => {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -28,8 +27,7 @@ export function ThemeSegmented({
   };
 
   return (
-    <motion.div
-      layoutRoot
+    <div
       role="radiogroup"
       aria-label="外观主题"
       className={cn(
@@ -37,6 +35,15 @@ export function ThemeSegmented({
         className,
       )}
     >
+      <span
+        aria-hidden="true"
+        style={{
+          width: 'calc((100% - 4px) / 3)',
+          transform: `translate3d(${activeIndex * 100}%, 0, 0)`,
+          transition: reduce ? 'none' : `transform 150ms ${EASE_OUT_CSS}`,
+        }}
+        className="pointer-events-none absolute inset-y-0.5 left-0.5 rounded-[7px] bg-card shadow-[var(--nav-shadow)]"
+      />
       {THEME_OPTIONS.map((opt) => {
         const selected = mode === opt.key;
         const Icon = opt.icon;
@@ -52,22 +59,11 @@ export function ThemeSegmented({
               selected ? 'text-foreground' : 'text-ink-2 hover:text-foreground',
             )}
           >
-            {selected && (
-              <motion.span
-                layoutId={layoutId}
-                transition={
-                  reduce
-                    ? { duration: 0 }
-                    : { type: 'spring', stiffness: 580, damping: 42, mass: 0.5 }
-                }
-                className="absolute inset-0 -z-10 rounded-[7px] bg-card shadow-[var(--nav-shadow)]"
-              />
-            )}
             <Icon weight={selected ? 'fill' : 'regular'} className="size-3.5 shrink-0" />
             <span>{opt.label}</span>
           </button>
         );
       })}
-    </motion.div>
+    </div>
   );
 }

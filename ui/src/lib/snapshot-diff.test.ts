@@ -1,10 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  buildFoldedDiffBlocks,
-  computeLineDiff,
-  maskSensitiveLine,
-  splitNormalizedLines,
-} from './snapshot-diff';
+import { buildFoldedDiffBlocks, computeLineDiff, splitNormalizedLines } from './snapshot-diff';
 
 describe('snapshot-diff', () => {
   it('computes exact line diff for Claude JSON config merge and archive', () => {
@@ -164,36 +159,9 @@ describe('snapshot-diff', () => {
     expect(folds[0].kind === 'fold' ? folds[0].lines.length : 0).toBe(14);
   });
 
-  it('masks sensitive JSON and TOML fields while preserving placeholders', () => {
-    expect(maskSensitiveLine('  "Authorization": "Bearer zv_ent_test_12345678",')).toBe(
-      '  "Authorization": "Bearer zv_ent••••••••••••5678",',
-    );
-    expect(maskSensitiveLine('  "api_key": "test-secret-abcdef9876",')).toBe(
-      '  "api_key": "test-s••••••••••••9876",',
-    );
-    expect(maskSensitiveLine('token = "test-secret-abcdef9876"')).toBe(
-      'token = "test-s••••••••••••9876"',
-    );
-    expect(maskSensitiveLine("password = 'short'")).toBe("password = '••••••••'");
-    expect(maskSensitiveLine('  "api_key": "<REDACTED>",')).toBe('  "api_key": "<REDACTED>",');
-    const envLine = '  "token": "$' + '{ZEVAN_TOKEN}",';
-    expect(maskSensitiveLine(envLine)).toBe(envLine);
-    const bearerEnvLine = '  "Authorization": "Bearer $' + '{ZEVAN_TOKEN}",';
-    expect(maskSensitiveLine(bearerEnvLine)).toBe(bearerEnvLine);
-    expect(maskSensitiveLine('  "Authorization": "Bearer <REDACTED>",')).toBe(
-      '  "Authorization": "Bearer <REDACTED>",',
-    );
-    expect(maskSensitiveLine('  "token_url": "http://127.0.0.1:18765/gateway",')).toBe(
-      '  "token_url": "http://127.0.0.1:18765/gateway",',
-    );
-    expect(
-      maskSensitiveLine(
-        '  "url": "https://alice:test-secret-pw123@mcp.example.com/sse?api_key=test-secret-abcdef9876#token=zv_ent_test_12345678",',
-      ),
-    ).toBe(
-      '  "url": "https://alice:test-s••••••••••••w123@mcp.example.com/sse?api_key=test-s••••••••••••9876#token=zv_ent••••••••••••5678",',
-    );
+  it('normalizes CRLF and trailing empty lines when splitting lines', () => {
     expect(splitNormalizedLines('a\r\nb\r\n')).toEqual(['a', 'b']);
+    expect(splitNormalizedLines('')).toEqual([]);
   });
 
   it('degrades oversized mid diff to linear delete-then-add while keeping prefix and suffix', () => {
@@ -243,5 +211,37 @@ describe('snapshot-diff', () => {
       { type: 'ctx', oldLine: 3 + count, newLine: 3 + count, text: '  "tail": true' },
       { type: 'ctx', oldLine: 4 + count, newLine: 4 + count, text: '}' },
     ]);
+  });
+
+  it('shows forward restore changes from current file to target snapshot', () => {
+    const currentFile = [
+      '{',
+      '  "mcpServers": {',
+      '    "zevan": { "url": "http://127.0.0.1:18765/gateway" }',
+      '  }',
+      '}',
+    ].join('\n');
+    const targetSnapshot = [
+      '{',
+      '  "mcpServers": {',
+      '    "legacy": { "command": "npx" }',
+      '  }',
+      '}',
+    ].join('\n');
+    const restoreDiff = computeLineDiff(currentFile, targetSnapshot);
+    expect(restoreDiff.removed).toBe(1);
+    expect(restoreDiff.added).toBe(1);
+    expect(restoreDiff.rows).toContainEqual({
+      type: 'del',
+      oldLine: 3,
+      newLine: null,
+      text: '    "zevan": { "url": "http://127.0.0.1:18765/gateway" }',
+    });
+    expect(restoreDiff.rows).toContainEqual({
+      type: 'add',
+      oldLine: null,
+      newLine: 3,
+      text: '    "legacy": { "command": "npx" }',
+    });
   });
 });

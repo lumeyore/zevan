@@ -1,0 +1,476 @@
+import { act, type ComponentType, createElement, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TooltipProvider } from '@/components/motion/tooltip';
+import {
+  buildResourceUsageSummary,
+  COLLAPSED_POPOVER_WIDTH_PX,
+  COLLAPSED_REFRESH_INTERVAL_MS,
+  computeResourcePopoverLayout,
+  getMemoryUsageToneClasses,
+  POPOVER_REFRESH_INTERVAL_MS,
+  SidebarResourceUsage,
+} from '@/components/sidebar-resource-usage';
+import type { OverviewResponse, UpstreamSummary } from '@/lib/api';
+import * as api from '@/lib/api';
+import { ThemeProvider } from '@/lib/theme';
+import { installMiniDom } from '@/test-utils/mini-dom';
+
+const Provider = TooltipProvider as ComponentType<{ delay?: number; children?: ReactNode }>;
+
+function makeUpstream(overrides: Partial<UpstreamSummary> = {}): UpstreamSummary {
+  return {
+    serviceId: 'svc',
+    scope: 'global',
+    name: 'svc',
+    title: null,
+    description: null,
+    icon: null,
+    transport: 'stdio',
+    share: 'global',
+    enabled: true,
+    managed: false,
+    sleepPolicy: 'on_demand',
+    idleSleepSec: 300,
+    status: 'running',
+    health: 'running',
+    lifecycle: {
+      state: 'running',
+      managed: false,
+      sleepPolicy: 'on_demand',
+      idleSleepSec: 300,
+      pid: 1234,
+      containerName: null,
+      memoryBytes: 64 * 1024 * 1024,
+      lastActiveAt: null,
+      startedAt: null,
+      restartCount: 0,
+      lastError: null,
+    },
+    exposedTools: 4,
+    totalTools: 4,
+    estimatedTokens: 1200,
+    originalEstimatedTokens: 1200,
+    runningInstances: 1,
+    calls7d: 0,
+    failed7d: 0,
+    agents: {},
+    definition: {
+      transport: 'stdio',
+      enabled: true,
+      command: 'node',
+      args: ['server.js'],
+    },
+    ...overrides,
+  };
+}
+
+function makeOverview(overrides: Partial<OverviewResponse> = {}): OverviewResponse {
+  return {
+    listen: '127.0.0.1:18765',
+    mcpBaseUrl: 'http://127.0.0.1:18765/gateway',
+    closeToTray: true,
+    freezeSessionTools: false,
+    frozenPendingSessions: 0,
+    selfMemoryBytes: 80 * 1024 * 1024,
+    entryTokenCount: 0,
+    entryTokens: [],
+    activeClients: [],
+    activeProjectIds: [],
+    servers: [],
+    tokenSummary: {
+      globalEnabledTokens: 0,
+      projectEnabledTokens: 0,
+      totalEnabledTokens: 0,
+    },
+    recentCall: null,
+    global: { upstreamCount: 0, defaultToolCount: 0, toolsByAgent: {} },
+    projects: [
+      {
+        id: 'proj-alpha',
+        name: 'Alpha 工程',
+        root: 'D:/Projects/alpha',
+        rootExists: true,
+        color: '#2ead94',
+        note: null,
+        upstreamCount: 1,
+        toolCount: 2,
+        onlineSessions: 0,
+        toolsByAgent: {},
+      },
+    ],
+    onlineSessions: 0,
+    runningInstances: 0,
+    callsToday: { total: 0, failed: 0 },
+    callsLast7Days: { total: 0, failed: 0 },
+    pending: {
+      compatibilityNotices: [],
+      reloadErrors: [],
+      unregisteredProjects: [],
+      unmappedClientInfos: [],
+      failedInstances: [],
+      unprobedUpstreams: [],
+    },
+    ...overrides,
+  };
+}
+
+describe('buildResourceUsageSummary', () => {
+  it('sums self memory and running managed/stdio children sorted by memory desc', () => {
+    const overview = makeOverview({ selfMemoryBytes: 90 * 1024 * 1024 });
+    const upstreams: UpstreamSummary[] = [
+      makeUpstream({
+        name: 'small-stdio',
+        title: 'Small STDIO',
+        lifecycle: {
+          state: 'running',
+          managed: false,
+          sleepPolicy: 'on_demand',
+          idleSleepSec: 300,
+          pid: 101,
+          containerName: null,
+          memoryBytes: 40 * 1024 * 1024,
+          lastActiveAt: null,
+          startedAt: null,
+          restartCount: 0,
+          lastError: null,
+        },
+      }),
+      makeUpstream({
+        scope: 'proj-alpha',
+        name: 'big-managed',
+        title: 'Big Managed',
+        transport: 'http',
+        managed: true,
+        status: 'starting',
+        lifecycle: {
+          state: 'starting',
+          managed: true,
+          sleepPolicy: 'on_demand',
+          idleSleepSec: 300,
+          pid: null,
+          containerName: 'zevan-alpha-mcp',
+          memoryBytes: 120 * 1024 * 1024,
+          lastActiveAt: null,
+          startedAt: null,
+          restartCount: 0,
+          lastError: null,
+        },
+        definition: {
+          transport: 'http',
+          enabled: true,
+          url: 'http://127.0.0.1:9100/mcp',
+          managed: { enabled: true, runtime: 'docker' },
+        },
+      }),
+      makeUpstream({
+        name: 'no-mem-stdio',
+        lifecycle: {
+          state: 'running',
+          managed: false,
+          sleepPolicy: 'on_demand',
+          idleSleepSec: 300,
+          pid: 202,
+          containerName: null,
+          memoryBytes: null,
+          lastActiveAt: null,
+          startedAt: null,
+          restartCount: 0,
+          lastError: null,
+        },
+      }),
+      // 忽略休眠态、停用态与非托管远程 HTTP 服务
+      makeUpstream({
+        name: 'sleeping-stdio',
+        status: 'sleeping',
+        lifecycle: {
+          state: 'sleeping',
+          managed: false,
+          sleepPolicy: 'on_demand',
+          idleSleepSec: 300,
+          pid: null,
+          containerName: null,
+          memoryBytes: 50 * 1024 * 1024,
+          lastActiveAt: null,
+          startedAt: null,
+          restartCount: 0,
+          lastError: null,
+        },
+      }),
+      makeUpstream({
+        name: 'remote-http',
+        transport: 'http',
+        managed: false,
+        status: 'running',
+        definition: { transport: 'http', enabled: true, url: 'https://example.com/mcp' },
+      }),
+      makeUpstream({
+        name: 'disabled-stdio',
+        enabled: false,
+      }),
+    ];
+
+    const res = buildResourceUsageSummary(overview, upstreams);
+    expect(res.selfMemoryBytes).toBe(90 * 1024 * 1024);
+    expect(res.children.map((c) => c.name)).toEqual(['big-managed', 'small-stdio', 'no-mem-stdio']);
+    expect(res.children[0].projectName).toBe('Alpha 工程');
+    expect(res.children[0].containerName).toBe('zevan-alpha-mcp');
+    expect(res.children[0].starting).toBe(true);
+    expect(res.totalMemoryBytes).toBe((90 + 120 + 40) * 1024 * 1024);
+  });
+
+  it('returns null totalMemoryBytes only when neither self nor any child has memory sampled', () => {
+    const emptyOverview = makeOverview({ selfMemoryBytes: null });
+    expect(buildResourceUsageSummary(emptyOverview, []).totalMemoryBytes).toBeNull();
+
+    const selfOnly = makeOverview({ selfMemoryBytes: 64 * 1024 * 1024 });
+    const res = buildResourceUsageSummary(selfOnly, []);
+    expect(res.children).toHaveLength(0);
+    expect(res.totalMemoryBytes).toBe(64 * 1024 * 1024);
+  });
+
+  it('prefers live runtime memory snapshots over stale overview/upstream values', () => {
+    const overview = makeOverview({ selfMemoryBytes: 60 * 1024 * 1024 });
+    const upstreams = [
+      makeUpstream({ name: 'svc-a' }),
+      makeUpstream({ scope: 'proj-alpha', name: 'svc-b' }),
+    ];
+    const res = buildResourceUsageSummary(overview, upstreams, {
+      selfMemoryBytes: 95 * 1024 * 1024,
+      services: [
+        { scope: 'global', name: 'svc-a', memoryBytes: 30 * 1024 * 1024 },
+        { scope: 'proj-alpha', name: 'svc-b', memoryBytes: 150 * 1024 * 1024 },
+      ],
+    });
+    expect(res.selfMemoryBytes).toBe(95 * 1024 * 1024);
+    expect(res.children.map((c) => c.name)).toEqual(['svc-b', 'svc-a']);
+    expect(res.totalMemoryBytes).toBe((95 + 150 + 30) * 1024 * 1024);
+  });
+
+  it('maps memory usage levels to green, amber, rose and neutral tone classes', () => {
+    expect(getMemoryUsageToneClasses('normal')).toEqual({
+      textClass: 'text-emerald-600 dark:text-emerald-400',
+      dotClass: 'bg-emerald-500',
+    });
+    expect(getMemoryUsageToneClasses('warn')).toEqual({
+      textClass: 'text-amber-600 dark:text-amber-400',
+      dotClass: 'bg-amber-500',
+    });
+    expect(getMemoryUsageToneClasses('high')).toEqual({
+      textClass: 'text-rose-600 dark:text-rose-400',
+      dotClass: 'bg-rose-500',
+    });
+    expect(getMemoryUsageToneClasses('unknown')).toEqual({
+      textClass: 'text-ink-3',
+      dotClass: 'bg-ink-3/55',
+    });
+  });
+
+  it('locks expanded resource popover inside sidebar bounds and pops right when collapsed', () => {
+    const viewport = { width: 1280, height: 800 };
+    const expandedRect = { left: 8, top: 690, right: 232, bottom: 720, width: 224, height: 30 };
+    const expanded = computeResourcePopoverLayout(expandedRect, viewport, false);
+    expect(expanded.left).toBe(8);
+    expect(expanded.width).toBe(224);
+    expect(expanded.left + expanded.width).toBe(expandedRect.right);
+    expect(expanded.bottom).toBe(800 - 690 + 8);
+    expect(expanded.transformOrigin).toBe('bottom left');
+
+    const collapsedRect = { left: 10, top: 690, right: 46, bottom: 722, width: 36, height: 32 };
+    const collapsed = computeResourcePopoverLayout(collapsedRect, viewport, true);
+    expect(collapsed.left).toBe(collapsedRect.right + 8);
+    expect(collapsed.width).toBe(COLLAPSED_POPOVER_WIDTH_PX);
+    expect(collapsed.bottom).toBe(800 - 722);
+    expect(collapsed.transformOrigin).toBe('bottom left');
+  });
+
+  it('tracks Compose project metadata in resource usage children', () => {
+    const composeSvc = makeUpstream({
+      name: 'demo-compose',
+      transport: 'http',
+      managed: true,
+      lifecycle: {
+        state: 'running',
+        managed: true,
+        sleepPolicy: 'on_demand',
+        idleSleepSec: 600,
+        pid: null,
+        containerName: null,
+        composeProject: 'demo-stack',
+        composeContainerCount: 2,
+        memoryBytes: 210 * 1024 * 1024,
+        lastActiveAt: null,
+        startedAt: null,
+        restartCount: 0,
+        lastError: null,
+      },
+      definition: {
+        transport: 'http',
+        enabled: true,
+        url: 'http://127.0.0.1:18080/mcp',
+        managed: {
+          enabled: true,
+          runtime: 'docker',
+          docker: { mode: 'compose', composeFiles: ['D:/Services/demo/compose.yml'] },
+        },
+      },
+    });
+    const res = buildResourceUsageSummary(makeOverview({ selfMemoryBytes: 50 * 1024 * 1024 }), [
+      composeSvc,
+    ]);
+    expect(res.children[0].isCompose).toBe(true);
+    expect(res.children[0].composeProject).toBe('demo-stack');
+    expect(res.totalMemoryBytes).toBe(260 * 1024 * 1024);
+  });
+});
+
+describe('SidebarResourceUsage polling cadence and visibility lifecycle', () => {
+  let teardownDom: (() => void) | null = null;
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    teardownDom?.();
+    teardownDom = null;
+  });
+
+  it('polls every 15s collapsed, 5s expanded, pauses on hidden, and resumes immediately on visible', async () => {
+    vi.useFakeTimers();
+    const env = installMiniDom({ rafMode: 'manual', canvasContext: false });
+    teardownDom = env.cleanup;
+
+    let callSeq = 0;
+    const fetchSpy = vi.spyOn(api, 'fetchRuntimeMemory').mockImplementation(async () => {
+      callSeq += 1;
+      return {
+        selfMemoryBytes: (100 + callSeq * 10) * 1024 * 1024,
+        services: [{ scope: 'global', name: 'svc', memoryBytes: 50 * 1024 * 1024 }],
+      };
+    });
+
+    const container = env.doc.createElement('div');
+    env.doc.body.appendChild(container);
+    const root = createRoot(container as unknown as HTMLElement);
+    const overview = makeOverview({ selfMemoryBytes: 80 * 1024 * 1024 });
+    const upstreams = [makeUpstream()];
+
+    await act(async () => {
+      root.render(
+        createElement(
+          ThemeProvider,
+          null,
+          createElement(
+            Provider,
+            { delay: 0 },
+            createElement(SidebarResourceUsage, {
+              overview,
+              upstreams,
+              collapsed: false,
+              onOpenUpstream: () => {},
+              onRefresh: () => {},
+            }),
+          ),
+        ),
+      );
+      await Promise.resolve();
+    });
+
+    // 收起态挂载不立即重复请求；15s 后低频刷新并更新收起态读数
+    expect(fetchSpy).toHaveBeenCalledTimes(0);
+    expect(container.textContent).toContain('144 MB');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(COLLAPSED_REFRESH_INTERVAL_MS - 1);
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(0);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('160 MB');
+
+    // 展开浮层立即拉取一次并切换为 5s 轮询
+    const triggerBtn = container.findFirst((el) => el.tagName === 'BUTTON');
+    await act(async () => {
+      triggerBtn?.click();
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(POPOVER_REFRESH_INTERVAL_MS);
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+
+    // 收起浮层保留最新 liveMemory（180 MB），切回 15s 间隔
+    await act(async () => {
+      triggerBtn?.click();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain('180 MB');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(POPOVER_REFRESH_INTERVAL_MS * 2);
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(POPOVER_REFRESH_INTERVAL_MS);
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
+
+    // 窗口不可见立即停表，60s 内 0 次请求；恢复可见立刻拉取一次并恢复 15s 轮询
+    await act(async () => {
+      env.doc.dispatchVisibility(true);
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
+
+    await act(async () => {
+      env.doc.dispatchVisibility(false);
+      await Promise.resolve();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(5);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(COLLAPSED_REFRESH_INTERVAL_MS);
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(6);
+
+    // 未登录 / overview 为空时停止后台轮询并清空 liveMemory
+    await act(async () => {
+      root.render(
+        createElement(
+          ThemeProvider,
+          null,
+          createElement(
+            Provider,
+            { delay: 0 },
+            createElement(SidebarResourceUsage, {
+              overview: null,
+              upstreams: [],
+              collapsed: false,
+              onOpenUpstream: () => {},
+              onRefresh: () => {},
+            }),
+          ),
+        ),
+      );
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(COLLAPSED_REFRESH_INTERVAL_MS * 2);
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(6);
+
+    // 卸载组件彻底清理定时器与监听器
+    await act(async () => {
+      root.unmount();
+      await Promise.resolve();
+    });
+    expect(env.visibilityListenerCount()).toBe(0);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(6);
+  });
+});

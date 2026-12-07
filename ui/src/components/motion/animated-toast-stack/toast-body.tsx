@@ -1,19 +1,22 @@
 'use client';
 
-import { AlertCircle, Bell, Check, Info, LoaderCircle, type LucideIcon, X } from 'lucide-react';
+import { Bell, Check, CircleNotch, Info, WarningCircle, X } from '@phosphor-icons/react';
 import { AnimatePresence, motion } from 'motion/react';
-import type { ReactNode } from 'react';
+import type { ComponentType, ReactNode } from 'react';
 import { Tooltip } from '@/components/motion/tooltip';
 import { EASE_OUT } from '@/lib/ease';
 import { cn } from '@/lib/utils';
 import type { AnimatedToast, ToastClassNames, ToastStatus } from './types';
 
-const STATUS_ICON: Record<ToastStatus, LucideIcon> = {
+const STATUS_ICON: Record<
+  ToastStatus,
+  ComponentType<{ className?: string; size?: number | string }>
+> = {
   neutral: Bell,
   info: Info,
-  loading: LoaderCircle,
+  loading: CircleNotch,
   success: Check,
-  error: AlertCircle,
+  error: WarningCircle,
 };
 
 // The chip stays neutral; only the icon carries the status colour.
@@ -25,8 +28,7 @@ const STATUS_COLOR: Record<ToastStatus, string> = {
   error: 'text-destructive',
 };
 
-// A status change (loading to success) morphs the icon and text in place.
-const SWAP = { duration: 0.24, ease: EASE_OUT } as const;
+const SWAP = { duration: 0.15, ease: EASE_OUT } as const;
 
 function Swap({
   id,
@@ -43,10 +45,10 @@ function Swap({
     <AnimatePresence mode="popLayout" initial={false}>
       <motion.span
         key={id}
-        initial={reduce ? { opacity: 0 } : { opacity: 0, y: 6, filter: 'blur(4px)' }}
-        animate={reduce ? { opacity: 1 } : { opacity: 1, y: 0, filter: 'blur(0px)' }}
-        exit={reduce ? { opacity: 0 } : { opacity: 0, y: -6, filter: 'blur(4px)' }}
-        transition={SWAP}
+        initial={reduce ? { opacity: 0 } : { opacity: 0, y: 6 }}
+        animate={reduce ? { opacity: 1 } : { opacity: 1, y: 0 }}
+        exit={reduce ? { opacity: 0 } : { opacity: 0, y: -6 }}
+        transition={reduce ? { duration: 0 } : SWAP}
         className={className}
       >
         {children}
@@ -111,7 +113,7 @@ export function ToastBody({
 
   const count =
     others > 0 ? (
-      <span className="inline-flex h-5 shrink-0 items-center rounded-md bg-foreground/[0.06] px-1.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+      <span className="inline-flex h-5 shrink-0 items-center rounded-md bg-foreground/[0.06] px-1.5 text-[0.65625rem] font-medium tabular-nums text-muted-foreground">
         <span aria-hidden="true">+{others}</span>
         <span className="sr-only">{moreLabel}</span>
       </span>

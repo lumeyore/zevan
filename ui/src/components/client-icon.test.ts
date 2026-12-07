@@ -84,6 +84,10 @@ describe('ClientIcon', () => {
     expect(markup).toContain('draggable="false"');
     expect(markup).toContain('rounded-[3px]');
     expect(markup).toContain('object-contain');
+    expect(markup).toContain('ring-1');
+    expect(markup).toContain('ring-inset');
+    expect(markup).toContain('ring-black/8');
+    expect(markup).toContain('dark:ring-white/10');
     expect(markup).toMatch(/src="[^"]+"/);
     expect(markup).not.toContain('<svg');
   });

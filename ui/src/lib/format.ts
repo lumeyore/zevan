@@ -1,90 +1,174 @@
-import type { TransportKind, UpstreamStatus } from '@/lib/api';
+import type { ManagedRuntimeKind, OverrideSource, SleepPolicy, TransportKind } from '@/lib/api';
 
-export interface UpstreamStatusMeta {
-  label: string;
-  variant: 'success' | 'warning' | 'danger' | 'secondary' | 'info';
-  /** 紧凑列表状态圆点配色类，与徽章语义一致 */
-  dotClass: string;
-  tip?: string;
-}
+export const TOOL_TOKEN_WARN_THRESHOLD = 1000;
+export const SERVICE_TOKEN_WARN_THRESHOLD = 8000;
+export const TOTAL_TOKEN_WARN_THRESHOLD = 30000;
 
 /**
- * 按运行状态与传输协议返回状态徽章元数据
- * - 仅活跃运行 `running` 或本轮已验活 `ready` 亮绿灯
- * - `standby` 呈灰点，区分 STDIO 待命与 HTTP/SSE 待检
- * - 失败与断开按协议区分连接异常与进程异常
+ * 全站统一 Token 估算格式化函数，恒定输出 `k` 缩写
+ * - `count <= 0` → `~0k`
+ * - `1 <= count < 1000` → 两位小数加 `k`，`< 10` 至少 `~0.01k`
+ * - `1000 <= count < 100000` → 一位小数加 `k`
+ * - `count >= 100000` → 取整加 `k`
  */
-export function getUpstreamStatusMeta(
-  status: UpstreamStatus,
-  transport?: TransportKind,
-): UpstreamStatusMeta {
-  const isRemote = transport === 'http' || transport === 'sse';
-  switch (status) {
-    case 'running':
-      return {
-        label: '运行中',
-        variant: 'success',
-        dotClass: 'bg-status',
-        tip: '存在活跃托管实例，可直接响应工具调用',
-      };
-    case 'ready':
-      return {
-        label: isRemote ? '在线' : '已就绪',
-        variant: 'success',
-        dotClass: 'bg-status',
-        tip: isRemote
-          ? '本轮已验证连通并同步工具目录，客户端可随时调用'
-          : '本轮已完成连接验证并同步工具目录，客户端可随时调用',
-      };
-    case 'standby':
-      if (isRemote) {
-        return {
-          label: '待检测',
-          variant: 'secondary',
-          dotClass: 'bg-ink-3/60',
-          tip: '已缓存历史工具目录，正在或尚未验证本次连通性',
-        };
+export function formatTokensK(count: number): string {
+  if (!Number.isFinite(count) || count <= 0) {
+    return '~0k';
+  }
+  if (count < 1000) {
+    const hundredths = Math.max(1, Math.round(count / 10));
+    if (hundredths >= 100) {
+      return '~1.0k';
+    }
+    return `~${(hundredths / 100).toFixed(2)}k`;
+  }
+  if (count < 100000) {
+    const tenths = Math.round(count / 100);
+    if (tenths >= 1000) {
+      return '~100k';
+    }
+    return `~${(tenths / 10).toFixed(1)}k`;
+  }
+  return `~${Math.round(count / 1000)}k`;
+}
+
+/** 格式化带正负号的 Token 增量估算 */
+export function formatTokensDeltaK(delta: number): string {
+  if (!Number.isFinite(delta) || delta === 0) {
+    return '~0k';
+  }
+  const sign = delta > 0 ? '+' : '-';
+  return `${sign}${formatTokensK(Math.abs(delta))}`;
+}
+
+/** 格式化工具描述精简节省的 Token 估算 */
+export function formatTokensSavedK(saved: number): string {
+  if (!Number.isFinite(saved) || saved === 0) {
+    return '无变化';
+  }
+  if (saved > 0) {
+    return `省 ${formatTokensK(saved)}`;
+  }
+  return `增 ${formatTokensK(Math.abs(saved))}`;
+}
+
+/** 生成悬停提示用的精确估算说明 */
+export function formatTokensTooltip(count: number, prefix = '估算约'): string {
+  const safe = Number.isFinite(count) && count > 0 ? Math.round(count) : 0;
+  return `${prefix} ${formatTokensK(safe)}（${safe.toLocaleString('en-US')}），实际消耗因模型分词器略有差异`;
+}
+
+export const TOTAL_MEMORY_WARN_BYTES = 256 * 1024 * 1024;
+export const TOTAL_MEMORY_HIGH_BYTES = 512 * 1024 * 1024;
+export const PROCESS_MEMORY_WARN_BYTES = 128 * 1024 * 1024;
+export const PROCESS_MEMORY_HIGH_BYTES = 256 * 1024 * 1024;
+
+export type MemoryUsageLevel = 'unknown' | 'normal' | 'warn' | 'high';
+export type MemoryUsageScope = 'total' | 'process';
+
+/** 按总内存或单进程阈值计算内存色阶档位 */
+export function resolveMemoryUsageLevel(
+  bytes?: number | null,
+  scope: MemoryUsageScope = 'total',
+): MemoryUsageLevel {
+  if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return 'unknown';
+  const warnAt = scope === 'total' ? TOTAL_MEMORY_WARN_BYTES : PROCESS_MEMORY_WARN_BYTES;
+  const highAt = scope === 'total' ? TOTAL_MEMORY_HIGH_BYTES : PROCESS_MEMORY_HIGH_BYTES;
+  if (bytes >= highAt) return 'high';
+  if (bytes >= warnAt) return 'warn';
+  return 'normal';
+}
+
+/** 格式化内存占用字节数 */
+export function formatMemoryBytes(bytes?: number | null): string {
+  if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return '—';
+  if (bytes === 0) return '0 MB';
+  const mb = bytes / (1024 * 1024);
+  if (mb < 1) return '< 1 MB';
+  return `${Math.round(mb)} MB`;
+}
+
+/** 格式化休眠策略与空闲超时短文案 */
+export function formatSleepPolicyLabel(policy?: SleepPolicy | null, idleSleepSec?: number): string {
+  switch (policy) {
+    case 'always_on':
+      return '常驻运行';
+    case 'manual':
+      return '手动启停';
+    default: {
+      const sec = idleSleepSec ?? 600;
+      if (sec <= 0) return '按需 · 不自动休眠';
+      if (sec >= 60) {
+        return `按需 · ${Math.round(sec / 60)}m`;
       }
-      return {
-        label: '按需待命',
-        variant: 'secondary',
-        dotClass: 'bg-ink-3/60',
-        tip: '已缓存工具目录，将在首次调用时按需启动进程',
-      };
-    case 'failed':
-      return {
-        label: isRemote ? '连接失败' : '启动失败',
-        variant: 'danger',
-        dotClass: 'bg-destructive',
-        tip: isRemote
-          ? '无法连接到目标服务，请确认服务已启动且地址与认证配置正确'
-          : '子进程启动或握手失败，请检查命令、参数与环境变量配置',
-      };
-    case 'exited':
-      return {
-        label: isRemote ? '连接断开' : '已退出',
-        variant: 'danger',
-        dotClass: 'bg-destructive',
-        tip: isRemote
-          ? '上游连接意外断开，重新测试连接或下次调用时将尝试重连'
-          : '托管子进程异常退出，下次调用或测试连接时将重新拉起',
-      };
-    case 'unprobed':
-      return {
-        label: '未探测',
-        variant: 'secondary',
-        dotClass: 'bg-ink-3/45',
-        tip: '尚未完成首次握手与工具拉取，请点击「测试连接」同步工具清单',
-      };
-    case 'disabled':
-      return {
-        label: '已停用',
-        variant: 'secondary',
-        dotClass: 'bg-ink-3/30',
-        tip: '服务已停用，不会对客户端暴露工具',
-      };
+      return `按需 · ${sec}s`;
+    }
   }
 }
+
+/** 格式化托管运行方式中文标签 */
+export function formatManagedRuntimeLabel(runtime?: ManagedRuntimeKind | null): string {
+  switch (runtime) {
+    case 'binary':
+      return '本地程序';
+    case 'python':
+      return 'Python 托管';
+    case 'node':
+      return 'Node 托管';
+    case 'docker':
+      return 'Docker 托管';
+    default:
+      return '托管进程';
+  }
+}
+
+/** 格式化工具自定义来源展示文案 */
+export function formatOverrideSourceLabel(source?: OverrideSource): string {
+  if (source === 'client') return '客户端自定义';
+  if (source === 'default') return '默认自定义';
+  return '已自定义';
+}
+
+/** 校验带保留名限制的作用域标识 */
+function validateScopedIdentifier(
+  raw: string,
+  label: string,
+  invalidCharsMessage: string,
+): string | null {
+  const value = raw.trim();
+  if (!value) {
+    return `请输入${label}`;
+  }
+  if (value.length > 64) {
+    return `${label}长度必须在 1 到 64 个字符之间`;
+  }
+  if (!/^[A-Za-z0-9_-]+$/.test(value)) {
+    return invalidCharsMessage;
+  }
+  const lower = value.toLowerCase();
+  if (lower === 'global' || lower === '__global__') {
+    return `${label} 不能使用保留名称 ${lower}`;
+  }
+  return null;
+}
+
+/** 校验工具别名后缀，匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` */
+export function validateToolAliasSuffix(raw: string): string | null {
+  const value = raw.trim();
+  if (!value) return null;
+  if (value.length > 64) {
+    return '工具别名后缀长度必须在 1 到 64 个字符之间';
+  }
+  if (!/^[A-Za-z0-9]/.test(value)) {
+    return '工具别名后缀必须以英文字母或数字开头';
+  }
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value)) {
+    return '工具别名后缀仅允许英文字母、数字、.、_ 和 -';
+  }
+  return null;
+}
+
+export { getUpstreamStatusMeta, type UpstreamStatusMeta } from '@/lib/upstream-health';
 
 export function formatTime(ts?: number | null): string {
   if (!ts) return '—';
@@ -399,25 +483,6 @@ export function formatUpstreamEndpoint(source: {
 }
 
 /**
- * 判断上游是否为可重检的离线远程服务
- * 命中已启用 `http`/`sse` 且处于失败、断开、待检或未探测
- */
-export function isOfflineRemoteUpstream(source: {
-  enabled?: boolean;
-  transport: TransportKind;
-  status: UpstreamStatus;
-}): boolean {
-  if (source.enabled === false) return false;
-  if (source.transport !== 'http' && source.transport !== 'sse') return false;
-  return (
-    source.status === 'failed' ||
-    source.status === 'exited' ||
-    source.status === 'standby' ||
-    source.status === 'unprobed'
-  );
-}
-
-/**
  * 按一键重检返回统计生成 Toast 提示文案与类型
  */
 export function formatRecheckOfflineFeedback(result: {
@@ -446,54 +511,11 @@ export function formatRecheckOfflineFeedback(result: {
 
 /** 校验项目 ID，限 1–64 位字母数字 - _，禁用保留名 global 与 __global__ */
 export function validateProjectId(raw: string): string | null {
-  const value = raw.trim();
-  if (!value) {
-    return '请输入项目 ID';
-  }
-  if (value.length > 64) {
-    return '项目 ID 长度必须在 1 到 64 个字符之间';
-  }
-  if (!/^[A-Za-z0-9_-]+$/.test(value)) {
-    return '项目 ID 仅支持英文字母（不限大小写）、数字、- 和 _，不可包含中文或特殊字符';
-  }
-  const lower = value.toLowerCase();
-  if (lower === 'global') {
-    return '项目 ID 不能使用保留名称 global';
-  }
-  if (lower === '__global__') {
-    return '项目 ID 不能使用保留名称 __global__';
-  }
-  return null;
-}
-
-/** 生成客户端接入配置片段，项目入口名用 `zevan-<项目id>` */
-export function buildMcpConfigSnippets(
-  mcpUrl: string,
-  tokenExpr: string,
-  codexAuthMode: 'inline' | 'env' = 'inline',
-  serverName = 'zevan',
-): { mcpJson: string; codexToml: string } {
-  const mcpJson = JSON.stringify(
-    {
-      mcpServers: {
-        [serverName]: {
-          type: 'http',
-          url: mcpUrl,
-          headers: {
-            Authorization: `Bearer ${tokenExpr}`,
-          },
-        },
-      },
-    },
-    null,
-    2,
+  return validateScopedIdentifier(
+    raw,
+    '项目 ID',
+    '项目 ID 仅支持英文字母（不限大小写）、数字、- 和 _，不可包含中文或特殊字符',
   );
-  const tomlKey = /^[A-Za-z0-9_-]+$/.test(serverName) ? serverName : JSON.stringify(serverName);
-  const codexToml =
-    codexAuthMode === 'env'
-      ? `[mcp_servers.${tomlKey}]\nurl = "${mcpUrl}"\nbearer_token_env_var = "ZEVAN_TOKEN"`
-      : `[mcp_servers.${tomlKey}]\nurl = "${mcpUrl}"\nhttp_headers = { "Authorization" = "Bearer ${tokenExpr}" }`;
-  return { mcpJson, codexToml };
 }
 
 export type ClientIconId =

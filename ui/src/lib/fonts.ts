@@ -444,12 +444,6 @@ export function resetSystemFontsCacheForTests(): void {
   resetDesktopSystemFontsCacheForTests();
 }
 
-/** 在后台静默预热系统字体列表缓存 */
-export function preloadAvailableSystemFonts(): void {
-  if (cachedLoadedFonts || inFlightLoadedFonts) return;
-  void loadAvailableSystemFonts().catch(() => {});
-}
-
 /** 采集当前运行环境可用的系统字体列表 */
 export async function loadAvailableSystemFonts(): Promise<LoadedSystemFonts> {
   if (cachedLoadedFonts) {

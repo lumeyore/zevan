@@ -5,38 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>Zevan · 本机 MCP 网关</title>
-    <script>
-      (() => {
-        try {
-          const root = document.documentElement;
-          const mode = localStorage.getItem('zevan_theme_mode') || 'system';
-          const isDark =
-            mode === 'dark' ||
-            (mode !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-          root.classList.toggle('dark', isDark);
-          root.style.colorScheme = isDark ? 'dark' : 'light';
-
-          const rawSize = Number(localStorage.getItem('zevan_font_size'));
-          const fontSize = Number.isFinite(rawSize) && rawSize >= 12 && rawSize <= 20 ? rawSize : 14;
-          const rootPx = `${((fontSize / 13) * 16).toFixed(4)}px`;
-          root.style.setProperty('--zv-root-size', rootPx);
-
-          const defaultStack =
-            '"Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, sans-serif';
-          const custom = (localStorage.getItem('zevan_custom_font') || '')
-            // biome-ignore lint/suspicious/noControlCharactersInRegex: 剔除字体名中的控制字符与转义字符
-            .replace(/["';\\{}(),\r\n\u0000-\u001f\u007f]/g, '')
-            .trim();
-          const family = custom
-            ? `"${custom}", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif`
-            : defaultStack;
-          root.style.setProperty('--zv-font-sans', family);
-
-          const collapsed = localStorage.getItem('zevan_sidebar_collapsed') === '1';
-          root.style.setProperty('--zv-sidebar-width', collapsed ? '3.5rem' : '12.75rem');
-        } catch {}
-      })();
-    </script>
+    <script src="/ui/theme-boot.js"></script>
   </head>
   <body class="antialiased selection:bg-primary/20 selection:text-foreground">
     <div id="root"></div>

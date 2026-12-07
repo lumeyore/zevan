@@ -1,7 +1,7 @@
 'use client';
 // beui.dev/components/motion/context-menu
 
-import { Check } from 'lucide-react';
+import { Check } from '@phosphor-icons/react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   cloneElement,
@@ -39,8 +39,8 @@ type MenuPoint = { x: number; y: number };
 const VIEWPORT_PADDING = 8;
 const LONG_PRESS_DELAY = 520;
 const LONG_PRESS_TOLERANCE = 10;
-const MORPH_DURATION = 0.3;
-const EXIT_DURATION = 0.2;
+const MORPH_DURATION = 0.16;
+const EXIT_DURATION = 0.11;
 
 type TriggerElementProps = React.HTMLAttributes<HTMLElement> & {
   ref?: Ref<HTMLElement>;
@@ -469,7 +469,7 @@ function ContextMenuPanel({
   };
 
   const clipHidden = collapsedClip(origin, size);
-  const clipShown = 'inset(0px 0px 0px 0px round 12px)';
+  const clipShown = 'inset(0px 0px 0px 0px round 10px)';
   const timing = (duration: number) =>
     modality === 'keyboard'
       ? { duration: 0 }
@@ -512,7 +512,7 @@ function ContextMenuPanel({
         }}
         onContextMenu={(event) => event.preventDefault()}
         className={cn(
-          'min-w-56 overflow-hidden rounded-2xl border border-border bg-background p-2 text-foreground outline-none',
+          'min-w-56 overflow-hidden rounded-[10px] border border-border-strong bg-popover p-1 text-popover-foreground outline-none',
           className,
         )}
       >
@@ -646,7 +646,7 @@ export function ContextMenuCheckboxItem({
               exit={{ opacity: 0, scale: context.reduce ? 1 : 0.75 }}
               transition={context.reduce ? { duration: 0.08 } : SPRING_PANEL}
             >
-              <Check aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={2.4} />
+              <Check aria-hidden="true" className="h-3.5 w-3.5" weight="bold" />
             </motion.span>
           ) : null}
         </AnimatePresence>
@@ -713,7 +713,7 @@ export function ContextMenuRadioItem({ value, children, ...props }: ContextMenuR
         <Check
           aria-hidden="true"
           className={cn('h-3.5 w-3.5 transition-opacity', checked ? 'opacity-100' : 'opacity-0')}
-          strokeWidth={2.4}
+          weight="bold"
         />
       </span>
     </ContextMenuItemBase>
@@ -732,7 +732,7 @@ export function ContextMenuLabel({ children, inset = false, className }: Context
   return (
     <div
       className={cn(
-        'px-3 pb-1 pt-1.5 text-[11px] font-medium uppercase tracking-[0.12em] text-muted-foreground',
+        'px-3 pb-1 pt-1.5 text-[0.65625rem] font-medium uppercase tracking-[0.12em] text-muted-foreground',
         inset && 'pl-9',
         className,
       )}
@@ -748,7 +748,7 @@ export interface ContextMenuSeparatorProps {
 }
 
 export function ContextMenuSeparator({ className }: ContextMenuSeparatorProps) {
-  return <hr className={cn('-mx-2 my-1 h-px border-0 bg-border', className)} />;
+  return <hr className={cn('-mx-1 my-1 h-px border-0 bg-border', className)} />;
 }
 
 export interface ContextMenuShortcutProps {
@@ -762,7 +762,7 @@ export function ContextMenuShortcut({ children, className }: ContextMenuShortcut
     <span
       aria-hidden="true"
       className={cn(
-        'ml-auto pl-4 text-[11px] font-medium tracking-wide text-muted-foreground',
+        'ml-auto pl-4 text-[0.65625rem] font-medium tracking-wide text-muted-foreground',
         className,
       )}
     >

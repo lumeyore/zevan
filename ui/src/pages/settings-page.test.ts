@@ -15,19 +15,12 @@ describe('settings-page runtime validation contract', () => {
     expect(validateListenAddress('')).not.toBeNull();
   });
 
-  it('enforces backend upper bounds for idleStop, sessionIdle, toolNameBudget and retentionDays', () => {
-    expect(validateIntSetting('1', 1, 1440, '实例空闲回收')).toBeNull();
-    expect(validateIntSetting('1440', 1, 1440, '实例空闲回收')).toBeNull();
-    expect(validateIntSetting('1441', 1, 1440, '实例空闲回收')).not.toBeNull();
-
-    expect(validateIntSetting('1440', 1, 1440, '会话超时')).toBeNull();
-    expect(validateIntSetting('1441', 1, 1440, '会话超时')).not.toBeNull();
-
-    expect(validateIntSetting('16', 16, 64, '工具名长度上限')).toBeNull();
-    expect(validateIntSetting('64', 16, 64, '工具名长度上限')).toBeNull();
-    expect(validateIntSetting('65', 16, 64, '工具名长度上限')).not.toBeNull();
-
+  it('enforces backend bounds for retentionDays integer setting', () => {
+    expect(validateIntSetting('1', 1, 3650, '日志保留')).toBeNull();
     expect(validateIntSetting('3650', 1, 3650, '日志保留')).toBeNull();
+    expect(validateIntSetting('0', 1, 3650, '日志保留')).not.toBeNull();
     expect(validateIntSetting('3651', 1, 3650, '日志保留')).not.toBeNull();
+    expect(validateIntSetting('3.5', 1, 3650, '日志保留')).not.toBeNull();
+    expect(validateIntSetting('', 1, 3650, '日志保留')).not.toBeNull();
   });
 });

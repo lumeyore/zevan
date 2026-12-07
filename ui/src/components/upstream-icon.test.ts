@@ -197,10 +197,12 @@ describe('upstream-icon catalog and persistence', () => {
       createElement(UpstreamIconButton, {
         icon: undefined,
         size: 'lg',
+        showEditBadge: true,
         onClick: () => {},
       }),
     );
     expect(displayFallbackHtml).toContain('data-upstream-icon="bridge"');
+    expect(displayFallbackHtml).toContain('data-upstream-icon-edit-badge="true"');
     expect(displayFallbackHtml).not.toContain('border-dashed');
   });
 });

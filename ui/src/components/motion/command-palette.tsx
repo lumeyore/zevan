@@ -1,10 +1,19 @@
 'use client';
 // beui.dev/components/blocks/command-palette
 
+import { MagnifyingGlass } from '@phosphor-icons/react';
 import { observeElementRect, useVirtualizer } from '@tanstack/react-virtual';
-import { type LucideIcon, Search } from 'lucide-react';
-import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from 'motion/react';
-import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import {
+  type ComponentType,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { searchCommands } from '@/lib/command-search';
 import { EASE_OUT } from '@/lib/ease';
@@ -13,6 +22,7 @@ import { useOnOpen } from '@/lib/hooks/use-on-open';
 import { useRowCursor } from '@/lib/hooks/use-row-cursor';
 import { useTouchCapable } from '@/lib/hooks/use-touch-capable';
 import { useMessages } from '@/lib/i18n';
+import { isImeComposingEvent, shouldToggleCommandPalette } from '@/lib/keyboard-guards';
 import { PresenceGate } from '@/lib/presence-gate';
 import { useScrollLock } from '@/lib/scroll-lock';
 import { cn } from '@/lib/utils';
@@ -28,8 +38,8 @@ export type CommandItem = {
   hint?: string;
   /** Extra search terms, such as aliases, that match this command. */
   keywords?: string[];
-  /** Lucide icon shown before the label. */
-  icon?: LucideIcon;
+  /** Icon shown before the label. */
+  icon?: ComponentType<{ className?: string; size?: number | string }>;
   /** Content shown after the label, such as a status tag. */
   badge?: ReactNode;
   /** Called when the command is chosen, before the palette closes. */
@@ -64,6 +74,8 @@ export interface CommandPaletteProps {
   emptyMessage?: string;
   /** Whether the palette is open, for controlled use. */
   open?: boolean;
+  /** Disable opening the palette via global shortcut when true. */
+  disabled?: boolean;
   /** Called with the new open state when the palette opens or closes. */
   onOpenChange?: (open: boolean) => void;
   /** Override any built-in string. `results` names items without a `group`. */
@@ -101,14 +113,10 @@ function writeRecent(key: string, ids: string[]) {
   }
 }
 
-// Opened by a shortcut many times a day, so it must read as instant: a short
-// fade and drop, no scale, and an exit that mirrors it a little faster.
-const PANEL_IN = { duration: 0.18, ease: EASE_OUT } as const;
-const PANEL_OUT = { duration: 0.14, ease: EASE_OUT } as const;
-const DROP_PX = 8;
-// The active row's tint follows arrow keys; a short tween keeps it on the row
-// without lag or overshoot.
-const HIGHLIGHT = { duration: 0.15, ease: EASE_OUT } as const;
+// 高频快捷键唤起面板：压缩至百毫秒内即时响应
+const PANEL_IN = { duration: 0.09, ease: EASE_OUT } as const;
+const PANEL_OUT = { duration: 0.07, ease: EASE_OUT } as const;
+const DROP_PX = 4;
 
 // Fixed sizes the list height is computed from; keep in step with the
 // classes below (p-2, label pt-1.5 pb-1 with a 16px line, mb-2, h-9 rows).
@@ -126,7 +134,7 @@ type Entry =
   | { kind: 'row'; key: string; item: CommandItem; index: number; size: number };
 
 const KEY =
-  'inline-flex h-5 min-w-5 items-center justify-center rounded-md border border-border px-1 font-sans text-[11px] text-muted-foreground';
+  'inline-flex h-5 min-w-5 items-center justify-center rounded-md border border-border px-1 font-sans text-[0.65625rem] text-muted-foreground';
 
 export function CommandPalette({
   items,
@@ -134,6 +142,7 @@ export function CommandPalette({
   placeholder: placeholderProp,
   emptyMessage: emptyMessageProp,
   open: controlledOpen,
+  disabled = false,
   onOpenChange,
   labels,
   recent = false,
@@ -167,14 +176,20 @@ export function CommandPalette({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === shortcut.toLowerCase()) {
+      if (
+        shouldToggleCommandPalette(e, {
+          shortcut,
+          open,
+          disabled,
+        })
+      ) {
         e.preventDefault();
         setOpen(!open);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, shortcut, setOpen]);
+  }, [open, disabled, shortcut, setOpen]);
 
   // A modal dialog: Tab stays inside, Escape closes, and focus goes back to
   // whatever opened it.
@@ -334,6 +349,9 @@ export function CommandPalette({
   }, [open]);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
+    if (isImeComposingEvent({ isComposing: e.nativeEvent.isComposing, keyCode: e.keyCode })) {
+      return;
+    }
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       moveActive(1);
@@ -341,7 +359,6 @@ export function CommandPalette({
       e.preventDefault();
       moveActive(-1);
     } else if (e.key === 'Enter') {
-      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
       // Enter on a focused button (a row, Clear recent) presses that button.
       if (e.target !== inputRef.current) return;
       e.preventDefault();
@@ -382,8 +399,8 @@ export function CommandPalette({
               aria-label={t('close')}
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
-              exit={{ opacity: 0, transition: PANEL_OUT }}
-              transition={PANEL_IN}
+              exit={{ opacity: 0, transition: reduce ? { duration: 0 } : PANEL_OUT }}
+              transition={reduce ? { duration: 0 } : PANEL_IN}
               {...gate}
               onClick={() => setOpen(false)}
               // A plain dim, no full-viewport blur: it keeps the page legible
@@ -409,10 +426,14 @@ export function CommandPalette({
                 role="dialog"
                 aria-modal="true"
                 aria-label={t('dialog')}
-                initial={{ opacity: 0, y: reduce ? 0 : -DROP_PX }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: reduce ? 0 : -DROP_PX, transition: PANEL_OUT }}
-                transition={PANEL_IN}
+                initial={reduce ? { opacity: 0 } : { opacity: 0, y: -DROP_PX, scale: 0.985 }}
+                animate={reduce ? { opacity: 1 } : { opacity: 1, y: 0, scale: 1 }}
+                exit={
+                  reduce
+                    ? { opacity: 0, transition: { duration: 0 } }
+                    : { opacity: 0, y: -DROP_PX, scale: 0.985, transition: PANEL_OUT }
+                }
+                transition={reduce ? { duration: 0 } : PANEL_IN}
                 {...gate}
                 onKeyDown={onKeyDown}
                 className={cn(
@@ -421,7 +442,10 @@ export function CommandPalette({
                 )}
               >
                 <div className="flex items-center gap-3 border-b border-border px-4">
-                  <Search aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                  <MagnifyingGlass
+                    aria-hidden="true"
+                    className="size-4 shrink-0 text-muted-foreground"
+                  />
                   <input
                     ref={inputRef}
                     value={query}
@@ -462,91 +486,76 @@ export function CommandPalette({
                         aria-hidden="true"
                         className="flex size-10 items-center justify-center rounded-lg border border-border"
                       >
-                        <Search className="size-4" />
+                        <MagnifyingGlass className="size-4" />
                       </span>
                       {emptyMessage}
                     </div>
                   ) : (
-                    // One namespace per query: the highlight glides between
-                    // rows while you arrow through them, but never flies across
-                    // a list that just re-filtered under it.
-                    <LayoutGroup id={`${uid}-${query}`}>
-                      <div
-                        className="relative w-full"
-                        style={{ height: virtualizer.getTotalSize() }}
-                      >
-                        {virtualizer.getVirtualItems().map((virtual) => {
-                          const entry = entries[virtual.index];
-                          if (!entry) return null;
-                          const place = {
-                            height: virtual.size,
-                            transform: `translateY(${virtual.start}px)`,
-                          };
-                          if (entry.kind === 'label') {
-                            return (
-                              <div
-                                key={virtual.key}
-                                aria-hidden
-                                style={place}
-                                className="absolute top-0 left-0 flex w-full items-end px-3 pb-1 text-xs font-medium text-muted-foreground"
-                              >
-                                {entry.group}
-                              </div>
-                            );
-                          }
-                          const { item: it, index: idx } = entry;
-                          const isActive = idx === active;
-                          const Icon = it.icon;
+                    <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+                      {virtualizer.getVirtualItems().map((virtual) => {
+                        const entry = entries[virtual.index];
+                        if (!entry) return null;
+                        const place = {
+                          height: virtual.size,
+                          transform: `translateY(${virtual.start}px)`,
+                        };
+                        if (entry.kind === 'label') {
                           return (
-                            <button
+                            <div
                               key={virtual.key}
-                              type="button"
-                              id={`${uid}-opt-${idx}`}
-                              role="option"
-                              aria-selected={isActive}
-                              // Not every option is in the DOM, so each says
-                              // where it sits in the whole list.
-                              aria-setsize={rows.length}
-                              aria-posinset={idx + 1}
-                              data-index={idx}
+                              aria-hidden
                               style={place}
-                              onMouseEnter={() => moveTo(it.id)}
-                              onClick={() => select(it)}
-                              className={cn(
-                                'absolute top-0 left-0 isolate flex w-full items-center gap-3 rounded-lg px-3 text-left text-sm transition-colors duration-150',
-                                isActive ? 'text-foreground' : 'text-muted-foreground',
-                              )}
+                              className="absolute top-0 left-0 flex w-full items-end px-3 pb-1 text-xs font-medium text-muted-foreground"
                             >
-                              {isActive ? (
-                                <motion.span
-                                  layoutId="active"
-                                  // A light tint of the text colour, not a gray fill.
-                                  className="absolute inset-0 z-0 rounded-lg bg-foreground/[0.06]"
-                                  transition={reduce ? { duration: 0 } : HIGHLIGHT}
-                                />
-                              ) : null}
-                              {Icon ? (
-                                <Icon
-                                  aria-hidden="true"
-                                  className="relative z-10 size-4 shrink-0"
-                                />
-                              ) : hasIcons ? (
-                                <span className="relative z-10 size-4 shrink-0" />
-                              ) : null}
-                              <span className="relative z-10 flex-1 truncate">{it.label}</span>
-                              {it.badge ? (
-                                <span className="relative z-10 shrink-0">{it.badge}</span>
-                              ) : null}
-                              {it.hint ? (
-                                <kbd className={cn(KEY, 'relative z-10 shrink-0 bg-background')}>
-                                  {it.hint}
-                                </kbd>
-                              ) : null}
-                            </button>
+                              {entry.group}
+                            </div>
                           );
-                        })}
-                      </div>
-                    </LayoutGroup>
+                        }
+                        const { item: it, index: idx } = entry;
+                        const isActive = idx === active;
+                        const Icon = it.icon;
+                        return (
+                          <button
+                            key={virtual.key}
+                            type="button"
+                            id={`${uid}-opt-${idx}`}
+                            role="option"
+                            aria-selected={isActive}
+                            aria-setsize={rows.length}
+                            aria-posinset={idx + 1}
+                            data-index={idx}
+                            style={place}
+                            onMouseEnter={() => moveTo(it.id)}
+                            onClick={() => select(it)}
+                            className={cn(
+                              'absolute top-0 left-0 isolate flex w-full items-center gap-3 rounded-lg px-3 text-left text-sm transition-colors duration-100',
+                              isActive ? 'text-foreground' : 'text-muted-foreground',
+                            )}
+                          >
+                            {isActive ? (
+                              <span
+                                aria-hidden="true"
+                                className="pointer-events-none absolute inset-0 z-0 rounded-lg bg-foreground/[0.06]"
+                              />
+                            ) : null}
+                            {Icon ? (
+                              <Icon aria-hidden="true" className="relative z-10 size-4 shrink-0" />
+                            ) : hasIcons ? (
+                              <span className="relative z-10 size-4 shrink-0" />
+                            ) : null}
+                            <span className="relative z-10 flex-1 truncate">{it.label}</span>
+                            {it.badge ? (
+                              <span className="relative z-10 shrink-0">{it.badge}</span>
+                            ) : null}
+                            {it.hint ? (
+                              <kbd className={cn(KEY, 'relative z-10 shrink-0 bg-background')}>
+                                {it.hint}
+                              </kbd>
+                            ) : null}
+                          </button>
+                        );
+                      })}
+                    </div>
                   )}
                 </div>
                 {/* Key hints for keyboards, and Clear recent. The button sits

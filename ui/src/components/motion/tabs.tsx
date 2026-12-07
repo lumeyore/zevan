@@ -1,22 +1,14 @@
 'use client';
 // beui.dev/components/motion/tabs
 
-import { ChevronLeft, ChevronRight } from 'lucide-react';
-import {
-  cancelFrame,
-  frame,
-  MotionConfig,
-  type MotionValue,
-  motion,
-  type Transition,
-  useReducedMotion,
-  useSpring,
-} from 'motion/react';
+import { CaretLeft, CaretRight } from '@phosphor-icons/react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   type ButtonHTMLAttributes,
   createContext,
   type HTMLAttributes,
   type KeyboardEvent,
+  type MutableRefObject,
   type ReactNode,
   useCallback,
   useContext,
@@ -26,7 +18,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { EASE_OUT, SPRING_SWAP } from '@/lib/ease';
+import { EASE_OUT_CSS, SPRING_SWAP } from '@/lib/ease';
 import { useMessages } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 
@@ -45,23 +37,15 @@ type IconDisplay = 'always' | 'selected';
 type Ctx = {
   value: string;
   setValue: (v: string) => void;
-  layoutId: string;
   variant: Variant;
   icons: IconDisplay;
-  /** The pill's box in the list, for tabs whose width changes as they're selected. */
-  track: Track;
-  /** Whether the tracked pill has been measured; until then CSS places it. */
-  placed: boolean;
-  setPlaced: (placed: boolean) => void;
-  /**
-   * The one tab Tab reaches: the selected tab, or the first enabled one when
-   * nothing enabled is selected. `null` until the triggers have registered,
-   * when every enabled tab stays reachable.
-   */
+  tabElementsRef: MutableRefObject<Map<string, HTMLButtonElement>>;
+  registerTabElement: (value: string, el: HTMLButtonElement | null) => void;
+  activeIndicatorClassName?: string;
+  registerIndicatorClass: (value: string, className?: string) => void;
   tabStop: string | null;
   registerTab: (value: string, disabled: boolean) => void;
   unregisterTab: (value: string) => void;
-  /** Values with a mounted panel, so triggers only point at panels that exist. */
   panels: ReadonlySet<string>;
   registerPanel: (value: string) => void;
   unregisterPanel: (value: string) => void;
@@ -70,8 +54,6 @@ type Ctx = {
   t: (key: keyof TabsMessages) => string;
 };
 
-type Track = Record<'x' | 'y' | 'width' | 'height', MotionValue<number>>;
-
 const TabsCtx = createContext<Ctx | null>(null);
 
 function useTabs() {
@@ -79,16 +61,6 @@ function useTabs() {
   if (!ctx) throw new Error('Tabs.* must be used inside <Tabs>');
   return ctx;
 }
-
-// Settle without overshoot: a scrollable tab list would turn even a small
-// overshoot into a transient scrollbar and layout shift.
-// Scale stiffness and damping together for a quicker glide with the same feel.
-const transition: Transition = {
-  type: 'spring',
-  stiffness: 560,
-  damping: 44,
-  mass: 0.55,
-};
 
 /**
  * Pass a union of tab values as `T` (or let `value` infer it) and
@@ -120,29 +92,45 @@ export function Tabs<T extends string = string>({
   icons?: IconDisplay;
   /** Override any built-in string. */
   labels?: Partial<TabsMessages>;
-  children: ReactNode;
+  children?: ReactNode;
   className?: string;
 }) {
   const t = useMessages('tabs', tabsMessages, labels);
   const [internal, setInternal] = useState<string>(defaultValue ?? '');
-  const layoutId = useId();
-  const reduce = useReducedMotion();
   const controlled = value !== undefined;
   const current = controlled ? value : internal;
   const setValue = useCallback(
     (v: string) => {
       if (!controlled) setInternal(v);
-      // Triggers only carry values from `T`, so the string is one of them.
       onValueChange?.(v as T);
     },
     [controlled, onValueChange],
   );
-  const x = useSpring(0, transition);
-  const y = useSpring(0, transition);
-  const width = useSpring(0, transition);
-  const height = useSpring(0, transition);
-  const track = useMemo(() => ({ x, y, width, height }), [x, y, width, height]);
-  const [placed, setPlaced] = useState(false);
+
+  const tabElementsRef = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const registerTabElement = useCallback((tab: string, el: HTMLButtonElement | null) => {
+    if (el) {
+      tabElementsRef.current.set(tab, el);
+    } else {
+      tabElementsRef.current.delete(tab);
+    }
+  }, []);
+
+  const [indicatorClasses, setIndicatorClasses] = useState<Map<string, string>>(new Map());
+  const registerIndicatorClass = useCallback((tab: string, cls?: string) => {
+    setIndicatorClasses((prev) => {
+      const existing = prev.get(tab);
+      if (!cls) {
+        if (existing === undefined) return prev;
+        const next = new Map(prev);
+        next.delete(tab);
+        return next;
+      }
+      if (existing === cls) return prev;
+      return new Map(prev).set(tab, cls);
+    });
+  }, []);
+
   const [tabs, setTabs] = useState<Map<string, boolean>>(new Map());
   const registerTab = useCallback((tab: string, disabled: boolean) => {
     setTabs((map) => (map.get(tab) === disabled ? map : new Map(map).set(tab, disabled)));
@@ -155,6 +143,7 @@ export function Tabs<T extends string = string>({
       return next;
     });
   }, []);
+
   const [panels, setPanels] = useState<ReadonlySet<string>>(new Set());
   const registerPanel = useCallback((panel: string) => {
     setPanels((set) => (set.has(panel) ? set : new Set(set).add(panel)));
@@ -167,13 +156,13 @@ export function Tabs<T extends string = string>({
       return next;
     });
   }, []);
-  // Resolved during render so the list has exactly one tab stop in the same
-  // commit that changes the selection or the tabs.
+
   let tabStop: string | null = null;
   if (tabs.size > 0) {
     const enabled = Array.from(tabs).filter(([, disabled]) => !disabled);
     tabStop = enabled.some(([tab]) => tab === current) ? current : (enabled[0]?.[0] ?? '');
   }
+
   const baseId = useId();
   const tabId = useCallback(
     (tab: string) => `${baseId}-tab-${tab.replace(/[^\w-]/g, '_')}`,
@@ -183,16 +172,18 @@ export function Tabs<T extends string = string>({
     (tab: string) => `${baseId}-panel-${tab.replace(/[^\w-]/g, '_')}`,
     [baseId],
   );
+  const activeIndicatorClassName = indicatorClasses.get(current);
+
   const contextValue = useMemo(
     () => ({
       value: current,
       setValue,
-      layoutId,
       variant,
       icons,
-      track,
-      placed,
-      setPlaced,
+      tabElementsRef,
+      registerTabElement,
+      activeIndicatorClassName,
+      registerIndicatorClass,
       tabStop,
       registerTab,
       unregisterTab,
@@ -205,12 +196,12 @@ export function Tabs<T extends string = string>({
     }),
     [
       current,
-      icons,
-      layoutId,
       setValue,
       variant,
-      track,
-      placed,
+      icons,
+      registerTabElement,
+      activeIndicatorClassName,
+      registerIndicatorClass,
       tabStop,
       registerTab,
       unregisterTab,
@@ -222,18 +213,11 @@ export function Tabs<T extends string = string>({
       t,
     ],
   );
+
   return (
-    <MotionConfig transition={reduce ? { duration: 0 } : transition}>
-      <TabsCtx.Provider value={contextValue}>
-        {/* layoutRoot: the indicator's layoutId measures in page coordinates, so
-            inside fixed/scrolled containers it would replay scroll offsets as
-            movement. The pill only ever travels within the list, so scoping
-            projection to the Tabs wrapper is always correct. */}
-        <motion.div layoutRoot className={className}>
-          {children}
-        </motion.div>
-      </TabsCtx.Provider>
-    </MotionConfig>
+    <TabsCtx.Provider value={contextValue}>
+      <div className={className}>{children}</div>
+    </TabsCtx.Provider>
   );
 }
 
@@ -242,6 +226,12 @@ const listClasses: Record<Variant, string> = {
   underline: 'inline-flex items-center gap-1 border-b border-border',
   segment: 'inline-flex items-center gap-0 rounded-lg bg-card p-0.5',
 };
+
+interface IndicatorMetrics {
+  left: number;
+  width: number;
+  animated: boolean;
+}
 
 export function TabsList({
   children,
@@ -252,24 +242,54 @@ export function TabsList({
 }: {
   wrapperClassName?: string;
 } & HTMLAttributes<HTMLDivElement>) {
-  const { variant, value, icons, track, placed, setPlaced, t } = useTabs();
-  const reduce = useReducedMotion();
-  const tracked = icons === 'selected' && variant !== 'underline';
+  const { variant, value, tabElementsRef, activeIndicatorClassName, t } = useTabs();
+  const reduce = useReducedMotion() ?? false;
   const rootRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const viewportId = useId();
   const [edges, setEdges] = useState({ overflow: false, left: false, right: false });
+  const [indicator, setIndicator] = useState<IndicatorMetrics | null>(null);
+  const hasMeasuredRef = useRef(false);
+  const lastValueRef = useRef(value);
+
+  const resolveActiveTab = useCallback((): HTMLElement | null => {
+    const byRef = tabElementsRef.current.get(value);
+    if (byRef) return byRef;
+    return (
+      listRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ?? null
+    );
+  }, [tabElementsRef, value]);
+
+  const syncIndicator = useCallback(
+    (allowAnimate: boolean) => {
+      const activeTab = resolveActiveTab();
+      if (!activeTab || activeTab.offsetWidth <= 0) {
+        hasMeasuredRef.current = false;
+        setIndicator((prev) => (prev === null ? prev : null));
+        return;
+      }
+      const left = activeTab.offsetLeft;
+      const width = activeTab.offsetWidth;
+      const shouldAnimate = allowAnimate && hasMeasuredRef.current && !reduce;
+      hasMeasuredRef.current = true;
+      setIndicator((prev) => {
+        if (prev && prev.left === left && prev.width === width) {
+          return prev;
+        }
+        return { left, width, animated: shouldAnimate };
+      });
+    },
+    [resolveActiveTab, reduce],
+  );
 
   const measure = useCallback(() => {
     const root = rootRef.current;
     const viewport = viewportRef.current;
     if (!root || !viewport) return;
-    // Overlay controls do not reduce the viewport or change its scroll range.
     const overflow = viewport.scrollWidth > root.clientWidth + 1;
     const max = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
     const rtl = getComputedStyle(viewport).direction === 'rtl';
-    // Modern browsers expose negative scrollLeft in RTL. Clamp rubber-banding.
     const fromLeft = Math.max(
       0,
       Math.min(max, rtl ? max + viewport.scrollLeft : viewport.scrollLeft),
@@ -296,12 +316,10 @@ export function TabsList({
         0,
         Math.min(max, rtl ? max + viewport.scrollLeft : viewport.scrollLeft),
       );
-      // Keep the selected/focused label clear of the arrows over the faded edges.
       const left = frame.left + (fromLeft > 1 ? 36 : 0);
       const right = frame.right - (fromLeft < max - 1 ? 36 : 0);
       const delta =
         item.left < left ? item.left - left : item.right > right ? item.right - right : 0;
-      // Scroll only this viewport; scrollIntoView can also move the whole page.
       if (delta) viewport.scrollBy({ left: delta, behavior: reduce ? 'instant' : 'smooth' });
     },
     [reduce],
@@ -312,157 +330,48 @@ export function TabsList({
     const viewport = viewportRef.current;
     const list = listRef.current;
     if (!root || !viewport || !list) return;
-    const update = () => {
+    void children;
+
+    const valueChanged = lastValueRef.current !== value;
+    lastValueRef.current = value;
+
+    const updateLayout = () => {
       measure();
-      reveal(list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]'));
+      syncIndicator(false);
+      reveal(resolveActiveTab());
     };
-    const observer = new ResizeObserver(update);
+
+    const observer = new ResizeObserver(updateLayout);
     observer.observe(root);
     observer.observe(viewport);
     observer.observe(list);
+    for (const tabEl of tabElementsRef.current.values()) {
+      observer.observe(tabEl);
+    }
     viewport.addEventListener('scroll', measure, { passive: true });
-    update();
+
+    measure();
+    syncIndicator(valueChanged);
+    reveal(resolveActiveTab());
+
     return () => {
       observer.disconnect();
       viewport.removeEventListener('scroll', measure);
     };
-  }, [measure, reveal]);
+  }, [children, value, measure, reveal, syncIndicator, resolveActiveTab, tabElementsRef]);
 
-  useLayoutEffect(() => {
-    // Children may change without a resize; controlled selection must also reveal.
-    void children;
-    void value;
-    void edges.overflow;
-    measure();
-    reveal(
-      listRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ?? null,
-    );
-  }, [children, value, edges.overflow, measure, reveal]);
-
-  useLayoutEffect(() => {
-    // With icons="selected" the chosen tab grows as its icon opens and the
-    // last one shrinks. A layout animation measures the tabs mid-change, so
-    // the pill would squeeze and catch up. Instead the pill springs straight
-    // to where the selected tab will settle, with every icon open or closed.
-    if (!tracked) return;
-    const list = listRef.current;
-    if (!list) return;
-    void children;
-    const place = () => {
-      const tabs = Array.from(list.querySelectorAll<HTMLElement>('[role="tab"]'));
-      const target = tabs.find((tab) => tab.dataset.tabsValue === value)?.parentElement;
-      if (!target) return;
-      // Measure the settled layout: open the selected icon and fold the rest
-      // for one synchronous read, then hand the styles back to Motion before
-      // anything paints. Exact in any layout, from flex rows to grids.
-      const icons = Array.from(
-        list.querySelectorAll<HTMLElement>('[role="tab"] > [data-tabs-icon]'),
-      );
-      const saved = icons.map((icon) => [icon.style.width, icon.style.marginRight]);
-      for (const icon of icons) {
-        const open = icon.parentElement?.parentElement === target;
-        icon.style.width = open ? 'auto' : '0px';
-        icon.style.marginRight = open ? `${ICON_GAP}px` : '0px';
-      }
-      const box = {
-        x: target.offsetLeft,
-        y: target.offsetTop,
-        // Fractional: a rounded width leaves the pill a hair off its tab.
-        width: target.getBoundingClientRect().width,
-        height: target.offsetHeight,
-      };
-      icons.forEach((icon, index) => {
-        [icon.style.width, icon.style.marginRight] = saved[index];
-      });
-      // A first measurement, or one after the list was hidden, lands in place.
-      const instant = reduce || track.width.get() === 0;
-      for (const key of ['x', 'y', 'width', 'height'] as const) {
-        if (instant) track[key].jump(box[key]);
-        else track[key].set(box[key]);
-      }
-      // Hand over from the CSS pill once there's a real box, before paint.
-      if (box.width > 0) setPlaced(true);
-    };
-    place();
-    const observer = new ResizeObserver(place);
-    for (const tab of list.querySelectorAll('[role="tab"]'))
-      if (tab.parentElement) observer.observe(tab.parentElement);
-    return () => observer.disconnect();
-  }, [tracked, value, children, reduce, track, setPlaced]);
-
-  useLayoutEffect(() => {
-    if (variant === 'underline') return;
-    const list = listRef.current;
-    if (!list) return;
-    void children;
-    // `placed` swaps the indicator element, so measure the new one.
-    void placed;
-    const labels = Array.from(list.querySelectorAll<HTMLElement>('[data-tabs-label]'));
-    const indicator = list.querySelector<HTMLElement>('[data-tabs-indicator]');
-    const target = list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-    if (!indicator || !target || target.dataset.tabsValue !== value) {
-      for (const label of labels) label.style.clipPath = 'inset(0 100% 0 0)';
-      return;
-    }
-    let frames = 0;
-    let stillFrames = 0;
-    let previous: { left: number; right: number } | undefined;
-    const syncClips = () => {
-      const pill = (reduce ? target : indicator).getBoundingClientRect();
-      // Read ALL geometry before writing ANY masks. A loop per tab interleaved
-      // reads and writes, forcing the browser to flush styles repeatedly.
-      const clips = labels.map((label) => {
-        const bounds = label.getBoundingClientRect();
-        const left = Math.max(0, Math.min(bounds.width, pill.left - bounds.left));
-        const right = Math.max(0, Math.min(bounds.width, bounds.right - pill.right));
-        return left + right >= bounds.width
-          ? 'inset(0 100% 0 0)'
-          : `inset(0 ${right}px 0 ${left}px)`;
-      });
-      labels.forEach((label, index) => {
-        if (label.style.clipPath !== clips[index]) label.style.clipPath = clips[index];
-      });
-      frames += 1;
-      stillFrames =
-        previous &&
-        Math.abs(pill.left - previous.left) < 0.01 &&
-        Math.abs(pill.right - previous.right) < 0.01
-          ? stillFrames + 1
-          : 0;
-      previous = { left: pill.left, right: pill.right };
-      if (reduce || (frames > 2 && stillFrames >= 2)) cancelFrame(syncClips);
-    };
-    // One shared pass after Motion paints the projected pill keeps every label
-    // in sync, including labels crossed during a long or interrupted glide.
-    frame.postRender(syncClips, true);
-    // A list measured while hidden (display: none, a closed panel, a
-    // breakpoint) gets every mask closed. Sync again once it has a size, or
-    // the selected label stays invisible until the value changes.
-    const resync = () => {
-      frames = 0;
-      stillFrames = 0;
-      previous = undefined;
-      cancelFrame(syncClips);
-      frame.postRender(syncClips, true);
-    };
-    const observer = new ResizeObserver(resync);
-    observer.observe(list);
-    return () => {
-      observer.disconnect();
-      cancelFrame(syncClips);
-    };
-  }, [value, children, variant, reduce, placed]);
-
-  // Arrow keys move along the list and select as focus arrives, wrapping at
-  // the ends; Home and End jump to the first and last enabled tab.
   const onListKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     onKeyDown?.(event);
     if (event.defaultPrevented) return;
     const list = listRef.current;
     if (!list || !(event.target instanceof HTMLElement)) return;
-    const tabs = Array.from(list.querySelectorAll<HTMLButtonElement>('[role="tab"]')).filter(
+    const queried = Array.from(list.querySelectorAll<HTMLButtonElement>('[role="tab"]')).filter(
       (tab) => !tab.disabled && tab.closest('[role="tablist"]') === list,
     );
+    const tabs =
+      queried.length > 0
+        ? queried
+        : Array.from(tabElementsRef.current.values()).filter((tab) => !tab.disabled);
     const at = tabs.indexOf(event.target as HTMLButtonElement);
     if (at < 0) return;
     const rtl = getComputedStyle(list).direction === 'rtl';
@@ -492,6 +401,7 @@ export function TabsList({
         behavior: reduce ? 'instant' : 'smooth',
       });
   };
+
   const controlClass =
     'absolute inset-y-0 z-20 inline-flex w-9 items-center justify-center text-foreground transition-opacity hover:opacity-70 focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-0';
   const surfaceClass =
@@ -515,13 +425,12 @@ export function TabsList({
           onClick={() => scroll(-1)}
           className={cn(controlClass, 'left-0 rounded-l-lg')}
         >
-          <ChevronLeft size={20} aria-hidden="true" />
+          <CaretLeft size={20} aria-hidden="true" />
         </button>
       )}
-      <motion.div
+      <div
         ref={viewportRef}
         id={viewportId}
-        layoutScroll
         className={cn(
           'w-full min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
           edges.overflow && '[border-radius:inherit]',
@@ -543,11 +452,44 @@ export function TabsList({
           ref={listRef}
           role="tablist"
           onKeyDown={onListKeyDown}
-          className={cn(listClasses[variant], 'w-max', tracked && 'relative', className)}
+          className={cn(listClasses[variant], 'relative w-max', className)}
         >
+          {indicator &&
+            (variant === 'underline' ? (
+              <span
+                aria-hidden="true"
+                data-tabs-indicator=""
+                style={{
+                  transform: `translate3d(${indicator.left}px, 0, 0) scaleX(${indicator.width})`,
+                  transformOrigin: 'left center',
+                  transition: indicator.animated ? `transform 150ms ${EASE_OUT_CSS}` : 'none',
+                }}
+                className={cn(
+                  'pointer-events-none absolute bottom-0 left-0 h-px w-[1px] bg-primary',
+                  activeIndicatorClassName,
+                )}
+              />
+            ) : (
+              <span
+                aria-hidden="true"
+                data-tabs-indicator=""
+                style={{
+                  transform: `translate3d(${indicator.left}px, 0, 0)`,
+                  width: `${indicator.width}px`,
+                  transition: indicator.animated
+                    ? `transform 150ms ${EASE_OUT_CSS}, width 150ms ${EASE_OUT_CSS}`
+                    : 'none',
+                }}
+                className={cn(
+                  'pointer-events-none absolute left-0 rounded-md bg-primary',
+                  variant === 'pill' ? 'inset-y-1' : 'inset-y-0.5',
+                  activeIndicatorClassName,
+                )}
+              />
+            ))}
           {children}
         </div>
-      </motion.div>
+      </div>
       {edges.overflow && edges.left && (
         <span
           aria-hidden="true"
@@ -569,7 +511,7 @@ export function TabsList({
           onClick={() => scroll(1)}
           className={cn(controlClass, 'right-0 rounded-r-lg')}
         >
-          <ChevronRight size={20} aria-hidden="true" />
+          <CaretRight size={20} aria-hidden="true" />
         </button>
       )}
     </div>
@@ -622,18 +564,16 @@ export function TabsTrigger({
   ...props
 }: {
   value: string;
-  /** An icon before the label, such as a Lucide icon element. */
+  /** An icon before the label, such as a Phosphor icon element. */
   icon?: ReactNode;
   indicatorClassName?: string;
 } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'value'>) {
   const {
     value: current,
     setValue,
-    layoutId,
     variant,
-    icons,
-    track,
-    placed,
+    registerTabElement,
+    registerIndicatorClass,
     tabStop,
     registerTab,
     unregisterTab,
@@ -643,10 +583,27 @@ export function TabsTrigger({
   } = useTabs();
   const active = current === value;
   const disabled = Boolean(props.disabled);
+
   useLayoutEffect(() => {
     registerTab(value, disabled);
   }, [registerTab, value, disabled]);
   useLayoutEffect(() => () => unregisterTab(value), [unregisterTab, value]);
+  useLayoutEffect(() => {
+    if (indicatorClassName) {
+      registerIndicatorClass(value, indicatorClassName);
+      return () => registerIndicatorClass(value, undefined);
+    }
+    registerIndicatorClass(value, undefined);
+    return undefined;
+  }, [registerIndicatorClass, value, indicatorClassName]);
+
+  const setButtonRef = useCallback(
+    (node: HTMLButtonElement | null) => {
+      registerTabElement(value, node);
+    },
+    [registerTabElement, value],
+  );
+
   const a11y = {
     id: tabId(value),
     'aria-controls': panels.has(value) ? panelId(value) : undefined,
@@ -660,97 +617,36 @@ export function TabsTrigger({
   ) : (
     children
   );
-  // React owns the initial mask only; TabsList synchronizes subsequent masks.
-  const [initialClip] = useState(() => (active ? 'inset(0)' : 'inset(0 100% 0 0)'));
-
-  if (variant === 'underline') {
-    return (
-      <button
-        // Consumer ids and wiring win, e.g. several tabs sharing one panel.
-        {...a11y}
-        {...props}
-        type="button"
-        role="tab"
-        aria-selected={active}
-        onClick={(event) => {
-          onClick?.(event);
-          if (!event.defaultPrevented) setValue(value);
-        }}
-        className={cn(
-          'relative isolate px-3 pb-2.5 pt-1 -mb-px text-sm font-medium transition-colors min-h-[44px] inline-flex items-center whitespace-nowrap shrink-0',
-          active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground',
-          className,
-        )}
-      >
-        {content}
-        {active ? (
-          <motion.span
-            layoutId={layoutId}
-            layout
-            className={cn('absolute bottom-0 left-0 right-0 h-px bg-primary', indicatorClassName)}
-          />
-        ) : null}
-      </button>
-    );
-  }
-
-  // Tracked pills are placed in the list, so this wrapper must not be their
-  // containing block. Server HTML can't measure, so until the first
-  // measurement the pill fills the selected tab with CSS, like the others.
-  const tracked = icons === 'selected' && placed;
 
   return (
-    <div className={cn('shrink-0', !tracked && 'relative')}>
-      {/* Distinct keys: reused across the swap, the CSS pill's leftover
-          `transform: none` would hide the tracked pill's offset until the
-          next value change. */}
-      {active && tracked ? (
-        <motion.span
-          key="tracked"
-          data-tabs-indicator=""
-          style={{ ...track, borderRadius: 6 }}
-          className={cn('absolute top-0 left-0 rounded-md bg-primary', indicatorClassName)}
-        />
-      ) : active ? (
-        <motion.span
-          key="layout"
-          data-tabs-indicator=""
-          layoutId={layoutId}
-          layout
-          style={{ borderRadius: 6 }}
-          className={cn('absolute inset-0 rounded-md bg-primary', indicatorClassName)}
-        />
-      ) : null}
-      <button
-        // Consumer ids and wiring win, e.g. several tabs sharing one panel.
-        {...a11y}
-        {...props}
-        type="button"
-        role="tab"
-        aria-selected={active}
-        data-tabs-value={value}
-        onClick={(event) => {
-          onClick?.(event);
-          if (!event.defaultPrevented) setValue(value);
-        }}
-        className={cn(
-          'relative z-10 inline-flex items-center justify-center whitespace-nowrap bg-transparent px-3.5 py-1.5 text-sm font-medium outline-none',
-          'text-muted-foreground hover:text-foreground rounded-md',
-          className,
-        )}
-      >
-        {content}
-        <span
-          data-tabs-label=""
-          aria-hidden="true"
-          inert
-          className="pointer-events-none absolute inset-0 inline-flex items-center justify-center text-primary-foreground [gap:inherit] [padding:inherit]"
-          style={{ clipPath: initialClip }}
-        >
-          {content}
-        </span>
-      </button>
-    </div>
+    <button
+      {...a11y}
+      {...props}
+      ref={setButtonRef}
+      type="button"
+      role="tab"
+      aria-selected={active}
+      data-tabs-value={value}
+      onClick={(event) => {
+        onClick?.(event);
+        if (!event.defaultPrevented) setValue(value);
+      }}
+      className={cn(
+        variant === 'underline'
+          ? 'relative z-10 px-3 pb-2.5 pt-1 text-sm font-medium transition-colors min-h-[44px] inline-flex items-center whitespace-nowrap shrink-0 disabled:pointer-events-none disabled:opacity-50 cursor-pointer'
+          : 'relative z-10 inline-flex shrink-0 items-center justify-center whitespace-nowrap bg-transparent px-3.5 py-1.5 text-sm font-medium outline-none transition-colors rounded-md disabled:pointer-events-none disabled:opacity-50 cursor-pointer',
+        variant === 'underline'
+          ? active
+            ? 'text-foreground'
+            : 'text-muted-foreground hover:text-foreground'
+          : active
+            ? 'text-primary-foreground'
+            : 'text-muted-foreground hover:text-foreground',
+        className,
+      )}
+    >
+      {content}
+    </button>
   );
 }
 
@@ -758,11 +654,13 @@ export function TabsContent({
   value,
   children,
   className,
+  forceMount = false,
 }: {
   /** The trigger value that shows this panel. */
   value: string;
-  children: ReactNode;
+  children?: ReactNode;
   className?: string;
+  forceMount?: boolean;
 }) {
   const { value: current, registerPanel, unregisterPanel, tabId, panelId } = useTabs();
   const reduce = useReducedMotion();
@@ -771,36 +669,31 @@ export function TabsContent({
     registerPanel(value);
     return () => unregisterPanel(value);
   }, [registerPanel, unregisterPanel, value]);
-  const a11y = {
-    id: panelId(value),
-    role: 'tabpanel',
-    'aria-labelledby': tabId(value),
-  } as const;
-  // Inactive panels stay mounted but hidden, so their content (e.g. source
-  // code) is present in the server-rendered HTML for crawlers and assistive
-  // tech, instead of being dropped from the DOM.
+  const id = panelId(value);
+  const labelledBy = tabId(value);
   if (!active) {
+    if (!forceMount) return null;
     return (
-      <div {...a11y} hidden className={className}>
+      <div id={id} role="tabpanel" aria-labelledby={labelledBy} hidden className={className}>
         {children}
       </div>
     );
   }
   return (
-    <motion.div
-      {...a11y}
-      // Reachable with Tab so a panel without controls can still be read.
+    <div
+      id={id}
+      role="tabpanel"
+      aria-labelledby={labelledBy}
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: WAI-ARIA tabpanel 保留键盘可达焦点
       tabIndex={0}
       key={value}
-      initial={{ opacity: 0, y: reduce ? 0 : 4 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.18, ease: EASE_OUT }}
       className={cn(
         'mt-4 outline-none focus-visible:ring-2 focus-visible:ring-ring/40 rounded-md',
+        !reduce && 'zv-tab-enter',
         className,
       )}
     >
       {children}
-    </motion.div>
+    </div>
   );
 }

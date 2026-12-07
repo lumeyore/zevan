@@ -20,7 +20,7 @@ export interface ButtonProps extends Omit<HTMLMotionProps<'button'>, 'children'>
   variant?: ButtonVariant;
   /** Height and padding; "icon" is a square icon-only button. Default: "md" */
   size?: ButtonSize;
-  /** Scale while pressed. Default 0.97: subtle, so the press reads as feedback, not a squash. */
+  /** Scale while pressed. Default 0.96: subtle, so the press reads as feedback, not a squash. */
   pressScale?: number;
   /** Spawn a Material-style ripple from the press point. Off by default. */
   ripple?: boolean;
@@ -32,7 +32,7 @@ export interface ButtonLinkProps extends Omit<HTMLMotionProps<'a'>, 'children'> 
   variant?: ButtonVariant;
   /** Height and padding; "icon" is a square icon-only link. Default: "md" */
   size?: ButtonSize;
-  /** Scale while pressed. Default 0.97. */
+  /** Scale while pressed. Default 0.96. */
   pressScale?: number;
   children?: ReactNode;
 }
@@ -58,7 +58,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
   {
     variant = 'primary',
     size = 'md',
-    pressScale = 0.97,
+    pressScale = 0.96,
     ripple = false,
     className,
     children,
@@ -145,7 +145,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
 });
 
 export const ButtonLink = forwardRef<HTMLAnchorElement, ButtonLinkProps>(function ButtonLink(
-  { variant = 'primary', size = 'md', pressScale = 0.97, className, children, ...rest },
+  { variant = 'primary', size = 'md', pressScale = 0.96, className, children, ...rest },
   ref,
 ) {
   const reduce = useReducedMotion();

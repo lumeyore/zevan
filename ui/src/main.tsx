@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from '@/App';
+import { AppErrorBoundary } from '@/components/error-boundary';
 import { bootstrapTokenFromHash } from '@/lib/api';
 import { ThemeProvider } from '@/lib/theme';
 import '@/index.css';
@@ -15,7 +16,9 @@ if (!rootEl) {
 ReactDOM.createRoot(rootEl).render(
   <React.StrictMode>
     <ThemeProvider>
-      <App />
+      <AppErrorBoundary>
+        <App />
+      </AppErrorBoundary>
     </ThemeProvider>
   </React.StrictMode>,
 );

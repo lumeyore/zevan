@@ -41,6 +41,7 @@ export function UpstreamFailureTooltipContent({ failure }: { failure: UpstreamFa
 export function UpstreamStatusBadge({
   status,
   transport,
+  managed,
   failure,
   side = 'top',
   stopPropagation = false,
@@ -48,20 +49,24 @@ export function UpstreamStatusBadge({
 }: {
   status: UpstreamStatus;
   transport?: TransportKind;
+  managed?: boolean;
   failure?: UpstreamFailureInfo | null;
   side?: 'top' | 'bottom' | 'left' | 'right';
   stopPropagation?: boolean;
   className?: string;
 }) {
-  const statusMeta = getUpstreamStatusMeta(status, transport);
+  const statusMeta = getUpstreamStatusMeta(status, transport, managed);
   const tipContent = failure ? <UpstreamFailureTooltipContent failure={failure} /> : statusMeta.tip;
 
   const badge = (
     <Badge
-      dot
       variant={statusMeta.variant}
       className={cn('shrink-0', tipContent && 'cursor-help', className)}
     >
+      <span
+        aria-hidden="true"
+        className={cn('size-[6px] shrink-0 rounded-full', statusMeta.dotClass)}
+      />
       {statusMeta.label}
     </Badge>
   );

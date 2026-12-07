@@ -2,11 +2,8 @@ import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/d
 import {
   ArrowCounterClockwise,
   CaretDown,
-  CaretRight,
-  Check,
   ClockCounterClockwise,
   Code,
-  Copy,
   DotsThree,
   Eye,
   EyeSlash,
@@ -16,7 +13,15 @@ import {
   X,
 } from '@phosphor-icons/react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { createPortal } from 'react-dom';
 import {
   ClientAvatar,
@@ -28,9 +33,7 @@ import {
 import { ClientSnapshotsDialog } from '@/components/client-snapshots-dialog';
 import { CodeSnippet } from '@/components/code-snippet';
 import { ConfirmDialog } from '@/components/confirm-dialog';
-import { InfoTooltip } from '@/components/info-tooltip';
 import { type ButtonState, StatefulButton } from '@/components/motion/button/stateful';
-import { CopyButton } from '@/components/motion/copy-button';
 import {
   Select,
   SelectContent,
@@ -40,6 +43,12 @@ import {
 } from '@/components/motion/select';
 import { Tooltip } from '@/components/motion/tooltip';
 import { RouteColorPicker, RouteColorPreviewTag } from '@/components/route-color-picker';
+import {
+  InlineCopyIconButton,
+  LazyRoutingRuleSection,
+  maskToken,
+  resolveTokenActivitySummary,
+} from '@/components/token-page-sections';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/controls';
@@ -51,20 +60,27 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  getPopoverMotionProps,
+  resolvePopoverTransformOrigin,
 } from '@/components/ui/overlays';
 import {
-  apiRequest,
   applyClientSetup,
-  type ClientConfigSnapshot,
   type ClientPathState,
   type ClientSetupStatus,
+  type ClientSnapshotListItem,
+  createEntryToken,
+  deleteEntryToken,
   type EntryTokenItem,
   fetchClientSnapshots,
   fetchClientsStatus,
+  fetchTokens,
+  type OverviewResponse,
   type PreviewClientResult,
   previewClientSetup,
+  rotateToken,
   type TokensResponse,
-  type UpdateEntryTokenResponse,
+  type UpstreamSummary,
+  updateEntryToken,
 } from '@/lib/api';
 import {
   buildClientMcpSnippet,
@@ -72,145 +88,83 @@ import {
   getErrorMessage,
   resolveTokenVisibilityId,
 } from '@/lib/format';
+import { readPageCache, writePageCache } from '@/lib/page-cache';
 import {
   DEFAULT_ROUTE_COLOR_HEX,
   nextAvailableRouteColor,
   resolveProjectTagStyle,
   resolveTokenColorHex,
 } from '@/lib/palette';
+import { REDACTED_MASK } from '@/lib/redact';
 import { createSerialWriteQueue } from '@/lib/serial-queue';
-import { maskSensitiveLine } from '@/lib/snapshot-diff';
 import { useTheme } from '@/lib/theme';
-import { appToast, useCopyFeedback } from '@/lib/toast';
+import { appToast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
-// 常驻路由规则中性片段
-const LAZY_ROUTING_RULE_SNIPPET = `## Zevan 自动项目路由规则
-- 当当前工作区对应 Zevan 已登记项目，且任务涉及该项目的专属工具或上下文时，先调用 \`zevan__use_project\`（传入目标 \`project\` ID）挂载对应项目；纯常规代码读写或日常问答无需提前挂载。
-- 若客户端将 MCP 工具折叠为延迟加载（Lazy），请先搜索并调用 \`zevan__use_project\`，或直接通过 \`zevan__call_tool\` 按需执行目标工具。`;
-
-/** 遮罩令牌明文展示前七后四 */
-function maskToken(token: string): string {
-  if (token.length <= 12) return '••••••••••••';
-  return `${token.slice(0, 7)}••••••••••••${token.slice(-4)}`;
-}
-
-/** 渲染内联轻量化复制图标按钮 */
-function InlineCopyIconButton({
-  value,
-  tip,
-  toastText,
+/** 复用悬浮定位与外部点击/ESC 关闭监听 */
+function useFloatingPopover({
+  open,
+  onClose,
+  triggerRef,
+  panelRef,
+  placement,
+  offsetPx,
+  strategy,
+  ignoreEscapeSelector,
 }: {
-  value: string;
-  tip: string;
-  toastText: string;
+  open: boolean;
+  onClose: () => void;
+  triggerRef: RefObject<HTMLElement | null>;
+  panelRef: RefObject<HTMLElement | null>;
+  placement: 'bottom-start' | 'bottom-end';
+  offsetPx: number;
+  strategy?: 'fixed' | 'absolute';
+  ignoreEscapeSelector?: string;
 }) {
-  const { copied, copy } = useCopyFeedback();
+  const [coords, setCoords] = useState<{ x: number; y: number; placement: string } | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
-  return (
-    <Tooltip content={copied ? '已复制' : tip} side="top" sideOffset={5}>
-      <button
-        type="button"
-        aria-label={tip}
-        onClick={() => void copy(value, toastText)}
-        className={cn(
-          'grid size-6 shrink-0 place-items-center rounded-[6px] transition-colors cursor-pointer',
-          copied
-            ? 'text-emerald-600 dark:text-emerald-400'
-            : 'text-ink-3 hover:bg-surface-hover hover:text-foreground',
-        )}
-      >
-        {copied ? <Check weight="bold" className="size-3.5" /> : <Copy className="size-3.5" />}
-      </button>
-    </Tooltip>
-  );
-}
+  useLayoutEffect(() => {
+    if (!open || !triggerRef.current || !panelRef.current) return;
+    const referenceEl = triggerRef.current;
+    const floatingEl = panelRef.current;
+    const update = () => {
+      void computePosition(referenceEl, floatingEl, {
+        ...(strategy ? { strategy } : {}),
+        placement,
+        middleware: [offset(offsetPx), flip({ padding: 12 }), shift({ padding: 12 })],
+      }).then(({ x, y, placement: p }) => setCoords({ x, y, placement: p }));
+    };
+    update();
+    return autoUpdate(referenceEl, floatingEl, update);
+  }, [open, triggerRef, panelRef, placement, offsetPx, strategy]);
 
-/** 渲染客户端全局规则折叠片段 */
-function LazyRoutingRuleSection({ defaultOpen = false }: { defaultOpen?: boolean }) {
-  const reduce = useReducedMotion();
-  const [open, setOpen] = useState(defaultOpen);
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      const target = ev.target as Node | null;
+      if (!target || panelRef.current?.contains(target) || triggerRef.current?.contains(target)) {
+        return;
+      }
+      onCloseRef.current();
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        if (ignoreEscapeSelector && panelRef.current?.querySelector(ignoreEscapeSelector)) return;
+        ev.stopPropagation();
+        onCloseRef.current();
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [open, triggerRef, panelRef, ignoreEscapeSelector]);
 
-  return (
-    <section className="overflow-hidden rounded-[10px] border border-border bg-card-subtle/65">
-      <div
-        role="button"
-        tabIndex={0}
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-        onKeyDown={(e) => {
-          if (e.target !== e.currentTarget) return;
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            setOpen((v) => !v);
-          }
-        }}
-        className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-surface-hover/65 cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/35"
-      >
-        <div className="flex min-w-0 items-center gap-1.5">
-          <CaretRight
-            weight="bold"
-            className={cn(
-              'size-3.5 shrink-0 text-ink-3 transition-transform',
-              reduce ? 'duration-0' : 'duration-150',
-              open && 'rotate-90 text-foreground',
-            )}
-          />
-          <span className="truncate text-[0.78125rem] font-semibold text-foreground">
-            客户端全局规则片段
-          </span>
-          <InfoTooltip
-            ariaLabel="客户端全局规则片段说明"
-            side="top"
-            stopPropagation
-            content="可选增强配置。部分客户端默认折叠 MCP 工具，AI 可能不会主动切换项目；将下方片段贴入 AGENTS.md、CLAUDE.md 或全局规则即可让 AI 按目录自动切换。"
-          />
-        </div>
-        <CopyButton
-          value={LAZY_ROUTING_RULE_SNIPPET}
-          showLabel
-          labels={{ copy: '复制规则', copied: '已复制' }}
-          onClick={(e) => e.stopPropagation()}
-          onKeyDown={(e) => e.stopPropagation()}
-          onCopy={() => appToast.success('已复制客户端全局规则片段')}
-          className="h-6 shrink-0 rounded-[6px] border-border bg-card px-2 text-[0.6875rem]"
-        />
-      </div>
-
-      <AnimatePresence initial={false}>
-        {open && (
-          <motion.div
-            initial={reduce ? { opacity: 0 } : { opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={reduce ? { opacity: 0 } : { opacity: 0, height: 0 }}
-            transition={reduce ? { duration: 0 } : { duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-            className="overflow-hidden border-t border-border"
-          >
-            <div className="space-y-2.5 px-3.5 py-3">
-              <p className="text-[0.71875rem] leading-relaxed text-ink-2">
-                可粘贴到{' '}
-                <code className="rounded-[5px] bg-secondary px-1 py-0.5 font-mono text-[0.6875rem] text-foreground">
-                  AGENTS.md
-                </code>{' '}
-                /{' '}
-                <code className="rounded-[5px] bg-secondary px-1 py-0.5 font-mono text-[0.6875rem] text-foreground">
-                  CLAUDE.md
-                </code>{' '}
-                或全局指令中，让客户端按工作区自动切换对应项目工具。
-              </p>
-              <CodeSnippet
-                title="AGENTS.md / CLAUDE.md"
-                language="markdown"
-                code={LAZY_ROUTING_RULE_SNIPPET}
-                copyNotice="已复制客户端全局规则片段"
-                maxHeightClassName="max-h-48"
-              />
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </section>
-  );
+  return [coords, setCoords] as const;
 }
 
 /** 渲染可点击换色的彩色标识徽章 */
@@ -236,49 +190,16 @@ function InlineColorBadgePicker({
   const reduce = useReducedMotion();
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
-  const [coords, setCoords] = useState<{ x: number; y: number } | null>(null);
-
-  useLayoutEffect(() => {
-    if (!open) {
-      setCoords(null);
-      return;
-    }
-    if (!triggerRef.current || !panelRef.current) return;
-    const referenceEl = triggerRef.current;
-    const floatingEl = panelRef.current;
-    const update = () => {
-      void computePosition(referenceEl, floatingEl, {
-        strategy: 'fixed',
-        placement: 'bottom-start',
-        middleware: [offset(6), flip({ padding: 12 }), shift({ padding: 12 })],
-      }).then(({ x, y }) => setCoords({ x, y }));
-    };
-    update();
-    return autoUpdate(referenceEl, floatingEl, update);
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (ev: MouseEvent) => {
-      const target = ev.target as Node | null;
-      if (!target) return;
-      if (panelRef.current?.contains(target) || triggerRef.current?.contains(target)) return;
-      onOpenChange(false);
-    };
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        if (panelRef.current?.querySelector('.zv-color-popover')) return;
-        ev.stopPropagation();
-        onOpenChange(false);
-      }
-    };
-    window.addEventListener('mousedown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [open, onOpenChange]);
+  const [coords, setCoords] = useFloatingPopover({
+    open,
+    onClose: () => onOpenChange(false),
+    triggerRef,
+    panelRef,
+    placement: 'bottom-start',
+    offsetPx: 6,
+    strategy: 'fixed',
+    ignoreEscapeSelector: '.zv-color-popover',
+  });
 
   const tone = isDefault ? null : resolveProjectTagStyle(entry.color || dotHex, isDark);
 
@@ -302,7 +223,7 @@ function InlineColorBadgePicker({
               : undefined
           }
           className={cn(
-            'inline-flex shrink-0 items-center gap-1 rounded-[6px] border px-1.5 py-[1px] text-[0.6875rem] font-medium transition-colors cursor-pointer select-none disabled:opacity-50',
+            'inline-flex shrink-0 items-center gap-1 rounded-[6px] border px-1.5 py-[1px] text-[0.6875rem] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer select-none disabled:opacity-50',
             isDefault
               ? 'border-border bg-secondary text-ink-2 hover:border-border-strong hover:text-foreground'
               : 'hover:brightness-95 dark:hover:brightness-110',
@@ -325,25 +246,31 @@ function InlineColorBadgePicker({
         </button>
       </Tooltip>
 
-      {open &&
-        typeof document !== 'undefined' &&
+      {typeof document !== 'undefined' &&
         createPortal(
-          <div
-            ref={panelRef}
-            style={{
-              position: 'fixed',
-              left: coords ? `${coords.x}px` : 0,
-              top: coords ? `${coords.y}px` : 0,
-              visibility: coords ? 'visible' : 'hidden',
-            }}
-            className="z-50 w-auto max-w-[calc(100vw-24px)] rounded-[10px] border border-border-strong bg-popover px-3 py-2.5 text-popover-foreground shadow-[0_12px_30px_-8px_rgba(15,23,42,0.18)] dark:shadow-[0_14px_34px_-8px_rgba(0,0,0,0.58)]"
-          >
-            <RouteColorPicker
-              surface="popover"
-              value={entry.color || dotHex}
-              onChange={onSelectColor}
-            />
-          </div>,
+          <AnimatePresence onExitComplete={() => setCoords(null)}>
+            {open && (
+              <motion.div
+                key="token-color-popover"
+                ref={panelRef}
+                {...getPopoverMotionProps(reduce, Boolean(coords))}
+                style={{
+                  position: 'fixed',
+                  left: coords ? `${coords.x}px` : 0,
+                  top: coords ? `${coords.y}px` : 0,
+                  visibility: coords ? 'visible' : 'hidden',
+                  transformOrigin: resolvePopoverTransformOrigin(coords?.placement),
+                }}
+                className="z-50 w-auto max-w-[calc(100vw-24px)] rounded-[10px] border border-border-strong bg-popover px-3 py-2.5 text-popover-foreground shadow-[0_12px_30px_-8px_rgba(15,23,42,0.18)] dark:shadow-[0_14px_34px_-8px_rgba(0,0,0,0.58)]"
+              >
+                <RouteColorPicker
+                  surface="popover"
+                  value={entry.color || dotHex}
+                  onChange={onSelectColor}
+                />
+              </motion.div>
+            )}
+          </AnimatePresence>,
           document.body,
         )}
     </>
@@ -368,50 +295,18 @@ function TokenRowMoreMenu({
   onRotate: () => void;
   onDelete: () => void;
 }) {
+  const reduce = useReducedMotion();
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const [coords, setCoords] = useState<{ x: number; y: number } | null>(null);
-
-  useLayoutEffect(() => {
-    if (!open) {
-      setCoords(null);
-      return;
-    }
-    if (!triggerRef.current || !menuRef.current) return;
-    const referenceEl = triggerRef.current;
-    const floatingEl = menuRef.current;
-    const update = () => {
-      void computePosition(referenceEl, floatingEl, {
-        strategy: 'fixed',
-        placement: 'bottom-end',
-        middleware: [offset(5), flip({ padding: 12 }), shift({ padding: 12 })],
-      }).then(({ x, y }) => setCoords({ x, y }));
-    };
-    update();
-    return autoUpdate(referenceEl, floatingEl, update);
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (ev: MouseEvent) => {
-      const target = ev.target as Node | null;
-      if (!target) return;
-      if (menuRef.current?.contains(target) || triggerRef.current?.contains(target)) return;
-      onOpenChange(false);
-    };
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        ev.stopPropagation();
-        onOpenChange(false);
-      }
-    };
-    window.addEventListener('mousedown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [open, onOpenChange]);
+  const [coords, setCoords] = useFloatingPopover({
+    open,
+    onClose: () => onOpenChange(false),
+    triggerRef,
+    panelRef: menuRef,
+    placement: 'bottom-end',
+    offsetPx: 5,
+    strategy: 'fixed',
+  });
 
   return (
     <>
@@ -428,72 +323,78 @@ function TokenRowMoreMenu({
         <DotsThree weight="bold" className="size-4" />
       </Button>
 
-      {open &&
-        typeof document !== 'undefined' &&
+      {typeof document !== 'undefined' &&
         createPortal(
-          <div
-            ref={menuRef}
-            role="menu"
-            style={{
-              position: 'fixed',
-              left: coords ? `${coords.x}px` : 0,
-              top: coords ? `${coords.y}px` : 0,
-              visibility: coords ? 'visible' : 'hidden',
-            }}
-            className="z-50 w-44 rounded-[9px] border border-border-strong bg-popover p-1 text-popover-foreground shadow-[0_12px_28px_-8px_rgba(15,23,42,0.2)] dark:shadow-[0_14px_34px_-8px_rgba(0,0,0,0.62)]"
-          >
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                onOpenChange(false);
-                onViewSnippet();
-              }}
-              className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[0.75rem] font-medium text-foreground transition-colors hover:bg-surface-hover cursor-pointer"
-            >
-              <Code className="size-3.5 text-ink-2" />
-              <span>查看配置片段</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                onOpenChange(false);
-                onOpenSnapshots();
-              }}
-              className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[0.75rem] font-medium text-foreground transition-colors hover:bg-surface-hover cursor-pointer"
-            >
-              <ClockCounterClockwise className="size-3.5 text-ink-2" />
-              <span>配置快照与回退</span>
-            </button>
-            <div className="my-1 h-px bg-border" />
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                onOpenChange(false);
-                onRotate();
-              }}
-              className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[0.75rem] font-medium text-foreground transition-colors hover:bg-surface-hover cursor-pointer"
-            >
-              <ArrowCounterClockwise className="size-3.5 text-ink-2" />
-              <span>刷新令牌</span>
-            </button>
-            {canDelete && (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  onOpenChange(false);
-                  onDelete();
+          <AnimatePresence onExitComplete={() => setCoords(null)}>
+            {open && (
+              <motion.div
+                key="token-row-more-menu"
+                ref={menuRef}
+                role="menu"
+                {...getPopoverMotionProps(reduce, Boolean(coords))}
+                style={{
+                  position: 'fixed',
+                  left: coords ? `${coords.x}px` : 0,
+                  top: coords ? `${coords.y}px` : 0,
+                  visibility: coords ? 'visible' : 'hidden',
+                  transformOrigin: resolvePopoverTransformOrigin(coords?.placement ?? 'bottom-end'),
                 }}
-                className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[0.75rem] font-medium text-destructive transition-colors hover:bg-destructive/10 cursor-pointer"
+                className="z-50 w-44 rounded-[10px] border border-border-strong bg-popover p-1 text-popover-foreground shadow-[0_12px_28px_-8px_rgba(15,23,42,0.2)] dark:shadow-[0_14px_34px_-8px_rgba(0,0,0,0.62)]"
               >
-                <Trash className="size-3.5" />
-                <span>删除令牌</span>
-              </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onOpenChange(false);
+                    onViewSnippet();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[0.75rem] font-medium text-foreground transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:bg-surface-hover cursor-pointer"
+                >
+                  <Code className="size-3.5 text-ink-2" />
+                  <span>查看配置片段</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onOpenChange(false);
+                    onOpenSnapshots();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[0.75rem] font-medium text-foreground transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:bg-surface-hover cursor-pointer"
+                >
+                  <ClockCounterClockwise className="size-3.5 text-ink-2" />
+                  <span>配置快照与回退</span>
+                </button>
+                <div className="my-1 h-px bg-border" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onOpenChange(false);
+                    onRotate();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[0.75rem] font-medium text-foreground transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:bg-surface-hover cursor-pointer"
+                >
+                  <ArrowCounterClockwise className="size-3.5 text-ink-2" />
+                  <span>刷新令牌</span>
+                </button>
+                {canDelete && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onOpenChange(false);
+                      onDelete();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[0.75rem] font-medium text-destructive transition-colors hover:bg-destructive/10 focus-visible:outline-none focus-visible:bg-destructive/10 cursor-pointer"
+                  >
+                    <Trash className="size-3.5" />
+                    <span>删除令牌</span>
+                  </button>
+                )}
+              </motion.div>
             )}
-          </div>,
+          </AnimatePresence>,
           document.body,
         )}
     </>
@@ -508,7 +409,7 @@ export const CLIENT_APPLY_SUCCESS_BUTTON_CLASS =
 
 // 溢出客户端选择面板样式
 export const OVERFLOW_CLIENT_PANEL_CLASS =
-  'z-50 w-[372px] max-w-[calc(100vw-2rem)] rounded-[10px] border border-border-strong bg-popover p-2 text-popover-foreground shadow-[0_12px_32px_-8px_rgba(15,23,42,0.18)] dark:shadow-[0_16px_38px_-8px_rgba(0,0,0,0.62)]';
+  'z-50 w-[372px] max-w-[calc(100vw-2rem)] rounded-[10px] border border-border-strong bg-popover p-1 text-popover-foreground shadow-[0_12px_32px_-8px_rgba(15,23,42,0.18)] dark:shadow-[0_16px_38px_-8px_rgba(0,0,0,0.62)]';
 
 export type ClientApplyPhase = 'idle' | 'writing' | 'done' | 'unchanged';
 
@@ -951,14 +852,14 @@ function ClientApplyDialog({
       kind: 'del' as const,
       text: `${oldKey}（已归档移除）`,
     })),
-    ...snippet.code
-      .replace(/\r\n/g, '\n')
+    ...buildClientMcpSnippet(mcpUrl, REDACTED_MASK, clientId, token.name)
+      .code.replace(/\r\n/g, '\n')
       .split('\n')
       .filter((line) => line.length > 0)
       .map((line, lineNo) => ({
         id: `add-${lineNo + 1}`,
         kind: 'add' as const,
-        text: maskSensitiveLine(line),
+        text: line,
       })),
   ];
 
@@ -1030,7 +931,7 @@ function ClientApplyDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleDialogOpenChange}>
-      <DialogContent className="w-[min(92vw,38rem)] md:w-[min(calc(100vw-var(--zv-sidebar-width)-2rem),38rem)] max-w-[38rem] max-h-[88dvh] overflow-y-auto rounded-[10px] px-6 py-5">
+      <DialogContent className="w-[min(92vw,38rem)] md:w-[min(calc(100vw-var(--zv-sidebar-width)-2rem),38rem)] max-w-[38rem] max-h-[88dvh] overflow-y-auto px-6 py-5">
         <DialogHeader>
           <div className="flex items-center justify-between gap-2 pr-6">
             <DialogTitle className="flex items-center gap-2">
@@ -1061,11 +962,11 @@ function ClientApplyDialog({
             )}
           </div>
           <DialogDescription>
-            将本机统一{' '}
+            合并写入{' '}
             <code className="rounded-[5px] bg-secondary px-1 py-0.5 font-mono text-[0.6875rem] text-foreground">
               /gateway
             </code>{' '}
-            入口局部合并写入客户端全局配置，保留原有其他设置与注释。
+            入口，保留原有配置。
           </DialogDescription>
         </DialogHeader>
 
@@ -1166,7 +1067,7 @@ function ClientApplyDialog({
           {reusableList.length > 0 && (
             <div className="space-y-2 rounded-[9px] border border-border bg-card-subtle p-3">
               <span className="block text-[0.75rem] font-semibold text-foreground">
-                移除重复旧 MCP（原配置已自动备份，可随时回退）
+                移除重复旧 MCP（已自动备份）
               </span>
               <div className="flex flex-wrap gap-2">
                 {reusableList.map((oldKey) => {
@@ -1202,16 +1103,16 @@ function ClientApplyDialog({
           {applyPhase === 'done' || applyPhase === 'unchanged' ? (
             <p className="text-[0.71875rem] font-medium leading-relaxed text-emerald-700 dark:text-emerald-300">
               {applyPhase === 'unchanged' || lastResultUnchanged
-                ? '✓ 当前客户端配置已是最新，无需重复写入。'
-                : '✓ 原配置已自动备份至 ~/.zevan/backups/client-configs/，随时可在「配置快照」中一键回退。'}
+                ? '✓ 配置已是最新，无需写入。'
+                : '✓ 原配置已备份至 ~/.zevan/backups/client-configs/，可在「配置快照」回退。'}
             </p>
           ) : (
             <p className="text-[0.71875rem] leading-relaxed text-ink-3">
-              写入前自动原样备份至{' '}
+              写入前自动备份至{' '}
               <code className="rounded-[5px] bg-secondary px-1 py-0.5 font-mono text-[0.6875rem] text-ink-2">
                 ~/.zevan/backups/client-configs/
               </code>
-              ，随时可在「配置快照」中一键回退。
+              ，可随时回退。
             </p>
           )}
         </div>
@@ -1250,17 +1151,28 @@ function ClientApplyDialog({
 
 export function TokensPage({
   refreshTrigger,
+  overview,
+  upstreams,
   onSaved,
 }: {
   refreshTrigger: number;
+  overview?: OverviewResponse | null;
+  upstreams?: UpstreamSummary[];
   onSaved: () => void;
 }) {
+  const reduce = useReducedMotion();
   const { resolved } = useTheme();
   const isDark = resolved === 'dark';
 
-  const [data, setData] = useState<TokensResponse | null>(null);
-  const [clientStatuses, setClientStatuses] = useState<ClientSetupStatus[]>([]);
-  const [snapshots, setSnapshots] = useState<ClientConfigSnapshot[]>([]);
+  const [data, setData] = useState<TokensResponse | null>(
+    () => readPageCache<TokensResponse>('tokens:data') ?? null,
+  );
+  const [clientStatuses, setClientStatuses] = useState<ClientSetupStatus[]>(
+    () => readPageCache<ClientSetupStatus[]>('tokens:clients') ?? [],
+  );
+  const [snapshots, setSnapshots] = useState<ClientSnapshotListItem[]>(
+    () => readPageCache<ClientSnapshotListItem[]>('tokens:snapshots') ?? [],
+  );
 
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState('');
@@ -1274,7 +1186,14 @@ export function TokensPage({
   const moreBtnRef = useRef<HTMLButtonElement | null>(null);
   const morePanelRef = useRef<HTMLDivElement | null>(null);
   const moreHoverTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const [moreCoords, setMoreCoords] = useState<{ x: number; y: number } | null>(null);
+  const [moreCoords, setMoreCoords] = useFloatingPopover({
+    open: moreOpen,
+    onClose: () => setMoreOpen(false),
+    triggerRef: moreBtnRef,
+    panelRef: morePanelRef,
+    placement: 'bottom-end',
+    offsetPx: 6,
+  });
 
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [snippetToken, setSnippetToken] = useState<EntryTokenItem | null>(null);
@@ -1302,9 +1221,9 @@ export function TokensPage({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
   const loadSeqRef = useRef(0);
-  const latestDataRef = useRef<TokensResponse | null>(null);
+  const latestDataRef = useRef<TokensResponse | null>(data);
   const creatingTokenRef = useRef(false);
-  const createTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const createTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const colorWriteSeqRef = useRef(0);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -1315,34 +1234,48 @@ export function TokensPage({
     return () => {
       mountedRef.current = false;
       creatingTokenRef.current = false;
-      if (createTimerRef.current) {
-        clearTimeout(createTimerRef.current);
-        createTimerRef.current = null;
-      }
+      clearTimeout(createTimerRef.current);
+      createTimerRef.current = undefined;
       clearTimeout(moreHoverTimerRef.current);
     };
   }, []);
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (awaitAux = false) => {
     const seq = ++loadSeqRef.current;
+    const isStale = () => !mountedRef.current || seq !== loadSeqRef.current;
+    const syncAux = <T,>(
+      req: Promise<{ items?: T[] }>,
+      cacheKey: string,
+      setter: (items: T[]) => void,
+    ) =>
+      req.then(
+        (res) => {
+          if (isStale()) return;
+          const items = res.items || [];
+          writePageCache(cacheKey, items);
+          setter(items);
+        },
+        () => {},
+      );
+    const auxTasks = [
+      syncAux(fetchClientsStatus(), 'tokens:clients', setClientStatuses),
+      syncAux(fetchClientSnapshots(), 'tokens:snapshots', setSnapshots),
+    ];
+
     try {
-      const [tokRes, statusRes, snapRes] = await Promise.all([
-        apiRequest<TokensResponse>('/tokens'),
-        fetchClientsStatus().catch(() => ({ mcpBaseUrl: '', items: [] as ClientSetupStatus[] })),
-        fetchClientSnapshots().catch(() => ({ items: [] as ClientConfigSnapshot[] })),
-      ]);
-      if (!mountedRef.current || seq !== loadSeqRef.current) return;
+      const tokRes = await fetchTokens();
+      if (isStale()) return;
       latestDataRef.current = tokRes;
+      writePageCache('tokens:data', tokRes);
       setLoadError(null);
       setData(tokRes);
-      setClientStatuses(statusRes.items || []);
-      setSnapshots(snapRes.items || []);
     } catch (err: unknown) {
-      if (!mountedRef.current || seq !== loadSeqRef.current) return;
+      if (isStale()) return;
       const msg = getErrorMessage(err);
       setLoadError(msg);
       appToast.error('加载接入凭据失败', msg);
     }
+    if (awaitAux) await Promise.all(auxTasks);
   }, []);
 
   useEffect(() => {
@@ -1356,8 +1289,6 @@ export function TokensPage({
       void loadAll();
     }
   }, [snapshotsOpen, loadAll]);
-
-  useEffect(() => () => clearTimeout(moreHoverTimerRef.current), []);
 
   const clientStatusMap = useMemo(() => {
     const map = new Map<string, ClientSetupStatus>();
@@ -1381,44 +1312,6 @@ export function TokensPage({
     () => Boolean(selectedPreset && overflowPresets.some((p) => p.id === selectedPreset)),
     [selectedPreset, overflowPresets],
   );
-
-  // 定位 ··· 溢出预设面板
-  useLayoutEffect(() => {
-    if (!moreOpen || !moreBtnRef.current || !morePanelRef.current) return;
-    const referenceEl = moreBtnRef.current;
-    const floatingEl = morePanelRef.current;
-    const update = () => {
-      void computePosition(referenceEl, floatingEl, {
-        placement: 'bottom-end',
-        middleware: [offset(6), flip({ padding: 12 }), shift({ padding: 12 })],
-      }).then(({ x, y }) => setMoreCoords({ x, y }));
-    };
-    update();
-    return autoUpdate(referenceEl, floatingEl, update);
-  }, [moreOpen]);
-
-  // 点击外部或按 Esc 关闭溢出预设面板
-  useEffect(() => {
-    if (!moreOpen) return;
-    const onPointerDown = (ev: MouseEvent) => {
-      const target = ev.target as Node | null;
-      if (!target) return;
-      if (morePanelRef.current?.contains(target) || moreBtnRef.current?.contains(target)) return;
-      setMoreOpen(false);
-    };
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        ev.stopPropagation();
-        setMoreOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [moreOpen]);
 
   if (!data) {
     if (loadError) {
@@ -1446,10 +1339,8 @@ export function TokensPage({
 
   // 打开新建令牌弹窗并初始化状态
   const handleOpenCreateModal = () => {
-    if (createTimerRef.current) {
-      clearTimeout(createTimerRef.current);
-      createTimerRef.current = null;
-    }
+    clearTimeout(createTimerRef.current);
+    createTimerRef.current = undefined;
     creatingTokenRef.current = false;
     setSelectedPreset(null);
     setNewName('');
@@ -1498,23 +1389,18 @@ export function TokensPage({
       return;
     }
 
-    if (createTimerRef.current) {
-      clearTimeout(createTimerRef.current);
-      createTimerRef.current = null;
-    }
+    clearTimeout(createTimerRef.current);
+    createTimerRef.current = undefined;
     creatingTokenRef.current = true;
     setCreateNameError(null);
     setCreateState('loading');
     try {
       await enqueueTokenWrite(async (latest) => {
-        const res = await apiRequest<{ ok: boolean; revision?: string }>('/tokens/entry', {
-          method: 'POST',
-          body: JSON.stringify({
-            name: cleanName,
-            clientKind: selectedPresetMeta ? selectedPresetMeta.id : undefined,
-            color: newColor,
-            revision: latest.revision,
-          }),
+        const res = await createEntryToken({
+          name: cleanName,
+          clientKind: selectedPresetMeta ? selectedPresetMeta.id : undefined,
+          color: newColor,
+          revision: latest.revision,
         });
         if (res.revision) {
           latestDataRef.current = { ...latest, revision: res.revision };
@@ -1528,7 +1414,7 @@ export function TokensPage({
       onSaved();
       setCreateState('success');
       createTimerRef.current = setTimeout(() => {
-        createTimerRef.current = null;
+        createTimerRef.current = undefined;
         creatingTokenRef.current = false;
         if (!mountedRef.current) return;
         setCreateOpen(false);
@@ -1542,9 +1428,21 @@ export function TokensPage({
       setCreateState('error');
       appToast.error('创建令牌失败', getErrorMessage(err));
       createTimerRef.current = setTimeout(() => {
-        createTimerRef.current = null;
+        createTimerRef.current = undefined;
         if (mountedRef.current) setCreateState('idle');
       }, 1400);
+    }
+  };
+
+  const handleCreateDialogOpenChange = (next: boolean) => {
+    setCreateOpen(next);
+    if (!next) {
+      clearTimeout(createTimerRef.current);
+      createTimerRef.current = undefined;
+      creatingTokenRef.current = false;
+      setCreateState('idle');
+      setMoreOpen(false);
+      setCreateNameError(null);
     }
   };
 
@@ -1553,16 +1451,10 @@ export function TokensPage({
     setSavingColorFor(entryId);
     try {
       await enqueueTokenWrite(async (latest) => {
-        const res = await apiRequest<UpdateEntryTokenResponse>(
-          `/tokens/entry/${encodeURIComponent(entryId)}`,
-          {
-            method: 'PATCH',
-            body: JSON.stringify({
-              color: colorHex,
-              revision: latest.revision,
-            }),
-          },
-        );
+        const res = await updateEntryToken(entryId, {
+          color: colorHex,
+          revision: latest.revision,
+        });
         const resolvedColor = res.item?.color ?? colorHex;
         const nextEntryTokens = latest.entryTokens.map((item) =>
           item.name === entryId ? { ...item, color: resolvedColor } : item,
@@ -1573,9 +1465,8 @@ export function TokensPage({
           entryTokens: nextEntryTokens,
         };
         latestDataRef.current = updated;
-        if (mountedRef.current) {
-          setData(updated);
-        }
+        writePageCache('tokens:data', updated);
+        if (mountedRef.current) setData(updated);
       });
       if (!mountedRef.current) return;
       if (colorSeq === colorWriteSeqRef.current) {
@@ -1594,56 +1485,23 @@ export function TokensPage({
     }
   };
 
-  const handleDeleteToken = async (targetName: string) => {
+  const runEntryTokenMutation = async (
+    mutate: (revision: string) => Promise<{ revision?: string }>,
+    successMsg: string,
+    errorTitle: string,
+  ) => {
     try {
       await enqueueTokenWrite(async (latest) => {
-        const res = await apiRequest<{ ok: boolean; revision?: string }>(
-          `/tokens/entry/${encodeURIComponent(targetName)}?revision=${encodeURIComponent(latest.revision)}`,
-          { method: 'DELETE' },
-        );
-        if (res.revision) {
-          latestDataRef.current = { ...latest, revision: res.revision };
-        }
+        const res = await mutate(latest.revision);
+        if (res.revision) latestDataRef.current = { ...latest, revision: res.revision };
       });
       if (!mountedRef.current) return;
-      appToast.success(`已删除令牌 ${targetName}`);
+      appToast.success(successMsg);
       await loadAll();
       if (!mountedRef.current) return;
       onSaved();
     } catch (err: unknown) {
-      if (mountedRef.current) {
-        appToast.error('删除令牌失败', getErrorMessage(err));
-      }
-    }
-  };
-
-  const handleRotateEntry = async (entryName: string) => {
-    try {
-      await enqueueTokenWrite(async (latest) => {
-        const res = await apiRequest<{ ok: boolean; token: string; revision?: string }>(
-          '/settings/rotate-token',
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              target: 'entry',
-              entryName,
-              revision: latest.revision,
-            }),
-          },
-        );
-        if (res.revision) {
-          latestDataRef.current = { ...latest, revision: res.revision };
-        }
-      });
-      if (!mountedRef.current) return;
-      appToast.success(`令牌 ${entryName} 已刷新`);
-      await loadAll();
-      if (!mountedRef.current) return;
-      onSaved();
-    } catch (err: unknown) {
-      if (mountedRef.current) {
-        appToast.error('刷新令牌失败', getErrorMessage(err));
-      }
+      if (mountedRef.current) appToast.error(errorTitle, getErrorMessage(err));
     }
   };
 
@@ -1652,9 +1510,17 @@ export function TokensPage({
     setConfirmBusy(true);
     try {
       if (confirmAction.kind === 'rotate-entry') {
-        await handleRotateEntry(confirmAction.name);
+        await runEntryTokenMutation(
+          (revision) => rotateToken({ target: 'entry', entryName: confirmAction.name, revision }),
+          `令牌 ${confirmAction.name} 已刷新`,
+          '刷新令牌失败',
+        );
       } else if (confirmAction.kind === 'delete-entry') {
-        await handleDeleteToken(confirmAction.name);
+        await runEntryTokenMutation(
+          (revision) => deleteEntryToken(confirmAction.name, revision),
+          `已删除令牌 ${confirmAction.name}`,
+          '删除令牌失败',
+        );
       }
       setConfirmAction(null);
     } finally {
@@ -1747,9 +1613,7 @@ export function TokensPage({
                 <p className="text-[0.8125rem] font-medium text-foreground">
                   尚未创建客户端接入令牌
                 </p>
-                <p className="text-[0.71875rem] text-ink-3">
-                  点击「生成令牌」为常用 AI 客户端创建专属接入密钥
-                </p>
+                <p className="text-[0.71875rem] text-ink-3">为 AI 客户端创建独立接入令牌</p>
               </div>
               <Button
                 size="xs"
@@ -1772,6 +1636,13 @@ export function TokensPage({
                 ? (clientStatusMap.get(resolvedClientId.toLowerCase()) ?? null)
                 : null;
               const supportsApply = Boolean(resolvedClientId && setupStatus?.supported);
+              const isConnected = Boolean(supportsApply && setupStatus?.zevanConfigured);
+              const activitySummary = resolveTokenActivitySummary(
+                entry,
+                resolvedClientId,
+                overview,
+                upstreams,
+              );
 
               return (
                 <div
@@ -1788,7 +1659,6 @@ export function TokensPage({
                     />
 
                     <div className="min-w-0 flex-1 space-y-1">
-                      {/* 第一行：单行不折行 */}
                       <div className="flex min-w-0 flex-nowrap items-center gap-1.5">
                         <span className="min-w-0 truncate text-[0.8125rem] font-semibold text-foreground">
                           {entry.name}
@@ -1806,50 +1676,81 @@ export function TokensPage({
                           }}
                           onSelectColor={(hex) => void handleUpdateColor(entry.id, hex)}
                         />
-                        {supportsApply && setupStatus?.zevanConfigured && (
+                        {isConnected && (
                           <span className="inline-flex shrink-0 items-center rounded-[6px] border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-[1px] text-[0.65625rem] font-medium text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-500/14 dark:text-emerald-300 select-none">
                             已接入
                           </span>
                         )}
                       </div>
 
-                      {/* 第二行：令牌明文显隐与内联复制 */}
-                      <div className="flex min-w-0 items-center gap-1">
-                        <code className="min-w-0 truncate font-mono text-[0.71875rem] text-ink-2">
-                          {isRevealed ? entry.token : maskToken(entry.token)}
-                        </code>
-                        <Tooltip
-                          content={isRevealed ? '隐藏 Token' : '显示 Token'}
-                          side="top"
-                          sideOffset={5}
-                        >
-                          <button
-                            type="button"
-                            aria-label={isRevealed ? '隐藏 Token' : '显示 Token'}
-                            onClick={() =>
-                              setRevealed((prev) => ({ ...prev, [entry.name]: !prev[entry.name] }))
-                            }
-                            className="grid size-6 shrink-0 place-items-center rounded-[6px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground cursor-pointer"
+                      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <div className="flex min-w-0 items-center gap-1">
+                          <code className="min-w-0 truncate font-mono text-[0.71875rem] text-ink-2">
+                            {isRevealed ? entry.token : maskToken(entry.token)}
+                          </code>
+                          <Tooltip
+                            content={isRevealed ? '隐藏 Token' : '显示 Token'}
+                            side="top"
+                            sideOffset={5}
                           >
-                            {isRevealed ? (
-                              <EyeSlash className="size-3.5" />
-                            ) : (
-                              <Eye className="size-3.5" />
-                            )}
-                          </button>
-                        </Tooltip>
-                        <InlineCopyIconButton
-                          value={`Bearer ${entry.token}`}
-                          tip="复制 Bearer Token"
-                          toastText={`已复制 ${entry.name} Bearer Token`}
-                        />
+                            <button
+                              type="button"
+                              aria-label={isRevealed ? '隐藏 Token' : '显示 Token'}
+                              onClick={() =>
+                                setRevealed((prev) => ({
+                                  ...prev,
+                                  [entry.name]: !prev[entry.name],
+                                }))
+                              }
+                              className="relative grid size-6 shrink-0 place-items-center rounded-[6px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-y-1 after:-inset-x-0.5"
+                            >
+                              {isRevealed ? (
+                                <EyeSlash className="size-3.5" />
+                              ) : (
+                                <Eye className="size-3.5" />
+                              )}
+                            </button>
+                          </Tooltip>
+                          <InlineCopyIconButton
+                            value={`Bearer ${entry.token}`}
+                            tip="复制 Bearer Token"
+                            toastText={`已复制 ${entry.name} Bearer Token`}
+                          />
+                        </div>
+                        {activitySummary && (
+                          <span className="truncate text-[0.6875rem] tabular-nums text-ink-3">
+                            {activitySummary}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
 
-                  {/* 右侧极简操作区：主按钮 + 更多菜单 */}
+                  {/* 右侧操作区：已接入项降级为无框轻文字按钮，未接入保留一键接入 */}
                   <div className="flex shrink-0 items-center gap-1.5">
-                    {supportsApply && resolvedClientId && setupStatus ? (
+                    {isConnected && resolvedClientId && setupStatus ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setSnippetToken(entry)}
+                          className="inline-flex h-7 items-center rounded-[6px] px-2 text-[0.71875rem] font-medium text-ink-2 transition-colors hover:bg-surface-hover hover:text-foreground cursor-pointer"
+                        >
+                          配置片段
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            openingApplyKey === `${entry.id || entry.name}::${resolvedClientId}`
+                          }
+                          onClick={() =>
+                            void handleOpenApplyDialog(entry, resolvedClientId, setupStatus)
+                          }
+                          className="inline-flex h-7 items-center rounded-[6px] px-2 text-[0.71875rem] font-medium text-ink-2 transition-colors hover:bg-surface-hover hover:text-foreground disabled:opacity-45 cursor-pointer"
+                        >
+                          重新接入
+                        </button>
+                      </>
+                    ) : supportsApply && resolvedClientId && setupStatus ? (
                       <Button
                         type="button"
                         variant="outline"
@@ -1866,16 +1767,14 @@ export function TokensPage({
                         一键接入
                       </Button>
                     ) : (
-                      <Button
+                      <button
                         type="button"
-                        variant="outline"
-                        size="xs"
                         onClick={() => setSnippetToken(entry)}
-                        className="h-7 rounded-[7px] px-2.5 text-[0.71875rem]"
+                        className="inline-flex h-7 items-center gap-1 rounded-[6px] px-2 text-[0.71875rem] font-medium text-ink-2 transition-colors hover:bg-surface-hover hover:text-foreground cursor-pointer"
                       >
                         <Code className="size-3.5" />
                         配置片段
-                      </Button>
+                      </button>
                     )}
 
                     <TokenRowMoreMenu
@@ -1905,23 +1804,8 @@ export function TokensPage({
       <LazyRoutingRuleSection />
 
       {/* 新建客户端令牌模态框 */}
-      <Dialog
-        open={createOpen}
-        onOpenChange={(next) => {
-          setCreateOpen(next);
-          if (!next) {
-            if (createTimerRef.current) {
-              clearTimeout(createTimerRef.current);
-              createTimerRef.current = null;
-            }
-            creatingTokenRef.current = false;
-            setCreateState('idle');
-            setMoreOpen(false);
-            setCreateNameError(null);
-          }
-        }}
-      >
-        <DialogContent className="w-[min(92vw,480px)] max-w-[480px] overflow-visible rounded-[10px] px-6 py-5">
+      <Dialog open={createOpen} onOpenChange={handleCreateDialogOpenChange}>
+        <DialogContent className="w-[min(92vw,480px)] max-w-[480px] overflow-visible px-6 py-5">
           <DialogHeader>
             <DialogTitle>生成客户端令牌</DialogTitle>
           </DialogHeader>
@@ -1968,7 +1852,7 @@ export function TokensPage({
                     type="button"
                     aria-label="清除预设客户端并恢复手动输入"
                     onClick={handleClearPreset}
-                    className="absolute top-1/2 right-1.5 grid size-6 -translate-y-1/2 place-items-center rounded-[6px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground cursor-pointer"
+                    className="absolute top-1/2 right-1.5 grid size-6 -translate-y-1/2 place-items-center rounded-[6px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-1"
                   >
                     <X weight="bold" className="size-3.5" />
                   </button>
@@ -2008,7 +1892,7 @@ export function TokensPage({
                           }
                         }}
                         className={cn(
-                          'grid h-8 w-full place-items-center rounded-[7px] border transition-colors cursor-pointer',
+                          'grid h-8 w-full place-items-center rounded-[7px] border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer',
                           active
                             ? 'border-foreground bg-foreground/[0.08] text-foreground ring-2 ring-foreground/20 dark:bg-white/[0.12]'
                             : 'border-border bg-card text-foreground/85 hover:border-border-strong hover:bg-card-subtle hover:text-foreground',
@@ -2031,7 +1915,7 @@ export function TokensPage({
                       onMouseLeave={closeMoreHover}
                       onClick={() => setMoreOpen((prev) => !prev)}
                       className={cn(
-                        'grid h-8 w-full place-items-center rounded-[7px] border transition-colors cursor-pointer',
+                        'grid h-8 w-full place-items-center rounded-[7px] border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer',
                         isSelectedInOverflow
                           ? 'border-foreground bg-foreground/[0.08] text-foreground ring-2 ring-foreground/20 dark:bg-white/[0.12]'
                           : moreOpen
@@ -2046,55 +1930,62 @@ export function TokensPage({
                       )}
                     </button>
 
-                    {moreOpen && (
-                      <div
-                        ref={morePanelRef}
-                        role="menu"
-                        aria-label="其余客户端"
-                        onMouseEnter={openMoreHover}
-                        onMouseLeave={closeMoreHover}
-                        style={{
-                          position: 'absolute',
-                          left: moreCoords ? `${moreCoords.x}px` : undefined,
-                          right: moreCoords ? undefined : 0,
-                          top: moreCoords ? `${moreCoords.y}px` : 'calc(100% + 6px)',
-                          visibility: moreCoords ? 'visible' : 'hidden',
-                        }}
-                        className={OVERFLOW_CLIENT_PANEL_CLASS}
-                      >
-                        <div className="grid grid-cols-3 gap-1">
-                          {overflowPresets.map((preset) => {
-                            const active = selectedPreset === preset.id;
-                            return (
-                              <button
-                                key={preset.id}
-                                type="button"
-                                role="menuitemradio"
-                                aria-checked={active}
-                                onClick={() => {
-                                  if (active) {
-                                    handleClearPreset();
-                                  } else {
-                                    setSelectedPreset(preset.id);
-                                    setCreateNameError(null);
-                                  }
-                                  setMoreOpen(false);
-                                }}
-                                className={cn(
-                                  'flex items-center gap-1.5 rounded-[7px] border px-2 py-1.5 text-left text-[0.71875rem] transition-colors cursor-pointer',
-                                  active
-                                    ? 'border-foreground bg-foreground/[0.08] font-semibold text-foreground dark:bg-white/[0.12]'
-                                    : 'border-transparent bg-transparent font-medium text-ink-2 hover:border-border hover:bg-surface-hover hover:text-foreground',
-                                )}
-                              >
-                                <ClientIcon id={preset.id} className="size-3.5 shrink-0" />
-                                <span className="truncate">{preset.name}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
+                    <AnimatePresence onExitComplete={() => setMoreCoords(null)}>
+                      {moreOpen && (
+                        <motion.div
+                          key="overflow-client-panel"
+                          ref={morePanelRef}
+                          role="menu"
+                          aria-label="其余客户端"
+                          onMouseEnter={openMoreHover}
+                          onMouseLeave={closeMoreHover}
+                          {...getPopoverMotionProps(reduce, Boolean(moreCoords))}
+                          style={{
+                            position: 'absolute',
+                            left: moreCoords ? `${moreCoords.x}px` : undefined,
+                            right: moreCoords ? undefined : 0,
+                            top: moreCoords ? `${moreCoords.y}px` : 'calc(100% + 6px)',
+                            visibility: moreCoords ? 'visible' : 'hidden',
+                            transformOrigin: resolvePopoverTransformOrigin(
+                              moreCoords?.placement ?? 'bottom-end',
+                            ),
+                          }}
+                          className={OVERFLOW_CLIENT_PANEL_CLASS}
+                        >
+                          <div className="grid grid-cols-3 gap-1">
+                            {overflowPresets.map((preset) => {
+                              const active = selectedPreset === preset.id;
+                              return (
+                                <button
+                                  key={preset.id}
+                                  type="button"
+                                  role="menuitemradio"
+                                  aria-checked={active}
+                                  onClick={() => {
+                                    if (active) {
+                                      handleClearPreset();
+                                    } else {
+                                      setSelectedPreset(preset.id);
+                                      setCreateNameError(null);
+                                    }
+                                    setMoreOpen(false);
+                                  }}
+                                  className={cn(
+                                    'flex items-center gap-1.5 rounded-[6px] border px-2 py-1.5 text-left text-[0.71875rem] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer',
+                                    active
+                                      ? 'border-foreground bg-foreground/[0.08] font-semibold text-foreground dark:bg-white/[0.12]'
+                                      : 'border-transparent bg-transparent font-medium text-ink-2 hover:border-border hover:bg-surface-hover hover:text-foreground',
+                                  )}
+                                >
+                                  <ClientIcon id={preset.id} className="size-3.5 shrink-0" />
+                                  <span className="truncate">{preset.name}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
                   </>
                 )}
               </div>
@@ -2118,7 +2009,7 @@ export function TokensPage({
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => setCreateOpen(false)}
+              onClick={() => handleCreateDialogOpenChange(false)}
               className="rounded-[8px]"
             >
               取消
@@ -2170,7 +2061,7 @@ export function TokensPage({
         onChangeFilterClient={setSnapshotsFilterClient}
         isDark={isDark}
         onMutated={async () => {
-          await loadAll();
+          await loadAll(true);
           onSaved();
         }}
       />
@@ -2199,7 +2090,7 @@ export function TokensPage({
 
       {/* 单令牌接入配置片段弹窗 */}
       <Dialog open={Boolean(snippetToken)} onOpenChange={(o) => !o && setSnippetToken(null)}>
-        <DialogContent className="w-[min(92vw,38rem)] md:w-[min(calc(100vw-var(--zv-sidebar-width)-2rem),38rem)] max-w-[38rem] max-h-[88dvh] overflow-y-auto rounded-[10px] px-6 py-5">
+        <DialogContent className="w-[min(92vw,38rem)] md:w-[min(calc(100vw-var(--zv-sidebar-width)-2rem),38rem)] max-w-[38rem] max-h-[88dvh] overflow-y-auto px-6 py-5">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               {snippetToken && (
@@ -2218,7 +2109,7 @@ export function TokensPage({
               <code className="rounded-[5px] bg-secondary px-1 py-0.5 font-mono text-[0.6875rem] text-foreground">
                 /gateway
               </code>{' '}
-              入口已内置自动项目路由，全局配置后即可按当前打开的项目目录按需挂载项目专属 MCP。
+              入口按当前目录自动路由项目 MCP。
             </DialogDescription>
           </DialogHeader>
           {snippetToken &&

@@ -17,10 +17,11 @@ import { PresenceGate } from '@/lib/presence-gate';
 import { useScrollLock } from '@/lib/scroll-lock';
 import { cn } from '@/lib/utils';
 
-// The iOS sheet curve: one clean deceleration in, and a shorter one out, so
-// the panel leaves faster than it arrives.
-const SLIDE_IN = { duration: 0.45, ease: EASE_DRAWER } as const;
-const SLIDE_OUT = { duration: 0.3, ease: EASE_DRAWER } as const;
+// 桌面高频抽屉节奏：干脆利落进入，退场更快收束
+const SLIDE_IN = { duration: 0.24, ease: EASE_DRAWER } as const;
+const SLIDE_OUT = { duration: 0.17, ease: EASE_DRAWER } as const;
+const BACKDROP_IN = { duration: 0.17, ease: EASE_OUT } as const;
+const BACKDROP_OUT = { duration: 0.13, ease: EASE_OUT } as const;
 // A flick this fast (px/s) toward the edge closes it, however short.
 const FLING = 500;
 // Or a drag past this share of the panel's width.
@@ -136,9 +137,8 @@ export function Drawer({
               onClick={() => dismissable && onOpenChange(false)}
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
-              // The scrim clears faster than it settles, like the panel.
-              exit={{ opacity: 0, transition: { duration: 0.2, ease: EASE_OUT } }}
-              transition={{ duration: 0.25, ease: EASE_OUT }}
+              exit={{ opacity: 0, transition: reduce ? { duration: 0 } : BACKDROP_OUT }}
+              transition={reduce ? { duration: 0 } : BACKDROP_IN}
               {...gate}
               className={cn(
                 positionClass,
@@ -162,12 +162,12 @@ export function Drawer({
               animate={reduce ? { opacity: 1 } : fade ? { x: 0, opacity: 1 } : { x: 0 }}
               exit={
                 reduce
-                  ? { opacity: 0, transition: { duration: 0.15, ease: EASE_OUT } }
+                  ? { opacity: 0, transition: { duration: 0 } }
                   : fade
                     ? { x: hiddenX, opacity: 0, transition: SLIDE_OUT }
                     : { x: hiddenX, transition: SLIDE_OUT }
               }
-              transition={reduce ? { duration: 0.2, ease: EASE_OUT } : SLIDE_IN}
+              transition={reduce ? { duration: 0 } : SLIDE_IN}
               // Swipe toward the edge to close. Toward the page it meets
               // friction instead of a wall, and a short swipe springs back.
               drag="x"

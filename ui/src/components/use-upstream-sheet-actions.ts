@@ -1,0 +1,306 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { ButtonState } from '@/components/motion/button/stateful';
+import {
+  type UpstreamSheetErrors,
+  type UpstreamSheetFormState,
+  validateManagedCoreFields,
+} from '@/components/upstream-sheet-model';
+import {
+  createUpstream,
+  deleteUpstream,
+  type ManagedPreflightResult,
+  preflightManagedUpstream,
+  type TestConnectionResult,
+  testUpstreamConnection,
+  type UpstreamDef,
+  type UpstreamDetail,
+  updateUpstream,
+} from '@/lib/api';
+import { formatConnectionError, formatDuration, getErrorMessage } from '@/lib/format';
+import { appToast } from '@/lib/toast';
+import { validateUpstreamSlug } from '@/lib/upstream-json';
+
+export interface UpstreamSavedContext {
+  scope: string;
+  name: string;
+  autoProbing: boolean;
+}
+
+export interface UpstreamSheetActionsOptions {
+  open: boolean;
+  isEdit: boolean;
+  detail: UpstreamDetail | null;
+  scope: string;
+  name: string;
+  form: UpstreamSheetFormState;
+  activeKvError: string | null;
+  idleSleepError: string | null;
+  buildDefinition: () => UpstreamDef;
+  resolveSubmissionPayload: () => { cleanName: string; definition: UpstreamDef } | null;
+  patchErrors: (patch: Partial<UpstreamSheetErrors>) => void;
+  onOpenChange: (open: boolean) => void;
+  onSaved: (saved?: UpstreamSavedContext) => void;
+}
+
+/** 管理上游配置抽屉的托管预检、连接测试、保存与删除异步动作 */
+export function useUpstreamSheetActions({
+  open,
+  isEdit,
+  detail,
+  scope,
+  name,
+  form,
+  activeKvError,
+  idleSleepError,
+  buildDefinition,
+  resolveSubmissionPayload,
+  patchErrors,
+  onOpenChange,
+  onSaved,
+}: UpstreamSheetActionsOptions) {
+  const [preflightLoading, setPreflightLoading] = useState(false);
+  const [preflightResult, setPreflightResult] = useState<ManagedPreflightResult | null>(null);
+  const [preflightError, setPreflightError] = useState<string | null>(null);
+  const [testBtnState, setTestBtnState] = useState<ButtonState>('idle');
+  const [saveBtnState, setSaveBtnState] = useState<ButtonState>('idle');
+  const [testResult, setTestResult] = useState<TestConnectionResult | null>(null);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  const mountedRef = useRef(true);
+  const preflightSeqRef = useRef(0);
+  const testSeqRef = useRef(0);
+  const saveSeqRef = useRef(0);
+  const savingRef = useRef(false);
+  const testTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearAsyncTimers = useCallback(() => {
+    if (testTimerRef.current) {
+      clearTimeout(testTimerRef.current);
+      testTimerRef.current = null;
+    }
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+  }, []);
+
+  const clearPreflight = useCallback(() => {
+    preflightSeqRef.current += 1;
+    setPreflightLoading(false);
+    setPreflightResult(null);
+    setPreflightError(null);
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      preflightSeqRef.current += 1;
+      testSeqRef.current += 1;
+      saveSeqRef.current += 1;
+      savingRef.current = false;
+      clearAsyncTimers();
+    };
+  }, [clearAsyncTimers]);
+
+  useEffect(() => {
+    void detail;
+    clearAsyncTimers();
+    preflightSeqRef.current += 1;
+    testSeqRef.current += 1;
+    saveSeqRef.current += 1;
+    savingRef.current = false;
+    setConfirmDeleteOpen(false);
+    setPreflightLoading(false);
+    if (!open) return;
+    setTestResult(null);
+    setTestBtnState('idle');
+    setSaveBtnState('idle');
+    setPreflightResult(null);
+    setPreflightError(null);
+  }, [open, detail, clearAsyncTimers]);
+
+  const handlePreflightManaged = async () => {
+    if (preflightLoading || form.transport === 'stdio' || !form.managedEnabled) return;
+    const coreErr = validateManagedCoreFields(form);
+    if (coreErr) {
+      patchErrors(coreErr);
+      return;
+    }
+    if (activeKvError || idleSleepError) return;
+
+    const effectiveScope = isEdit && detail ? detail.scope : scope;
+    const rawName = isEdit && detail ? detail.name : name.trim();
+    if (!isEdit && rawName) {
+      const slugErr = validateUpstreamSlug(rawName);
+      if (slugErr) {
+        patchErrors({ name: slugErr });
+        return;
+      }
+    }
+    const effectiveName = rawName || 'preview-service';
+    const seq = ++preflightSeqRef.current;
+    setPreflightLoading(true);
+    setPreflightError(null);
+    try {
+      const res = await preflightManagedUpstream({
+        scope: effectiveScope,
+        name: effectiveName,
+        definition: buildDefinition(),
+      });
+      if (!mountedRef.current || seq !== preflightSeqRef.current) return;
+      setPreflightResult(res);
+      if (res.available) {
+        appToast.success('托管环境预检通过');
+      } else {
+        appToast.error('托管环境预检未通过', res.error || '请检查启动命令与端口状态');
+      }
+    } catch (err: unknown) {
+      if (!mountedRef.current || seq !== preflightSeqRef.current) return;
+      const msg = getErrorMessage(err);
+      setPreflightError(msg);
+      setPreflightResult(null);
+      appToast.error('预检请求失败', msg);
+    } finally {
+      if (mountedRef.current && seq === preflightSeqRef.current) {
+        setPreflightLoading(false);
+      }
+    }
+  };
+
+  const handleTestConnection = async () => {
+    const resolved = resolveSubmissionPayload();
+    if (!resolved) return;
+    const effectiveScope = isEdit && detail ? detail.scope : scope;
+    const seq = ++testSeqRef.current;
+    if (testTimerRef.current) {
+      clearTimeout(testTimerRef.current);
+      testTimerRef.current = null;
+    }
+
+    setTestBtnState('loading');
+    setTestResult(null);
+    try {
+      const res = await testUpstreamConnection({
+        scope: effectiveScope,
+        name: resolved.cleanName,
+        definition: resolved.definition,
+      });
+      if (!mountedRef.current || seq !== testSeqRef.current) return;
+      setTestResult(res);
+      if (res.ok) {
+        setTestBtnState('success');
+        appToast.success(
+          `握手成功 (${formatDuration(res.durationMs)})`,
+          `已探测 ${res.tools.length} 项工具`,
+        );
+      } else {
+        setTestBtnState('error');
+        appToast.error('连接测试失败', formatConnectionError(res.error).summary);
+      }
+    } catch (err: unknown) {
+      if (!mountedRef.current || seq !== testSeqRef.current) return;
+      setTestBtnState('error');
+      appToast.error('测试请求异常', getErrorMessage(err));
+    } finally {
+      if (mountedRef.current && seq === testSeqRef.current) {
+        testTimerRef.current = setTimeout(() => {
+          testTimerRef.current = null;
+          if (!mountedRef.current || seq !== testSeqRef.current) return;
+          setTestBtnState('idle');
+        }, 2000);
+      }
+    }
+  };
+
+  const handleSave = async () => {
+    if (savingRef.current || saveBtnState === 'loading' || saveBtnState === 'success') return;
+    const resolved = resolveSubmissionPayload();
+    if (!resolved) return;
+    const effectiveScope = isEdit && detail ? detail.scope : scope;
+    const seq = ++saveSeqRef.current;
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+
+    savingRef.current = true;
+    setSaveBtnState('loading');
+    try {
+      const { cleanName, definition } = resolved;
+      const res =
+        isEdit && detail
+          ? await updateUpstream(effectiveScope, cleanName, {
+              revision: detail.revision,
+              definition,
+            })
+          : await createUpstream({
+              scope: effectiveScope,
+              name: cleanName,
+              definition,
+            });
+      if (!mountedRef.current || seq !== saveSeqRef.current) return;
+      const autoProbing = res.autoProbing;
+      setSaveBtnState('success');
+      if (autoProbing) {
+        appToast.toolMutationSuccess('已保存，正在后台探测工具目录…');
+      } else {
+        appToast.toolMutationSuccess('配置已保存');
+      }
+      saveTimerRef.current = setTimeout(() => {
+        saveTimerRef.current = null;
+        savingRef.current = false;
+        if (!mountedRef.current || seq !== saveSeqRef.current) return;
+        onOpenChange(false);
+        onSaved({ scope: effectiveScope, name: cleanName, autoProbing });
+      }, 260);
+    } catch (err: unknown) {
+      if (!mountedRef.current || seq !== saveSeqRef.current) return;
+      savingRef.current = false;
+      setSaveBtnState('error');
+      appToast.error('保存失败', getErrorMessage(err));
+      saveTimerRef.current = setTimeout(() => {
+        saveTimerRef.current = null;
+        if (!mountedRef.current || seq !== saveSeqRef.current) return;
+        setSaveBtnState('idle');
+      }, 1800);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!detail || deleting) return;
+    setDeleting(true);
+    try {
+      await deleteUpstream(detail.scope, detail.name, detail.revision);
+      if (!mountedRef.current) return;
+      appToast.toolMutationSuccess(`已删除服务 ${detail.name}`);
+      setConfirmDeleteOpen(false);
+      onOpenChange(false);
+      onSaved();
+    } catch (err: unknown) {
+      if (!mountedRef.current) return;
+      appToast.error('删除失败', getErrorMessage(err));
+    } finally {
+      if (mountedRef.current) setDeleting(false);
+    }
+  };
+
+  return {
+    preflightLoading,
+    preflightResult,
+    preflightError,
+    testBtnState,
+    saveBtnState,
+    testResult,
+    confirmDeleteOpen,
+    setConfirmDeleteOpen,
+    deleting,
+    clearPreflight,
+    handlePreflightManaged,
+    handleTestConnection,
+    handleSave,
+    handleDelete,
+  };
+}

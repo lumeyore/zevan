@@ -39,7 +39,7 @@ export function InfoTooltip({
         onClick={stopPropagation ? (e) => e.stopPropagation() : undefined}
         onKeyDown={stopPropagation ? (e) => e.stopPropagation() : undefined}
         className={cn(
-          'inline-flex size-4 shrink-0 items-center justify-center rounded-[6px] text-ink-3 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-help',
+          "relative inline-flex size-4 shrink-0 items-center justify-center rounded-[6px] text-ink-3 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-help after:content-[''] after:absolute after:-inset-2",
           className,
         )}
       >

@@ -2,6 +2,7 @@ import { X } from '@phosphor-icons/react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import * as React from 'react';
 import { Drawer, type DrawerProps } from '@/components/motion/drawer';
+import { EASE_OUT } from '@/lib/ease';
 import { openLayer } from '@/lib/layers';
 import { mergeRefs } from '@/lib/merge-refs';
 import { cn } from '@/lib/utils';
@@ -12,6 +13,43 @@ export const DialogClose = DialogPrimitive.Close;
 
 /** 主画布非滚动抽屉遮罩挂载节点标识 */
 export const APP_MAIN_OVERLAY_HOST_ID = 'zevan-main-overlay-root';
+
+/** 悬浮层克制进场过渡 */
+export const OVERLAY_ENTER_TRANSITION = { duration: 0.15, ease: EASE_OUT } as const;
+
+/** 悬浮层克制退场过渡 */
+export const OVERLAY_EXIT_TRANSITION = { duration: 0.11, ease: EASE_OUT } as const;
+
+/** 生成悬浮层克制进出场动效参数 */
+export function getPopoverMotionProps(reduced: boolean | null, ready = true) {
+  const hidden = reduced ? { opacity: 0 } : { opacity: 0, scale: 0.97 };
+  return {
+    initial: hidden,
+    animate: ready
+      ? { opacity: 1, scale: 1, transition: reduced ? { duration: 0 } : OVERLAY_ENTER_TRANSITION }
+      : hidden,
+    exit: reduced
+      ? { opacity: 0, transition: { duration: 0 } }
+      : { opacity: 0, scale: 0.97, transition: OVERLAY_EXIT_TRANSITION },
+  };
+}
+
+/** 解析悬浮层按定位方向的缩放原点 */
+export function resolvePopoverTransformOrigin(placement?: string): string {
+  const [side = 'bottom', align] = (placement ?? 'bottom-start').split('-');
+  const v = side === 'top' ? 'bottom' : side === 'bottom' ? 'top' : 'center';
+  const h =
+    side === 'left'
+      ? 'right'
+      : side === 'right'
+        ? 'left'
+        : align === 'end'
+          ? 'right'
+          : align === 'start'
+            ? 'left'
+            : 'center';
+  return `${v} ${h}`;
+}
 
 /** 将已挂载的模态弹窗注册到全局焦点与按键层栈 */
 function DialogLayerBridge({ contentRef }: { contentRef: React.RefObject<HTMLDivElement | null> }) {
@@ -33,7 +71,7 @@ export const DialogOverlay = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <DialogPrimitive.Overlay
     ref={ref}
-    className={cn('fixed inset-0 z-[60] m-0 bg-black/45 transition-opacity', className)}
+    className={cn('zv-dialog-overlay fixed inset-0 z-[60] m-0 bg-black/45', className)}
     {...props}
   />
 ));
@@ -52,7 +90,7 @@ export const DialogContent = React.forwardRef<
       <DialogPrimitive.Content
         ref={mergedRef}
         className={cn(
-          'fixed left-1/2 top-1/2 z-[60] flex w-[min(92vw,34rem)] max-w-[92vw] -translate-x-1/2 -translate-y-1/2 flex-col gap-3 overflow-hidden rounded-xl border border-border-strong/80 bg-popover p-4 text-popover-foreground shadow-xl focus:outline-none md:left-[calc(50%+var(--zv-sidebar-width)/2)] md:max-w-[calc(100vw-var(--zv-sidebar-width)-2rem)]',
+          'zv-dialog-content fixed left-1/2 top-1/2 z-[60] flex w-[min(92vw,34rem)] max-w-[92vw] -translate-x-1/2 -translate-y-1/2 flex-col gap-3 overflow-hidden rounded-[10px] border border-border-strong/80 bg-popover p-4 text-popover-foreground shadow-xl focus:outline-none md:left-[calc(50%+var(--zv-sidebar-width)/2)] md:max-w-[calc(100vw-var(--zv-sidebar-width)-2rem)]',
           className,
         )}
         {...props}
@@ -61,7 +99,7 @@ export const DialogContent = React.forwardRef<
         {children}
         <DialogPrimitive.Close
           aria-label="关闭弹窗"
-          className="absolute right-3.5 top-3.5 inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer focus:outline-none"
+          className="absolute right-3.5 top-3.5 inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-1"
         >
           <X className="size-3.5" />
         </DialogPrimitive.Close>

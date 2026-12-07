@@ -5,9 +5,7 @@ import {
   ArrowsClockwise,
   CaretLeft,
   CaretRight,
-  Check,
   Code,
-  Copy,
   MagnifyingGlass,
   Play,
   Trash,
@@ -15,11 +13,11 @@ import {
   X,
 } from '@phosphor-icons/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ClientAvatar, findPresetClient, PRESET_CLIENT_OPTIONS } from '@/components/client-icon';
+import { ClientAvatar, PRESET_CLIENT_OPTIONS } from '@/components/client-icon';
 import { REDACTED_MARKER, splitRedactedSegments } from '@/components/code-snippet';
 import { ConfirmDialog } from '@/components/confirm-dialog';
+import { CopyStateIcon } from '@/components/copy-state-icon';
 import { DesktopSwitch } from '@/components/desktop-switch';
-import { InfoTooltip } from '@/components/info-tooltip';
 import { CopyButton } from '@/components/motion/copy-button';
 import {
   Select,
@@ -28,33 +26,60 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/motion/select';
-import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs';
 import { Tooltip } from '@/components/motion/tooltip';
 import { MultiFilterCombobox, type MultiFilterOption } from '@/components/multi-filter-combobox';
 import { formatPlaygroundOutput, validateArgsJson } from '@/components/tool-playground-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Textarea } from '@/components/ui/input';
+import { Input, Textarea } from '@/components/ui/input';
 import { AppDrawer } from '@/components/ui/overlays';
 import {
-  type AppConfig,
-  apiRequest,
   type CallDetailRecord,
   type CallRecord,
+  type CallStatusCounts,
   type CallUpstreamToolResult,
   callUpstreamTool,
   clearCallLogs,
+  fetchTokens,
+  fetchUpstreamDetail,
   GLOBAL_PROJECT_SENTINEL,
   getCallDetail,
-  getSettings,
   listCalls,
+  listProjects,
+  listUpstreams,
   normalizeCallProjectQueryValue,
   type OverviewResponse,
   type ProjectSummary,
   type TokensResponse,
+  type ToolAnnotations,
   type UpstreamSummary,
-  updateSettings,
 } from '@/lib/api';
+import {
+  buildCallsCacheKey,
+  buildPaginationTokens,
+  type CallQueryState,
+  type CallsCacheEntry,
+  DEFAULT_CALLS_CACHE_KEY,
+  DEFAULT_PAGE_SIZE,
+  DEFAULT_RANGE_SEC,
+  formatBytesSize,
+  formatCallCombinedToolName,
+  formatCallTimeCompact,
+  formatPayloadText,
+  isWriteReplayTool,
+  normalizeClientQueryInput,
+  normalizeUpstreamQueryInput,
+  PAGE_SIZE_OPTIONS,
+  resolveCallDurationClassName,
+  resolveCallOriginalToolName,
+  resolveCallUpstreamTarget,
+  resolveDrilldownErrorStatus,
+  STATUS_DOT_CLASSES,
+  STATUS_LABELS,
+  STATUS_TEXT_CLASSES,
+  STATUS_VARIANTS,
+  shouldBlockCallListArrowNavigation,
+} from '@/lib/call-helpers';
 import {
   formatDuration,
   formatDurationExactMs,
@@ -62,171 +87,14 @@ import {
   getErrorMessage,
   normalizeVisibilityClientId,
 } from '@/lib/format';
+import { clearPageCache, readPageCache, writePageCache } from '@/lib/page-cache';
 import { resolveProjectColorHex, resolveProjectTagStyle } from '@/lib/palette';
 import { useTheme } from '@/lib/theme';
 import { appToast, useCopyFeedback } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
-const STATUS_VARIANTS: Record<string, 'success' | 'danger' | 'warning' | 'blocked' | 'secondary'> =
-  {
-    ok: 'success',
-    tool_error: 'danger',
-    failed: 'danger',
-    cancelled: 'warning',
-    blocked: 'blocked',
-  };
-
-const STATUS_LABELS: Record<string, string> = {
-  ok: '200 OK',
-  tool_error: '工具错误',
-  failed: '调用失败',
-  blocked: '已拦截',
-  cancelled: '已取消',
-};
-
-const STATUS_DOT_CLASSES: Record<string, string> = {
-  ok: 'bg-status',
-  tool_error: 'bg-destructive',
-  failed: 'bg-destructive',
-  cancelled: 'bg-amber-500',
-  blocked: 'bg-indigo-500',
-};
-
-const STATUS_TEXT_CLASSES: Record<string, string> = {
-  ok: 'text-status-ink',
-  tool_error: 'text-destructive',
-  failed: 'text-destructive',
-  cancelled: 'text-amber-700 dark:text-amber-300',
-  blocked: 'text-indigo-700 dark:text-indigo-300',
-};
-
-/** 解析调用日志表格耗时列的文字样式类名 */
-export function resolveCallDurationClassName(status: string): string {
-  return status === 'ok'
-    ? 'font-normal text-emerald-500 dark:text-emerald-400'
-    : 'font-normal text-ink-2';
-}
-
-/** 格式化分栏模式紧凑时分秒时间文本 */
-export function formatCallTimeCompact(ts?: number | null): string {
-  if (!ts) return '—';
-  return new Date(ts * 1000).toLocaleTimeString('zh-CN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  });
-}
-
-const DEFAULT_RANGE_SEC = '604800';
-export const DEFAULT_PAGE_SIZE = 10;
-export const PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const;
 const KEYBOARD_NAV_DEBOUNCE_MS = 90;
-
-interface CallFilterState {
-  projects: string[];
-  clients: string[];
-  upstreams: string[];
-  status: string;
-  rangeSec: string;
-}
-
-interface CallQueryState extends CallFilterState {
-  page: number;
-  pageSize: number;
-}
-
-type PaginationToken = number | 'ellipsis-left' | 'ellipsis-right';
-
-export interface CallUpstreamTargetResolution {
-  // 是否允许原地重新请求
-  canReplay: boolean;
-  // 是否允许跳转服务详情
-  canOpenUpstream: boolean;
-  // 目标服务所属作用域
-  scope: string;
-  // 禁用提示文案
-  disabledReason?: string;
-}
-
-/** 返回传给上游试运行接口的原始工具名 */
-export function resolveCallOriginalToolName(_upstream: string, tool: string): string {
-  return tool.trim();
-}
-
-/** 格式化分栏模式与审计头部展示的服务工具全名 */
-export function formatCallCombinedToolName(upstream: string, tool: string): string {
-  const cleanUp = (upstream || '').trim();
-  const cleanTool = (tool || '').trim();
-  if (!cleanUp || cleanUp === 'zevan') {
-    return cleanTool;
-  }
-  if (cleanTool.startsWith(`${cleanUp}__`)) {
-    return cleanTool;
-  }
-  return `${cleanUp}__${cleanTool}`;
-}
-
-/** 解析调用记录对应的当前托管服务作用域与重放可用性 */
-export function resolveCallUpstreamTarget(
-  call: { project: string; upstream: string },
-  upstreams: UpstreamSummary[],
-  upstreamsLoaded = true,
-  upstreamsLoadError?: string | null,
-): CallUpstreamTargetResolution {
-  const cleanUp = (call.upstream || '').trim();
-  if (!cleanUp || cleanUp === 'zevan') {
-    return {
-      canReplay: false,
-      canOpenUpstream: false,
-      scope: 'global',
-      disabledReason: '网关内置元工具不支持试运行重放或服务详情跳转',
-    };
-  }
-
-  const preferredScope = call.project.trim() || 'global';
-  if (!upstreamsLoaded) {
-    return {
-      canReplay: false,
-      canOpenUpstream: false,
-      scope: preferredScope,
-      disabledReason: upstreamsLoadError
-        ? '服务索引加载失败，请重试加载后再重新请求或查看服务'
-        : '正在加载服务索引，请稍候',
-    };
-  }
-
-  const exactMatch = upstreams.find((u) => u.scope === preferredScope && u.name === cleanUp);
-  const globalFallback =
-    !exactMatch && preferredScope !== 'global'
-      ? upstreams.find((u) => u.scope === 'global' && u.name === cleanUp)
-      : undefined;
-  const matched = exactMatch ?? globalFallback;
-
-  if (!matched) {
-    return {
-      canReplay: false,
-      canOpenUpstream: false,
-      scope: preferredScope,
-      disabledReason: `服务 ${cleanUp} 已删除或不在当前托管列表中`,
-    };
-  }
-
-  if (!matched.enabled) {
-    return {
-      canReplay: false,
-      canOpenUpstream: true,
-      scope: matched.scope,
-      disabledReason: `服务 ${cleanUp} 当前已停用，请先启用服务后再重新请求`,
-    };
-  }
-
-  return {
-    canReplay: true,
-    canOpenUpstream: true,
-    scope: matched.scope,
-  };
-}
+const KEYWORD_DEBOUNCE_MS = 260;
 
 /** 渲染服务列名称与网关内置标签 */
 function renderCallUpstreamLabel(upstream?: string | null) {
@@ -244,99 +112,34 @@ function renderCallUpstreamLabel(upstream?: string | null) {
   return <span className="truncate font-medium text-foreground">{clean}</span>;
 }
 
-/** 生成最多 7 槽位页码，页数多时折叠省略号 */
-export function buildPaginationTokens(currentPage: number, totalPages: number): PaginationToken[] {
-  if (totalPages <= 1) return [1];
-  if (totalPages <= 7) {
-    return Array.from({ length: totalPages }, (_, index) => index + 1);
-  }
-  if (currentPage <= 4) {
-    return [1, 2, 3, 4, 5, 'ellipsis-right', totalPages];
-  }
-  if (currentPage >= totalPages - 3) {
-    return [
-      1,
-      'ellipsis-left',
-      totalPages - 4,
-      totalPages - 3,
-      totalPages - 2,
-      totalPages - 1,
-      totalPages,
-    ];
-  }
-  return [
-    1,
-    'ellipsis-left',
-    currentPage - 1,
-    currentPage,
-    currentPage + 1,
-    'ellipsis-right',
-    totalPages,
-  ];
-}
-
-const CALLS_INSPECTOR_DRAWER_ATTR = 'data-calls-inspector-drawer';
-const CALLS_INSPECTOR_DRAWER_SELECTOR = `[${CALLS_INSPECTOR_DRAWER_ATTR}]`;
-
-/** 判断焦点元素是否拦截日志上下方向键切换 */
-export function shouldBlockCallListArrowNavigation(active: HTMLElement | null): boolean {
-  if (!active) return false;
-  const tag = active.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || active.isContentEditable) {
-    return true;
-  }
-  if (active.closest('[role="listbox"]')) {
-    return true;
-  }
-  const inModal = active.closest('[role="dialog"], [role="alertdialog"]');
-  if (!inModal) return false;
-  const isInspectorDrawer =
-    inModal.hasAttribute(CALLS_INSPECTOR_DRAWER_ATTR) ||
-    Boolean(inModal.querySelector(CALLS_INSPECTOR_DRAWER_SELECTOR));
-  return !isInspectorDrawer;
-}
-
-function formatPayloadText(raw: string): { text: string; language: string } {
-  try {
-    const parsed = JSON.parse(raw);
-    return { text: JSON.stringify(parsed, null, 2), language: 'json' };
-  } catch {
-    return { text: raw, language: 'text' };
-  }
-}
-
-function formatBytesSize(bytes?: number | null): string {
-  if (!bytes || bytes <= 0) return '0 B';
-  if (bytes < 1024) return `${bytes} B`;
-  return `${(bytes / 1024).toFixed(1)} KB`;
-}
-
-/** 归一化客户端自由输入为标准预设标识或原始名称 */
-function normalizeClientQueryInput(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  const preset = findPresetClient(trimmed);
-  return preset ? preset.id : trimmed;
-}
-
-/** 归一化服务自由输入 */
-function normalizeUpstreamQueryInput(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  if (trimmed === '网关内置' || trimmed === '网关内置 (zevan)') {
-    return 'zevan';
-  }
-  return trimmed;
+export interface CallsInitialFilter {
+  seq: number;
+  upstream: string;
+  keyword?: string;
+  status?: string;
+  preferErrorStatus?: boolean;
+  autoExpandFirstError?: boolean;
 }
 
 export interface CallsPageProps {
   refreshTrigger: number;
   projects?: OverviewResponse['projects'];
+  sharedUpstreams?: UpstreamSummary[];
+  initialFilter?: CallsInitialFilter | null;
+  onClearInitialFilter?: () => void;
   onCleared?: () => void;
   onOpenUpstream?: (scope: string, name: string) => void;
 }
 
-export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream }: CallsPageProps) {
+export function CallsPage({
+  refreshTrigger,
+  projects,
+  sharedUpstreams,
+  initialFilter,
+  onClearInitialFilter,
+  onCleared,
+  onOpenUpstream,
+}: CallsPageProps) {
   const { resolved } = useTheme();
   const isDark = resolved === 'dark';
 
@@ -344,16 +147,28 @@ export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream 
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true,
   );
 
+  const initialCache = !initialFilter
+    ? readPageCache<CallsCacheEntry>(DEFAULT_CALLS_CACHE_KEY)
+    : undefined;
   const [fallbackProjects, setFallbackProjects] = useState<ProjectSummary[]>([]);
-  const [upstreamsList, setUpstreamsList] = useState<UpstreamSummary[]>([]);
-  const [upstreamsLoaded, setUpstreamsLoaded] = useState(false);
+  const [fallbackUpstreams, setFallbackUpstreams] = useState<UpstreamSummary[]>([]);
+  const [fallbackUpstreamsLoaded, setFallbackUpstreamsLoaded] = useState(false);
   const [upstreamsLoadError, setUpstreamsLoadError] = useState<string | null>(null);
-  const [registeredTokens, setRegisteredTokens] = useState<TokensResponse['entryTokens']>([]);
+  const [registeredTokens, setRegisteredTokens] = useState<TokensResponse['entryTokens']>(
+    () => readPageCache<TokensResponse>('tokens:data')?.entryTokens ?? [],
+  );
+  const upstreamsList = sharedUpstreams ?? fallbackUpstreams;
+  const upstreamsLoaded = sharedUpstreams !== undefined || fallbackUpstreamsLoaded;
 
-  const [items, setItems] = useState<CallRecord[]>([]);
-  const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState<number>(DEFAULT_PAGE_SIZE);
+  const [items, setItems] = useState<CallRecord[]>(() => initialCache?.items ?? []);
+  const [statusCounts, setStatusCounts] = useState<CallStatusCounts | null>(
+    () => initialCache?.statusCounts ?? null,
+  );
+  const [total, setTotal] = useState(() => initialCache?.total ?? 0);
+  const [page, setPage] = useState(() => initialCache?.page ?? 1);
+  const [pageSize, setPageSize] = useState<number>(
+    () => initialCache?.pageSize ?? DEFAULT_PAGE_SIZE,
+  );
 
   const [selectedProjects, setSelectedProjects] = useState<string[]>([]);
   const [selectedClients, setSelectedClients] = useState<string[]>([]);
@@ -361,18 +176,14 @@ export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream 
   const [projectDraft, setProjectDraft] = useState('');
   const [clientDraft, setClientDraft] = useState('');
   const [upstreamDraft, setUpstreamDraft] = useState('');
+  const [keyword, setKeyword] = useState('');
 
   const [status, setStatus] = useState('all');
   const [rangeSec, setRangeSec] = useState(DEFAULT_RANGE_SEC);
-  const [loading, setLoading] = useState(false);
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [loading, setLoading] = useState(() => !initialCache);
   const [clearDialogOpen, setClearDialogOpen] = useState(false);
   const [clearing, setClearing] = useState(false);
-
-  // 载荷记录开关状态
-  const [recordCallPayloads, setRecordCallPayloads] = useState<boolean | null>(null);
-  const [settingsLoading, setSettingsLoading] = useState(true);
-  const [settingsError, setSettingsError] = useState<string | null>(null);
-  const [savingRecordPayloads, setSavingRecordPayloads] = useState(false);
 
   // 审计详情与原地重新请求状态
   const [selectedSummary, setSelectedSummary] = useState<CallRecord | null>(null);
@@ -384,6 +195,8 @@ export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream 
   const [replayArgsText, setReplayArgsText] = useState('{}');
   const [replayRunning, setReplayRunning] = useState(false);
   const [replayResult, setReplayResult] = useState<CallUpstreamToolResult | null>(null);
+  const [replayToolAnnotations, setReplayToolAnnotations] = useState<ToolAnnotations | null>(null);
+  const [confirmWriteReplayOpen, setConfirmWriteReplayOpen] = useState(false);
   const {
     copied: replayCopied,
     copy: copyReplayResult,
@@ -395,39 +208,42 @@ export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream 
     reset: resetSessionCopied,
   } = useCopyFeedback();
 
-  const queryRef = useRef<CallQueryState>({
+  const currentQuery: CallQueryState = {
     projects: selectedProjects,
     clients: selectedClients,
     upstreams: selectedUpstreams,
-    status,
-    rangeSec,
-    page,
-    pageSize,
-  });
-  queryRef.current = {
-    projects: selectedProjects,
-    clients: selectedClients,
-    upstreams: selectedUpstreams,
+    keyword,
     status,
     rangeSec,
     page,
     pageSize,
   };
+  const queryRef = useRef<CallQueryState>(currentQuery);
+  queryRef.current = currentQuery;
 
   const listSeqRef = useRef(0);
   const detailSeqRef = useRef(0);
   const replaySeqRef = useRef(0);
-  const settingsSeqRef = useRef(0);
+  const replayMetaSeqRef = useRef(0);
   const metaSeqRef = useRef(0);
   const navDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const savingRecordPayloadsRef = useRef(false);
+  const keywordDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const lastInitialFilterSeqRef = useRef<number | null>(null);
+  const hasFetchedOnceRef = useRef(false);
+  const hasInitialCacheRef = useRef(Boolean(initialCache));
+  const autoRefreshRef = useRef(autoRefresh);
+  autoRefreshRef.current = autoRefresh;
   const mountedRef = useRef(true);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      detailSeqRef.current += 1;
+      replaySeqRef.current += 1;
+      replayMetaSeqRef.current += 1;
       clearTimeout(navDebounceTimerRef.current);
+      clearTimeout(keywordDebounceTimerRef.current);
     };
   }, []);
 
@@ -439,25 +255,27 @@ export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream 
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  // 拉取下拉多选辅助索引数据（上游列表、令牌客户端与回退项目列表）
+  // 拉取下拉多选辅助索引数据（仅未透传共享索引时回退拉取上游与项目列表）
   const loadAuxMeta = useCallback(async () => {
     const seq = ++metaSeqRef.current;
     const [upsOutcome, tokRes, projRes] = await Promise.all([
-      apiRequest<{ items: UpstreamSummary[] }>('/upstreams')
-        .then((res) => ({ ok: true as const, res }))
-        .catch((err: unknown) => ({ ok: false as const, err })),
-      apiRequest<TokensResponse>('/tokens').catch(() => null),
-      projects === undefined
-        ? apiRequest<{ items: ProjectSummary[] }>('/projects').catch(() => null)
+      sharedUpstreams === undefined
+        ? listUpstreams()
+            .then((res) => ({ ok: true as const, res }))
+            .catch((err: unknown) => ({ ok: false as const, err }))
         : Promise.resolve(null),
+      fetchTokens().catch(() => null),
+      projects === undefined ? listProjects().catch(() => null) : Promise.resolve(null),
     ]);
     if (!mountedRef.current || seq !== metaSeqRef.current) return;
-    if (upsOutcome.ok) {
-      setUpstreamsList(upsOutcome.res.items || []);
-      setUpstreamsLoaded(true);
-      setUpstreamsLoadError(null);
-    } else {
-      setUpstreamsLoadError(getErrorMessage(upsOutcome.err, '加载服务索引失败'));
+    if (upsOutcome !== null) {
+      if (upsOutcome.ok) {
+        setFallbackUpstreams(upsOutcome.res.items || []);
+        setFallbackUpstreamsLoaded(true);
+        setUpstreamsLoadError(null);
+      } else {
+        setUpstreamsLoadError(getErrorMessage(upsOutcome.err, '加载服务索引失败'));
+      }
     }
     if (tokRes) {
       setRegisteredTokens(tokRes.entryTokens || []);
@@ -465,139 +283,99 @@ export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream 
     if (projRes) {
       setFallbackProjects(projRes.items || []);
     }
-  }, [projects]);
+  }, [projects, sharedUpstreams]);
 
   useEffect(() => {
     void refreshTrigger;
     void loadAuxMeta();
   }, [loadAuxMeta, refreshTrigger]);
 
-  const fetchRecordPayloadSetting = useCallback(async () => {
-    if (savingRecordPayloadsRef.current) return;
-    const seq = ++settingsSeqRef.current;
-    setSettingsLoading(true);
-    try {
-      const res = await getSettings();
-      if (!mountedRef.current || seq !== settingsSeqRef.current) return;
-      setRecordCallPayloads(res.config.recordCallPayloads);
-      setSettingsError(null);
-    } catch (err: unknown) {
-      if (!mountedRef.current || seq !== settingsSeqRef.current) return;
-      setSettingsError(getErrorMessage(err, '读取日志参数记录配置失败'));
-    } finally {
-      if (mountedRef.current && seq === settingsSeqRef.current) {
-        setSettingsLoading(false);
-      }
-    }
-  }, []);
-
-  const handleToggleRecordPayloads = async (next: boolean) => {
-    if (savingRecordPayloadsRef.current || recordCallPayloads === null) return;
-    const prev = recordCallPayloads;
-    savingRecordPayloadsRef.current = true;
-    const toggleSeq = ++settingsSeqRef.current;
-    setSavingRecordPayloads(true);
-    setRecordCallPayloads(next);
-    try {
-      const latest = await getSettings();
-      const nextConfig: AppConfig = {
-        ...latest.config,
-        recordCallPayloads: next,
+  const fetchCalls = useCallback(
+    async (
+      overrides?: Partial<CallQueryState>,
+      options?: { autoExpandFirstError?: boolean; silent?: boolean },
+    ): Promise<{ items: CallRecord[]; statusCounts: CallStatusCounts | null }> => {
+      const seq = ++listSeqRef.current;
+      const prevPage = queryRef.current.page;
+      const prevPageSize = queryRef.current.pageSize;
+      const effective: CallQueryState = {
+        ...queryRef.current,
+        ...overrides,
       };
-      await updateSettings({
-        revision: latest.revision,
-        config: nextConfig,
-      });
-      if (mountedRef.current && toggleSeq === settingsSeqRef.current) {
-        setRecordCallPayloads(next);
-        setSettingsError(null);
-      }
-      appToast.success(
-        next ? '已开启记录调用入参/出参' : '已关闭记录调用入参/出参',
-        next
-          ? '后续调用将自动脱敏并记录入参与出参（单条上限 32 KB）'
-          : '后续调用仅记录基础元信息，不再保存入参与出参载荷',
-      );
-    } catch (err: unknown) {
-      if (mountedRef.current && toggleSeq === settingsSeqRef.current) {
-        setRecordCallPayloads(prev);
-      }
-      appToast.error('更新日志参数记录开关失败', getErrorMessage(err));
-    } finally {
-      savingRecordPayloadsRef.current = false;
-      if (mountedRef.current) {
-        setSavingRecordPayloads(false);
-      }
-    }
-  };
+      if (!options?.silent) setLoading(true);
+      try {
+        const sec = Number(effective.rangeSec);
+        const since =
+          Number.isFinite(sec) && sec > 0 ? Math.floor(Date.now() / 1000) - sec : undefined;
 
-  const fetchCalls = useCallback(async (overrides?: Partial<CallQueryState>) => {
-    const seq = ++listSeqRef.current;
-    const prevPage = queryRef.current.page;
-    const prevPageSize = queryRef.current.pageSize;
-    const effective: CallQueryState = {
-      ...queryRef.current,
-      ...overrides,
-    };
-    setLoading(true);
-    try {
-      const sec = Number(effective.rangeSec);
-      const since =
-        Number.isFinite(sec) && sec > 0 ? Math.floor(Date.now() / 1000) - sec : undefined;
+        const res = await listCalls({
+          project: effective.projects,
+          client: effective.clients,
+          upstream: effective.upstreams,
+          keyword: effective.keyword,
+          status: effective.status,
+          since,
+          page: effective.page,
+          pageSize: effective.pageSize,
+        });
+        if (!mountedRef.current || seq !== listSeqRef.current) {
+          return { items: [], statusCounts: null };
+        }
+        const nextTotal = Number.isFinite(res.total) ? Math.max(0, res.total) : 0;
+        const nextPage = Number.isFinite(res.page) && res.page >= 1 ? Math.floor(res.page) : 1;
+        const nextPageSize =
+          Number.isFinite(res.pageSize) && res.pageSize >= 1
+            ? Math.floor(res.pageSize)
+            : effective.pageSize;
 
-      const res = await listCalls({
-        project: effective.projects,
-        client: effective.clients,
-        upstream: effective.upstreams,
-        status: effective.status,
-        since,
-        page: effective.page,
-        pageSize: effective.pageSize,
-      });
-      if (!mountedRef.current || seq !== listSeqRef.current) return;
-      const nextTotal =
-        typeof res.total === 'number' && Number.isFinite(res.total) ? Math.max(0, res.total) : 0;
-      const nextPage =
-        typeof res.page === 'number' && Number.isFinite(res.page) && res.page >= 1
-          ? Math.floor(res.page)
-          : 1;
-      const nextPageSize =
-        typeof res.pageSize === 'number' && Number.isFinite(res.pageSize) && res.pageSize >= 1
-          ? Math.floor(res.pageSize)
-          : effective.pageSize;
-
-      const nextItems = res.items || [];
-      setItems(nextItems);
-      setTotal(nextTotal);
-      setPage(nextPage);
-      setPageSize(nextPageSize);
-      setSelectedSummary((cur) => {
-        if (!cur) return null;
-        const hit = nextItems.find((item) => item.id === cur.id);
-        return hit ?? cur;
-      });
-    } catch (err: unknown) {
-      if (mountedRef.current && seq === listSeqRef.current) {
-        setPage(prevPage);
-        setPageSize(prevPageSize);
-        appToast.error('查询调用日志失败', getErrorMessage(err));
+        const nextItems = res.items || [];
+        const nextStatusCounts = res.statusCounts ?? null;
+        writePageCache<CallsCacheEntry>(
+          buildCallsCacheKey({ ...effective, page: nextPage, pageSize: nextPageSize }),
+          {
+            items: nextItems,
+            statusCounts: nextStatusCounts,
+            total: nextTotal,
+            page: nextPage,
+            pageSize: nextPageSize,
+          },
+        );
+        setItems(nextItems);
+        setStatusCounts(nextStatusCounts);
+        setTotal(nextTotal);
+        setPage(nextPage);
+        setPageSize(nextPageSize);
+        if (!options?.autoExpandFirstError) {
+          setSelectedSummary((cur) => {
+            if (!cur) return null;
+            const hit = nextItems.find((item) => item.id === cur.id);
+            return hit ?? cur;
+          });
+        }
+        return { items: nextItems, statusCounts: nextStatusCounts };
+      } catch (err: unknown) {
+        if (mountedRef.current && seq === listSeqRef.current) {
+          setPage(prevPage);
+          setPageSize(prevPageSize);
+          appToast.error('查询调用日志失败', getErrorMessage(err));
+        }
+        return { items: [], statusCounts: null };
+      } finally {
+        if (mountedRef.current && seq === listSeqRef.current) {
+          setLoading(false);
+        }
       }
-    } finally {
-      if (mountedRef.current && seq === listSeqRef.current) {
-        setLoading(false);
-      }
-    }
-  }, []);
+    },
+    [],
+  );
 
   useEffect(() => {
     void refreshTrigger;
-    void fetchCalls();
+    const isRevalidate = hasFetchedOnceRef.current;
+    if (isRevalidate && !autoRefreshRef.current) return;
+    hasFetchedOnceRef.current = true;
+    void fetchCalls(undefined, { silent: isRevalidate || hasInitialCacheRef.current });
   }, [fetchCalls, refreshTrigger]);
-
-  useEffect(() => {
-    void refreshTrigger;
-    void fetchRecordPayloadSetting();
-  }, [fetchRecordPayloadSetting, refreshTrigger]);
 
   const effectiveProjectList = projects ?? fallbackProjects;
   const projectColorMap = useMemo(() => {
@@ -689,16 +467,23 @@ export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream 
     }
   }, []);
 
+  const resetReplayState = useCallback(() => {
+    replaySeqRef.current += 1;
+    replayMetaSeqRef.current += 1;
+    setReplayMode(false);
+    setReplayRunning(false);
+    setReplayResult(null);
+    setReplayToolAnnotations(null);
+    setConfirmWriteReplayOpen(false);
+    resetReplayCopied();
+  }, [resetReplayCopied]);
+
   const selectCallRecord = useCallback(
     (record: CallRecord, debounced = false) => {
       clearTimeout(navDebounceTimerRef.current);
       const seq = ++detailSeqRef.current;
-      replaySeqRef.current += 1;
       setSelectedSummary(record);
-      setReplayMode(false);
-      setReplayRunning(false);
-      setReplayResult(null);
-      resetReplayCopied();
+      resetReplayState();
       resetSessionCopied();
       setDetail(null);
       setDetailError(null);
@@ -712,23 +497,19 @@ export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream 
         void loadCallDetailById(record.id, seq);
       }
     },
-    [loadCallDetailById, resetReplayCopied, resetSessionCopied],
+    [loadCallDetailById, resetReplayState, resetSessionCopied],
   );
 
   const closeCallInspector = useCallback(() => {
     clearTimeout(navDebounceTimerRef.current);
     detailSeqRef.current += 1;
-    replaySeqRef.current += 1;
     setSelectedSummary(null);
     setDetail(null);
     setDetailError(null);
     setDetailLoading(false);
-    setReplayMode(false);
-    setReplayRunning(false);
-    setReplayResult(null);
-    resetReplayCopied();
+    resetReplayState();
     resetSessionCopied();
-  }, [resetReplayCopied, resetSessionCopied]);
+  }, [resetReplayState, resetSessionCopied]);
 
   // 非输入态支持上下方向键连续切换记录并防抖拉取详情
   useEffect(() => {
@@ -758,10 +539,72 @@ export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream 
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [items, selectedSummary, selectCallRecord]);
 
+  // 响应从 MCP 工具失败数直达的筛选，自动切至失败状态并展开首条报错
+  useEffect(() => {
+    if (!initialFilter || initialFilter.seq === lastInitialFilterSeqRef.current) return;
+    lastInitialFilterSeqRef.current = initialFilter.seq;
+    const nextUpstreams = initialFilter.upstream ? [initialFilter.upstream] : [];
+    const nextKeyword = initialFilter.keyword?.trim() ?? '';
+    const explicitStatus = initialFilter.status?.trim() || '';
+    const initialStatus = explicitStatus || 'all';
+    const baseQuery: Partial<CallQueryState> = {
+      projects: [],
+      clients: [],
+      upstreams: nextUpstreams,
+      keyword: nextKeyword,
+      rangeSec: DEFAULT_RANGE_SEC,
+      page: 1,
+    };
+    setSelectedProjects([]);
+    setSelectedClients([]);
+    setSelectedUpstreams(nextUpstreams);
+    setProjectDraft('');
+    setClientDraft('');
+    setUpstreamDraft('');
+    setKeyword(nextKeyword);
+    setStatus(initialStatus);
+    setRangeSec(DEFAULT_RANGE_SEC);
+    setPage(1);
+    onClearInitialFilter?.();
+
+    const expandFirst = Boolean(initialFilter.autoExpandFirstError);
+    const shouldFocusErrorTab = !explicitStatus && Boolean(initialFilter.preferErrorStatus);
+    void fetchCalls(
+      { ...baseQuery, status: initialStatus },
+      { autoExpandFirstError: expandFirst },
+    ).then(async (firstResult) => {
+      if (!mountedRef.current) return;
+      let finalItems = firstResult.items;
+      if (shouldFocusErrorTab) {
+        const targetErrStatus = resolveDrilldownErrorStatus(
+          firstResult.items,
+          firstResult.statusCounts,
+        );
+        if (targetErrStatus) {
+          setStatus(targetErrStatus);
+          const focused = await fetchCalls(
+            { ...baseQuery, status: targetErrStatus },
+            { autoExpandFirstError: expandFirst },
+          );
+          if (!mountedRef.current) return;
+          finalItems = focused.items;
+        }
+      }
+      if (!expandFirst || finalItems.length === 0) return;
+      const firstError =
+        finalItems.find(
+          (item) =>
+            item.status === 'tool_error' || item.status === 'failed' || item.status === 'blocked',
+        ) ?? finalItems[0];
+      if (firstError) selectCallRecord(firstError, false);
+    });
+  }, [initialFilter, onClearInitialFilter, fetchCalls, selectCallRecord]);
+
   const hasActiveFilters =
     selectedProjects.length > 0 ||
     selectedClients.length > 0 ||
     selectedUpstreams.length > 0 ||
+    keyword.trim() !== '' ||
     projectDraft.trim() !== '' ||
     clientDraft.trim() !== '' ||
     upstreamDraft.trim() !== '' ||
@@ -782,46 +625,24 @@ export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream 
         ? Math.min(total, rangeStart + items.length - 1)
         : Math.min(total, safePage * pageSize);
 
-  const handleSearchClick = () => {
-    let nextProjects = selectedProjects;
-    let nextClients = selectedClients;
-    let nextUpstreams = selectedUpstreams;
-
-    if (projectDraft.trim()) {
-      const pVal = normalizeCallProjectQueryValue(projectDraft);
-      if (pVal && !nextProjects.includes(pVal)) nextProjects = [...nextProjects, pVal];
-      setProjectDraft('');
-      setSelectedProjects(nextProjects);
-    }
-    if (clientDraft.trim()) {
-      const cVal = normalizeClientQueryInput(clientDraft);
-      if (cVal && !nextClients.includes(cVal)) nextClients = [...nextClients, cVal];
-      setClientDraft('');
-      setSelectedClients(nextClients);
-    }
-    if (upstreamDraft.trim()) {
-      const uVal = normalizeUpstreamQueryInput(upstreamDraft);
-      if (uVal && !nextUpstreams.includes(uVal)) nextUpstreams = [...nextUpstreams, uVal];
-      setUpstreamDraft('');
-      setSelectedUpstreams(nextUpstreams);
-    }
-
-    setPage(1);
-    void fetchCalls({
-      projects: nextProjects,
-      clients: nextClients,
-      upstreams: nextUpstreams,
-      page: 1,
-    });
+  const handleKeywordChange = (nextKeyword: string) => {
+    setKeyword(nextKeyword);
+    clearTimeout(keywordDebounceTimerRef.current);
+    keywordDebounceTimerRef.current = setTimeout(() => {
+      setPage(1);
+      void fetchCalls({ keyword: nextKeyword, page: 1 });
+    }, KEYWORD_DEBOUNCE_MS);
   };
 
   const handleResetFilters = () => {
+    clearTimeout(keywordDebounceTimerRef.current);
     setSelectedProjects([]);
     setSelectedClients([]);
     setSelectedUpstreams([]);
     setProjectDraft('');
     setClientDraft('');
     setUpstreamDraft('');
+    setKeyword('');
     setStatus('all');
     setRangeSec(DEFAULT_RANGE_SEC);
     setPage(1);
@@ -829,6 +650,7 @@ export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream 
       projects: [],
       clients: [],
       upstreams: [],
+      keyword: '',
       status: 'all',
       rangeSec: DEFAULT_RANGE_SEC,
       page: 1,
@@ -850,11 +672,22 @@ export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream 
     void fetchCalls({ page: 1, pageSize: nextSize });
   };
 
+  const handleQuickAddClientFilter = (e: React.MouseEvent, rawClient: string) => {
+    e.stopPropagation();
+    const norm = normalizeClientQueryInput(rawClient);
+    if (selectedClients.includes(norm)) return;
+    const next = [...selectedClients, norm];
+    setSelectedClients(next);
+    setPage(1);
+    void fetchCalls({ clients: next, page: 1 });
+  };
+
   const handleConfirmClear = async () => {
     if (clearing) return;
     setClearing(true);
     try {
       const res = await clearCallLogs();
+      clearPageCache('calls:');
       setClearDialogOpen(false);
       closeCallInspector();
       appToast.success(`已清除 ${res.deleted} 条调用日志`);
@@ -916,8 +749,33 @@ export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream 
         : detail?.requestJson?.trim() || '{}';
     setReplayArgsText(initialJson);
     setReplayResult(null);
+    setReplayToolAnnotations(null);
     resetReplayCopied();
     setReplayMode(true);
+    const metaSeq = ++replayMetaSeqRef.current;
+    const targetToolName = resolveCallOriginalToolName(activeCall.upstream, activeCall.tool);
+    void fetchUpstreamDetail(upstreamTarget.scope, activeCall.upstream)
+      .then((upDetail) => {
+        if (!mountedRef.current || metaSeq !== replayMetaSeqRef.current) return;
+        const matchedTool = upDetail.tools?.find((t) => t.originalName === targetToolName);
+        setReplayToolAnnotations(matchedTool?.annotations ?? null);
+      })
+      .catch(() => {
+        if (!mountedRef.current || metaSeq !== replayMetaSeqRef.current) return;
+        setReplayToolAnnotations(null);
+      });
+  };
+
+  const handleRequestReplay = () => {
+    if (!activeCall || !upstreamTarget.canReplay || replayRunning || !replayValidation.valid) {
+      return;
+    }
+    const toolName = resolveCallOriginalToolName(activeCall.upstream, activeCall.tool);
+    if (isWriteReplayTool(toolName, replayToolAnnotations)) {
+      setConfirmWriteReplayOpen(true);
+      return;
+    }
+    void handleExecuteReplay();
   };
 
   const handleExecuteReplay = async () => {
@@ -1090,7 +948,7 @@ export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream 
               aria-label="收起回到全宽表"
               title="收起回到全宽表"
               onClick={closeCallInspector}
-              className="inline-flex size-6.5 shrink-0 items-center justify-center rounded-[6px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground cursor-pointer"
+              className="relative inline-flex size-6.5 shrink-0 items-center justify-center rounded-[6px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-1"
             >
               <X className="size-3.5" />
             </button>
@@ -1152,17 +1010,13 @@ export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream 
                 type="button"
                 onClick={() => void copySessionId(activeCall.sessionId, '已复制会话 ID')}
                 className={cn(
-                  'inline-flex h-6 items-center gap-1 rounded-[6px] px-1.5 text-[0.6875rem] font-medium transition-colors cursor-pointer',
+                  'inline-flex h-6 items-center gap-1 rounded-[6px] px-1.5 text-[0.6875rem] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer',
                   sessionCopied
                     ? 'text-emerald-700 dark:text-emerald-300'
                     : 'text-ink-3 hover:bg-surface-hover hover:text-foreground',
                 )}
               >
-                {sessionCopied ? (
-                  <Check weight="bold" className="size-3" />
-                ) : (
-                  <Copy className="size-3" />
-                )}
+                <CopyStateIcon copied={sessionCopied} className="size-3" />
                 <span>{sessionCopied ? '已复制' : '复制会话 ID'}</span>
               </button>
             )}
@@ -1187,7 +1041,7 @@ export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream 
                   type="button"
                   variant="ghost"
                   size="xs"
-                  onClick={() => setReplayMode(false)}
+                  onClick={resetReplayState}
                   className="h-6 rounded-[6px] px-2 text-[0.6875rem] text-ink-2 hover:text-foreground"
                 >
                   <ArrowLeft className="size-3" />
@@ -1236,7 +1090,7 @@ export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream 
                   onKeyDown={(e) => {
                     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
                       e.preventDefault();
-                      void handleExecuteReplay();
+                      handleRequestReplay();
                     }
                   }}
                   rows={5}
@@ -1267,13 +1121,13 @@ export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream 
                   type="button"
                   size="sm"
                   disabled={replayRunning || !replayValidation.valid}
-                  onClick={() => void handleExecuteReplay()}
+                  onClick={handleRequestReplay}
                   className="h-7 rounded-[7px] px-3 text-[0.75rem]"
                 >
                   {replayRunning ? (
                     <ArrowsClockwise className="size-3.5 animate-spin" />
                   ) : (
-                    <Play weight="fill" className="size-3" />
+                    <Play weight="fill" className="size-3 translate-x-[0.5px]" />
                   )}
                   <span>{replayRunning ? '请求中…' : '发起重新请求'}</span>
                 </Button>
@@ -1289,17 +1143,13 @@ export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream 
                         void copyReplayResult(replayFormattedOutput, '已复制重新请求结果')
                       }
                       className={cn(
-                        'inline-flex h-5.5 items-center gap-1 rounded-[5px] border px-1.5 text-[0.65625rem] font-medium transition-colors cursor-pointer',
+                        'inline-flex h-5.5 items-center gap-1 rounded-[5px] border px-1.5 text-[0.65625rem] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer',
                         replayCopied
                           ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                           : 'border-border bg-card text-ink-2 hover:text-foreground',
                       )}
                     >
-                      {replayCopied ? (
-                        <Check weight="bold" className="size-3" />
-                      ) : (
-                        <Copy className="size-3" />
-                      )}
+                      <CopyStateIcon copied={replayCopied} className="size-3" />
                       <span>{replayCopied ? '已复制' : '复制 JSON'}</span>
                     </button>
                   </div>
@@ -1439,15 +1289,38 @@ export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream 
             </SelectContent>
           </Select>
 
-          <Button
-            size="sm"
-            disabled={loading}
-            onClick={handleSearchClick}
-            className="h-8 shrink-0 rounded-[7px] px-3 text-[0.75rem]"
-          >
-            <MagnifyingGlass className={cn('size-3.5', loading && 'opacity-60')} />
-            搜索
-          </Button>
+          <div className="relative min-w-[11rem] flex-1 max-w-[18rem]">
+            <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-2 size-4 text-ink-3" />
+            <Input
+              value={keyword}
+              onChange={(e) => handleKeywordChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  clearTimeout(keywordDebounceTimerRef.current);
+                  setPage(1);
+                  void fetchCalls({ keyword, page: 1 });
+                }
+              }}
+              placeholder="搜索工具、服务或报错…"
+              aria-label="搜索调用日志"
+              className={cn('h-8 rounded-[7px] bg-card pl-8 text-[0.75rem]', keyword && 'pr-7')}
+            />
+            {keyword && (
+              <button
+                type="button"
+                aria-label="清空日志搜索"
+                onClick={() => {
+                  clearTimeout(keywordDebounceTimerRef.current);
+                  setKeyword('');
+                  setPage(1);
+                  void fetchCalls({ keyword: '', page: 1 });
+                }}
+                className="absolute right-1.5 top-1.5 inline-flex size-5 items-center justify-center rounded-[5px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-1.5"
+              >
+                <X className="size-3.5" />
+              </button>
+            )}
+          </div>
 
           {hasActiveFilters && (
             <Button
@@ -1463,75 +1336,98 @@ export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream 
           )}
         </div>
 
-        {/* 第二行：状态分段器 + 右侧脱敏载荷开关与清除日志 */}
+        {/* 第二行：带计数状态分段器 + 右侧自动刷新与清除日志 */}
         <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-border px-3 py-2.5">
-          <Tabs
-            value={status}
-            onValueChange={(nextStatus) => {
-              setStatus(nextStatus);
-              setPage(1);
-              void fetchCalls({ status: nextStatus, page: 1 });
-            }}
-            variant="segment"
+          <div
+            role="tablist"
+            aria-label="调用状态筛选"
+            className="inline-flex flex-wrap items-center gap-0.5 rounded-[7px] border border-border bg-card p-0.5 text-[0.75rem]"
           >
-            <TabsList className="rounded-[7px] border border-border bg-card p-0.5">
-              <TabsTrigger value="all" className="px-2.5 py-1 text-[0.75rem]">
-                全部
-              </TabsTrigger>
-              <TabsTrigger value="ok" className="px-2.5 py-1 text-[0.75rem]">
-                成功
-              </TabsTrigger>
-              <TabsTrigger value="tool_error" className="px-2.5 py-1 text-[0.75rem]">
-                工具错误
-              </TabsTrigger>
-              <TabsTrigger value="failed" className="px-2.5 py-1 text-[0.75rem]">
-                调用失败
-              </TabsTrigger>
-              <TabsTrigger value="blocked" className="px-2.5 py-1 text-[0.75rem]">
-                已拦截
-              </TabsTrigger>
-              <TabsTrigger value="cancelled" className="px-2.5 py-1 text-[0.75rem]">
-                已取消
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>
+            {(
+              [
+                { value: 'all', label: '全部', count: statusCounts?.all, danger: false },
+                { value: 'ok', label: '成功', count: statusCounts?.ok, danger: false },
+                {
+                  value: 'tool_error',
+                  label: '工具错误',
+                  count: statusCounts?.toolError,
+                  danger: true,
+                },
+                { value: 'failed', label: '调用失败', count: statusCounts?.failed, danger: true },
+                {
+                  value: 'blocked',
+                  label: '已拦截',
+                  count: statusCounts?.blocked,
+                  danger: false,
+                },
+                {
+                  value: 'cancelled',
+                  label: '已取消',
+                  count: statusCounts?.cancelled,
+                  danger: false,
+                },
+              ] as const
+            ).map((tab) => {
+              const active = status === tab.value;
+              return (
+                <button
+                  key={tab.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => {
+                    setStatus(tab.value);
+                    setPage(1);
+                    void fetchCalls({ status: tab.value, page: 1 });
+                  }}
+                  className={cn(
+                    'inline-flex items-center rounded-[5px] border px-2.5 py-1 tabular-nums transition-colors cursor-pointer select-none',
+                    active
+                      ? 'border-border/70 bg-card-subtle font-semibold text-foreground shadow-[var(--nav-shadow)] dark:border-white/[0.12] dark:bg-[#242730] dark:text-[#f4f5f7]'
+                      : 'border-transparent text-ink-2 hover:text-foreground',
+                  )}
+                >
+                  <span>{tab.label}</span>
+                  {tab.count != null && tab.count > 0 && (
+                    <span
+                      className={cn(
+                        'ml-1 text-[0.6875rem]',
+                        tab.danger ? 'font-semibold text-destructive' : 'text-ink-3',
+                      )}
+                    >
+                      {tab.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
             <div className="flex items-center gap-1.5">
-              {recordCallPayloads === null ? (
-                <span
-                  aria-hidden="true"
-                  className="mx-[6px] my-[3.5px] inline-block h-[20px] w-[34px] shrink-0 animate-pulse rounded-[6px] bg-secondary"
-                />
-              ) : (
-                <DesktopSwitch
-                  checked={recordCallPayloads}
-                  disabled={savingRecordPayloads}
-                  onCheckedChange={(checked) => void handleToggleRecordPayloads(checked)}
-                  ariaLabel="记录调用入参/出参（自动脱敏）"
-                />
-              )}
-              <span className="text-[0.75rem] font-medium text-foreground select-none">
-                记录调用入参/出参（自动脱敏）
-              </span>
-              <InfoTooltip
-                ariaLabel="记录调用入参/出参说明"
-                side="bottom"
-                content="开启后自动脱敏并记录每次工具调用的请求入参与返回结果（单条上限 32 KB）；关闭后仅记录基础元数据，不影响历史已记录内容。"
+              <DesktopSwitch
+                checked={autoRefresh}
+                onCheckedChange={(checked) => {
+                  setAutoRefresh(checked);
+                  if (checked) void fetchCalls();
+                }}
+                ariaLabel="切换调用日志自动刷新"
               />
-              {settingsError && recordCallPayloads === null && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  disabled={settingsLoading}
-                  onClick={() => void fetchRecordPayloadSetting()}
-                  className="h-6 rounded-[6px] px-1.5 text-[0.6875rem] text-destructive"
-                >
-                  重试读取
-                </Button>
-              )}
+              <span className="text-[0.75rem] font-medium text-ink-2 select-none">自动刷新</span>
             </div>
+            {!autoRefresh && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={loading}
+                onClick={() => void fetchCalls()}
+                className="h-7 rounded-[7px] px-2 text-[0.71875rem]"
+              >
+                <ArrowsClockwise className={cn('size-3', loading && 'animate-spin')} />
+                刷新
+              </Button>
+            )}
 
             <span className="h-3.5 w-px bg-border" aria-hidden="true" />
             <span className="text-[0.71875rem] tabular-nums text-ink-3">共 {total} 条</span>
@@ -1586,10 +1482,10 @@ export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream 
                   <th
                     className={cn(
                       'px-2 py-2 font-semibold',
-                      isSplitInspectorActive ? 'w-[96px]' : 'w-[138px]',
+                      isSplitInspectorActive ? 'w-[44px]' : 'w-[138px]',
                     )}
                   >
-                    客户端
+                    {isSplitInspectorActive ? '端' : '客户端'}
                   </th>
                   {!isSplitInspectorActive && (
                     <th className="w-[104px] px-2 py-2 font-semibold">服务</th>
@@ -1707,29 +1603,46 @@ export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream 
                         <td className="px-2 py-2 align-middle">
                           <div className="min-w-0">
                             {c.agent ? (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  const norm = normalizeClientQueryInput(c.clientKind || c.agent);
-                                  if (!selectedClients.includes(norm)) {
-                                    const next = [...selectedClients, norm];
-                                    setSelectedClients(next);
-                                    setPage(1);
-                                    void fetchCalls({ clients: next, page: 1 });
+                              isSplitInspectorActive ? (
+                                <Tooltip
+                                  content={`${c.agent}（点击按客户端筛选）`}
+                                  side="top"
+                                  sideOffset={6}
+                                >
+                                  <button
+                                    type="button"
+                                    aria-label={`添加客户端 ${c.agent} 筛选`}
+                                    onClick={(e) =>
+                                      handleQuickAddClientFilter(e, c.clientKind || c.agent || '')
+                                    }
+                                    className="inline-flex size-6 items-center justify-center rounded-[6px] bg-secondary/80 transition-colors hover:bg-secondary cursor-pointer"
+                                  >
+                                    <ClientAvatar
+                                      name={c.agent}
+                                      clientKind={c.clientKind}
+                                      isDark={isDark}
+                                      size="xs"
+                                    />
+                                  </button>
+                                </Tooltip>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={(e) =>
+                                    handleQuickAddClientFilter(e, c.clientKind || c.agent || '')
                                   }
-                                }}
-                                className="inline-flex max-w-full items-center gap-1 rounded-[6px] bg-secondary/80 py-[2px] pr-1.5 pl-[3px] text-[0.6875rem] font-medium text-foreground transition-colors hover:bg-secondary cursor-pointer"
-                                title={`添加客户端 ${c.agent} 筛选`}
-                              >
-                                <ClientAvatar
-                                  name={c.agent}
-                                  clientKind={c.clientKind}
-                                  isDark={isDark}
-                                  size="xs"
-                                />
-                                <span className="truncate">{c.agent}</span>
-                              </button>
+                                  className="inline-flex max-w-full items-center gap-1 rounded-[6px] bg-secondary/80 py-[2px] pr-1.5 pl-[3px] text-[0.6875rem] font-medium text-foreground transition-colors hover:bg-secondary cursor-pointer"
+                                  title={`添加客户端 ${c.agent} 筛选`}
+                                >
+                                  <ClientAvatar
+                                    name={c.agent}
+                                    clientKind={c.clientKind}
+                                    isDark={isDark}
+                                    size="xs"
+                                  />
+                                  <span className="truncate">{c.agent}</span>
+                                </button>
+                              )
                             ) : (
                               <span className="text-[0.75rem] text-ink-3">—</span>
                             )}
@@ -1863,7 +1776,7 @@ export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream 
                       aria-current={token === safePage ? 'page' : undefined}
                       onClick={() => handlePageChange(token)}
                       className={cn(
-                        'press inline-flex h-7 min-w-7 items-center justify-center rounded-[7px] border px-1.5 text-[0.75rem] tabular-nums transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 disabled:pointer-events-none disabled:opacity-45',
+                        'press inline-flex h-7 min-w-7 items-center justify-center rounded-[7px] border px-1.5 text-[0.75rem] tabular-nums cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 disabled:pointer-events-none disabled:opacity-45',
                         token === safePage
                           ? 'border-transparent bg-primary font-medium text-primary-foreground'
                           : 'border-border bg-card text-ink-2 hover:bg-surface-hover hover:text-foreground',
@@ -1935,6 +1848,22 @@ export function CallsPage({ refreshTrigger, projects, onCleared, onOpenUpstream 
         busyText="清除中…"
         busy={clearing}
         onConfirm={handleConfirmClear}
+      />
+
+      {/* 写操作原地重新请求二次确认 */}
+      <ConfirmDialog
+        open={confirmWriteReplayOpen}
+        onOpenChange={setConfirmWriteReplayOpen}
+        title={`重新执行工具「${activeCall ? formatCallCombinedToolName(activeCall.upstream, activeCall.tool) : ''}」`}
+        description="该工具可能修改外部数据或状态，确认使用当前入参发起真实调用？"
+        confirmText="确认发起"
+        destructive={false}
+        busyText="请求中…"
+        busy={replayRunning}
+        onConfirm={async () => {
+          setConfirmWriteReplayOpen(false);
+          await handleExecuteReplay();
+        }}
       />
     </div>
   );

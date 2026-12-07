@@ -37,7 +37,7 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
       <textarea
         aria-invalid={error ? true : ariaInvalid}
         className={cn(
-          'flex min-h-[4.75rem] w-full rounded-[8px] border border-border-strong bg-card-subtle px-2.5 py-2 text-[0.75rem] font-mono text-foreground transition-colors placeholder:font-sans placeholder:text-ink-3/95 focus-visible:border-ring/50 focus-visible:bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/20 disabled:cursor-not-allowed disabled:opacity-50',
+          'block min-h-[4.75rem] w-full rounded-[8px] border border-border-strong bg-card-subtle px-2.5 py-2 text-[0.75rem] font-mono text-foreground transition-colors placeholder:font-sans placeholder:text-ink-3/95 focus-visible:border-ring/50 focus-visible:bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/20 disabled:cursor-not-allowed disabled:opacity-50',
           error &&
             'border-destructive/75 focus-visible:border-destructive focus-visible:ring-destructive/20',
           className,

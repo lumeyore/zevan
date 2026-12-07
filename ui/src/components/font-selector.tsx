@@ -1,8 +1,10 @@
 import { autoUpdate, computePosition, flip, offset, shift, size } from '@floating-ui/dom';
 import { CaretDown, Check, MagnifyingGlass, WarningCircle, X } from '@phosphor-icons/react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import type React from 'react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { getPopoverMotionProps, resolvePopoverTransformOrigin } from '@/components/ui/overlays';
 import {
   computeScrollTopForIndex,
   computeVirtualWindow,
@@ -61,13 +63,18 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
   const cleanValue = sanitizeCustomFontName(value);
   const initialCache = getCachedSystemFonts();
 
+  const reduce = useReducedMotion();
   const [open, setOpen] = useState(false);
+  const [popoverMeta, setPopoverMeta] = useState<{ ready: boolean; placement: string }>({
+    ready: false,
+    placement: 'bottom-start',
+  });
   const [query, setQuery] = useState('');
   const [fonts, setFonts] = useState<SystemFontOption[]>(() => initialCache?.fonts ?? []);
   const [source, setSource] = useState<FontListSource>(
     () => initialCache?.source ?? 'browser-fallback',
   );
-  const [loading, setLoading] = useState<boolean>(() => initialCache === null);
+  const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState<boolean>(() => initialCache !== null);
   const [highlightedIndex, setHighlightedIndex] = useState(0);
   const [scrollTop, setScrollTop] = useState(0);
@@ -82,8 +89,9 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const pendingInitialScrollRef = useRef<number | null>(null);
 
-  // 未命中模块缓存时后台读取系统字体列表
+  // 仅在用户实际展开字体选择器且尚未加载时按需读取系统字体列表
   useEffect(() => {
+    if (!open || loaded) return;
     const cached = getCachedSystemFonts();
     if (cached) {
       setFonts(cached.fonts);
@@ -113,7 +121,7 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [open, loaded]);
 
   const activeMatched = useMemo(
     () => findMatchingSystemFont(fonts, cleanValue),
@@ -260,10 +268,13 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
             },
           }),
         ],
-      }).then(({ x, y }) => {
+      }).then(({ x, y, placement }) => {
         if (disposed) return;
         floatingEl.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
         floatingEl.style.visibility = 'visible';
+        setPopoverMeta((prev) =>
+          prev.ready && prev.placement === placement ? prev : { ready: true, placement },
+        );
       });
     };
 
@@ -526,243 +537,261 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
         </div>
       )}
 
-      {open &&
-        typeof document !== 'undefined' &&
+      {typeof document !== 'undefined' &&
         createPortal(
-          <div
-            ref={popoverRef}
-            role="dialog"
-            aria-label="选择系统字体"
-            style={{
-              position: 'fixed',
-              left: 0,
-              top: 0,
-              visibility: 'hidden',
-            }}
-            className="z-50 flex flex-col overflow-hidden rounded-[8px] border border-border-strong bg-popover text-popover-foreground shadow-[0_12px_32px_-8px_rgba(15,23,42,0.18),0_0_0_1px_rgba(15,23,42,0.04)] dark:shadow-[0_16px_38px_-8px_rgba(0,0,0,0.62)]"
+          <AnimatePresence
+            onExitComplete={() => setPopoverMeta({ ready: false, placement: 'bottom-start' })}
           >
-            {/* 顶部搜索过滤栏 */}
-            <div className="shrink-0 border-b border-border p-2">
-              <div className="relative flex items-center">
-                <MagnifyingGlass className="pointer-events-none absolute left-2.5 size-3.5 text-ink-3" />
-                <input
-                  ref={searchInputRef}
-                  type="text"
-                  value={query}
-                  onChange={(e) => handleQueryChange(e.target.value)}
-                  onKeyDown={handleSearchKeyDown}
-                  placeholder="搜索系统字体或输入字体名后回车…"
-                  aria-label="搜索系统字体"
-                  spellCheck={false}
-                  className="h-8 w-full rounded-[6px] border border-border bg-card-subtle pr-7 pl-8 text-[0.78125rem] text-foreground placeholder:text-ink-3 focus:border-border-strong focus:bg-card focus:outline-none"
-                />
-                {query && (
-                  <button
-                    type="button"
-                    aria-label="清空搜索"
-                    onClick={() => {
-                      handleQueryChange('');
-                      searchInputRef.current?.focus();
-                    }}
-                    className="absolute right-1.5 grid size-5 place-items-center rounded-[6px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground cursor-pointer"
-                  >
-                    <X className="size-3" weight="bold" />
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* 固定行高虚拟滚动字体列表 */}
-            <div
-              ref={listRef}
-              role="listbox"
-              aria-label="系统字体列表"
-              onScroll={handleListScroll}
-              style={{
-                maxHeight: `${viewportHeight}px`,
-                paddingTop: `${FONT_LIST_PADDING_Y}px`,
-                paddingBottom: `${FONT_LIST_PADDING_Y}px`,
-                contain: 'layout style',
-              }}
-              className="min-h-0 flex-1 overflow-y-auto px-1.5"
-            >
-              {loading ? (
-                <div className="px-2.5 py-6 text-center text-[0.75rem] text-ink-3">
-                  正在读取本机已安装字体…
-                </div>
-              ) : items.length === 0 ? (
-                <div className="px-2.5 py-6 text-center text-[0.75rem] text-ink-3">
-                  未找到匹配的系统字体
-                </div>
-              ) : (
-                <div
-                  style={{
-                    height: `${virtualWindow.totalHeight}px`,
-                    position: 'relative',
-                  }}
+            {open && (
+              <div
+                key="font-selector-portal"
+                ref={popoverRef}
+                role="dialog"
+                aria-label="选择系统字体"
+                style={{
+                  position: 'fixed',
+                  left: 0,
+                  top: 0,
+                  visibility: popoverMeta.ready ? 'visible' : 'hidden',
+                }}
+                className="z-50 flex flex-col"
+              >
+                <motion.div
+                  {...getPopoverMotionProps(reduce, popoverMeta.ready)}
+                  style={{ transformOrigin: resolvePopoverTransformOrigin(popoverMeta.placement) }}
+                  className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[10px] border border-border-strong bg-popover text-popover-foreground shadow-[0_12px_32px_-8px_rgba(15,23,42,0.18),0_0_0_1px_rgba(15,23,42,0.04)] dark:shadow-[0_16px_38px_-8px_rgba(0,0,0,0.62)]"
                 >
-                  <div
-                    style={{
-                      transform: `translate3d(0, ${virtualWindow.offsetY}px, 0)`,
-                    }}
-                  >
-                    {visibleItems.map((item, offsetIdx) => {
-                      const idx = virtualWindow.startIndex + offsetIdx;
-                      const highlighted = idx === highlightedIndex;
-
-                      if (item.kind === 'default') {
-                        const selected = !cleanValue;
-                        return (
-                          <div
-                            key="__default__"
-                            style={{ height: `${FONT_ITEM_HEIGHT}px`, contain: 'layout style' }}
-                            className="py-[1px]"
-                          >
-                            <button
-                              type="button"
-                              role="option"
-                              aria-selected={selected}
-                              data-font-idx={idx}
-                              onMouseMove={(ev) => handleOptionPointerMove(idx, ev)}
-                              onClick={() => selectItem(item)}
-                              className={cn(
-                                'flex h-full w-full items-center justify-between gap-3 rounded-[6px] px-2.5 text-left cursor-pointer',
-                                highlighted ? 'bg-surface-hover' : 'hover:bg-surface-hover',
-                              )}
-                            >
-                              <div className="flex min-w-0 items-center gap-2">
-                                <span
-                                  className="truncate text-[0.8125rem] font-medium leading-none text-foreground"
-                                  style={{ fontFamily: DEFAULT_FONT_STACK }}
-                                >
-                                  {DEFAULT_FONT_LABEL}
-                                </span>
-                                <span className="shrink-0 rounded-[6px] bg-secondary px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none text-ink-2">
-                                  默认
-                                </span>
-                              </div>
-                              <div className="flex shrink-0 items-center gap-2">
-                                <span
-                                  className="text-[0.75rem] leading-none text-ink-2"
-                                  style={{ fontFamily: DEFAULT_FONT_STACK }}
-                                >
-                                  永和 Aa 123
-                                </span>
-                                <Check
-                                  weight="bold"
-                                  className={cn(
-                                    'size-3.5 shrink-0 text-foreground',
-                                    selected ? 'opacity-100' : 'opacity-0',
-                                  )}
-                                />
-                              </div>
-                            </button>
-                          </div>
-                        );
-                      }
-
-                      if (item.kind === 'custom') {
-                        return (
-                          <div
-                            key={`__custom__:${item.family}`}
-                            style={{ height: `${FONT_ITEM_HEIGHT}px`, contain: 'layout style' }}
-                            className="py-[1px]"
-                          >
-                            <button
-                              type="button"
-                              role="option"
-                              aria-selected={false}
-                              data-font-idx={idx}
-                              onMouseMove={(ev) => handleOptionPointerMove(idx, ev)}
-                              onClick={() => selectItem(item)}
-                              className={cn(
-                                'flex h-full w-full items-center justify-between gap-3 rounded-[6px] border border-dashed border-border px-2.5 text-left cursor-pointer',
-                                highlighted ? 'bg-surface-hover' : 'hover:bg-surface-hover',
-                              )}
-                            >
-                              <span className="min-w-0 truncate text-[0.78125rem] font-medium leading-none text-foreground">
-                                使用自定义字体「{item.family}」
-                              </span>
-                              <span className="shrink-0 text-[0.6875rem] leading-none text-ink-3">
-                                回车应用
-                              </span>
-                            </button>
-                          </div>
-                        );
-                      }
-
-                      const { option } = item;
-                      const selected =
-                        Boolean(cleanValue) &&
-                        (cleanValue.toLowerCase() === option.family.toLowerCase() ||
-                          cleanValue.toLowerCase() === option.label.toLowerCase());
-                      const showEnglishSub =
-                        option.label.toLowerCase() !== option.family.toLowerCase();
-                      const previewStack = resolveFontPreviewStack(option.family);
-
-                      return (
-                        <div
-                          key={option.family}
-                          style={{ height: `${FONT_ITEM_HEIGHT}px`, contain: 'layout style' }}
-                          className="py-[1px]"
+                  {/* 顶部搜索过滤栏 */}
+                  <div className="shrink-0 border-b border-border p-1.5">
+                    <div className="relative flex items-center">
+                      <MagnifyingGlass className="pointer-events-none absolute left-2.5 size-3.5 text-ink-3" />
+                      <input
+                        ref={searchInputRef}
+                        type="text"
+                        value={query}
+                        onChange={(e) => handleQueryChange(e.target.value)}
+                        onKeyDown={handleSearchKeyDown}
+                        placeholder="搜索系统字体或输入字体名后回车…"
+                        aria-label="搜索系统字体"
+                        spellCheck={false}
+                        className="h-8 w-full rounded-[6px] border border-border bg-card-subtle pr-7 pl-8 text-[0.78125rem] text-foreground placeholder:text-ink-3 focus:border-border-strong focus:bg-card focus:outline-none"
+                      />
+                      {query && (
+                        <button
+                          type="button"
+                          aria-label="清空搜索"
+                          onClick={() => {
+                            handleQueryChange('');
+                            searchInputRef.current?.focus();
+                          }}
+                          className="absolute right-1.5 grid size-5 place-items-center rounded-[6px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-1.5"
                         >
-                          <button
-                            type="button"
-                            role="option"
-                            aria-selected={selected}
-                            data-font-idx={idx}
-                            onMouseMove={(ev) => handleOptionPointerMove(idx, ev)}
-                            onClick={() => selectItem(item)}
-                            className={cn(
-                              'flex h-full w-full items-center justify-between gap-3 rounded-[6px] px-2.5 text-left cursor-pointer',
-                              highlighted ? 'bg-surface-hover' : 'hover:bg-surface-hover',
-                            )}
-                          >
-                            <div className="flex min-w-0 flex-1 items-baseline gap-2">
-                              <span
-                                className={cn(
-                                  'truncate text-[0.8125rem] font-medium leading-tight text-foreground',
-                                  showEnglishSub && 'shrink-0 max-w-[65%]',
-                                )}
-                                style={{ fontFamily: previewStack }}
-                              >
-                                {option.label}
-                              </span>
-                              {showEnglishSub && (
-                                <span className="min-w-0 truncate text-[0.6875rem] leading-tight text-ink-3">
-                                  {option.family}
-                                </span>
-                              )}
-                            </div>
-                            <div className="flex shrink-0 items-center gap-2">
-                              <span
-                                className="text-[0.75rem] leading-none text-ink-2"
-                                style={{ fontFamily: previewStack }}
-                              >
-                                {option.isCjk ? '永和 Aa' : 'Aa Bb 123'}
-                              </span>
-                              <Check
-                                weight="bold"
-                                className={cn(
-                                  'size-3.5 shrink-0 text-foreground',
-                                  selected ? 'opacity-100' : 'opacity-0',
-                                )}
-                              />
-                            </div>
-                          </button>
-                        </div>
-                      );
-                    })}
+                          <X className="size-3" weight="bold" />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              )}
-            </div>
 
-            {/* 底部状态统计栏 */}
-            <div className="shrink-0 border-t border-border bg-card-subtle/70 px-3 py-1.5 text-[0.6875rem] text-ink-3">
-              {footerText}
-            </div>
-          </div>,
+                  {/* 固定行高虚拟滚动字体列表 */}
+                  <div
+                    ref={listRef}
+                    role="listbox"
+                    aria-label="系统字体列表"
+                    onScroll={handleListScroll}
+                    style={{
+                      maxHeight: `${viewportHeight}px`,
+                      paddingTop: `${FONT_LIST_PADDING_Y}px`,
+                      paddingBottom: `${FONT_LIST_PADDING_Y}px`,
+                      contain: 'layout style',
+                    }}
+                    className="min-h-0 flex-1 overflow-y-auto px-1"
+                  >
+                    {loading ? (
+                      <div className="px-2.5 py-6 text-center text-[0.75rem] text-ink-3">
+                        正在读取本机已安装字体…
+                      </div>
+                    ) : items.length === 0 ? (
+                      <div className="px-2.5 py-6 text-center text-[0.75rem] text-ink-3">
+                        未找到匹配的系统字体
+                      </div>
+                    ) : (
+                      <div
+                        style={{
+                          height: `${virtualWindow.totalHeight}px`,
+                          position: 'relative',
+                        }}
+                      >
+                        <div
+                          style={{
+                            transform: `translate3d(0, ${virtualWindow.offsetY}px, 0)`,
+                          }}
+                        >
+                          {visibleItems.map((item, offsetIdx) => {
+                            const idx = virtualWindow.startIndex + offsetIdx;
+                            const highlighted = idx === highlightedIndex;
+
+                            if (item.kind === 'default') {
+                              const selected = !cleanValue;
+                              return (
+                                <div
+                                  key="__default__"
+                                  style={{
+                                    height: `${FONT_ITEM_HEIGHT}px`,
+                                    contain: 'layout style',
+                                  }}
+                                  className="py-[1px]"
+                                >
+                                  <button
+                                    type="button"
+                                    role="option"
+                                    aria-selected={selected}
+                                    data-font-idx={idx}
+                                    onMouseMove={(ev) => handleOptionPointerMove(idx, ev)}
+                                    onClick={() => selectItem(item)}
+                                    className={cn(
+                                      'flex h-full w-full items-center justify-between gap-3 rounded-[6px] px-2.5 text-left cursor-pointer',
+                                      highlighted ? 'bg-surface-hover' : 'hover:bg-surface-hover',
+                                    )}
+                                  >
+                                    <div className="flex min-w-0 items-center gap-2">
+                                      <span
+                                        className="truncate text-[0.8125rem] font-medium leading-none text-foreground"
+                                        style={{ fontFamily: DEFAULT_FONT_STACK }}
+                                      >
+                                        {DEFAULT_FONT_LABEL}
+                                      </span>
+                                      <span className="shrink-0 rounded-[6px] bg-secondary px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none text-ink-2">
+                                        默认
+                                      </span>
+                                    </div>
+                                    <div className="flex shrink-0 items-center gap-2">
+                                      <span
+                                        className="text-[0.75rem] leading-none text-ink-2"
+                                        style={{ fontFamily: DEFAULT_FONT_STACK }}
+                                      >
+                                        永和 Aa 123
+                                      </span>
+                                      <Check
+                                        weight="bold"
+                                        className={cn(
+                                          'size-3.5 shrink-0 text-foreground',
+                                          selected ? 'opacity-100' : 'opacity-0',
+                                        )}
+                                      />
+                                    </div>
+                                  </button>
+                                </div>
+                              );
+                            }
+
+                            if (item.kind === 'custom') {
+                              return (
+                                <div
+                                  key={`__custom__:${item.family}`}
+                                  style={{
+                                    height: `${FONT_ITEM_HEIGHT}px`,
+                                    contain: 'layout style',
+                                  }}
+                                  className="py-[1px]"
+                                >
+                                  <button
+                                    type="button"
+                                    role="option"
+                                    aria-selected={false}
+                                    data-font-idx={idx}
+                                    onMouseMove={(ev) => handleOptionPointerMove(idx, ev)}
+                                    onClick={() => selectItem(item)}
+                                    className={cn(
+                                      'flex h-full w-full items-center justify-between gap-3 rounded-[6px] border border-dashed border-border px-2.5 text-left cursor-pointer',
+                                      highlighted ? 'bg-surface-hover' : 'hover:bg-surface-hover',
+                                    )}
+                                  >
+                                    <span className="min-w-0 truncate text-[0.78125rem] font-medium leading-none text-foreground">
+                                      使用自定义字体「{item.family}」
+                                    </span>
+                                    <span className="shrink-0 text-[0.6875rem] leading-none text-ink-3">
+                                      回车应用
+                                    </span>
+                                  </button>
+                                </div>
+                              );
+                            }
+
+                            const { option } = item;
+                            const selected =
+                              Boolean(cleanValue) &&
+                              (cleanValue.toLowerCase() === option.family.toLowerCase() ||
+                                cleanValue.toLowerCase() === option.label.toLowerCase());
+                            const showEnglishSub =
+                              option.label.toLowerCase() !== option.family.toLowerCase();
+                            const previewStack = resolveFontPreviewStack(option.family);
+
+                            return (
+                              <div
+                                key={option.family}
+                                style={{ height: `${FONT_ITEM_HEIGHT}px`, contain: 'layout style' }}
+                                className="py-[1px]"
+                              >
+                                <button
+                                  type="button"
+                                  role="option"
+                                  aria-selected={selected}
+                                  data-font-idx={idx}
+                                  onMouseMove={(ev) => handleOptionPointerMove(idx, ev)}
+                                  onClick={() => selectItem(item)}
+                                  className={cn(
+                                    'flex h-full w-full items-center justify-between gap-3 rounded-[6px] px-2.5 text-left cursor-pointer',
+                                    highlighted ? 'bg-surface-hover' : 'hover:bg-surface-hover',
+                                  )}
+                                >
+                                  <div className="flex min-w-0 flex-1 items-baseline gap-2">
+                                    <span
+                                      className={cn(
+                                        'truncate text-[0.8125rem] font-medium leading-tight text-foreground',
+                                        showEnglishSub && 'shrink-0 max-w-[65%]',
+                                      )}
+                                      style={{ fontFamily: previewStack }}
+                                    >
+                                      {option.label}
+                                    </span>
+                                    {showEnglishSub && (
+                                      <span className="min-w-0 truncate text-[0.6875rem] leading-tight text-ink-3">
+                                        {option.family}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex shrink-0 items-center gap-2">
+                                    <span
+                                      className="text-[0.75rem] leading-none text-ink-2"
+                                      style={{ fontFamily: previewStack }}
+                                    >
+                                      {option.isCjk ? '永和 Aa' : 'Aa Bb 123'}
+                                    </span>
+                                    <Check
+                                      weight="bold"
+                                      className={cn(
+                                        'size-3.5 shrink-0 text-foreground',
+                                        selected ? 'opacity-100' : 'opacity-0',
+                                      )}
+                                    />
+                                  </div>
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 底部状态统计栏 */}
+                  <div className="shrink-0 border-t border-border bg-card-subtle/70 px-3 py-1.5 text-[0.6875rem] text-ink-3">
+                    {footerText}
+                  </div>
+                </motion.div>
+              </div>
+            )}
+          </AnimatePresence>,
           document.body,
         )}
     </div>

@@ -1,5 +1,5 @@
-import type { OverviewResponse, TransportKind, UpstreamStatus } from '@/lib/api';
-import { isOfflineRemoteUpstream } from '@/lib/format';
+import type { OverviewResponse, TransportKind, UpstreamHealth, UpstreamStatus } from '@/lib/api';
+import { isTrueOfflineRemoteUpstream } from '@/lib/upstream-health';
 
 /** 归一化活跃项目 ID 集合 */
 export function buildActiveProjectIdSet(activeProjectIds?: readonly string[] | null): Set<string> {
@@ -37,10 +37,11 @@ export function filterActiveOverviewPending(
     ),
     unregisteredProjects: pending?.unregisteredProjects ?? [],
     reloadErrors: pending?.reloadErrors ?? [],
+    compatibilityNotices: pending?.compatibilityNotices ?? [],
   };
 }
 
-/** 统计活跃作用域内的总览告警数 */
+/** 统计活跃作用域内的真实异常告警数（不含待连接按需服务） */
 export function countActiveOverviewPending(
   pending?: OverviewResponse['pending'] | null,
   activeProjectIds?: readonly string[] | null,
@@ -48,25 +49,27 @@ export function countActiveOverviewPending(
   if (!pending) return 0;
   const filtered = filterActiveOverviewPending(pending, activeProjectIds);
   return (
-    filtered.unprobedUpstreams.length +
     filtered.failedInstances.length +
     filtered.unregisteredProjects.length +
-    filtered.reloadErrors.length
+    filtered.reloadErrors.length +
+    filtered.compatibilityNotices.length
   );
 }
 
-/** 统计活跃作用域内的离线远程服务 */
+/** 统计活跃作用域内真实离线远程服务数 */
 export function countActiveOfflineRemoteUpstreams(
   items: ReadonlyArray<{
     scope: string;
     enabled?: boolean;
+    managed?: boolean;
     transport: TransportKind;
     status: UpstreamStatus;
+    health?: UpstreamHealth | null;
   }>,
   activeProjectIds?: readonly string[] | null,
 ): number {
   const activeSet = buildActiveProjectIdSet(activeProjectIds);
   return items.filter(
-    (item) => isInActiveAlertScope(item.scope, activeSet) && isOfflineRemoteUpstream(item),
+    (item) => isInActiveAlertScope(item.scope, activeSet) && isTrueOfflineRemoteUpstream(item),
   ).length;
 }

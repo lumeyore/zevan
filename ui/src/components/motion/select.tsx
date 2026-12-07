@@ -1,24 +1,13 @@
 'use client';
 // beui.dev/components/motion/select/default
 
-import { Check, ChevronDown } from 'lucide-react';
-import {
-  AnimatePresence,
-  animate,
-  type MotionValue,
-  motion,
-  useMotionValue,
-  useMotionValueEvent,
-  useReducedMotion,
-  useTransform,
-  type Variants,
-} from 'motion/react';
+import { CaretDown, Check } from '@phosphor-icons/react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   createContext,
   type ReactNode,
   useCallback,
   useContext,
-  useEffect,
   useId,
   useLayoutEffect,
   useMemo,
@@ -31,48 +20,12 @@ import { type DismissReason, useDismiss } from '@/lib/hooks/use-dismiss';
 import { type ListboxRow, useListbox } from '@/lib/hooks/use-listbox';
 import { cn } from '@/lib/utils';
 
-// One progress value drives the surface, gap, corners and chevron. This short
-// spring suits the full reveal distance; each reader clamps its small internal
-// overshoot, so all visible endpoints settle together. Rows share a short
-// reveal so long lists have no late entries.
-const UNFOLD_SPRING = {
-  type: 'spring',
-  visualDuration: 0.2,
-  bounce: 0.12,
-} as const;
-// Exits are faster than entrances: the panel folds back on a short ease.
-const UNFOLD_EXIT = { duration: 0.15, ease: EASE_OUT } as const;
-// Opened or closed from the keyboard: no motion at all.
+const PANEL_OPEN = { duration: 0.145, ease: EASE_OUT } as const;
+const PANEL_CLOSE = { duration: 0.105, ease: EASE_OUT } as const;
 const INSTANT = { duration: 0 } as const;
-// The trigger's label rolls when the value changes: the old one rises out,
-// faster than the new one rises in, with a 2px blur that hides the overlap.
-const LABEL_IN = { duration: 0.18, ease: EASE_OUT } as const;
-const LABEL_OUT = { duration: 0.12, ease: EASE_OUT } as const;
-// 桌面精密圆角：与 Input/Button 8px 圆角及卡片 10-11px 圆角保持统一，告别过大胶囊圆角
-const TRIGGER_RADIUS = 8;
-const PANEL_RADIUS = 10;
-// 弹层与触发器的间距
+const LABEL_IN = { duration: 0.11, ease: EASE_OUT } as const;
+const LABEL_OUT = { duration: 0.08, ease: EASE_OUT } as const;
 const GAP = 5;
-// 展开起点边缘厚度
-const LIP = 6;
-const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-
-// `custom` is the instant flag: rows of a list opened from the keyboard are
-// simply there, like the panel around them.
-const ITEM_VARIANTS: Variants = {
-  // A shared short reveal keeps late rows in long, scrolled lists ready with
-  // the surface. Per-index staggering can delay visible rows by over a second.
-  hidden: (instant = false) => ({
-    opacity: 0,
-    y: -4,
-    transition: instant ? INSTANT : { duration: 0.08, ease: EASE_OUT },
-  }),
-  show: (instant = false) => ({
-    opacity: 1,
-    y: 0,
-    transition: instant ? INSTANT : { duration: 0.12, ease: EASE_OUT },
-  }),
-};
 
 type Placement = 'bottom' | 'top';
 
@@ -91,7 +44,6 @@ interface SelectContextValue {
   /** Whether the latest open or close skips its animation. */
   instant: boolean;
   reduce: boolean;
-  progress: MotionValue<number>;
   triggerId: string;
   listId: string;
   disabled: boolean;
@@ -100,9 +52,7 @@ interface SelectContextValue {
 }
 
 const SelectContext = createContext<SelectContextValue | null>(null);
-// The active option (resolved during render by the content), whether its
-// highlight glides (after the pointer) or jumps (after a key), and how a
-// pointer resting on an option makes it the active one.
+
 interface ActiveOption {
   activeId: string | undefined;
   glide: boolean;
@@ -127,19 +77,11 @@ export interface SelectProps {
   defaultValue?: string;
   /** Called with the new value when an option is picked. */
   onValueChange?: (value: string) => void;
-  /**
-   * Controlled open state of the panel. A layout that stacks selects can hold
-   * this to keep exactly one panel open — the panel is absolutely positioned
-   * inside its field, so two open at once paint over each other's options.
-   */
+  /** Controlled open state of the panel. */
   open?: boolean;
   /** Uncontrolled initial open state. Default false. */
   defaultOpen?: boolean;
-  /**
-   * Fires whenever the panel opens or closes. The panel is absolutely
-   * positioned inside the field, so a layout that stacks selects has to know
-   * which one is open to paint it above its neighbours.
-   */
+  /** Fires whenever the panel opens or closes. */
   onOpenChange?: (open: boolean) => void;
   /** Disables the trigger so the panel cannot open. Default: false */
   disabled?: boolean;
@@ -174,7 +116,6 @@ export function Select({
   const current = controlled ? value : internal;
   const openControlled = openProp !== undefined;
   const open = openControlled ? openProp : internalOpen;
-  const progress = useMotionValue(open ? 1 : 0);
 
   const setOpen = useCallback(
     (next: boolean, now = false) => {
@@ -187,8 +128,6 @@ export function Select({
     [onOpenChange, openControlled, open],
   );
 
-  // The panel turns inert as it closes, which would drop focus held inside it
-  // on the page body. Hand it back to the trigger before that happens.
   const close = useCallback(
     (now = false) => {
       const trigger = document.getElementById(`${baseId}-trigger`);
@@ -224,18 +163,6 @@ export function Select({
     });
   }, []);
 
-  // Reduced motion has no travel, so the progress only carries a short fade.
-  useEffect(() => {
-    const animation = animate(
-      progress,
-      open ? 1 : 0,
-      instant ? INSTANT : reduce ? { duration: 0.12 } : open ? UNFOLD_SPRING : UNFOLD_EXIT,
-    );
-    return () => animation.stop();
-  }, [open, progress, reduce, instant]);
-
-  // Escape hands focus back to the trigger and closes at once; an outside
-  // press leaves focus where the press put it and folds the panel away.
   const dismiss = useCallback(
     (reason: DismissReason) => (reason === 'escape' ? close(true) : setOpen(false)),
     [close, setOpen],
@@ -265,7 +192,6 @@ export function Select({
       close,
       instant,
       reduce,
-      progress,
       triggerId: `${baseId}-trigger`,
       listId: `${baseId}-list`,
       disabled,
@@ -284,7 +210,6 @@ export function Select({
       close,
       instant,
       reduce,
-      progress,
       baseId,
       disabled,
       placement,
@@ -308,27 +233,16 @@ export interface SelectTriggerProps {
 
 export function SelectTrigger({ className, children }: SelectTriggerProps) {
   const ctx = useSelectContext('SelectTrigger');
-  const isTop = ctx.placement === 'top';
-  // The edge facing the panel flattens while the panel is attached to it and
-  // rounds back as the panel pulls away — the two pinch apart — on the same
-  // curve the panel moves on. The far edge stays rounded.
-  const nearRadius = useTransform(
-    ctx.progress,
-    [0, 0.2, 0.4, 1],
-    [TRIGGER_RADIUS, 0, 0, TRIGGER_RADIUS],
-  );
-  const rotate = useTransform(ctx.progress, (p) =>
-    ctx.reduce ? (ctx.open ? 180 : 0) : Math.min(1, Math.max(0, p)) * 180,
-  );
+  const chevronTransition =
+    ctx.instant || ctx.reduce ? INSTANT : ctx.open ? PANEL_OPEN : PANEL_CLOSE;
   return (
-    <motion.button
+    <button
       type="button"
       id={ctx.triggerId}
       disabled={ctx.disabled}
       aria-haspopup="listbox"
       aria-expanded={ctx.open}
       aria-controls={ctx.listId}
-      // `detail` is 0 for a click the keyboard made (Enter, Space): no unfold.
       onClick={(event) => ctx.setOpen(!ctx.open, event.detail === 0)}
       onKeyDown={(event) => {
         if (!ctx.open && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
@@ -336,24 +250,24 @@ export function SelectTrigger({ className, children }: SelectTriggerProps) {
           ctx.setOpen(true, true);
         }
       }}
-      style={{
-        borderTopLeftRadius: ctx.reduce || !isTop ? TRIGGER_RADIUS : nearRadius,
-        borderTopRightRadius: ctx.reduce || !isTop ? TRIGGER_RADIUS : nearRadius,
-        borderBottomLeftRadius: ctx.reduce || isTop ? TRIGGER_RADIUS : nearRadius,
-        borderBottomRightRadius: ctx.reduce || isTop ? TRIGGER_RADIUS : nearRadius,
-      }}
       className={cn(
-        'relative z-10 flex h-8 w-full items-center justify-between gap-2 border border-border-strong bg-card-subtle px-2.5 text-[0.78125rem] text-foreground outline-none transition-colors cursor-pointer',
+        'relative z-10 flex h-8 w-full items-center justify-between gap-2 rounded-[8px] border border-border-strong bg-card-subtle px-2.5 text-[0.78125rem] text-foreground outline-none transition-colors cursor-pointer',
         'hover:border-ring/40 focus-visible:ring-2 focus-visible:ring-ring/20',
         'disabled:pointer-events-none disabled:opacity-50',
         className,
       )}
     >
       {children}
-      <motion.span aria-hidden style={{ rotate }} className="shrink-0 text-ink-3">
-        <ChevronDown className="size-3.5" />
+      <motion.span
+        aria-hidden
+        initial={false}
+        animate={{ rotate: ctx.open ? 180 : 0 }}
+        transition={chevronTransition}
+        className="shrink-0 text-ink-3"
+      >
+        <CaretDown className="size-3.5" />
       </motion.span>
-    </motion.button>
+    </button>
   );
 }
 
@@ -368,23 +282,19 @@ export function SelectValue({ placeholder, className }: SelectValueProps) {
   const ctx = useSelectContext('SelectValue');
   const label = ctx.labelFor(ctx.value);
   const text = label ?? placeholder ?? 'Select';
-  // A pick from the keyboard swaps the label at once; reduced motion keeps a
-  // short crossfade without the travel.
   const still = ctx.instant || ctx.reduce;
-  const swap = ctx.instant ? INSTANT : ctx.reduce ? { duration: 0.12 } : LABEL_IN;
+  const swap = still ? INSTANT : LABEL_IN;
   return (
-    // Both labels share one grid cell, so the outgoing one never takes space
-    // or moves the chevron, and both truncate the same way.
     <span className={cn('grid min-w-0 flex-1 overflow-hidden text-left', className)}>
       <AnimatePresence initial={false}>
         <motion.span
           key={text}
-          initial={still ? { opacity: 0 } : { opacity: 0, y: '70%', filter: 'blur(2px)' }}
-          animate={{ opacity: 1, y: '0%', filter: 'blur(0px)' }}
+          initial={still ? { opacity: 1 } : { opacity: 0, y: 4 }}
+          animate={{ opacity: 1, y: 0 }}
           exit={
             still
-              ? { opacity: 0, transition: swap }
-              : { opacity: 0, y: '-70%', filter: 'blur(2px)', transition: LABEL_OUT }
+              ? { opacity: 0, transition: INSTANT }
+              : { opacity: 0, y: -4, transition: LABEL_OUT }
           }
           transition={swap}
           className={cn(
@@ -408,8 +318,7 @@ export interface SelectContentProps {
 export function SelectContent({ className, children }: SelectContentProps) {
   const ctx = useSelectContext('SelectContent');
   const panelRef = useRef<HTMLDivElement>(null);
-  const [height, setHeight] = useState(0);
-  const { open, progress, reduce, setPlacement } = ctx;
+  const { open, instant, reduce, setPlacement } = ctx;
   const { activeId, onKeyDown, moveTo } = useListbox({
     open,
     rows: ctx.rows,
@@ -422,76 +331,39 @@ export function SelectContent({ className, children }: SelectContentProps) {
     [activeId, glide, moveTo],
   );
 
-  // Keep descendants laid out while hidden: display:none resets nested
-  // scrollers in Chromium. Collapse only the hidden outer footprint after
-  // exit so it cannot extend page scrolling. Opening restores the full box
-  // before measurement or focus; neither layout change is animated.
+  // 保持选项子节点常驻以供 SelectValue 读取标签，收起动画完成后再折叠外盒占位
   const [exiting, setExiting] = useState(false);
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);
-    if (!open) setExiting(true);
+    if (!open && !instant && !reduce) setExiting(true);
+    else setExiting(false);
   }
   const present = open || exiting;
-  useMotionValueEvent(progress, 'animationComplete', () => {
-    if (progress.get() === 0) setExiting(false);
-  });
 
-  useLayoutEffect(() => {
-    const node = panelRef.current;
-    if (!node || !present) return;
-    const measure = () => setHeight(node.offsetHeight);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [present]);
-
-  // On open, flip upward when there isn't room below and there's more above.
   useLayoutEffect(() => {
     if (!open) return;
     const trigger = document.getElementById(ctx.triggerId);
     const node = panelRef.current;
     if (!trigger || !node) return;
-    const rect = trigger.getBoundingClientRect();
-    const h = node.offsetHeight;
-    const below = window.innerHeight - rect.bottom;
-    const above = rect.top;
-    setPlacement(below < h + 16 && above > below ? 'top' : 'bottom');
+    const updatePlacement = () => {
+      const rect = trigger.getBoundingClientRect();
+      const h = node.offsetHeight;
+      const below = window.innerHeight - rect.bottom;
+      const above = rect.top;
+      setPlacement(below < h + 16 && above > below ? 'top' : 'bottom');
+    };
+    updatePlacement();
+    const observer = new ResizeObserver(updatePlacement);
+    observer.observe(node);
+    return () => observer.disconnect();
   }, [open, ctx.triggerId, setPlacement]);
 
   const isTop = ctx.placement === 'top';
-
-  // Reveal a full-size panel from its near edge. No ancestor scales the list,
-  // so rows, borders and shadow keep their natural thickness. The clip and
-  // corner writes can paint; only the gap uses a transform. All read one
-  // progress value, with no animated layout properties.
-  const ready = height > 0 && !reduce;
-  const fromY = ready ? (isTop ? GAP : -GAP) : 0;
-  const detach = useTransform(progress, [0.4, 1], [0, 1]);
-  const y = useTransform(detach, (d) => lerp(fromY, 0, d));
-  const nearRadius = useTransform(detach, (d) => (ready ? PANEL_RADIUS * d : PANEL_RADIUS));
-  const borderRadius = useTransform(nearRadius, (near) =>
-    isTop
-      ? `${PANEL_RADIUS}px ${PANEL_RADIUS}px ${near}px ${near}px`
-      : `${near}px ${near}px ${PANEL_RADIUS}px ${PANEL_RADIUS}px`,
-  );
-  const clipPath = useTransform([progress, nearRadius], ([p, near]: number[]) => {
-    if (!ready) return 'none';
-    // Clamp overshoot so the clip never extends into the trigger or exposes
-    // overflowing children. At rest remove it so the native shadow is whole.
-    const reveal = Math.min(1, Math.max(0, p));
-    if (reveal === 1) return 'none';
-    const hidden = Math.max(0, (height - LIP) * (1 - reveal));
-    const inset = isTop ? `${hidden}px 0 0 0` : `0 0 ${hidden}px 0`;
-    const corners = isTop
-      ? `${PANEL_RADIUS}px ${PANEL_RADIUS}px ${near}px ${near}px`
-      : `${near}px ${near}px ${PANEL_RADIUS}px ${PANEL_RADIUS}px`;
-    return `inset(${inset} round ${corners})`;
-  });
-  // The surface materialises over its first frames rather than popping in as
-  // a lip; with reduced motion the fade is the whole entrance.
-  const opacity = useTransform(progress, reduce ? [0, 1] : [0, 0.12], [0, 1]);
+  const hiddenState = reduce
+    ? { opacity: 0, scale: 1, y: 0 }
+    : { opacity: 0, scale: 0.97, y: isTop ? 4 : -4 };
+  const panelTransition = instant || reduce ? INSTANT : open ? PANEL_OPEN : PANEL_CLOSE;
 
   return (
     <motion.div
@@ -501,11 +373,14 @@ export function SelectContent({ className, children }: SelectContentProps) {
       aria-labelledby={ctx.triggerId}
       aria-hidden={!open}
       inert={!open}
+      initial={false}
+      animate={open ? { opacity: 1, scale: 1, y: 0 } : hiddenState}
+      transition={panelTransition}
+      onAnimationComplete={() => {
+        if (!open) setExiting(false);
+      }}
       onKeyDown={(event) => {
-        // Set before the key moves the active option, so its highlight jumps.
         setGlide(false);
-        // Tab leaves the list from the trigger, so focus moves on to the
-        // control after the select rather than into the closing panel.
         if (event.key === 'Tab') ctx.close(true);
         else onKeyDown(event);
       }}
@@ -516,26 +391,18 @@ export function SelectContent({ className, children }: SelectContentProps) {
         visibility: present ? undefined : 'hidden',
         maxHeight: present ? undefined : 0,
         borderWidth: present ? undefined : 0,
-        y,
-        clipPath,
-        borderRadius,
-        opacity,
         pointerEvents: open ? 'auto' : 'none',
         marginTop: isTop ? 0 : GAP,
         marginBottom: isTop ? GAP : 0,
       }}
-      // flush against the trigger, then separates into its own rounded pill;
-      // sits above or below depending on available space
       className={cn(
-        'absolute left-0 z-50 min-w-[max(100%,8.5rem)] w-max max-w-[20rem] overflow-hidden border border-border-strong bg-popover text-popover-foreground shadow-[0_10px_28px_-8px_rgb(0_0_0/0.2)]',
-        isTop ? 'bottom-full' : 'top-full',
+        'absolute left-0 z-50 min-w-[max(100%,8.5rem)] w-max max-w-[20rem] overflow-hidden rounded-[10px] border border-border-strong bg-popover text-popover-foreground shadow-[0_10px_28px_-8px_rgb(0_0_0/0.2)]',
+        isTop ? 'bottom-full origin-bottom' : 'top-full origin-top',
         className,
       )}
     >
       <ActiveOptionContext.Provider value={active}>
-        <motion.div initial={false} animate={open ? 'show' : 'hidden'} className="p-1.5">
-          {children}
-        </motion.div>
+        <div className="p-1">{children}</div>
       </ActiveOptionContext.Provider>
     </motion.div>
   );
@@ -564,43 +431,35 @@ export function SelectItem({ value, disabled = false, className, children }: Sel
   useLayoutEffect(() => () => ctx.unregister(value), [ctx.unregister, value]);
 
   return (
-    <motion.div custom={ctx.instant} variants={ctx.reduce ? undefined : ITEM_VARIANTS}>
-      <button
-        type="button"
-        role="option"
-        aria-selected={selected}
-        disabled={disabled}
-        // One tab stop: the active option, which focus follows while open.
-        tabIndex={active ? 0 : -1}
-        data-listbox-id={value}
-        // A resting pointer makes this the active option, so the highlight
-        // follows the mouse the same way it follows the arrow keys.
-        onPointerMove={(event) => {
-          if (event.pointerType !== 'touch' && !disabled && !active) setActive(value);
-        }}
-        // Enter or Space on the option (`detail` 0) closes without folding.
-        onClick={(event) => ctx.select(value, event.detail === 0)}
-        className={cn(
-          MENU_ITEM_CLASS,
-          'h-8 justify-between gap-3 rounded-[7px] px-2.5 text-[0.78125rem] text-foreground whitespace-nowrap',
-          'disabled:pointer-events-none disabled:opacity-50',
-          className,
-        )}
-      >
-        {/* One highlight for the whole list: it glides after the pointer and
-            jumps after a key. The selected option is marked by its check. */}
-        {active && !disabled ? (
-          <MenuItemHighlight
-            layoutId={`${ctx.listId}-highlight`}
-            reduce={ctx.reduce}
-            instant={!glide}
-          />
-        ) : null}
-        <span className="flex min-w-0 flex-1 items-center gap-2 whitespace-nowrap">{children}</span>
-        <span className="inline-flex size-4 shrink-0 items-center justify-center">
-          {selected ? <Check aria-hidden="true" className="size-3.5 text-foreground" /> : null}
-        </span>
-      </button>
-    </motion.div>
+    <button
+      type="button"
+      role="option"
+      aria-selected={selected}
+      disabled={disabled}
+      tabIndex={active ? 0 : -1}
+      data-listbox-id={value}
+      onPointerMove={(event) => {
+        if (event.pointerType !== 'touch' && !disabled && !active) setActive(value);
+      }}
+      onClick={(event) => ctx.select(value, event.detail === 0)}
+      className={cn(
+        MENU_ITEM_CLASS,
+        'h-8 justify-between gap-3 rounded-[6px] px-2.5 text-[0.78125rem] text-foreground whitespace-nowrap',
+        'disabled:pointer-events-none disabled:opacity-50',
+        className,
+      )}
+    >
+      {active && !disabled ? (
+        <MenuItemHighlight
+          layoutId={`${ctx.listId}-highlight`}
+          reduce={ctx.reduce}
+          instant={!glide}
+        />
+      ) : null}
+      <span className="flex min-w-0 flex-1 items-center gap-2 whitespace-nowrap">{children}</span>
+      <span className="inline-flex size-4 shrink-0 items-center justify-center">
+        {selected ? <Check aria-hidden="true" className="size-3.5 text-foreground" /> : null}
+      </span>
+    </button>
   );
 }

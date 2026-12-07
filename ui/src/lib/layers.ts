@@ -67,3 +67,8 @@ export function inOtherLayer(layer: Layer, target: Node, { traps = true } = {}) 
     (other) => other !== layer && (traps || !other.traps) && other.contains(target),
   );
 }
+
+/** 返回当前是否存在已打开的浮层或模态层 */
+export function hasOpenLayer(): boolean {
+  return stack.length > 0;
+}

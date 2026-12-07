@@ -1,34 +1,13 @@
 import { CopyButton } from '@/components/motion/copy-button';
+import {
+  type RedactedTextSegment as CodeTextSegment,
+  REDACTED_MARKER,
+  splitRedactedSegments,
+} from '@/lib/redact';
 import { appToast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
-export const REDACTED_MARKER = '[REDACTED]';
-
-export interface CodeTextSegment {
-  // 文本切片内容
-  text: string;
-  // 是否为脱敏占位标记
-  redacted: boolean;
-}
-
-/** 拆分代码文本中的脱敏占位片段 */
-export function splitRedactedSegments(code: string): CodeTextSegment[] {
-  if (!code) return [];
-  if (!code.includes(REDACTED_MARKER)) {
-    return [{ text: code, redacted: false }];
-  }
-  const parts = code.split(REDACTED_MARKER);
-  const out: CodeTextSegment[] = [];
-  for (let i = 0; i < parts.length; i += 1) {
-    if (parts[i]) {
-      out.push({ text: parts[i], redacted: false });
-    }
-    if (i < parts.length - 1) {
-      out.push({ text: REDACTED_MARKER, redacted: true });
-    }
-  }
-  return out;
-}
+export { type CodeTextSegment, REDACTED_MARKER, splitRedactedSegments };
 
 interface CodeSnippetProps {
   title?: string;

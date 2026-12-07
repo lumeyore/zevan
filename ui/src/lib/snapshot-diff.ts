@@ -1,11 +1,4 @@
 import { diffArrays } from 'diff';
-import {
-  isSecretKey,
-  maskSecretToken,
-  redactBearerAndTokenPrefixesWith,
-  redactSecretValue,
-  redactUrlWithMasker,
-} from '@/lib/redact';
 
 export type DiffLineKind = 'ctx' | 'add' | 'del';
 
@@ -51,53 +44,6 @@ export function splitNormalizedLines(text: string): string[] {
     lines.pop();
   }
   return lines;
-}
-
-/** 遮蔽单条网址内嵌密码与凭据参数 */
-function maskUrlSecrets(rawUrl: string): string {
-  return redactUrlWithMasker(rawUrl, (secret) => maskSecretToken(secret, 'partial'), false, true);
-}
-
-/** 对配置行中的敏感凭据执行脱敏 */
-export function maskSensitiveLine(line: string): string {
-  // 优先遮蔽行内网址凭据
-  let masked = line.replace(/(?:jdbc:)?[A-Za-z][A-Za-z0-9+.-]+:\/\/[^\s"',}\]]+/gi, (url) =>
-    maskUrlSecrets(url),
-  );
-
-  // 遮蔽行内非占位 Bearer 令牌与高特征密钥前缀
-  masked = redactBearerAndTokenPrefixesWith(
-    masked,
-    (secret) => maskSecretToken(secret, 'partial'),
-    true,
-  );
-
-  // 遮蔽 JSON 键值对中的敏感字段值
-  masked = masked.replace(
-    /("([^"]+)"\s*:\s*")((?:\\.|[^"\\])*)(")/g,
-    (full, before: string, key: string, val: string, after: string) => {
-      if (!isSecretKey(key)) return full;
-      return `${before}${redactSecretValue(val, { mode: 'partial', preserveTemplate: true })}${after}`;
-    },
-  );
-
-  // 遮蔽 TOML 双引号或单引号敏感字段值
-  masked = masked.replace(
-    /(\b([A-Za-z0-9_.-]+)\s*=\s*")((?:\\.|[^"\\])*)(")/g,
-    (full, before: string, key: string, val: string, after: string) => {
-      if (!isSecretKey(key)) return full;
-      return `${before}${redactSecretValue(val, { mode: 'partial', preserveTemplate: true })}${after}`;
-    },
-  );
-  masked = masked.replace(
-    /(\b([A-Za-z0-9_.-]+)\s*=\s*')([^']*)(')/g,
-    (full, before: string, key: string, val: string, after: string) => {
-      if (!isSecretKey(key)) return full;
-      return `${before}${redactSecretValue(val, { mode: 'partial', preserveTemplate: true })}${after}`;
-    },
-  );
-
-  return masked;
 }
 
 /** 计算两段文本的行级差异 */

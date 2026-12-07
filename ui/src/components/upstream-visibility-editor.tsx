@@ -1,6 +1,6 @@
 import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom';
 import { CaretDown, Check } from '@phosphor-icons/react';
-import { useReducedMotion } from 'motion/react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ClientAvatar } from '@/components/client-icon';
@@ -8,10 +8,16 @@ import { Tooltip } from '@/components/motion/tooltip';
 import { Button } from '@/components/ui/button';
 import { FieldError } from '@/components/ui/input';
 import {
+  OVERLAY_ENTER_TRANSITION,
+  OVERLAY_EXIT_TRANSITION,
+  resolvePopoverTransformOrigin,
+} from '@/components/ui/overlays';
+import { RadioDotGroup } from '@/components/upstream-sheet-fields';
+import {
   ClientVisibilityIcons,
   resolveVisibilityIconSummary,
 } from '@/components/upstream-status-badge';
-import { apiRequest, type TokensResponse } from '@/lib/api';
+import { fetchTokens, type TokensResponse } from '@/lib/api';
 import {
   findPresetClient,
   formatVisibilityClientLabel,
@@ -166,81 +172,63 @@ export function UpstreamVisibilityEditor({
   );
 
   return (
-    <div className={cn('min-w-0', compact ? 'space-y-2.5' : 'space-y-3')}>
-      <div
-        role="radiogroup"
-        aria-label="客户端可见性模式"
-        className="grid grid-cols-2 gap-1 rounded-[8px] border border-border bg-card p-0.5"
-      >
-        {MODE_OPTIONS.map((item) => {
-          const active = mode === item.value;
-          return (
-            <button
-              key={item.value}
-              type="button"
-              role="radio"
-              aria-checked={active}
-              onClick={() => onModeChange(item.value)}
-              className={cn(
-                'flex h-7 items-center justify-center rounded-[6px] px-2 text-[0.75rem] font-medium transition-colors cursor-pointer select-none',
-                active
-                  ? 'bg-card-subtle text-foreground shadow-[var(--nav-shadow)] ring-1 ring-border-strong/70'
-                  : 'text-ink-2 hover:text-foreground',
-              )}
-            >
-              {item.label}
-            </button>
-          );
-        })}
-      </div>
+    <div className={cn('min-w-0', compact ? 'space-y-2' : 'space-y-2.5')}>
+      <RadioDotGroup
+        ariaLabel="客户端可见性模式"
+        value={mode}
+        options={MODE_OPTIONS}
+        onChange={onModeChange}
+      />
 
       {mode === 'only' && (
         <div className="space-y-2">
           {options.length === 0 ? (
-            <div className="rounded-[8px] border border-dashed border-border bg-card px-3 py-4 text-center text-[0.75rem] text-ink-3">
-              尚未创建客户端令牌，请先在「访问令牌」中生成
+            <div className="rounded-[8px] border border-dashed border-border bg-card-subtle/40 px-3 py-3 text-center text-[0.75rem] text-ink-3">
+              尚未创建客户端令牌，请先在「客户端接入」中生成
             </div>
           ) : (
             <div
-              className={cn(
-                'grid grid-cols-2 gap-1.5 overflow-y-auto pr-0.5',
-                compact ? 'max-h-48' : 'max-h-56',
-              )}
+              data-testid="visibility-client-icon-grid"
+              className="flex flex-wrap items-center gap-1.5"
             >
               {options.map((opt) => {
                 const checked = selectedAgents.includes(opt.id);
+                const tipText = opt.isRegistered
+                  ? opt.label
+                  : `${opt.label}（未建令牌，点击可取消）`;
                 return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    aria-pressed={checked}
-                    title={opt.isRegistered ? opt.label : `${opt.label}（未建令牌，点击可取消）`}
-                    onClick={() => onToggleAgent(opt.id)}
-                    className={cn(
-                      'flex h-9 min-w-0 items-center justify-between gap-1.5 rounded-[7px] border px-2.5 text-left text-[0.75rem] transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
-                      checked
-                        ? 'border-sky-500/60 bg-sky-500/12 font-semibold text-sky-900 ring-1 ring-sky-500/20 dark:border-sky-400/60 dark:bg-sky-400/16 dark:text-sky-100 dark:ring-sky-400/25'
-                        : 'border-border bg-card font-medium text-ink-2 hover:border-border-strong hover:bg-surface-hover/55 hover:text-foreground',
-                    )}
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
+                  <Tooltip key={opt.id} content={tipText} side="top" sideOffset={6}>
+                    <button
+                      type="button"
+                      aria-label={opt.label}
+                      aria-pressed={checked}
+                      data-client-id={opt.id}
+                      onClick={() => onToggleAgent(opt.id)}
+                      className={cn(
+                        'relative grid size-9 shrink-0 place-items-center rounded-[8px] border transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+                        checked
+                          ? 'border-sky-500/70 bg-sky-500/12 ring-1 ring-sky-500/20 dark:border-sky-400/70 dark:bg-sky-400/16 dark:ring-sky-400/25'
+                          : 'border-border bg-card-subtle opacity-70 hover:border-border-strong hover:bg-surface-hover/65 hover:opacity-100',
+                        !opt.isRegistered && !checked && 'border-dashed',
+                      )}
+                    >
                       <ClientAvatar
                         name={opt.label}
                         clientKind={opt.clientKind}
                         isDark={isDark}
-                        size="xs"
+                        size="md"
+                        className="border-0 bg-transparent"
                       />
-                      <span className="truncate">{opt.label}</span>
-                    </span>
-                    <span className="flex shrink-0 items-center gap-1">
-                      {!opt.isRegistered && (
-                        <span className="shrink-0 rounded-[4px] border border-border bg-secondary px-1 py-[1px] text-[0.625rem] font-normal text-ink-3">
-                          未建令牌
+                      {checked && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute -right-1 -bottom-1 grid size-3.5 place-items-center rounded-[4px] bg-sky-600 text-white shadow-xs dark:bg-sky-500"
+                        >
+                          <Check weight="bold" className="size-2.5" />
                         </span>
                       )}
-                      {checked && <Check weight="bold" className="size-3 shrink-0" />}
-                    </span>
-                  </button>
+                    </button>
+                  </Tooltip>
                 );
               })}
             </div>
@@ -276,30 +264,39 @@ export function UpstreamVisibilityPopover({
   const [saving, setSaving] = useState(false);
   const [registeredTokens, setRegisteredTokens] = useState<TokensResponse['entryTokens']>([]);
 
-  const savedState = useMemo(() => deriveAgentVisibilityState(agents?.only), [agents?.only]);
+  const savedItemsKey = normalizeVisibilityClientList(agents?.only).join('\u0000');
+  const savedState = useMemo<AgentVisibilityState>(
+    () =>
+      savedItemsKey
+        ? { mode: 'only', items: savedItemsKey.split('\u0000') }
+        : { mode: 'all', items: [] },
+    [savedItemsKey],
+  );
+  const savedStateRef = useRef(savedState);
+  savedStateRef.current = savedState;
   const [draftMode, setDraftMode] = useState<AgentVisibilityMode>(savedState.mode);
   const [draftItems, setDraftItems] = useState<string[]>(savedState.items);
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
-  const [coords, setCoords] = useState<{ x: number; y: number } | null>(null);
+  const [coords, setCoords] = useState<{ x: number; y: number; placement: string } | null>(null);
 
   // 切换选中上游时关闭浮层并复位草稿
   useEffect(() => {
     void upstreamKey;
     setOpen(false);
     setSaving(false);
-    setDraftMode(savedState.mode);
-    setDraftItems(savedState.items);
-  }, [upstreamKey, savedState.mode, savedState.items]);
+    setDraftMode(savedStateRef.current.mode);
+    setDraftItems(savedStateRef.current.items);
+  }, [upstreamKey]);
 
-  // 打开浮层时拉取已登记令牌并重置草稿
+  // 浮层打开边沿初始化草稿并拉取已登记令牌
   useEffect(() => {
     if (!open) return;
-    setDraftMode(savedState.mode);
-    setDraftItems(savedState.items);
+    setDraftMode(savedStateRef.current.mode);
+    setDraftItems(savedStateRef.current.items);
     let cancelled = false;
-    void apiRequest<TokensResponse>('/tokens')
+    void fetchTokens()
       .then((res) => {
         if (!cancelled) {
           setRegisteredTokens(res.entryTokens || []);
@@ -313,14 +310,11 @@ export function UpstreamVisibilityPopover({
     return () => {
       cancelled = true;
     };
-  }, [open, savedState]);
+  }, [open]);
 
   // 计算浮层防溢出视口坐标
   useLayoutEffect(() => {
-    if (!open) {
-      setCoords(null);
-      return;
-    }
+    if (!open) return;
     if (!triggerRef.current || !panelRef.current) return;
     const referenceEl = triggerRef.current;
     const floatingEl = panelRef.current;
@@ -329,7 +323,7 @@ export function UpstreamVisibilityPopover({
         strategy: 'fixed',
         placement: 'bottom-start',
         middleware: [offset(6), flip({ padding: 12 }), shift({ padding: 12 })],
-      }).then(({ x, y }) => setCoords({ x, y }));
+      }).then(({ x, y, placement }) => setCoords({ x, y, placement }));
     };
     update();
     return autoUpdate(referenceEl, floatingEl, update);
@@ -447,82 +441,108 @@ export function UpstreamVisibilityPopover({
         </Tooltip>
       )}
 
-      {open &&
-        typeof document !== 'undefined' &&
+      {typeof document !== 'undefined' &&
         createPortal(
-          <div
-            ref={panelRef}
-            role="dialog"
-            aria-label="快速配置客户端可见性"
-            style={{
-              position: 'fixed',
-              left: coords ? `${coords.x}px` : 0,
-              top: coords ? `${coords.y}px` : 0,
-              visibility: coords ? 'visible' : 'hidden',
-            }}
-            className="z-50 w-[372px] max-w-[calc(100vw-24px)] overflow-hidden rounded-[10px] border border-border-strong bg-popover text-popover-foreground shadow-[0_12px_30px_-8px_rgba(15,23,42,0.18)] dark:shadow-[0_14px_34px_-8px_rgba(0,0,0,0.58)]"
-          >
-            {/* 浮层头部标题与计数 */}
-            <div className="flex items-center justify-between gap-2 border-b border-border px-3.5 py-2.5">
-              <div className="min-w-0">
-                <div className="text-[0.78125rem] font-semibold text-foreground">客户端可见性</div>
-                <div className="text-[0.6875rem] text-ink-3">按客户端身份隔离工具目录与调用</div>
-              </div>
-              {draftMode === 'only' && draftItems.length > 0 && (
-                <span className="shrink-0 rounded-[6px] bg-secondary px-1.5 py-[1px] text-[0.65625rem] font-medium tabular-nums text-ink-2">
-                  已选 {draftItems.length} 项
-                </span>
-              )}
-            </div>
+          <AnimatePresence onExitComplete={() => setCoords(null)}>
+            {open && (
+              <motion.div
+                key="upstream-visibility-popover"
+                ref={panelRef}
+                role="dialog"
+                aria-label="快速配置客户端可见性"
+                initial={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.97 }}
+                animate={
+                  coords
+                    ? {
+                        opacity: 1,
+                        scale: 1,
+                        transition: reduce ? { duration: 0 } : OVERLAY_ENTER_TRANSITION,
+                      }
+                    : reduce
+                      ? { opacity: 0 }
+                      : { opacity: 0, scale: 0.97 }
+                }
+                exit={
+                  reduce
+                    ? { opacity: 0, transition: { duration: 0 } }
+                    : { opacity: 0, scale: 0.97, transition: OVERLAY_EXIT_TRANSITION }
+                }
+                style={{
+                  position: 'fixed',
+                  left: coords ? `${coords.x}px` : 0,
+                  top: coords ? `${coords.y}px` : 0,
+                  visibility: coords ? 'visible' : 'hidden',
+                  transformOrigin: resolvePopoverTransformOrigin(coords?.placement),
+                }}
+                className="z-50 w-[372px] max-w-[calc(100vw-24px)] overflow-hidden rounded-[10px] border border-border-strong bg-popover text-popover-foreground shadow-[0_12px_30px_-8px_rgba(15,23,42,0.18)] dark:shadow-[0_14px_34px_-8px_rgba(0,0,0,0.58)]"
+              >
+                {/* 浮层头部标题与计数 */}
+                <div className="flex items-center justify-between gap-2 border-b border-border px-3.5 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-[0.78125rem] font-semibold text-foreground">
+                      客户端可见性
+                    </div>
+                    <div className="text-[0.6875rem] text-ink-3">
+                      按客户端身份隔离工具目录与调用
+                    </div>
+                  </div>
+                  {draftMode === 'only' && draftItems.length > 0 && (
+                    <span className="shrink-0 rounded-[6px] bg-secondary px-1.5 py-[1px] text-[0.65625rem] font-medium tabular-nums text-ink-2">
+                      已选 {draftItems.length} 项
+                    </span>
+                  )}
+                </div>
 
-            {/* 共享可见性编辑区 */}
-            <div className="px-3.5 py-3">
-              <UpstreamVisibilityEditor
-                mode={draftMode}
-                selectedAgents={draftItems}
-                registeredTokens={registeredTokens}
-                isDark={isDark}
-                compact
-                onModeChange={setDraftMode}
-                onToggleAgent={handleToggleAgent}
-              />
-            </div>
+                {/* 共享可见性编辑区 */}
+                <div className="px-3.5 py-3">
+                  <UpstreamVisibilityEditor
+                    mode={draftMode}
+                    selectedAgents={draftItems}
+                    registeredTokens={registeredTokens}
+                    isDark={isDark}
+                    compact
+                    onModeChange={setDraftMode}
+                    onToggleAgent={handleToggleAgent}
+                  />
+                </div>
 
-            {/* 底部校验提示与操作条 */}
-            <div className="flex items-center justify-between gap-2 border-t border-border bg-card-subtle/60 px-3.5 py-2.5">
-              <div className="min-w-0 text-[0.6875rem]">
-                {validationError ? (
-                  <span className="text-destructive">至少选择 1 个客户端</span>
-                ) : isDirty ? (
-                  <span className="text-ink-3">保存后立即对新请求生效</span>
-                ) : (
-                  <span className="text-ink-3">未修改规则</span>
-                )}
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  disabled={saving}
-                  onClick={() => setOpen(false)}
-                  className="rounded-[6px]"
-                >
-                  取消
-                </Button>
-                <Button
-                  type="button"
-                  variant="default"
-                  size="xs"
-                  disabled={saving || !isDirty || Boolean(validationError)}
-                  onClick={() => void handleSave()}
-                  className="rounded-[6px]"
-                >
-                  {saving ? '保存中…' : '保存'}
-                </Button>
-              </div>
-            </div>
-          </div>,
+                {/* 底部校验提示与操作条 */}
+                <div className="flex items-center justify-between gap-2 border-t border-border bg-card-subtle/60 px-3.5 py-2.5">
+                  <div className="min-w-0 text-[0.6875rem]">
+                    {validationError ? (
+                      <span className="text-destructive">至少选择 1 个客户端</span>
+                    ) : isDirty ? (
+                      <span className="text-ink-3">保存后立即对新请求生效</span>
+                    ) : (
+                      <span className="text-ink-3">未修改规则</span>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={saving}
+                      onClick={() => setOpen(false)}
+                      className="rounded-[6px]"
+                    >
+                      取消
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="default"
+                      size="xs"
+                      disabled={saving || !isDirty || Boolean(validationError)}
+                      onClick={() => void handleSave()}
+                      className="rounded-[6px]"
+                    >
+                      {saving ? '保存中…' : '保存'}
+                    </Button>
+                  </div>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>,
           document.body,
         )}
     </>

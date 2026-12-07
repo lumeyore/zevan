@@ -5,8 +5,8 @@ import type { ComponentProps, ReactNode, Ref } from 'react';
 import { EASE_OUT } from '@/lib/ease';
 import { cn } from '@/lib/utils';
 
-const ENTER = { duration: 0.18, ease: EASE_OUT };
-const EXIT = { duration: 0.12, ease: EASE_OUT };
+const ENTER = { duration: 0.12, ease: EASE_OUT };
+const EXIT = { duration: 0.08, ease: EASE_OUT };
 const INSTANT = { duration: 0 };
 
 /**

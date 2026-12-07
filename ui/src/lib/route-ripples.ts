@@ -1,3 +1,4 @@
+import { clearFlightSlotText, hasFlightSlot, setFlightSlotText } from '@/lib/flight-slot';
 import { formatDuration, formatDurationExactMs } from '@/lib/format';
 import { hexToRgb, isHexColor, rgbToHex, withHexAlpha } from '@/lib/palette';
 
@@ -962,29 +963,33 @@ export function renderTopologyFlights<T extends FlightJobBase>(
     binding: FlightNodeBinding;
   }> = [];
   let removedPreviewOrDisconnected = false;
+  let removedAny = false;
 
   for (let i = jobs.length - 1; i >= 0; i -= 1) {
     const job = jobs[i];
     const binding = resolveBinding(job);
     const beat = evaluateFlightBeat(job, now, reducedMotion);
     if (binding.disconnected || beat.kind === 'expired') {
+      removedAny = true;
       if (binding.serverChip) {
         binding.serverChip.style.backgroundColor = '';
         binding.serverChip.style.borderColor = '';
         binding.serverChip.style.color = '';
-        binding.serverChip.textContent = binding.baseChipText;
+        clearFlightSlotText(binding.serverChip, binding.baseChipText);
       }
-      if (job.preview || binding.disconnected) {
-        removedPreviewOrDisconnected = true;
+      if (job.preview || binding.disconnected || hasFlightSlot(binding.serverStat)) {
         if (binding.serverStat && binding.baseStatText !== undefined) {
-          binding.serverStat.textContent = binding.baseStatText;
+          clearFlightSlotText(binding.serverStat, binding.baseStatText);
           binding.serverStat.title = binding.baseStatTitle ?? '';
         }
+      }
+      if (job.preview || binding.disconnected || hasFlightSlot(binding.clientStat)) {
         if (binding.clientStat && binding.baseClientStatText !== undefined) {
-          binding.clientStat.textContent = binding.baseClientStatText;
+          clearFlightSlotText(binding.clientStat, binding.baseClientStatText);
           binding.clientStat.title = binding.baseClientStatTitle ?? '';
         }
       }
+      if (job.preview || binding.disconnected) removedPreviewOrDisconnected = true;
       jobs.splice(i, 1);
       continue;
     }
@@ -993,11 +998,11 @@ export function renderTopologyFlights<T extends FlightJobBase>(
 
   if (
     activeEntries.length === 0 &&
-    removedPreviewOrDisconnected &&
+    (removedPreviewOrDisconnected || (removedAny && hasFlightSlot(footLog))) &&
     footLog &&
     baseFootText !== undefined
   ) {
-    footLog.textContent = baseFootText;
+    clearFlightSlotText(footLog, baseFootText);
     footLog.title = baseFootTitle ?? '';
   }
 
@@ -1055,14 +1060,13 @@ export function renderTopologyFlights<T extends FlightJobBase>(
       tagColor = job.blocked ? errColor : sCol;
       if (binding.clientStat) {
         if (job.blocked) {
-          binding.clientStat.textContent = '已拦截';
+          setFlightSlotText(binding.clientStat, '已拦截');
           binding.clientStat.title = '';
         } else if (job.finished) {
-          const formattedDuration = formatDuration(job.durationMs);
-          binding.clientStat.textContent = formattedDuration;
+          setFlightSlotText(binding.clientStat, formatDuration(job.durationMs));
           binding.clientStat.title = formatDurationExactMs(job.durationMs) ?? '';
         } else {
-          binding.clientStat.textContent = '请求中…';
+          setFlightSlotText(binding.clientStat, '请求中…');
           binding.clientStat.title = '';
         }
       }
@@ -1075,7 +1079,7 @@ export function renderTopologyFlights<T extends FlightJobBase>(
             : `${prefix}${job.clientName} → ${srvPrefix}${job.toolName}`;
         const exactMs =
           !job.blocked && job.finished ? formatDurationExactMs(job.durationMs) : undefined;
-        footLog.textContent = logText;
+        setFlightSlotText(footLog, logText);
         footLog.title = exactMs ? `${logText} · 精确耗时 ${exactMs}` : logText;
       }
       continue;
@@ -1091,21 +1095,19 @@ export function renderTopologyFlights<T extends FlightJobBase>(
     const srvPrefix = job.serverLabel ? `${job.serverLabel}__` : '';
 
     if (beat.kind === 'in') {
-      if (binding.inPts) {
-        drawTopologyComet(ctx, binding.inPts, beat.progress, cCol, false);
-      }
+      if (binding.inPts) drawTopologyComet(ctx, binding.inPts, beat.progress, cCol, false);
       if (binding.clientStat) {
-        binding.clientStat.textContent = '请求中…';
+        setFlightSlotText(binding.clientStat, '请求中…');
         binding.clientStat.title = '';
       }
       if (footLog) {
         const text = `${prefix}${job.clientName} → /gateway`;
-        footLog.textContent = text;
+        setFlightSlotText(footLog, text);
         footLog.title = text;
       }
     } else if (beat.kind === 'hub') {
       if (binding.clientStat) {
-        binding.clientStat.textContent = '请求中…';
+        setFlightSlotText(binding.clientStat, '请求中…');
         binding.clientStat.title = '';
       }
       showTag = true;
@@ -1119,7 +1121,7 @@ export function renderTopologyFlights<T extends FlightJobBase>(
         const text = job.blocked
           ? `${prefix}✕ 网关拦截 ${srvPrefix}${job.toolName}`
           : `${prefix}Zevan 路由 → ${srvPrefix}${job.toolName}`;
-        footLog.textContent = text;
+        setFlightSlotText(footLog, text);
         footLog.title = text;
       }
     } else if (beat.kind === 'blocked') {
@@ -1127,15 +1129,13 @@ export function renderTopologyFlights<T extends FlightJobBase>(
       tagText = `✕ 已拦截 ${job.toolName}`;
       tagColor = errColor;
       if (binding.clientStat) {
-        binding.clientStat.textContent = '已拦截';
+        setFlightSlotText(binding.clientStat, '已拦截');
         binding.clientStat.title = '';
       }
     } else if (beat.kind === 'out') {
-      if (binding.outPts) {
-        drawTopologyComet(ctx, binding.outPts, beat.progress, sCol, false);
-      }
+      if (binding.outPts) drawTopologyComet(ctx, binding.outPts, beat.progress, sCol, false);
       if (binding.clientStat) {
-        binding.clientStat.textContent = '请求中…';
+        setFlightSlotText(binding.clientStat, '请求中…');
         binding.clientStat.title = '';
       }
       showTag = true;
@@ -1143,53 +1143,52 @@ export function renderTopologyFlights<T extends FlightJobBase>(
       tagColor = sCol;
       if (footLog) {
         const text = `${prefix}Zevan 路由 → ${srvPrefix}${job.toolName}`;
-        footLog.textContent = text;
+        setFlightSlotText(footLog, text);
         footLog.title = text;
       }
     } else if (beat.kind === 'exec') {
       const formattedLive = formatDuration(beat.liveMs);
       if (binding.clientStat) {
-        binding.clientStat.textContent = '请求中…';
+        setFlightSlotText(binding.clientStat, '请求中…');
         binding.clientStat.title = '';
       }
       if (binding.serverChip) {
-        binding.serverChip.textContent = `▶ ${binding.activeChipLabel}`;
+        setFlightSlotText(binding.serverChip, `▶ ${binding.activeChipLabel}`);
         binding.serverChip.style.backgroundColor = withHexAlpha(sCol, isDark ? '38' : '22');
         binding.serverChip.style.borderColor = withHexAlpha(sCol, isDark ? '7a' : '5c');
         binding.serverChip.style.color = sCol;
       }
       if (binding.serverStat) {
-        binding.serverStat.textContent = formattedLive;
+        setFlightSlotText(binding.serverStat, formattedLive);
         binding.serverStat.title = formatDurationExactMs(beat.liveMs) ?? '';
       }
       if (footLog) {
         const text = `${prefix}${job.serverLabel || 'gateway'} 执行 ${job.toolName} · ${formattedLive}`;
-        footLog.textContent = text;
+        setFlightSlotText(footLog, text);
         footLog.title = text;
       }
     } else if (beat.kind === 'back1') {
-      if (binding.outPts) {
-        drawTopologyComet(ctx, binding.outPts, beat.progress, sCol, true);
-      }
+      if (binding.outPts) drawTopologyComet(ctx, binding.outPts, beat.progress, sCol, true);
       if (binding.clientStat) {
-        binding.clientStat.textContent = '请求中…';
+        setFlightSlotText(binding.clientStat, '请求中…');
         binding.clientStat.title = '';
       }
       if (binding.serverChip) {
-        binding.serverChip.textContent = job.preview
-          ? binding.baseChipText
-          : binding.activeChipLabel;
+        setFlightSlotText(
+          binding.serverChip,
+          job.preview ? binding.baseChipText : binding.activeChipLabel,
+        );
         binding.serverChip.style.backgroundColor = '';
         binding.serverChip.style.borderColor = '';
         binding.serverChip.style.color = '';
       }
       if (binding.serverStat) {
-        binding.serverStat.textContent = formatDuration(job.durationMs);
+        setFlightSlotText(binding.serverStat, formatDuration(job.durationMs));
         binding.serverStat.title = formatDurationExactMs(job.durationMs) ?? '';
       }
     } else if (beat.kind === 'back-hub') {
       if (binding.clientStat) {
-        binding.clientStat.textContent = '请求中…';
+        setFlightSlotText(binding.clientStat, '请求中…');
         binding.clientStat.title = '';
       }
       showTag = true;
@@ -1198,16 +1197,14 @@ export function renderTopologyFlights<T extends FlightJobBase>(
     } else if (beat.kind === 'back2') {
       const formattedDuration = formatDuration(job.durationMs);
       const exactDuration = formatDurationExactMs(job.durationMs);
-      if (binding.inPts) {
-        drawTopologyComet(ctx, binding.inPts, beat.progress, cCol, true);
-      }
+      if (binding.inPts) drawTopologyComet(ctx, binding.inPts, beat.progress, cCol, true);
       if (binding.clientStat) {
-        binding.clientStat.textContent = formattedDuration;
+        setFlightSlotText(binding.clientStat, formattedDuration);
         binding.clientStat.title = exactDuration ?? '';
       }
       if (footLog) {
         const text = `${prefix}${job.ok ? '✓' : '✕'} ${job.clientName} 收到 ${srvPrefix}${job.toolName} (${formattedDuration})`;
-        footLog.textContent = text;
+        setFlightSlotText(footLog, text);
         footLog.title = exactDuration ? `${text} · 精确耗时 ${exactDuration}` : text;
       }
     }

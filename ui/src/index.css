@@ -8,7 +8,7 @@
    ============================================================ */
 :root {
   --zv-root-size: 17.2308px;
-  --zv-sidebar-width: 12.75rem;
+  --zv-sidebar-width: 244px;
   --zv-header-height: 2.75rem;
   --zv-font-sans:
     "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", -apple-system,
@@ -155,7 +155,7 @@
   --font-mono:
     "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Consolas, "Microsoft YaHei UI",
     "PingFang SC", monospace;
-  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 }
@@ -247,9 +247,112 @@ html.theme-switching *::after {
 }
 
 @utility press {
-  transition: transform 140ms var(--ease-out);
-  &:active {
-    transform: scale(0.975);
+  transition-property:
+    transform, color, background-color, border-color, outline-color, text-decoration-color, fill,
+    stroke, opacity, box-shadow;
+  transition-duration: 110ms;
+  transition-timing-function: var(--ease-out);
+  &:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    transition-duration: 0ms;
+    &:active:not(:disabled) {
+      transform: none;
+    }
+  }
+}
+
+@keyframes zv-page-enter {
+  from {
+    opacity: 0.35;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.zv-page-enter {
+  animation: zv-page-enter 75ms var(--ease-out) both;
+}
+
+@keyframes zv-tab-enter {
+  from {
+    opacity: 0.72;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.zv-tab-enter {
+  animation: zv-tab-enter 65ms var(--ease-out) both;
+}
+
+@keyframes zv-overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes zv-overlay-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes zv-dialog-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes zv-dialog-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+.zv-dialog-overlay[data-state="open"] {
+  animation: zv-overlay-in 150ms var(--ease-out) both;
+}
+
+.zv-dialog-overlay[data-state="closed"] {
+  animation: zv-overlay-out 110ms var(--ease-out) both;
+}
+
+.zv-dialog-content[data-state="open"] {
+  animation: zv-dialog-in 150ms var(--ease-out) both;
+}
+
+.zv-dialog-content[data-state="closed"] {
+  animation: zv-dialog-out 110ms var(--ease-out) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zv-page-enter,
+  .zv-tab-enter,
+  .zv-dialog-overlay[data-state="open"],
+  .zv-dialog-overlay[data-state="closed"],
+  .zv-dialog-content[data-state="open"],
+  .zv-dialog-content[data-state="closed"] {
+    animation: none;
   }
 }
 
@@ -261,7 +364,7 @@ html.theme-switching *::after {
 
 .zv-color-popover .react-colorful__saturation {
   height: 144px;
-  border-radius: 7px;
+  border-radius: 6px;
   border-bottom: none;
   box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.1);
 }
@@ -284,4 +387,9 @@ html.theme-switching *::after {
 .zv-color-popover .react-colorful__hue-pointer {
   width: 14px;
   height: 14px;
+}
+
+/* 暗色模式下收低开启态开关轨道亮度，降低刺眼对比 */
+.dark button[role="switch"][data-state="checked"] {
+  background-color: #a1a1aa;
 }

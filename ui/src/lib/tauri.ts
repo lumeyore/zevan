@@ -65,6 +65,40 @@ export interface SystemFontOption {
   isCjk: boolean;
 }
 
+/** 桌面主窗口受控 Tauri IPC 命令签名表，与 main.rs 与 capabilities/default.json 一一对应 */
+export interface TauriMainWindowCommandMap {
+  get_desktop_admin_token: { args: undefined; result: string | null };
+  check_app_update: { args: undefined; result: AppUpdateCheckResult };
+  download_app_update: { args: undefined; result: number };
+  install_downloaded_update: { args: undefined; result: undefined };
+  open_external_url: { args: { url: string }; result: undefined };
+  list_system_fonts: { args: undefined; result: SystemFontOption[] };
+  pick_directory: { args: { initialDir?: string }; result: string | null };
+  pick_compose_files: { args: { initialDir?: string }; result: string[] };
+  'plugin:window|minimize': { args: { label: 'main' }; result: undefined };
+  'plugin:window|toggle_maximize': { args: { label: 'main' }; result: undefined };
+  'plugin:window|is_maximized': { args: { label: 'main' }; result: boolean };
+  'plugin:window|close': { args: { label: 'main' }; result: undefined };
+}
+
+export type TauriMainWindowCommand = keyof TauriMainWindowCommandMap;
+
+export const TAURI_MAIN_WINDOW_CUSTOM_COMMANDS = [
+  'get_desktop_admin_token',
+  'check_app_update',
+  'download_app_update',
+  'install_downloaded_update',
+  'open_external_url',
+  'list_system_fonts',
+  'pick_directory',
+  'pick_compose_files',
+] as const;
+
+type TauriCommandInvokeArgs<K extends TauriMainWindowCommand> =
+  TauriMainWindowCommandMap[K]['args'] extends undefined
+    ? []
+    : [args: TauriMainWindowCommandMap[K]['args']];
+
 const ALLOWED_EXTERNAL_PREFIX = 'https://github.com/lumeyore/zevan';
 const UPDATE_PROGRESS_EVENT = 'zevan://update-download-progress';
 
@@ -76,6 +110,7 @@ let autoCheckStarted = false;
 const updateCheckListeners = new Set<UpdateCheckListener>();
 let cachedSystemFonts: SystemFontOption[] | null = null;
 let inFlightSystemFonts: Promise<SystemFontOption[] | null> | null = null;
+let inFlightDesktopAdminToken: Promise<string | null> | null = null;
 
 declare global {
   interface Window {
@@ -100,15 +135,16 @@ function getTauriWindow(): TauriWindowHandle | null {
   }
 }
 
-async function invokeTauri<T = unknown>(
-  cmd: string,
-  args?: Record<string, unknown>,
-): Promise<T | null> {
+async function invokeTauri<K extends TauriMainWindowCommand>(
+  cmd: K,
+  ...rest: TauriCommandInvokeArgs<K>
+): Promise<TauriMainWindowCommandMap[K]['result'] | null> {
   if (!isTauriDesktop()) return null;
   const invoker = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke;
   if (!invoker) return null;
   try {
-    return await invoker<T>(cmd, args);
+    const args = rest[0] as Record<string, unknown> | undefined;
+    return await invoker<TauriMainWindowCommandMap[K]['result']>(cmd, args);
   } catch {
     return null;
   }
@@ -130,7 +166,7 @@ export async function toggleMaximizeDesktopWindow(): Promise<boolean> {
     return win.isMaximized();
   }
   await invokeTauri('plugin:window|toggle_maximize', { label: 'main' });
-  const max = await invokeTauri<boolean>('plugin:window|is_maximized', { label: 'main' });
+  const max = await invokeTauri('plugin:window|is_maximized', { label: 'main' });
   return Boolean(max);
 }
 
@@ -152,7 +188,7 @@ export async function isDesktopWindowMaximized(): Promise<boolean> {
       return false;
     }
   }
-  const max = await invokeTauri<boolean>('plugin:window|is_maximized', { label: 'main' });
+  const max = await invokeTauri('plugin:window|is_maximized', { label: 'main' });
   return Boolean(max);
 }
 
@@ -198,15 +234,28 @@ export function subscribeDesktopWindowResize(onChange: (maximized: boolean) => v
 
 /**
  * 通过 Tauri IPC 获取运行中网关的有效管理令牌
- * 刷新页面或轮换令牌后静默续期管理令牌
+ * 并发调用共享在途请求
  */
 export async function fetchDesktopAdminToken(): Promise<string | null> {
-  const token = await invokeTauri<string | null>('get_desktop_admin_token');
-  return typeof token === 'string' && token.trim() ? token.trim() : null;
+  if (inFlightDesktopAdminToken) {
+    return inFlightDesktopAdminToken;
+  }
+  const req = invokeTauri('get_desktop_admin_token')
+    .then((token) => (typeof token === 'string' && token.trim() ? token.trim() : null))
+    .finally(() => {
+      if (inFlightDesktopAdminToken === req) {
+        inFlightDesktopAdminToken = null;
+      }
+    });
+  inFlightDesktopAdminToken = req;
+  return req;
 }
 
 /** 严格调用桌面端受控命令并透传错误 */
-async function invokeTauriStrict<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+async function invokeTauriStrict<K extends TauriMainWindowCommand>(
+  cmd: K,
+  ...rest: TauriCommandInvokeArgs<K>
+): Promise<TauriMainWindowCommandMap[K]['result']> {
   if (!isTauriDesktop()) {
     throw new Error('当前环境不是 Zevan 桌面端');
   }
@@ -214,7 +263,8 @@ async function invokeTauriStrict<T>(cmd: string, args?: Record<string, unknown>)
   if (!invoker) {
     throw new Error('桌面端桥接通道不可用');
   }
-  return invoker<T>(cmd, args);
+  const args = rest[0] as Record<string, unknown> | undefined;
+  return invoker<TauriMainWindowCommandMap[K]['result']>(cmd, args);
 }
 
 /** 读取已缓存的最近一次更新检查结果 */
@@ -251,7 +301,7 @@ export async function checkAppUpdate(): Promise<AppUpdateCheckResult> {
   if (inFlightUpdateCheck) {
     return inFlightUpdateCheck;
   }
-  const promise = invokeTauriStrict<AppUpdateCheckResult>('check_app_update')
+  const promise = invokeTauriStrict('check_app_update')
     .then((res) => {
       cachedUpdateCheck = res;
       for (const listener of updateCheckListeners) {
@@ -268,18 +318,18 @@ export async function checkAppUpdate(): Promise<AppUpdateCheckResult> {
 
 /** 下载并验签待安装更新包 */
 export async function downloadAppUpdate(): Promise<number> {
-  return invokeTauriStrict<number>('download_app_update');
+  return invokeTauriStrict('download_app_update');
 }
 
 /** 停止网关并安装已下载更新包 */
 export async function installDownloadedUpdate(): Promise<void> {
-  await invokeTauriStrict<void>('install_downloaded_update');
+  await invokeTauriStrict('install_downloaded_update');
 }
 
 /** 打开官方仓库白名单外链 */
 export async function openExternalUrl(url: string): Promise<void> {
   if (isTauriDesktop()) {
-    await invokeTauriStrict<void>('open_external_url', { url });
+    await invokeTauriStrict('open_external_url', { url });
     return;
   }
   if (!isAllowedExternalUrl(url)) {
@@ -300,7 +350,7 @@ export async function listDesktopSystemFonts(): Promise<SystemFontOption[] | nul
   if (cachedSystemFonts) return cachedSystemFonts;
   if (inFlightSystemFonts) return inFlightSystemFonts;
 
-  const promise = invokeTauri<SystemFontOption[]>('list_system_fonts')
+  const promise = invokeTauri('list_system_fonts')
     .then((res) => {
       if (Array.isArray(res)) {
         cachedSystemFonts = res;
@@ -319,10 +369,22 @@ export async function listDesktopSystemFonts(): Promise<SystemFontOption[] | nul
 export async function pickProjectDirectory(initialDir?: string): Promise<string | null> {
   if (!isTauriDesktop()) return null;
   const trimmed = initialDir?.trim();
-  const picked = await invokeTauri<string | null>('pick_directory', {
+  const picked = await invokeTauri('pick_directory', {
     initialDir: trimmed || undefined,
   });
   return typeof picked === 'string' && picked.trim().length > 0 ? picked : null;
+}
+
+/** 打开桌面端系统文件选择器多选 Docker Compose 文件 */
+export async function pickComposeFiles(initialDir?: string): Promise<string[]> {
+  if (!isTauriDesktop()) return [];
+  const trimmed = initialDir?.trim();
+  const picked = await invokeTauri('pick_compose_files', {
+    initialDir: trimmed || undefined,
+  });
+  return Array.isArray(picked)
+    ? picked.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    : [];
 }
 
 /** 订阅更新包下载进度事件 */
