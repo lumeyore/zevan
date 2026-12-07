@@ -13,11 +13,7 @@
   <a href="#兼容性"><img src="https://img.shields.io/badge/MCP-2025--03--26%20%7C%202026--07--28-339933" alt="MCP"></a>
 </p>
 
-<!-- 发 GitHub 后如需正文原生 <video> 播放器，可将 docs/images/demo.mp4 拖进 GitHub 网页编辑框替换链接 -->
-<p align="center">
-  <img src="docs/images/demo.gif" alt="Zevan 功能演示" width="100%" />
-</p>
-<p align="center"><sub>功能完整演示 · <a href="docs/images/demo.mp4">观看 1080p 60fps 高清 MP4</a></sub></p>
+https://github.com/user-attachments/assets/bace09d4-fdda-47d3-a7fe-e14f352fda5c
 
 ## Zevan 解决什么问题？
 
