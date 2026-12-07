@@ -5,4 +5,8 @@
 # 二进制资源禁止换行符转换
 *.png binary
 *.ico binary
+*.icns binary
 *.woff2 binary
+
+# ts-rs 自动生成的 TypeScript 契约文件，保留原生输出以与 cargo test export_ts_bindings 保持一致
+ui/src/lib/generated/*.ts -whitespace linguist-generated=true

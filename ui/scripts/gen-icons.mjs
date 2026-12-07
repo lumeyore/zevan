@@ -296,6 +296,20 @@ function buildMultiSizeIco(entries) {
   return Buffer.concat([header, ...dirBuffers, ...entries.map((e) => e.data)]);
 }
 
+function buildIcns(entries) {
+  const chunks = entries.map(({ type, data }) => {
+    const header = Buffer.alloc(8);
+    header.write(type, 0, 4, 'ascii');
+    header.writeUInt32BE(8 + data.length, 4);
+    return Buffer.concat([header, data]);
+  });
+  const totalLength = 8 + chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const fileHeader = Buffer.alloc(8);
+  fileHeader.write('icns', 0, 4, 'ascii');
+  fileHeader.writeUInt32BE(totalLength, 4);
+  return Buffer.concat([fileHeader, ...chunks]);
+}
+
 const icoSizes = [16, 24, 32, 48, 64, 128, 256];
 const rendered = icoSizes.map((size) => {
   const rgba = renderZevanRgba(size);
@@ -304,9 +318,26 @@ const rendered = icoSizes.map((size) => {
   return { size, rgba, data };
 });
 
+const renderedBySize = new Map(rendered.map((entry) => [entry.size, entry]));
+const png16 = encodePng(16, renderedBySize.get(16).rgba);
+const png64 = encodePng(64, renderedBySize.get(64).rgba);
+const png128 = encodePng(128, renderedBySize.get(128).rgba);
+const png256 = renderedBySize.get(256).data;
 const png512 = encodePng(512, renderZevanRgba(512, { smallCrisp: false }));
-const tray32 = encodePng(32, rendered.find((e) => e.size === 32).rgba);
+const tray32 = encodePng(32, renderedBySize.get(32).rgba);
+const icns = buildIcns([
+  { type: 'icp4', data: png16 },
+  { type: 'icp5', data: tray32 },
+  { type: 'icp6', data: png64 },
+  { type: 'ic07', data: png128 },
+  { type: 'ic08', data: png256 },
+  { type: 'ic09', data: png512 },
+]);
 
+writeFileSync(join(iconsDir, '32x32.png'), tray32);
+writeFileSync(join(iconsDir, '128x128.png'), png128);
+writeFileSync(join(iconsDir, '128x128@2x.png'), png256);
+writeFileSync(join(iconsDir, 'icon.icns'), icns);
 writeFileSync(join(iconsDir, 'icon.png'), png512);
 writeFileSync(join(iconsDir, 'icon.ico'), buildMultiSizeIco(rendered));
 writeFileSync(join(iconsDir, 'tray.png'), tray32);

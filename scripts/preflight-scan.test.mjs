@@ -19,9 +19,10 @@ import {
 } from './preflight-scan.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./preflight-scan.mjs', import.meta.url));
-const SKILL_ROOT = path.resolve(path.dirname(SCRIPT), '..');
-const REPO_ROOT = path.resolve(SKILL_ROOT, '..', '..', '..');
-const FIXTURE_REL = '.agents/skills/zevan-code-review/scripts/preflight-scan.test.mjs';
+const SCRIPTS_DIR = path.dirname(SCRIPT);
+const REPO_ROOT = path.resolve(SCRIPTS_DIR, '..');
+const SKILL_ROOT = path.join(REPO_ROOT, '.agents', 'skills', 'zevan-code-review');
+const FIXTURE_REL = 'scripts/preflight-scan.test.mjs';
 const RS = 'crates/zevan-core/src/demo.rs';
 
 const ip = (...parts) => parts.join('.');
@@ -303,7 +304,7 @@ test('夹具白名单：按文件、规则与命中文本精确放行', () => {
   assert.ok(FIXTURE_ALLOWLIST.every((e) => e.file === FIXTURE_REL && e.text.length > 0));
 });
 
-test('自扫描：技能目录下的全部文件不再被整体跳过且扫描结果为空', () => {
+test('自扫描：技能目录与脚本目录下的全部文件不再被整体跳过且扫描结果为空', () => {
   const collected = [];
   const walk = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -313,6 +314,7 @@ test('自扫描：技能目录下的全部文件不再被整体跳过且扫描�
     }
   };
   walk(SKILL_ROOT);
+  walk(SCRIPTS_DIR);
 
   const rels = collected.map((abs) => path.relative(REPO_ROOT, abs).split(path.sep).join('/'));
   assert.ok(rels.includes(FIXTURE_REL));
@@ -604,4 +606,13 @@ test('构建守卫：缺少 ui/dist/.gitkeep 时报 BLOCKER', () => {
   const run = runCli(repo);
   assert.equal(run.code, 1);
   assert.deepEqual(run.findings, ['ui/dist/.gitkeep BLOCKER']);
+});
+
+test('核心热点提示：触及 crates/zevan-core/src/state/ 下模块时输出提示', () => {
+  const repo = makeRepo();
+  writeFile(repo, 'crates/zevan-core/src/state/config_coord.rs', 'pub fn ok() {}\n');
+  const run = runCli(repo);
+  assert.equal(run.code, 0);
+  assert.match(run.out, /\[触及核心热点提示\]/);
+  assert.match(run.out, /crates\/zevan-core\/src\/state\//);
 });

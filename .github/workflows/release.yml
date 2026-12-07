@@ -25,6 +25,7 @@ jobs:
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -39,6 +40,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
+          import json
           import os
           import pathlib
           import re
@@ -48,19 +50,21 @@ jobs:
           ref_name = os.environ.get("REF_NAME", "").strip()
           input_tag = os.environ.get("INPUT_TAG", "").strip()
 
+          cargo_data = tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))
+          cargo_version = (
+              cargo_data.get("workspace", {}).get("package", {}).get("version")
+              or cargo_data.get("package", {}).get("version")
+          )
+          if not isinstance(cargo_version, str) or not cargo_version.strip():
+              raise SystemExit("Unable to resolve version from Cargo.toml")
+          cargo_version = cargo_version.strip()
+
           if event_name == "push":
               tag = ref_name
           elif input_tag:
               tag = input_tag
           else:
-              cargo_data = tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))
-              raw_version = (
-                  cargo_data.get("workspace", {}).get("package", {}).get("version")
-                  or cargo_data.get("package", {}).get("version")
-              )
-              if not isinstance(raw_version, str) or not raw_version.strip():
-                  raise SystemExit("Unable to resolve version from Cargo.toml")
-              tag = f"v{raw_version.strip()}"
+              tag = f"v{cargo_version}"
 
           if any(ch in tag for ch in ("\r", "\n")):
               raise SystemExit(f"Invalid release tag: {tag!r}")
@@ -69,16 +73,107 @@ jobs:
           if not tag or not version or not re.fullmatch(r"[0-9A-Za-z._+-]+", version):
               raise SystemExit(f"Invalid resolved version from tag {tag!r}: {version!r}")
 
+          tauri_conf = json.loads(
+              pathlib.Path("apps/zevan-desktop/tauri.conf.json").read_text(encoding="utf-8")
+          )
+          ui_pkg = json.loads(pathlib.Path("ui/package.json").read_text(encoding="utf-8"))
+          manifest_versions = {
+              "Cargo.toml": cargo_version,
+              "apps/zevan-desktop/tauri.conf.json": str(tauri_conf.get("version", "")).strip(),
+              "ui/package.json": str(ui_pkg.get("version", "")).strip(),
+          }
+          mismatches = [
+              f"{path}={actual!r}"
+              for path, actual in manifest_versions.items()
+              if actual != version
+          ]
+          if mismatches:
+              raise SystemExit(
+                  f"Release version mismatch for tag {tag!r} (expected {version!r}): "
+                  + ", ".join(mismatches)
+              )
+
+          is_prerelease = "true" if "-" in version else "false"
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8", newline="\n") as fh:
               fh.write(f"tag={tag}\n")
               fh.write(f"version={version}\n")
+              fh.write(f"is_prerelease={is_prerelease}\n")
 
-          print(f"Release tag: {tag} (version: {version})")
+          print(f"Release tag: {tag} (version: {version}, prerelease: {is_prerelease})")
           PY
+
+  verify:
+    name: Verify Tests & Gates
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        run: pnpm --dir ui install --frozen-lockfile
+
+      - name: Lint and format check (Biome)
+        run: pnpm --dir ui run lint
+
+      - name: Typecheck (TypeScript)
+        run: pnpm --dir ui run typecheck
+
+      - name: Run frontend unit tests (Vitest)
+        run: pnpm --dir ui run test
+
+      - name: Build frontend bundle
+        run: pnpm --dir ui run build
+
+      - name: Run repository script tests
+        run: node --test scripts/*.test.mjs
+
+      - name: Run preflight scan
+        run: node scripts/preflight-scan.mjs --all
+
+      - name: Run entropy check
+        run: node scripts/entropy-check.mjs --require-dist
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy across workspace
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Run workspace test suite
+        run: cargo test --workspace --locked
+
+      - name: Verify generated TypeScript bindings are up to date
+        shell: bash
+        run: |
+          git diff --exit-code ui/src/lib/generated/
+          test -z "$(git status --porcelain ui/src/lib/generated/)"
+
+      - name: Run cargo-deny
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
 
   build-windows:
     name: Build (${{ matrix.name }})
-    needs: prepare
+    needs: [prepare, verify]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -114,8 +209,8 @@ jobs:
           cache: pnpm
           cache-dependency-path: ui/pnpm-lock.yaml
 
-      - name: Setup Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@master
         with:
           targets: ${{ matrix.target }}
 
@@ -134,9 +229,10 @@ jobs:
       - name: Build Tauri NSIS installer
         shell: pwsh
         working-directory: apps/zevan-desktop
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $target = "${{ matrix.target }}"
           $hasSigningKey = -not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)
           $hasPubkey = -not [string]::IsNullOrWhiteSpace($env:ZEVAN_UPDATER_PUBKEY)
           if ($hasSigningKey -and $hasPubkey) {
@@ -153,51 +249,74 @@ jobs:
               $overrideJson,
               [System.Text.UTF8Encoding]::new($false)
             )
-            npx --yes @tauri-apps/cli@^2 build --target $target --bundles nsis --config $overridePath
           } else {
             if (-not $hasSigningKey) {
-              Write-Warning "TAURI_SIGNING_PRIVATE_KEY is not configured; building unsigned NSIS installer."
+              Write-Warning "TAURI_SIGNING_PRIVATE_KEY is not configured; building unsigned Windows bundles."
             } else {
-              Write-Warning "ZEVAN_UPDATER_PUBKEY is not configured; building unsigned NSIS installer."
+              Write-Warning "ZEVAN_UPDATER_PUBKEY is not configured; building unsigned Windows bundles."
             }
+            $env:TAURI_SIGNING_PRIVATE_KEY = $null
+            $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $null
             $overridePath = Join-Path $env:RUNNER_TEMP "tauri-unsigned.json"
             [System.IO.File]::WriteAllText(
               $overridePath,
               '{"bundle":{"createUpdaterArtifacts":false}}',
               [System.Text.UTF8Encoding]::new($false)
             )
-            npx --yes @tauri-apps/cli@^2 build --target $target --bundles nsis --config $overridePath
           }
+          node ../../ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target $env:TARGET --bundles nsis --config $overridePath -- --profile dist
 
-      - name: Stage NSIS installer and updater metadata
+      - name: Stage NSIS installer, standalone portable exe and updater metadata
         shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH_LABEL: ${{ matrix.arch_label }}
+          UPDATER_PLATFORM: ${{ matrix.updater_platform }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          REPO: ${{ github.repository }}
         run: |
-          $target = "${{ matrix.target }}"
-          $archLabel = "${{ matrix.arch_label }}"
-          $targetArch = ($target -split '-')[0]
-          $updaterPlatform = "${{ matrix.updater_platform }}"
-          $tag = "${{ needs.prepare.outputs.tag }}"
-          $repo = "${{ github.repository }}"
-
-          $nsisDir = "target/$target/release/bundle/nsis"
-          $installers = @(Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" -File)
+          $ErrorActionPreference = "Stop"
+          $nsisDir = "target/$($env:TARGET)/dist/bundle/nsis"
+          $installers = @(Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" -File | Where-Object { $_.Name -notlike "*-portable.exe" })
           if ($installers.Count -ne 1) {
             throw "Expected exactly one *-setup.exe under $nsisDir, found $($installers.Count)"
           }
           $exe = $installers[0]
+          $stagedExeName = "Zevan_$($env:VERSION)_$($env:ARCH_LABEL)-setup.exe"
 
-          $archPattern = "(?i)(?:^|[_-])($([regex]::Escape($archLabel))|$([regex]::Escape($targetArch)))(?:[_-]|$)"
-          if ($exe.Name -match $archPattern) {
-            $stagedExeName = $exe.Name
-          } else {
-            $stagedExeName = $exe.Name -replace '(?i)-setup\.exe$', "_$archLabel-setup.exe"
+          $portableSrc = "target/$($env:TARGET)/dist/zevan-desktop.exe"
+          if (-not (Test-Path -Path $portableSrc -PathType Leaf)) {
+            throw "Missing standalone Windows portable binary: $portableSrc"
+          }
+          $portableFile = Get-Item $portableSrc
+          if ($portableFile.Length -le 0) {
+            throw "Standalone Windows portable binary is empty: $portableSrc"
+          }
+          $portableAscii = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($portableFile.FullName))
+          $unkCount = [regex]::Matches($portableAscii, '__TAURI_BUNDLE_TYPE_VAR_UNK').Count
+          $nssCount = [regex]::Matches($portableAscii, '__TAURI_BUNDLE_TYPE_VAR_NSS').Count
+          if ($unkCount -ne 1) {
+            throw "Standalone Windows portable binary must retain exactly 1 unpatched bundle marker (__TAURI_BUNDLE_TYPE_VAR_UNK=$unkCount, __TAURI_BUNDLE_TYPE_VAR_NSS=$nssCount): $portableSrc"
+          }
+          if ($nssCount -gt 1) {
+            throw "Standalone Windows portable binary appears patched with NSIS bundle marker (__TAURI_BUNDLE_TYPE_VAR_NSS=$nssCount): $portableSrc"
+          }
+          $stagedPortableName = "Zevan_$($env:VERSION)_$($env:ARCH_LABEL)-portable.exe"
+          if ($stagedExeName -eq $stagedPortableName) {
+            throw "Installer and portable filenames must not collide: $stagedExeName"
           }
 
           New-Item -ItemType Directory -Force -Path release-stage/assets, release-stage/meta | Out-Null
           Copy-Item $exe.FullName -Destination (Join-Path "release-stage/assets" $stagedExeName)
+          Copy-Item $portableFile.FullName -Destination (Join-Path "release-stage/assets" $stagedPortableName)
 
+          $expectSigned = (-not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) -and (-not [string]::IsNullOrWhiteSpace($env:ZEVAN_UPDATER_PUBKEY))
           $sigPath = "$($exe.FullName).sig"
-          if (Test-Path $sigPath) {
+          if ($expectSigned) {
+            if (-not (Test-Path -Path $sigPath -PathType Leaf)) {
+              throw "Expected NSIS updater signature file missing: $sigPath"
+            }
             $sigFile = Get-Item $sigPath
             $stagedSigName = "$stagedExeName.sig"
             Copy-Item $sigFile.FullName -Destination (Join-Path "release-stage/assets" $stagedSigName)
@@ -208,37 +327,409 @@ jobs:
             }
 
             $meta = [ordered]@{
-              platform  = $updaterPlatform
-              url       = "https://github.com/$repo/releases/download/$tag/$([System.Uri]::EscapeDataString($stagedExeName))"
+              platform  = $env:UPDATER_PLATFORM
+              url       = "https://github.com/$($env:REPO)/releases/download/$($env:TAG)/$([System.Uri]::EscapeDataString($stagedExeName))"
               signature = $signature
               size      = [int64]$exe.Length
             }
             $metaJson = ($meta | ConvertTo-Json -Depth 4) -replace "`r`n", "`n"
             [System.IO.File]::WriteAllText(
-              (Join-Path (Get-Location) "release-stage/meta/$updaterPlatform.json"),
+              (Join-Path (Get-Location) "release-stage/meta/$($env:UPDATER_PLATFORM).json"),
               $metaJson + "`n",
               [System.Text.UTF8Encoding]::new($false)
             )
           } else {
-            Write-Host "No .sig file generated for $updaterPlatform; skipping updater metadata."
+            Write-Host "Unsigned Windows build for $($env:UPDATER_PLATFORM); skipping updater metadata."
           }
 
-      - name: Upload architecture bundle
+      - name: Upload Windows architecture bundle
         uses: actions/upload-artifact@v4
         with:
-          name: release-bundle-${{ matrix.arch_label }}
+          name: release-bundle-windows-${{ matrix.arch_label }}
+          path: release-stage/
+          if-no-files-found: error
+
+  build-macos:
+    name: Build (${{ matrix.name }})
+    needs: [prepare, verify]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS Apple Silicon (arm64)
+            os: macos-14
+            target: aarch64-apple-darwin
+            arch_label: aarch64
+            updater_platform: darwin-aarch64
+          - name: macOS Intel (x64)
+            os: macos-14
+            target: x86_64-apple-darwin
+            arch_label: x64
+            updater_platform: darwin-x86_64
+    env:
+      ZEVAN_UPDATER_PUBKEY: ${{ vars.ZEVAN_UPDATER_PUBKEY || secrets.ZEVAN_UPDATER_PUBKEY }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Install and build frontend bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm --dir ui install --frozen-lockfile
+          pnpm --dir ui run build
+
+      - name: Build Tauri macOS bundles
+        shell: bash
+        working-directory: apps/zevan-desktop
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          for var in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            val="${!var:-}"
+            if [[ -z "${val//[[:space:]]/}" ]]; then
+              unset "$var"
+            fi
+          done
+
+          signing_key="${TAURI_SIGNING_PRIVATE_KEY:-}"
+          updater_pubkey="${ZEVAN_UPDATER_PUBKEY:-}"
+          if [[ -n "${signing_key//[[:space:]]/}" && -n "${updater_pubkey//[[:space:]]/}" ]]; then
+            OVERRIDE_PATH="$RUNNER_TEMP/tauri-updater-pubkey.json"
+            node -e "const fs=require('node:fs'); fs.writeFileSync(process.argv[1], JSON.stringify({plugins:{updater:{pubkey:process.env.ZEVAN_UPDATER_PUBKEY.trim()}}}));" "$OVERRIDE_PATH"
+          else
+            if [[ -z "${signing_key//[[:space:]]/}" ]]; then
+              echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not configured; building unsigned macOS bundles."
+            else
+              echo "::warning::ZEVAN_UPDATER_PUBKEY is not configured; building unsigned macOS bundles."
+            fi
+            unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+            OVERRIDE_PATH="$RUNNER_TEMP/tauri-unsigned.json"
+            printf '%s' '{"bundle":{"createUpdaterArtifacts":false}}' > "$OVERRIDE_PATH"
+          fi
+
+          node ../../ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target "$TARGET" --bundles app,dmg --config "$OVERRIDE_PATH" -- --profile dist
+
+      - name: Stage macOS DMG and updater archive
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH_LABEL: ${{ matrix.arch_label }}
+          UPDATER_PLATFORM: ${{ matrix.updater_platform }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          dmg_dir="target/$TARGET/dist/bundle/dmg"
+          dmgs=("$dmg_dir"/*.dmg)
+          if [[ ${#dmgs[@]} -ne 1 ]]; then
+            echo "Expected exactly one .dmg under $dmg_dir, found ${#dmgs[@]}" >&2
+            exit 1
+          fi
+
+          mkdir -p release-stage/assets release-stage/meta
+          staged_dmg="Zevan_${VERSION}_${ARCH_LABEL}.dmg"
+          cp "${dmgs[0]}" "release-stage/assets/$staged_dmg"
+
+          signing_key="${TAURI_SIGNING_PRIVATE_KEY:-}"
+          updater_pubkey="${ZEVAN_UPDATER_PUBKEY:-}"
+          if [[ -n "${signing_key//[[:space:]]/}" && -n "${updater_pubkey//[[:space:]]/}" ]]; then
+            macos_dir="target/$TARGET/dist/bundle/macos"
+            archives=("$macos_dir"/*.app.tar.gz)
+            if [[ ${#archives[@]} -ne 1 ]]; then
+              echo "Expected exactly one .app.tar.gz under $macos_dir, found ${#archives[@]}" >&2
+              exit 1
+            fi
+            archive_src="${archives[0]}"
+            sig_src="${archive_src}.sig"
+            if [[ ! -f "$sig_src" ]]; then
+              echo "Expected macOS updater signature missing: $sig_src" >&2
+              exit 1
+            fi
+
+            staged_archive="Zevan_${VERSION}_${ARCH_LABEL}.app.tar.gz"
+            staged_sig="${staged_archive}.sig"
+            cp "$archive_src" "release-stage/assets/$staged_archive"
+            cp "$sig_src" "release-stage/assets/$staged_sig"
+
+            node -e '
+              const fs = require("node:fs");
+              const [archivePath, sigPath, outPath, platform, repo, tag, stagedName] = process.argv.slice(1);
+              const signature = fs.readFileSync(sigPath, "utf8").trim();
+              if (!signature) throw new Error(`Empty signature file: ${sigPath}`);
+              const size = fs.statSync(archivePath).size;
+              const meta = {
+                platform,
+                url: `https://github.com/${repo}/releases/download/${tag}/${encodeURIComponent(stagedName)}`,
+                signature,
+                size,
+              };
+              fs.writeFileSync(outPath, `${JSON.stringify(meta, null, 2)}\n`, "utf8");
+            ' \
+              "release-stage/assets/$staged_archive" \
+              "release-stage/assets/$staged_sig" \
+              "release-stage/meta/${UPDATER_PLATFORM}.json" \
+              "$UPDATER_PLATFORM" \
+              "$REPO" \
+              "$TAG" \
+              "$staged_archive"
+          else
+            echo "Unsigned macOS build for $UPDATER_PLATFORM; skipping updater metadata."
+          fi
+
+      - name: Upload macOS architecture bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle-macos-${{ matrix.arch_label }}
+          path: release-stage/
+          if-no-files-found: error
+
+  build-linux:
+    name: Build (${{ matrix.name }})
+    needs: [prepare, verify]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            arch_label: amd64
+            deb_arch: amd64
+            rpm_arch: x86_64
+            appimage_arch: amd64
+            updater_platform: linux-x86_64
+          - name: Linux ARM64
+            os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            arch_label: arm64
+            deb_arch: arm64
+            rpm_arch: aarch64
+            appimage_arch: aarch64
+            updater_platform: linux-aarch64
+    env:
+      ZEVAN_UPDATER_PUBKEY: ${{ vars.ZEVAN_UPDATER_PUBKEY || secrets.ZEVAN_UPDATER_PUBKEY }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri 2 and bundler dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libssl-dev \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            patchelf \
+            rpm \
+            file \
+            xdg-utils \
+            squashfs-tools
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Install and build frontend bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm --dir ui install --frozen-lockfile
+          pnpm --dir ui run build
+
+      - name: Build Tauri Linux bundles
+        shell: bash
+        working-directory: apps/zevan-desktop
+        env:
+          TARGET: ${{ matrix.target }}
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          NO_STRIP: 'true'
+        run: |
+          set -euo pipefail
+          signing_key="${TAURI_SIGNING_PRIVATE_KEY:-}"
+          updater_pubkey="${ZEVAN_UPDATER_PUBKEY:-}"
+          if [[ -n "${signing_key//[[:space:]]/}" && -n "${updater_pubkey//[[:space:]]/}" ]]; then
+            OVERRIDE_PATH="$RUNNER_TEMP/tauri-updater-pubkey.json"
+            node -e "const fs=require('node:fs'); fs.writeFileSync(process.argv[1], JSON.stringify({plugins:{updater:{pubkey:process.env.ZEVAN_UPDATER_PUBKEY.trim()}}}));" "$OVERRIDE_PATH"
+          else
+            if [[ -z "${signing_key//[[:space:]]/}" ]]; then
+              echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not configured; building unsigned Linux bundles."
+            else
+              echo "::warning::ZEVAN_UPDATER_PUBKEY is not configured; building unsigned Linux bundles."
+            fi
+            unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+            OVERRIDE_PATH="$RUNNER_TEMP/tauri-unsigned.json"
+            printf '%s' '{"bundle":{"createUpdaterArtifacts":false}}' > "$OVERRIDE_PATH"
+          fi
+
+          node ../../ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target "$TARGET" --bundles deb,rpm,appimage --config "$OVERRIDE_PATH" -- --profile dist
+
+      - name: Stage Linux DEB, RPM, AppImage and updater metadata
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          DEB_ARCH: ${{ matrix.deb_arch }}
+          RPM_ARCH: ${{ matrix.rpm_arch }}
+          APPIMAGE_ARCH: ${{ matrix.appimage_arch }}
+          UPDATER_PLATFORM: ${{ matrix.updater_platform }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          deb_dir="target/$TARGET/dist/bundle/deb"
+          rpm_dir="target/$TARGET/dist/bundle/rpm"
+          appimage_dir="target/$TARGET/dist/bundle/appimage"
+
+          debs=("$deb_dir"/*.deb)
+          rpms=("$rpm_dir"/*.rpm)
+          appimages=("$appimage_dir"/*.AppImage)
+
+          if [[ ${#debs[@]} -ne 1 ]]; then
+            echo "Expected exactly one .deb under $deb_dir, found ${#debs[@]}" >&2
+            exit 1
+          fi
+          if [[ ${#rpms[@]} -ne 1 ]]; then
+            echo "Expected exactly one .rpm under $rpm_dir, found ${#rpms[@]}" >&2
+            exit 1
+          fi
+          if [[ ${#appimages[@]} -ne 1 ]]; then
+            echo "Expected exactly one .AppImage under $appimage_dir, found ${#appimages[@]}" >&2
+            exit 1
+          fi
+
+          mkdir -p release-stage/assets release-stage/meta
+          staged_deb="Zevan_${VERSION}_${DEB_ARCH}.deb"
+          staged_rpm="Zevan_${VERSION}_${RPM_ARCH}.rpm"
+          staged_appimage="Zevan_${VERSION}_${APPIMAGE_ARCH}.AppImage"
+
+          cp "${debs[0]}" "release-stage/assets/$staged_deb"
+          cp "${rpms[0]}" "release-stage/assets/$staged_rpm"
+          cp "${appimages[0]}" "release-stage/assets/$staged_appimage"
+          chmod +x "release-stage/assets/$staged_appimage"
+
+          signing_key="${TAURI_SIGNING_PRIVATE_KEY:-}"
+          updater_pubkey="${ZEVAN_UPDATER_PUBKEY:-}"
+          if [[ -n "${signing_key//[[:space:]]/}" && -n "${updater_pubkey//[[:space:]]/}" ]]; then
+            sig_src="${appimages[0]}.sig"
+            if [[ ! -f "$sig_src" ]]; then
+              echo "Expected Linux AppImage updater signature missing: $sig_src" >&2
+              exit 1
+            fi
+            staged_sig="${staged_appimage}.sig"
+            cp "$sig_src" "release-stage/assets/$staged_sig"
+
+            node -e '
+              const fs = require("node:fs");
+              const [appimagePath, sigPath, outPath, platform, repo, tag, stagedName] = process.argv.slice(1);
+              const signature = fs.readFileSync(sigPath, "utf8").trim();
+              if (!signature) throw new Error(`Empty signature file: ${sigPath}`);
+              const size = fs.statSync(appimagePath).size;
+              const meta = {
+                platform,
+                url: `https://github.com/${repo}/releases/download/${tag}/${encodeURIComponent(stagedName)}`,
+                signature,
+                size,
+              };
+              fs.writeFileSync(outPath, `${JSON.stringify(meta, null, 2)}\n`, "utf8");
+            ' \
+              "release-stage/assets/$staged_appimage" \
+              "release-stage/assets/$staged_sig" \
+              "release-stage/meta/${UPDATER_PLATFORM}.json" \
+              "$UPDATER_PLATFORM" \
+              "$REPO" \
+              "$TAG" \
+              "$staged_appimage"
+          else
+            echo "Unsigned Linux build for $UPDATER_PLATFORM; skipping updater metadata."
+          fi
+
+      - name: Upload Linux architecture bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle-linux-${{ matrix.arch_label }}
           path: release-stage/
           if-no-files-found: error
 
   publish-release:
     name: Assemble & Publish Release
-    needs: [prepare, build-windows]
+    needs: [prepare, build-windows, build-macos, build-linux]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download Windows architecture bundles
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download all platform bundles
         uses: actions/download-artifact@v4
         with:
           pattern: release-bundle-*
@@ -252,103 +743,17 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import datetime
-          import hashlib
-          import json
-          import os
-          import pathlib
-          import re
-
-          tag = os.environ["TAG"]
-          version = os.environ["VERSION"]
-
-          assets_dir = pathlib.Path("release-stage/assets")
-          meta_dir = pathlib.Path("release-stage/meta")
-
-          if not assets_dir.is_dir():
-              raise SystemExit("Missing merged assets directory: release-stage/assets")
-
-          setup_files = sorted(p.name for p in assets_dir.glob("*-setup.exe"))
-          x64_installers = [n for n in setup_files if re.search(r"(?i)(?:^|[_-])(x64|x86_64)(?:[_-]|$)", n)]
-          arm64_installers = [n for n in setup_files if re.search(r"(?i)(?:^|[_-])(arm64|aarch64)(?:[_-]|$)", n)]
-          if len(x64_installers) != 1:
-              raise SystemExit(f"Expected exactly 1 x64 NSIS installer, found: {x64_installers}")
-          if len(arm64_installers) != 1:
-              raise SystemExit(f"Expected exactly 1 arm64 NSIS installer, found: {arm64_installers}")
-
-          changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
-          escaped_ver = re.escape(version)
-          pattern = rf"(?ms)^## \[{escaped_ver}\][^\r\n]*\r?\n(.*?)(?=^## \[|\Z)"
-          match = re.search(pattern, changelog)
-          notes = match.group(1).strip() if match else f"Zevan {tag}"
-          notes = notes.replace("\r\n", "\n")
-          pathlib.Path("release-notes.md").write_text(notes + "\n", encoding="utf-8", newline="\n")
-
-          expected_platforms = ["windows-x86_64", "windows-aarch64"]
-          meta_files = sorted(meta_dir.glob("*.json")) if meta_dir.is_dir() else []
-          if not meta_files:
-              print("::warning::No updater metadata generated for any architecture; skipping latest.json.")
-          else:
-              found_by_platform = {}
-              for mf in meta_files:
-                  data = json.loads(mf.read_text(encoding="utf-8"))
-                  platform = data.get("platform")
-                  url = data.get("url")
-                  signature = data.get("signature")
-                  size = data.get("size")
-                  if not isinstance(platform, str) or platform not in expected_platforms:
-                      raise SystemExit(f"Unexpected updater platform in {mf}: {platform!r}")
-                  if not isinstance(url, str) or not url.startswith("https://"):
-                      raise SystemExit(f"Invalid updater url in {mf}: {url!r}")
-                  if not isinstance(signature, str) or not signature.strip():
-                      raise SystemExit(f"Empty updater signature in {mf}")
-                  if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
-                      raise SystemExit(f"Invalid updater size in {mf}: {size!r}")
-                  found_by_platform[platform] = {
-                      "signature": signature.strip(),
-                      "url": url,
-                      "size": size,
-                  }
-
-              missing_platforms = [p for p in expected_platforms if p not in found_by_platform]
-              if missing_platforms:
-                  raise SystemExit(
-                      f"Incomplete updater signatures: missing platforms {missing_platforms}; "
-                      "refusing to publish partial latest.json"
-                  )
-
-              manifest = {
-                  "version": version,
-                  "notes": notes,
-                  "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                  "platforms": {p: found_by_platform[p] for p in expected_platforms},
-              }
-              latest_json = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
-              (assets_dir / "latest.json").write_text(latest_json, encoding="utf-8", newline="\n")
-
-          checksum_lines = []
-          for asset in sorted((p for p in assets_dir.iterdir() if p.is_file() and p.name != "SHA256SUMS.txt"), key=lambda p: p.name):
-              digest = hashlib.sha256()
-              with asset.open("rb") as fh:
-                  for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-                      digest.update(chunk)
-              checksum_lines.append(f"{digest.hexdigest()}  {asset.name}")
-
-          (assets_dir / "SHA256SUMS.txt").write_text(
-              "\n".join(checksum_lines) + "\n",
-              encoding="utf-8",
-              newline="\n",
-          )
-          print("Assembled release assets:")
-          for line in checksum_lines:
-              print(f"  {line}")
-          PY
+          node scripts/assemble-release.mjs \
+            --version "$VERSION" \
+            --tag "$TAG" \
+            --stage-dir release-stage \
+            --changelog CHANGELOG.md \
+            --notes-out release-notes.md
 
       - name: Upload combined release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: zevan-${{ needs.prepare.outputs.tag }}-windows-all
+          name: zevan-${{ needs.prepare.outputs.tag }}-all-platforms
           path: release-stage/assets/*
           if-no-files-found: error
 
@@ -358,6 +763,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -366,9 +772,13 @@ jobs:
             echo "No release assets found to publish" >&2
             exit 1
           fi
+          release_flags=(--title "Zevan $TAG" --notes-file release-notes.md)
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            release_flags+=(--prerelease --latest=false)
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "Zevan $TAG" --notes-file release-notes.md
+            gh release edit "$TAG" "${release_flags[@]}"
             gh release upload "$TAG" "${assets[@]}" --clobber
           else
-            gh release create "$TAG" "${assets[@]}" --title "Zevan $TAG" --notes-file release-notes.md
+            gh release create "$TAG" "${assets[@]}" "${release_flags[@]}"
           fi

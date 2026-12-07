@@ -35,7 +35,7 @@ jobs:
           node scripts/check-commit-msg.mjs /tmp/pr-title.txt
 
   frontend:
-    name: Frontend (Biome / Typecheck / Test / Build)
+    name: Frontend & Repository Gates
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -68,6 +68,27 @@ jobs:
       - name: Build production bundle
         run: pnpm --dir ui run build
 
+      - name: Run repository script tests
+        run: node --test scripts/*.test.mjs
+
+      - name: Run preflight scan
+        run: node scripts/preflight-scan.mjs --all
+
+      - name: Run entropy check
+        run: node scripts/entropy-check.mjs --require-dist
+
+  cargo-deny:
+    name: Cargo Deny (Advisories / Licenses / Bans)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run cargo-deny
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+
   rust:
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -77,6 +98,7 @@ jobs:
         os:
           - windows-latest
           - ubuntu-latest
+          - macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -100,10 +122,8 @@ jobs:
             librsvg2-dev \
             libxdo-dev
 
-      - name: Setup Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@master
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -116,3 +136,9 @@ jobs:
 
       - name: Run workspace test suite
         run: cargo test --workspace --locked
+
+      - name: Verify generated TypeScript bindings are up to date
+        shell: bash
+        run: |
+          git diff --exit-code ui/src/lib/generated/
+          test -z "$(git status --porcelain ui/src/lib/generated/)"

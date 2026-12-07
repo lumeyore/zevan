@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Zevan",
-  "version": "0.1.0",
+  "version": "0.2.0-rc0",
   "identifier": "local.zevan.gateway",
   "build": {
     "frontendDist": "../../ui/dist"
@@ -15,12 +15,35 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
+    "targets": "all",
     "createUpdaterArtifacts": true,
+    "category": "DeveloperTool",
+    "shortDescription": "Local single-instance MCP gateway",
+    "longDescription": "Zevan is a local single-instance MCP gateway unifying stdio, Streamable HTTP, and legacy HTTP+SSE upstream servers with per-project tool isolation.",
     "icon": [
-      "icons/icon.png",
-      "icons/icon.ico"
-    ]
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "11.0",
+      "signingIdentity": "-"
+    },
+    "linux": {
+      "deb": {
+        "section": "devel",
+        "priority": "optional"
+      },
+      "rpm": {
+        "release": "1"
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    }
   },
   "plugins": {
     "updater": {

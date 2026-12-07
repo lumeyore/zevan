@@ -17,8 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const DEFAULT_BASE = 'master';
-const SKILL_DIR = '.agents/skills/zevan-code-review/';
-const USAGE = '用法: node preflight-scan.mjs [--base <ref> | --staged | --all]';
+const USAGE = '用法: node scripts/preflight-scan.mjs [--base <ref> | --staged | --all]';
 
 const DIFF_FLAGS = ['-U0', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'];
 
@@ -96,10 +95,10 @@ export function parseUnifiedDiffChangedLines(diffText) {
 }
 
 const SKIP_BINARY_OR_LOCK =
-  /(?:^|\/)(?:Cargo\.lock|pnpm-lock\.yaml)$|\.(?:png|ico|woff2|jpg|jpeg|gif|webp|pdf|db)$/i;
+  /(?:^|\/)(?:Cargo\.lock|pnpm-lock\.yaml)$|\.(?:png|ico|icns|woff2|jpg|jpeg|gif|webp|pdf|db)$/i;
 
 const dotted = (...parts) => parts.join('.');
-const FIXTURE_FILE = `${SKILL_DIR}scripts/preflight-scan.test.mjs`;
+const FIXTURE_FILE = 'scripts/preflight-scan.test.mjs';
 
 /**
  * 测试夹具白名单，按文件、规则与命中文本精确放行
@@ -350,10 +349,11 @@ export function findLogTokenLeaks(content) {
 
 const HOTSPOTS = [
   { prefix: 'crates/zevan-core/src/mcp_server.rs', hint: '触及 /gateway 协议入口与鉴权守卫，须核对受保护契约' },
-  { prefix: 'crates/zevan-core/src/state.rs', hint: '触及全局共享状态，须核对锁作用域不跨 .await 与后台任务取消退出' },
+  { prefix: 'crates/zevan-core/src/state/', hint: '触及全局共享状态，须核对锁作用域不跨 .await 与后台任务取消退出' },
   { prefix: 'crates/zevan-core/src/upstream.rs', hint: '触及上游生命周期，须核对双平台进程树回收与验活序号保护' },
-  { prefix: 'crates/zevan-core/src/config.rs', hint: '触及本地配置结构，字段变更须在 CHANGELOG 说明是否需要重建' },
-  { prefix: 'crates/zevan-core/src/store.rs', hint: '触及 SQLite 存储与调用脱敏，表结构变更须在 CHANGELOG 说明是否需要重建' },
+  { prefix: 'crates/zevan-core/src/config/', hint: '触及本地配置结构，字段变更须在 CHANGELOG 说明是否需要重建' },
+  { prefix: 'crates/zevan-core/src/managed/', hint: '触及托管进程与容器生命周期，须核对端口预检、单飞取消与进程树清理' },
+  { prefix: 'crates/zevan-core/src/store', hint: '触及 SQLite 存储与调用脱敏，表结构变更须在 CHANGELOG 说明是否需要重建' },
   { prefix: 'crates/zevan-core/src/backup.rs', hint: '触及备份导入导出，须核对 env/headers/args/url 全字段默认脱敏' },
   { prefix: 'crates/zevan-core/src/api/', hint: '触及管理接口，须核对路径参数校验、双令牌隔离与纯展示字段不泄漏至协议面' },
   { prefix: 'ui/src/components/route-topology.tsx', hint: '触及总览拓扑画布核心组件，须核对 SSE 订阅与卸载清理' },
@@ -370,6 +370,10 @@ export function findReviewSensitivePaths(files) {
 }
 
 const ICON_OUTPUTS = [
+  'apps/zevan-desktop/icons/32x32.png',
+  'apps/zevan-desktop/icons/128x128.png',
+  'apps/zevan-desktop/icons/128x128@2x.png',
+  'apps/zevan-desktop/icons/icon.icns',
   'apps/zevan-desktop/icons/icon.png',
   'apps/zevan-desktop/icons/icon.ico',
   'apps/zevan-desktop/icons/tray.png',

@@ -20,6 +20,12 @@ pre-commit:
       run: cargo fmt --all -- --check
     - name: git-whitespace
       run: git diff --cached --check
+    - name: preflight-scan
+      run: node scripts/preflight-scan.mjs --staged
+    - name: ts-bindings-hint
+      glob: "{crates/zevan-core/src/**/*.rs,crates/zevan-import/src/**/*.rs}"
+      run: >-
+        node -e "const fs = require('node:fs'); const { execSync } = require('node:child_process'); const staged = execSync('git diff --cached --name-only', { encoding: 'utf8' }).split(/\r?\n/).filter(Boolean); const touchesRustDto = staged.some((f) => /^crates\/zevan-(core|import)\/src\/.*\.rs$/.test(f)); const touchesGen = staged.some((f) => f.startsWith('ui/src/lib/generated/')); if (touchesRustDto && !touchesGen) { console.log('[lefthook] 提示：检测到 Rust DTO/API 改动，如涉及前后端契约请运行 cargo test -p zevan-core --lib export_ts_bindings 同步 ui/src/lib/generated/'); } const dirtyGen = execSync('git status --porcelain ui/src/lib/generated', { encoding: 'utf8' }).trim(); if (dirtyGen && fs.existsSync('ui/src/lib/generated/index.ts')) { console.log('[lefthook] 提示：ui/src/lib/generated/ 存在未暂存变更，提交前请核对是否遗漏契约文件'); }"
 
 commit-msg:
   jobs:
@@ -35,3 +41,9 @@ pre-push:
     - name: frontend-typecheck
       glob: "ui/**"
       run: pnpm --dir ui run typecheck
+    - name: entropy-check
+      run: node scripts/entropy-check.mjs
+    - name: ts-bindings-drift
+      glob: "{crates/zevan-core/src/**/*.rs,crates/zevan-import/src/**/*.rs,ui/src/lib/generated/**}"
+      run: >-
+        node -e "const { execSync } = require('node:child_process'); const dirty = execSync('git status --porcelain ui/src/lib/generated', { encoding: 'utf8' }).trim(); if (dirty) { console.error('[lefthook] ui/src/lib/generated/ 存在未提交漂移，请运行 cargo test -p zevan-core --lib export_ts_bindings 并检查变更：\\n' + dirty); process.exit(1); }"
