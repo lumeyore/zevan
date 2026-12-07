@@ -582,38 +582,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn docker_runtime_never_samples_host_pid_on_non_linux() {
-        let current_pid = std::process::id();
-        #[cfg(not(target_os = "linux"))]
-        {
-            assert!(!can_sample_host_pid_for_runtime(ManagedRuntimeKind::Docker));
-            assert_eq!(
-                sample_managed_runtime_memory_bytes(
-                    ManagedRuntimeKind::Docker,
-                    Some(current_pid),
-                    None,
-                ),
-                None
-            );
-        }
-        #[cfg(target_os = "linux")]
-        {
-            assert!(can_sample_host_pid_for_runtime(ManagedRuntimeKind::Docker));
-            assert!(
-                sample_managed_runtime_memory_bytes(
-                    ManagedRuntimeKind::Docker,
-                    Some(current_pid),
-                    None,
-                )
-                .is_some()
-            );
-        }
-        assert!(can_sample_host_pid_for_runtime(ManagedRuntimeKind::Binary));
-        assert!(can_sample_host_pid_for_runtime(ManagedRuntimeKind::Node));
-        assert!(can_sample_host_pid_for_runtime(ManagedRuntimeKind::Python));
-    }
-
-    #[test]
     fn service_log_ring_buffer_caps_redacts_and_filters() {
         let store = ServiceLogStore::new(5);
         for i in 0..8 {
@@ -774,7 +742,16 @@ mod tests {
 
     #[test]
     fn docker_runtime_never_samples_host_pid_on_any_platform() {
+        let current_pid = std::process::id();
         assert!(!can_sample_host_pid_for_runtime(ManagedRuntimeKind::Docker));
+        assert_eq!(
+            sample_managed_runtime_memory_bytes(
+                ManagedRuntimeKind::Docker,
+                Some(current_pid),
+                None,
+            ),
+            None
+        );
         assert!(can_sample_host_pid_for_runtime(ManagedRuntimeKind::Binary));
         assert!(can_sample_host_pid_for_runtime(ManagedRuntimeKind::Node));
         assert!(can_sample_host_pid_for_runtime(ManagedRuntimeKind::Python));

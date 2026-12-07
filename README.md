@@ -1,10 +1,10 @@
-# Zevan
+<div align="center">
+
+# <img src="apps/zevan-desktop/icons/128x128.png" alt="Zevan" width="32" height="32" align="absmiddle" />&nbsp; Zevan
 
 **面向多 Agent 的桌面 MCP 网关。**
 
 将分散在 Claude Code、Cursor、Codex 等客户端的 MCP 服务统一管理，一处配置多端共享。
-
-<a href="#界面预览">界面预览</a> · <a href="#安装">安装</a> · <a href="#支持的客户端">支持的客户端</a> · <a href="#安全">安全</a> · <a href="#兼容性">兼容性</a>
 
 <p>
   <img src="https://img.shields.io/badge/version-v0.2.0--rc0-4d6bfe" alt="version">
@@ -13,7 +13,11 @@
   <a href="#兼容性"><img src="https://img.shields.io/badge/MCP-2025--03--26%20%7C%202026--07--28-339933" alt="MCP"></a>
 </p>
 
-https://github.com/user-attachments/assets/bace09d4-fdda-47d3-a7fe-e14f352fda5c
+<a href="#界面预览">界面预览</a> · <a href="#安装">安装</a> · <a href="#支持的客户端">支持的客户端</a> · <a href="#安全">安全</a> · <a href="#兼容性">兼容性</a>
+
+</div>
+
+---
 
 ## Zevan 解决什么问题？
 
@@ -51,7 +55,7 @@ Zevan 在本机提供统一的 MCP 网关入口，各 Agent 只需接入一次�
 </table>
 
 <details>
-<summary>展开查看全部功能界面截图（17 张，覆盖全部菜单）</summary>
+<summary>展开查看更多功能界面截图</summary>
 
 #### 总览浮层
 
