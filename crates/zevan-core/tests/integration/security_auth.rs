@@ -1,4 +1,4 @@
-//! 鉴权守卫、CSP 与请求体上限、结构化错误、凭据保护与发版守卫集成测试
+//! Integration tests for auth guards, CSP and body limits, structured errors, secret protection, and release guards.
 
 use std::{fs, path::Path, sync::Arc, time::Duration};
 
@@ -69,7 +69,7 @@ async fn token_color_overview_clients_and_sse_events_verification() {
     let base = format!("http://{}", gw.listen_addr);
     let http_client = reqwest::Client::new();
 
-    // 探测上游以便调用工具
+    // Probe upstream so its tools can be invoked
     let probe: Value = http_client
         .post(format!("{base}/api/v1/upstreams/test"))
         .bearer_auth(admin_token)
@@ -82,7 +82,7 @@ async fn token_color_overview_clients_and_sse_events_verification() {
         .unwrap();
     assert_eq!(probe["ok"], true);
 
-    // 校验读取 `GET /api/v1/tokens` 自动补齐默认色与尾号
+    // Verify GET /api/v1/tokens fills default badge colors and redacted suffixes
     let tokens_before: Value = http_client
         .get(format!("{base}/api/v1/tokens"))
         .bearer_auth(admin_token)
@@ -97,7 +97,7 @@ async fn token_color_overview_clients_and_sse_events_verification() {
     assert_eq!(entries_before[0]["color"], "#2ead94");
     assert_eq!(entries_before[0]["suffix"], "···3a8c");
 
-    // 创建命名令牌并校验 PATCH 仅改色不轮换密钥
+    // Create named token and verify PATCH updates color without rotating the secret
     let created: Value = http_client
         .post(format!("{base}/api/v1/tokens/entry"))
         .bearer_auth(admin_token)
@@ -126,7 +126,7 @@ async fn token_color_overview_clients_and_sse_events_verification() {
     assert_eq!(created_custom["ok"], true);
     assert!(created_custom["item"]["clientKind"].is_null());
 
-    // 旧命名色标返回 400
+    // Legacy named badge colors return 400
     let named_color_resp = http_client
         .patch(format!("{base}/api/v1/tokens/entry/zcode"))
         .bearer_auth(admin_token)
@@ -150,7 +150,7 @@ async fn token_color_overview_clients_and_sse_events_verification() {
     assert_eq!(patched["item"]["color"], "#d36e09");
     assert_eq!(patched["item"]["clientKind"], "zcode");
 
-    // 确认密钥未被轮换、颜色与 clientKind 已持久化
+    // Confirm token secret was not rotated while color and clientKind persisted
     let tokens_after: Value = http_client
         .get(format!("{base}/api/v1/tokens"))
         .bearer_auth(admin_token)
@@ -177,7 +177,7 @@ async fn token_color_overview_clients_and_sse_events_verification() {
         .unwrap();
     assert!(custom_entry["clientKind"].is_null());
 
-    // 校验 `/api/v1/events` 鉴权：入口令牌 401，管理令牌 200
+    // Verify /api/v1/events auth: entry token gets 401, admin token gets 200
     let sse_unauth = http_client
         .get(format!("{base}/api/v1/events"))
         .bearer_auth(&zcode_token)
@@ -203,7 +203,7 @@ async fn token_color_overview_clients_and_sse_events_verification() {
         "expected text/event-stream, got {content_type}"
     );
 
-    // 后台收集 SSE 事件帧
+    // Collect SSE event frames in the background
     let collected = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
     let collected_bg = collected.clone();
     let sse_reader = tokio::spawn(async move {
@@ -226,7 +226,7 @@ async fn token_color_overview_clients_and_sse_events_verification() {
         }
     });
 
-    // 等待 SSE 首帧就绪后发起连接、正常与拦截调用
+    // Wait for initial SSE frame then perform connect, normal call, and blocked call
     tokio::time::sleep(Duration::from_millis(80)).await;
     let mut zcode_cli = connect_agent(&format!("{base}/gateway"), &zcode_token, "zcode")
         .await
@@ -242,14 +242,14 @@ async fn token_color_overview_clients_and_sse_events_verification() {
         "pong:ping_global"
     );
 
-    // 尝试调用被 deny 规则隐藏的工具，应触发 call_blocked 事件
+    // Invoking a tool hidden by deny rules emits a call_blocked event
     let blocked_res = zcode_cli
         .peer()
         .call_tool(CallToolRequestParams::new("glob-http__hidden_secret"))
         .await;
     assert!(blocked_res.is_err());
 
-    // 核查 /api/v1/overview 的 activeClients、servers 与 recentCall
+    // Verify /api/v1/overview activeClients, servers, and recentCall
     let ov_online: Value = http_client
         .get(format!("{base}/api/v1/overview"))
         .bearer_auth(admin_token)
@@ -289,7 +289,7 @@ async fn token_color_overview_clients_and_sse_events_verification() {
     assert_eq!(custom_idle["status"], "idle");
     assert!(custom_idle["clientKind"].is_null());
 
-    // 核查 /api/v1/calls 同步附带 clientKind
+    // Verify /api/v1/calls includes resolved clientKind
     let calls_after: Value = http_client
         .get(format!("{base}/api/v1/calls?agent=zcode"))
         .bearer_auth(admin_token)
@@ -308,7 +308,7 @@ async fn token_color_overview_clients_and_sse_events_verification() {
             .any(|s| s["id"] == "glob-http" && s["toolCount"] == 1)
     );
 
-    // 关闭会话确认转为 recent 并广播 session_disconnected
+    // Close session and verify transition to recent plus session_disconnected broadcast
     let _ = zcode_cli.close().await;
     tokio::time::sleep(Duration::from_millis(200)).await;
 
@@ -360,9 +360,9 @@ async fn token_color_overview_clients_and_sse_events_verification() {
     gw.shutdown().await;
 }
 
-// ==================== 调用日志筛选、详情载荷脱敏截断与开关验证 ====================
+// ==================== Blocked calls, built-in meta-tools, and client visibility priority ====================
 
-/// 验证可见性优先级与拦截审计隔离
+/// Verifies client visibility priority, built-in meta-tool logging, and blocked-call audit isolation.
 #[tokio::test]
 async fn blocked_calls_builtin_meta_tools_and_client_visibility_priority_e2e() {
     let temp_dir = tempfile::tempdir().unwrap();
@@ -466,7 +466,7 @@ async fn blocked_calls_builtin_meta_tools_and_client_visibility_priority_e2e() {
             .unwrap();
     }
 
-    // 校验客户端可见性放行与拦截落库
+    // Verify client visibility allow/block enforcement and audit persistence
     let mut claude_cli = connect_agent(&format!("{base}/gateway"), claude_desk_token, "other-mcp")
         .await
         .unwrap();
@@ -494,7 +494,7 @@ async fn blocked_calls_builtin_meta_tools_and_client_visibility_priority_e2e() {
     )]));
     assert!(cursor_cli.peer().call_tool(blocked_req).await.is_err());
 
-    // 校验内置元工具落库与透传去重
+    // Verify built-in meta-tool logging and passthrough deduplication
     let mut use_ok = CallToolRequestParams::new("zevan__use_project");
     use_ok.arguments = Some(serde_json::Map::from_iter([(
         "project".into(),
@@ -532,7 +532,7 @@ async fn blocked_calls_builtin_meta_tools_and_client_visibility_priority_e2e() {
     let bad_res = claude_cli.peer().call_tool(use_bad).await.unwrap();
     assert_eq!(bad_res.is_error, Some(true));
 
-    // 校验无状态未登记项目调用拦截
+    // Verify stateless call to an unregistered project is blocked
     let _ = http_client
         .post(format!("{base}/gateway?project=unreg-proj"))
         .bearer_auth(cursor_token)
@@ -558,7 +558,7 @@ async fn blocked_calls_builtin_meta_tools_and_client_visibility_priority_e2e() {
         .await
         .unwrap();
 
-    // 校验拦截筛选脱敏与统计隔离
+    // Verify blocked call filtering, payload redaction, and metric isolation
     let blocked_list: Value = http_client
         .get(format!("{base}/api/v1/calls?status=blocked"))
         .bearer_auth(admin_token)
@@ -632,7 +632,7 @@ async fn blocked_calls_builtin_meta_tools_and_client_visibility_priority_e2e() {
     gw.shutdown().await;
 }
 
-/// 校验默认初始化空入口令牌并允许删除最后一个入口令牌
+/// Verifies fresh initialization creates no entry tokens and allows deleting the last entry token.
 #[tokio::test]
 async fn default_init_has_no_entry_tokens_and_allows_deleting_last_token() {
     let temp_dir = tempfile::tempdir().unwrap();
@@ -665,7 +665,7 @@ async fn default_init_has_no_entry_tokens_and_allows_deleting_last_token() {
     let base = format!("http://127.0.0.1:{}", gw.listen_addr.port());
     let http_client = reqwest::Client::new();
 
-    // 校验初始令牌列表与总览计数为空
+    // Verify initial token list and overview token count are empty
     let init_tokens: Value = http_client
         .get(format!("{base}/api/v1/tokens"))
         .bearer_auth(&admin_token)
@@ -688,7 +688,7 @@ async fn default_init_has_no_entry_tokens_and_allows_deleting_last_token() {
         .unwrap();
     assert_eq!(init_overview["entryTokenCount"], 0);
 
-    // 初始 0 令牌状态下，无令牌、伪造令牌与管理令牌请求 /gateway 均须返回 401
+    // With zero entry tokens, missing, forged, and admin tokens on /gateway all return 401
     let init_no_tok = http_client
         .post(format!("{base}/gateway"))
         .json(&json!({"jsonrpc":"2.0","id":1,"method":"ping"}))
@@ -715,7 +715,7 @@ async fn default_init_has_no_entry_tokens_and_allows_deleting_last_token() {
         .unwrap();
     assert_eq!(init_admin_tok.status().as_u16(), 401);
 
-    // 创建单个入口令牌后删除最后一个令牌
+    // Create a single entry token then delete the last remaining token
     let created: Value = http_client
         .post(format!("{base}/api/v1/tokens/entry"))
         .bearer_auth(&admin_token)
@@ -757,7 +757,7 @@ async fn default_init_has_no_entry_tokens_and_allows_deleting_last_token() {
         .unwrap();
     assert!(after_delete["entryTokens"].as_array().unwrap().is_empty());
 
-    // 删光最后一个入口令牌后，无令牌、已删令牌与管理令牌请求 /gateway 均须返回 401
+    // After deleting the last entry token, missing, deleted, and admin tokens on /gateway all return 401
     let del_no_tok = http_client
         .post(format!("{base}/gateway"))
         .json(&json!({"jsonrpc":"2.0","id":1,"method":"ping"}))
@@ -787,12 +787,12 @@ async fn default_init_has_no_entry_tokens_and_allows_deleting_last_token() {
     gw.shutdown().await;
 }
 
-/// D2 回归测试：管理台 CSP/安全响应头、theme-boot.js 外置无内联脚本、以及仅备份接口放宽 16 MiB 请求体上限
+/// Verifies UI CSP/security headers, external theme-boot.js without inline scripts, and 16 MiB backup body limit.
 #[tokio::test]
 async fn d2_ui_csp_headers_external_theme_boot_and_backup_body_limit() {
     let h = harness::TestGatewayHarness::start(GlobalManifest::default(), vec![]).await;
 
-    // 验证嵌入式静态资源响应头（/ui/.gitkeep 在未构建 ui/dist 的纯后端 CI 中同样存在）
+    // Verify headers on embedded static assets (/ui/.gitkeep exists even without building ui/dist)
     let expected_csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
     let gitkeep_resp = h
         .http
@@ -823,7 +823,7 @@ async fn d2_ui_csp_headers_external_theme_boot_and_backup_body_limit() {
         Some("nosniff")
     );
 
-    // 验证源码模板与外置脚本不含内联 script
+    // Verify source HTML template and external boot script contain no inline scripts
     let index_src = include_str!("../../../../ui/index.html");
     assert!(
         index_src.contains(r#"<script src="/ui/theme-boot.js"></script>"#),
@@ -836,7 +836,7 @@ async fn d2_ui_csp_headers_external_theme_boot_and_backup_body_limit() {
     let theme_boot_src = include_str!("../../../../ui/public/theme-boot.js");
     assert!(theme_boot_src.contains("zevan_theme_mode"));
 
-    // 当已构建 ui/dist 时进一步校验 /ui/ 与 /ui/theme-boot.js 实际 HTTP 响应
+    // When ui/dist is built, also verify live HTTP responses for /ui/ and /ui/theme-boot.js
     let ui_resp = h
         .http
         .get(format!("{}/ui/", h.base_url))
@@ -872,7 +872,7 @@ async fn d2_ui_csp_headers_external_theme_boot_and_backup_body_limit() {
         assert!(boot_js.contains("zevan_theme_mode"));
     }
 
-    // 普通管理接口维持 2 MiB 上限
+    // Standard admin endpoints keep the 2 MiB body limit
     let oversize = "a".repeat(2 * 1024 * 1024 + 1024);
     let normal_payload = format!(r#"{{"id":"oversize","note":"{oversize}"}}"#);
     let normal_stream = tokio_stream::iter(
@@ -897,7 +897,7 @@ async fn d2_ui_csp_headers_external_theme_boot_and_backup_body_limit() {
         "ordinary admin routes must reject >2 MiB body"
     );
 
-    // 备份预览接口单独放宽至 16 MiB，3 MiB 合法载荷不返回 413
+    // Backup preview endpoint relaxes limit to 16 MiB so a 3 MiB payload does not return 413
     let backup_oversize = "a".repeat(3 * 1024 * 1024);
     let backup_body = serde_json::to_vec(&json!({
         "bundle": {
@@ -933,13 +933,13 @@ async fn d2_ui_csp_headers_external_theme_boot_and_backup_body_limit() {
     h.shutdown().await;
 }
 
-/// 校验 D3：HTTP 守卫批量拒绝请求按归一化键聚合并在网关关停时完整落盘不丢计数
+/// Verifies HTTP guard rejection bursts aggregate by normalized key and flush cleanly on shutdown.
 #[tokio::test]
 async fn d3_http_rejected_burst_aggregates_and_flushes_on_shutdown() {
     let h = harness::TestGatewayHarness::start(GlobalManifest::default(), vec![]).await;
     let db_path = h.gw.state.paths.db_file.clone();
 
-    // 连续触发 60 次带不同路径的跨源拒绝与 40 次无效入口令牌拒绝
+    // Trigger 60 cross-origin rejections across distinct paths and 40 invalid entry token rejections
     for i in 0..60usize {
         let resp = h
             .http
@@ -964,12 +964,12 @@ async fn d3_http_rejected_burst_aggregates_and_flushes_on_shutdown() {
         assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED);
     }
 
-    // 关停前内存中已有聚合计数，但未按单次请求刷出 100 行到 SQLite
+    // Before shutdown, rejections stay aggregated in memory rather than flushing 100 individual rows
     assert!(h.gw.state.store.pending_rejected_key_count() <= 2);
     let _keep_dir = h._temp_dir;
     h.gw.shutdown().await;
 
-    // 关停后通过只读连接校验全部聚合计数完整落盘且仅占 2 行
+    // After shutdown, verify all aggregated counts flushed into SQLite across just 2 rows
     let verify = zevan_core::ZevanStore::open(&db_path).unwrap();
     let origin_summary = verify
         .list_rejected_summary(Some("origin_or_host"))
@@ -985,7 +985,7 @@ async fn d3_http_rejected_burst_aggregates_and_flushes_on_shutdown() {
     drop(_keep_dir);
 }
 
-/// 校验 T-08：所有响应含 X-Zevan-Request-Id、结构化错误体含 code 与 requestId、SSE 积压下发 resync_required
+/// Verifies X-Zevan-Request-Id headers, structured error bodies, and SSE resync_required on lag.
 #[tokio::test]
 async fn t08_structured_error_request_id_and_sse_resync_required() {
     let dir = tempfile::tempdir().unwrap();
@@ -1016,7 +1016,7 @@ async fn t08_structured_error_request_id_and_sse_resync_required() {
     let base_url = format!("http://127.0.0.1:{}", gw.listen_addr.port());
     let http = reqwest::Client::new();
 
-    // 1. 成功响应也携带 X-Zevan-Request-Id
+    // 1. Successful responses include X-Zevan-Request-Id
     let ok_resp = http.get(format!("{base_url}/health")).send().await.unwrap();
     assert_eq!(ok_resp.status(), reqwest::StatusCode::OK);
     let ok_req_id = ok_resp
@@ -1027,7 +1027,7 @@ async fn t08_structured_error_request_id_and_sse_resync_required() {
         .to_string();
     assert!(!ok_req_id.is_empty());
 
-    // 2. 404 错误响应含 code=NOT_FOUND、error 与匹配请求头的 requestId
+    // 2. 404 responses return code=NOT_FOUND, error text, and matching requestId
     let nf_resp = http
         .get(format!("{base_url}/api/v1/projects/nonexistent-t08"))
         .bearer_auth(&admin_token)
@@ -1046,7 +1046,7 @@ async fn t08_structured_error_request_id_and_sse_resync_required() {
     assert_eq!(nf_body["requestId"], json!(nf_hdr_id));
     assert!(nf_body["error"].as_str().is_some_and(|s| !s.is_empty()));
 
-    // 3. 401 与 403 守卫错误也返回结构化错误体与匹配 requestId
+    // 3. 401 and 403 guard errors also return structured bodies with matching requestId
     let unauth_resp = http
         .get(format!("{base_url}/api/v1/overview"))
         .send()
@@ -1080,7 +1080,7 @@ async fn t08_structured_error_request_id_and_sse_resync_required() {
     assert_eq!(forb_body["code"], json!("FORBIDDEN"));
     assert_eq!(forb_body["requestId"], json!(forb_hdr_id));
 
-    // 4. SSE 订阅端未及时消费导致 broadcast 积压（>256）时下发 resync_required
+    // 4. Slow SSE consumer exceeding broadcast capacity (>256) receives resync_required
     let mut sse_resp = http
         .get(format!("{base_url}/api/v1/events"))
         .bearer_auth(&admin_token)
@@ -1088,7 +1088,7 @@ async fn t08_structured_error_request_id_and_sse_resync_required() {
         .await
         .unwrap();
     assert_eq!(sse_resp.status(), reqwest::StatusCode::OK);
-    // 先消费初始 connected 注释帧，确认订阅已注册
+    // Consume initial connected comment frame first to ensure subscription is active
     let first_chunk = tokio::time::timeout(Duration::from_secs(3), sse_resp.chunk())
         .await
         .unwrap()
@@ -1096,7 +1096,7 @@ async fn t08_structured_error_request_id_and_sse_resync_required() {
         .unwrap();
     assert!(String::from_utf8_lossy(&first_chunk).contains("connected"));
 
-    // 连续发送超过 broadcast 容量（256）的事件触发 Lagged
+    // Emit more events than the 256 broadcast buffer capacity to trigger Lagged
     for i in 0..320u64 {
         gw.state
             .emit_event(zevan_core::GatewayEvent::UpstreamWaking {
@@ -1136,7 +1136,7 @@ async fn t08_structured_error_request_id_and_sse_resync_required() {
 async fn wave4a_p0_05_p1_17_preflight_slug_validation_and_env_secret_preservation() {
     let h = GatewayHarness::start(GlobalManifest::default(), vec![]).await;
 
-    // P0-05: 路径穿越名称返回 400
+    // Path traversal upstream names return 400
     let (st_traversal, _) = h
         .admin_json(
             reqwest::Method::POST,
@@ -1158,7 +1158,7 @@ async fn wave4a_p0_05_p1_17_preflight_slug_validation_and_env_secret_preservatio
         .await;
     assert_eq!(st_traversal, StatusCode::BAD_REQUEST);
 
-    // P2-05: 保留服务名 zevan 在预检与创建均被拒绝
+    // Reserved service name zevan is rejected in both preflight and create
     let (st_zevan, _) = h
         .admin_json(
             reqwest::Method::POST,
@@ -1180,7 +1180,7 @@ async fn wave4a_p0_05_p1_17_preflight_slug_validation_and_env_secret_preservatio
         .await;
     assert_eq!(st_zevan, StatusCode::BAD_REQUEST);
 
-    // P1-17: 预检时 ${env:...} 与 ${VAR} 保留模板字面量，不回显宿主机真实环境变量值
+    // Preflight preserves ${env:...} and ${VAR} literals without echoing host environment values
     let host_secret_val = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     assert!(!host_secret_val.is_empty());
 
@@ -1233,7 +1233,7 @@ async fn wave4a_p0_05_p1_17_preflight_slug_validation_and_env_secret_preservatio
     h.shutdown().await;
 }
 
-// ==================== 测试 4: P0-06 多作用域同名 STDIO 日志隔离与运行态清空 ====================
+// ==================== Release workflow prerelease and CHANGELOG guard ====================
 
 #[test]
 fn wave4a_p0_10_release_workflow_prerelease_and_changelog_guard() {
@@ -1255,17 +1255,16 @@ fn wave4a_p0_10_release_workflow_prerelease_and_changelog_guard() {
     );
 
     let changelog = fs::read_to_string(repo_root.join("CHANGELOG.md")).unwrap();
-    let version = env!("CARGO_PKG_VERSION");
-    let header = format!("## [{version}]");
-    assert!(
-        changelog.contains(&header),
-        "CHANGELOG.md must contain section {header}"
-    );
-    assert!(changelog.contains("### 新增"));
-    assert!(changelog.contains("### 改进"));
-    assert!(changelog.contains("### 错误修复"));
-    assert!(
-        !changelog.to_ascii_lowercase().contains("reeve"),
-        "CHANGELOG.md must not mention legacy brand name"
-    );
+    let hdr = format!("## [{}]", env!("CARGO_PKG_VERSION"));
+    let mut lines = changelog.lines();
+    let ok = |r: &str| r.is_empty() || r.starts_with([' ', '-']);
+    let found = lines.any(|l| l.strip_prefix(&hdr).is_some_and(ok));
+    assert!(found, "CHANGELOG.md must contain section {hdr}");
+    let sec: Vec<&str> = lines.take_while(|l| !l.starts_with("## [")).collect();
+    let has = |ts: &[&str]| ts.iter().any(|t| sec.iter().any(|l| l.trim() == *t));
+    let en = ["### Added", "### Changed", "### Fixed"];
+    let zh = ["### 新增", "### 改进", "### 错误修复"];
+    assert!(has(&en), "missing EN subsection in {hdr}");
+    assert!(has(&zh), "missing ZH subsection in {hdr}");
+    assert!(!changelog.to_ascii_lowercase().contains("reeve"));
 }

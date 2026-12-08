@@ -5,6 +5,6 @@ import type { RecentCallSummary } from "./RecentCallSummary";
 import type { UsageGroupRow } from "./UsageGroupRow";
 
 /**
- * 单个项目详情响应
+ * Response for fetching a single project's details.
  */
 export type ProjectDetail = { id: string, revision: string, entryUrl: string, rootExists: boolean, manifest: ProjectManifestView, onlineSessions: Array<ActiveSession>, recentCall: RecentCallSummary | null, callStats7d: Array<UsageGroupRow>, knownAgents: Array<string>, };

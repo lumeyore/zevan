@@ -26,23 +26,23 @@ describe('service logs panel clear race and full-buffer auto-scroll regressions 
   it('invalidates in-flight 2s poll responses when clear begins and skips polls during clear', () => {
     const guard = new ServiceLogRequestGuard();
 
-    // 模拟清空前已发出的 2s 轮询请求
+    // Simulate a 2s polling request issued before clearing logs
     const inFlightPollSeq = guard.beginFetch(true);
     expect(inFlightPollSeq).not.toBeNull();
     expect(guard.isCurrent(inFlightPollSeq as number)).toBe(true);
 
-    // 用户点击清空日志：立刻作废旧轮询，并阻断清空期间的新轮询
+    // User clicks Clear Logs: immediately invalidate old polls and block new polls while clearing
     const clearToken = guard.beginClear();
     expect(clearToken).not.toBeNull();
     expect(guard.beginClear()).toBeNull();
     expect(guard.isCurrent(inFlightPollSeq as number)).toBe(false);
     expect(guard.beginFetch(true)).toBeNull();
 
-    // 模拟清空完成后旧轮询才乱序返回：必须仍判定为过期，杜绝旧日志闪回
+    // Stale pre-clear poll arriving out of order after clear completes must still be rejected
     expect(guard.endClear(clearToken as number, true)).toBe(true);
     expect(guard.isCurrent(inFlightPollSeq as number)).toBe(false);
 
-    // 清空结束后新发起的轮询正常生效
+    // Subsequent polls issued after clear finishes apply normally
     const nextPollSeq = guard.beginFetch(true);
     expect(nextPollSeq).not.toBeNull();
     expect(guard.isCurrent(nextPollSeq as number)).toBe(true);
@@ -53,12 +53,12 @@ describe('service logs panel clear race and full-buffer auto-scroll regressions 
     const clearTokenA = guard.beginClear();
     expect(clearTokenA).not.toBeNull();
 
-    // 清空服务 A 在途时切到服务 B 并拉取服务 B 日志
+    // Switch to service B and fetch its logs while service A clear is still in flight
     guard.resetTarget();
     const fetchTokenB = guard.beginFetch(false);
     expect(fetchTokenB).not.toBeNull();
 
-    // 服务 A 迟到的清空回调必须被拒绝，且不得作废服务 B 的请求序号
+    // Late clear completion for service A must be ignored without invalidating service B sequence
     expect(guard.endClear(clearTokenA as number, true)).toBe(false);
     expect(guard.isCurrent(fetchTokenB as number)).toBe(true);
   });
@@ -89,13 +89,13 @@ describe('service logs panel clear race and full-buffer auto-scroll regressions 
     expect(key1).toEqual({ latestSeq: 500, length: 500 });
     expect(key2).toEqual({ latestSeq: 501, length: 500 });
 
-    // 首次写满触发滚底
+    // Filling the buffer the first time triggers auto-scroll to bottom
     expect(shouldAutoScrollLogs(initialKey, key1, true)).toBe(true);
-    // 满 500 条后 length 恒为 500，但末尾 seq 从 500 推进到 501 仍持续触发自动滚底
+    // At 500-entry cap length stays 500, but advancing tail seq from 500 to 501 still triggers auto-scroll
     expect(shouldAutoScrollLogs(key1, key2, true)).toBe(true);
-    // 同一批无新日志时不重复滚底
+    // Do not scroll again when the batch has no new entries
     expect(shouldAutoScrollLogs(key2, key3, true)).toBe(false);
-    // 用户关闭自动滚动时永不自动滚底
+    // Never auto-scroll when the user disabled auto-scroll
     expect(shouldAutoScrollLogs(key1, key2, false)).toBe(false);
   });
 
@@ -156,7 +156,7 @@ describe('ServiceLogsPanel visibility polling pause/resume', () => {
     });
     expect(fetchSpy).toHaveBeenCalledTimes(1);
 
-    // 窗口隐藏后停止后台 2s 轮询
+    // Pause background 2s polling while the window is hidden
     env.doc.dispatchVisibility(true);
     await act(async () => {
       vi.advanceTimersByTime(6000);
@@ -164,7 +164,7 @@ describe('ServiceLogsPanel visibility polling pause/resume', () => {
     });
     expect(fetchSpy).toHaveBeenCalledTimes(1);
 
-    // 切回前台立刻补拉一次并恢复 2s 轮询
+    // Fetch immediately and resume 2s polling when returning to foreground
     env.doc.dispatchVisibility(false);
     await act(async () => {
       await Promise.resolve();

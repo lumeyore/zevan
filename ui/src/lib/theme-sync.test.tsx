@@ -5,6 +5,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
 import { installMiniDom, type MiniElement } from '@/test-utils/mini-dom';
+import { LOCALE_DEFAULT_FONT_STACKS } from './locale-fonts';
 import {
   buildFontStack,
   DEFAULT_FONT_SIZE,
@@ -22,6 +23,7 @@ const THEME_BOOT_SCRIPT = fs.readFileSync(
 
 function snapshotDom(rootEl: MiniElement) {
   return {
+    lang: rootEl.getAttribute('lang'),
     isDark: rootEl.classList.contains('dark'),
     colorScheme: rootEl.style.colorScheme,
     rootSize: rootEl.style.getPropertyValue('--zv-root-size'),
@@ -42,6 +44,7 @@ describe('theme-boot.js and theme.tsx first-frame parity', () => {
     storage: Record<string, string>;
     prefersDark: boolean;
     expectedSidebarWidth: string;
+    expectedLang?: string;
   }> = [
     {
       name: 'default system light with empty storage',
@@ -78,11 +81,52 @@ describe('theme-boot.js and theme.tsx first-frame parity', () => {
       prefersDark: false,
       expectedSidebarWidth: '244px',
     },
+    {
+      name: 'stored zh-CN language applies Simplified Chinese font stack on first paint',
+      storage: { 'zevan:language': 'zh-CN' },
+      prefersDark: false,
+      expectedSidebarWidth: '244px',
+      expectedLang: 'zh-CN',
+    },
+    {
+      name: 'stored ja language applies Japanese font stack on first paint',
+      storage: { 'zevan:language': 'ja' },
+      prefersDark: true,
+      expectedSidebarWidth: '244px',
+      expectedLang: 'ja',
+    },
+    {
+      name: 'stored ko language with custom font prepends custom font over Korean stack',
+      storage: { 'zevan:language': 'ko', zevan_custom_font: 'Pretendard' },
+      prefersDark: false,
+      expectedSidebarWidth: '244px',
+      expectedLang: 'ko',
+    },
+    {
+      name: 'stored de language applies Latin font stack on first paint',
+      storage: { 'zevan:language': 'de' },
+      prefersDark: false,
+      expectedSidebarWidth: '244px',
+      expectedLang: 'de',
+    },
+    {
+      name: 'partial JSON preference without resolved matches locale-core on first paint',
+      storage: { 'zevan:language': JSON.stringify({ preference: 'ja' }) },
+      prefersDark: false,
+      expectedSidebarWidth: '244px',
+      expectedLang: 'ja',
+    },
+    {
+      name: 'prototype property name in stored language falls back safely without crashing',
+      storage: { 'zevan:language': 'toString' },
+      prefersDark: false,
+      expectedSidebarWidth: '244px',
+    },
   ];
 
   it.each(cases)(
     'produces identical DOM vars for $name',
-    ({ storage, prefersDark, expectedSidebarWidth }) => {
+    ({ storage, prefersDark, expectedSidebarWidth, expectedLang }) => {
       const bootEnv = installMiniDom({ storageInit: storage, prefersDark });
       cleanups.push(bootEnv.cleanup);
       new Function(THEME_BOOT_SCRIPT)();
@@ -111,11 +155,18 @@ describe('theme-boot.js and theme.tsx first-frame parity', () => {
       expect(bootSnap.colorScheme).toBe(reactSnap.colorScheme);
       expect(bootSnap.rootSize).toBe(reactSnap.rootSize);
       expect(bootSnap.fontSans).toBe(reactSnap.fontSans);
+      expect(bootSnap.lang).not.toBe('toString');
+      if (expectedLang) {
+        expect(bootSnap.lang).toBe(expectedLang);
+      }
     },
   );
 
-  it('keeps default stack and font bounds aligned with theme constants', () => {
+  it('keeps default stack, locale font stacks, and font bounds aligned with theme constants', () => {
     expect(THEME_BOOT_SCRIPT).toContain(DEFAULT_FONT_STACK);
+    for (const stack of Object.values(LOCALE_DEFAULT_FONT_STACKS)) {
+      expect(THEME_BOOT_SCRIPT).toContain(stack);
+    }
     expect(THEME_BOOT_SCRIPT).toContain(`Math.min(${MAX_FONT_SIZE}, Math.max(${MIN_FONT_SIZE}`);
     expect(THEME_BOOT_SCRIPT).toContain(`: ${DEFAULT_FONT_SIZE}`);
     expect(buildFontStack('')).toBe(DEFAULT_FONT_STACK);

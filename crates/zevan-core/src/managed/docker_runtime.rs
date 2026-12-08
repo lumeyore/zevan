@@ -1,4 +1,4 @@
-//! Docker 托管容器创建、接入、日志游标采集与退出监视
+//! Managed Docker container creation, attachment, cursor-based log collection, and exit monitoring.
 
 use std::{
     collections::HashMap,
@@ -31,7 +31,7 @@ use crate::{
 pub(super) const DOCKER_MEMORY_CACHE_TTL: Duration = Duration::from_secs(5);
 pub(super) const DOCKER_MEMORY_STALE_EVICT_AGE: Duration = Duration::from_secs(60);
 
-/// 待采样内存的 Docker 运行目标
+/// Target container or Compose stack for Docker memory sampling.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum DockerMemoryTarget {
     Container(String),
@@ -49,7 +49,7 @@ struct CachedDockerMemory {
 type ServiceKey = (String, String);
 type InFlightLocks = HashMap<ServiceKey, Arc<AsyncMutex<()>>>;
 
-/// 带 TTL 与按服务单飞去重的 Docker 容器内存采样缓存
+/// TTL-backed Docker container memory cache with per-service singleflight deduplication.
 pub(super) struct DockerMemoryCache {
     ttl: Duration,
     evict_after: Duration,
@@ -67,24 +67,24 @@ impl DockerMemoryCache {
         }
     }
 
-    /// 读取未过期的缓存值，不发起网络请求
+    /// Returns a fresh cached memory reading without issuing a network call.
     pub(super) fn get_fresh(&self, key: &(String, String), now: Instant) -> Option<Option<u64>> {
         let map = self.entries.lock();
         let entry = map.get(key)?;
         (now.saturating_duration_since(entry.sampled_at) < self.ttl).then_some(entry.bytes)
     }
 
-    /// 使单个服务的内存缓存立即失效
+    /// Immediately invalidates the cached memory reading for a single service.
     pub(super) fn invalidate(&self, key: &(String, String)) {
         self.entries.lock().remove(key);
     }
 
-    /// 清空全部缓存条目
+    /// Clears all cached memory entries.
     pub(super) fn clear(&self) {
         self.entries.lock().clear();
     }
 
-    /// 驱逐已删除服务的缓存与单飞锁条目
+    /// Evicts cache entries and singleflight locks for removed services.
     pub(super) fn retain_keys(&self, keep: impl Fn(&str, &str) -> bool) {
         self.entries.lock().retain(|(s, n), _| keep(s, n));
         self.in_flight
@@ -92,7 +92,7 @@ impl DockerMemoryCache {
             .retain(|(s, n), lock| Arc::strong_count(lock) > 1 || keep(s, n));
     }
 
-    /// 带 TTL 缓存与并发防风暴单飞锁的异步采样
+    /// Samples memory asynchronously using TTL caching and singleflight deduplication.
     pub(super) async fn sample_or_fetch<F, Fut>(
         &self,
         key: &(String, String),
@@ -139,7 +139,7 @@ impl DockerMemoryCache {
     }
 }
 
-/// 采样单个容器或 Compose 多容器栈工作集内存总字节数
+/// Samples total working-set memory bytes for a single container or Compose stack.
 async fn sample_docker_target_memory(
     client: &DockerClient,
     target: &DockerMemoryTarget,
@@ -182,7 +182,7 @@ async fn sample_docker_target_memory(
     }
 }
 
-/// Docker 容器时间戳日志游标去重器
+/// Timestamp cursor deduplicator for Docker container log polling.
 pub(super) struct DockerLogCursor {
     pub(super) since_sec: i64,
     last_ts: Option<(i64, u32)>,
@@ -249,7 +249,7 @@ impl DockerLogCursor {
 }
 
 impl ManagedRuntimeManager {
-    /// 并发刷新全部运行中 Docker 单容器与 Compose 栈的 5 秒 TTL 内存缓存
+    /// Concurrently refreshes the 5-second TTL memory cache for all running Docker containers and Compose stacks.
     pub async fn refresh_docker_memory(&self) {
         let targets: Vec<((String, String), u64, DockerMemoryTarget)> = {
             let map = self.records.lock();
@@ -312,7 +312,7 @@ impl ManagedRuntimeManager {
         while join_set.join_next().await.is_some() {}
     }
 
-    /// 通过本机 Docker Engine API 启动或接入托管容器并等待就绪
+    /// Starts or attaches a managed Docker container via the local Engine API and waits for readiness.
     pub(super) async fn start_docker_container_locked(
         self: &Arc<Self>,
         ctx: LaunchContext<'_>,
@@ -332,7 +332,7 @@ impl ManagedRuntimeManager {
         } = ctx;
 
         if start_cancel.is_cancelled() {
-            return Err("已取消等待托管服务就绪".into());
+            return Err("cancelled while waiting for managed service readiness".into());
         }
         let client = self.docker_client.clone();
         let container_name = plan
@@ -356,19 +356,19 @@ impl ManagedRuntimeManager {
 
         let needs_start = match (docker_mode, existing) {
             (DockerManagedMode::Compose, _) => {
-                let msg = "Docker compose 模式需经 Compose 编排运行时启动".to_string();
+                let msg = "Docker compose mode must start via the Compose runtime".to_string();
                 self.mark_failed(scope, name, &msg);
                 return Err(msg);
             }
             (DockerManagedMode::Attach, None) => {
-                let msg = format!("Docker attach 容器 `{container_name}` 不存在");
+                let msg = format!("Docker attach container `{container_name}` not found");
                 self.mark_failed(scope, name, &msg);
                 return Err(msg);
             }
             (DockerManagedMode::Attach, Some(info)) => !info.running,
             (DockerManagedMode::Managed, existing_opt) => {
                 let image = plan.docker_image.clone().ok_or_else(|| {
-                    let msg = format!("Docker 托管服务 `{name}` 缺少 image 配置");
+                    let msg = format!("Docker managed service `{name}` is missing `image` config");
                     self.mark_failed(scope, name, &msg);
                     msg
                 })?;
@@ -399,7 +399,7 @@ impl ManagedRuntimeManager {
                             .is_some_and(|v| v == "true");
                         if !is_zevan_managed {
                             let msg = format!(
-                                "容器 `{container_name}` 已存在但并非由 Zevan 创建托管，为避免误删请改用 attach 模式或更换 containerName"
+                                "container `{container_name}` already exists but is not managed by Zevan; use attach mode or a different containerName"
                             );
                             self.mark_failed(scope, name, &msg);
                             return Err(msg);
@@ -411,7 +411,7 @@ impl ManagedRuntimeManager {
                         if hash_matches {
                             !info.running
                         } else {
-                            // 仅托管模式在规格变更时停止并移除旧容器后按新配置重建
+                            // Only managed mode stops, removes, and recreates the container when spec hash changes
                             if info.running
                                 && let Err(err) = client
                                     .stop_container(&container_name, managed.stop_grace_sec)
@@ -429,7 +429,7 @@ impl ManagedRuntimeManager {
                                 && !check_local_port_available(port).await
                             {
                                 let msg = format!(
-                                    "端口 {port} 已被外部进程占用，无法重建 Docker 托管服务 `{name}`"
+                                    "port {port} is occupied by an external process; cannot recreate Docker managed service `{name}`"
                                 );
                                 self.mark_failed(scope, name, &msg);
                                 return Err(msg);
@@ -446,7 +446,7 @@ impl ManagedRuntimeManager {
                             && !check_local_port_available(port).await
                         {
                             let msg = format!(
-                                "端口 {port} 已被外部进程占用，无法启动 Docker 托管服务 `{name}`"
+                                "port {port} is occupied by an external process; cannot start Docker managed service `{name}`"
                             );
                             self.mark_failed(scope, name, &msg);
                             return Err(msg);
@@ -468,7 +468,7 @@ impl ManagedRuntimeManager {
                 && !check_local_port_available(port).await
             {
                 let msg = format!(
-                    "端口 {port} 已被外部进程占用，无法启动 Docker 容器 `{container_name}`"
+                    "port {port} is occupied by an external process; cannot start Docker container `{container_name}`"
                 );
                 self.mark_failed(scope, name, &msg);
                 return Err(msg);
@@ -525,7 +525,7 @@ impl ManagedRuntimeManager {
             });
         }
 
-        // 在探活前挂载容器退出监视与纳秒游标日志抓取，秒退可立即感知并留存崩溃日志
+        // Attach exit watcher and nanosecond log poller before readiness polling to capture fast crashes
         let mgr = Arc::clone(self);
         let logs = self.logs.clone();
         let watch_client = client.clone();
@@ -566,7 +566,7 @@ impl ManagedRuntimeManager {
                                 watch_exited.store(true, Ordering::Release);
                                 if watch_ready.load(Ordering::Acquire) {
                                     let detail = format!(
-                                        "Docker 容器 `{watch_container}` 已退出（{}）",
+                                        "Docker container `{watch_container}` exited ({})",
                                         info.status
                                     );
                                     mgr.handle_unexpected_exit(UnexpectedExitContext {
@@ -588,7 +588,7 @@ impl ManagedRuntimeManager {
                                 watch_exited.store(true, Ordering::Release);
                                 if watch_ready.load(Ordering::Acquire) {
                                     let detail =
-                                        format!("Docker 容器 `{watch_container}` 已被移除");
+                                        format!("Docker container `{watch_container}` was removed");
                                     mgr.handle_unexpected_exit(UnexpectedExitContext {
                                         scope: watch_scope,
                                         name: watch_name,
@@ -630,14 +630,16 @@ impl ManagedRuntimeManager {
             }
             monitor_ct.cancel();
             let _ = self.take_generation_stop_handle(&key, generation);
-            // attach 模式绑定原有运行中容器时，探活失败绝不误停外部容器
+            // Never stop an external container adopted via attach mode if readiness probing fails
             let should_stop = docker_mode == DockerManagedMode::Managed || started_by_zevan;
             if should_stop
                 && let Err(stop_err) = client
                     .stop_container(&container_name, managed.stop_grace_sec)
                     .await
             {
-                tracing::warn!("启动失败后停止 Docker 容器 `{container_name}` 失败: {stop_err}");
+                tracing::warn!(
+                    "failed to stop Docker container `{container_name}` after startup failure: {stop_err}"
+                );
             }
             if !start_cancel.is_cancelled() {
                 self.mark_failed(scope, name, &err_msg);
@@ -653,7 +655,7 @@ impl ManagedRuntimeManager {
                     .stop_container(&container_name, managed.stop_grace_sec)
                     .await;
             }
-            return Err("已取消等待托管服务就绪".into());
+            return Err("cancelled while waiting for managed service readiness".into());
         }
 
         ready_reached.store(true, Ordering::Release);
@@ -684,7 +686,7 @@ mod tests {
             },
         ];
         cursor.ingest(batch1, &store, "global", "dk");
-        // 同一秒重拉返回已见行加新增纳秒行
+        // Re-polling the same second returns seen lines plus newly emitted nanosecond lines
         let batch2 = vec![
             DockerTimestampedLogLine {
                 stream: DockerLogStream::Stdout,
@@ -717,7 +719,7 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let clock = Arc::new(Mutex::new(Instant::now()));
 
-        // 并发请求同一过期键，单飞锁确保仅触发一次底层采集
+        // Concurrent requests for the same expired key coalesce via singleflight into one underlying fetch
         let mut set = tokio::task::JoinSet::new();
         for _ in 0..4 {
             let c = cache.clone();
@@ -743,7 +745,7 @@ mod tests {
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-        // 5s TTL 内命中缓存不重采
+        // Requests within the 5s TTL return the cached value without re-fetching
         *clock.lock() += Duration::from_secs(4);
         let hit = cache
             .sample_or_fetch(
@@ -759,7 +761,7 @@ mod tests {
         assert_eq!(hit, Some(128 * 1024 * 1024));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-        // 超过 5s TTL 后重新采集
+        // Requests past the 5s TTL trigger a fresh fetch
         *clock.lock() += Duration::from_secs(2);
         let refreshed = cache
             .sample_or_fetch(
@@ -775,7 +777,7 @@ mod tests {
         assert_eq!(refreshed, Some(256 * 1024 * 1024));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
 
-        // 休眠后缓存立即失效，且在途采样返回时若已非运行态不回写旧值
+        // Invalidate clears cache immediately and in-flight fetches do not write back stale values after sleep
         cache.invalidate(&key);
         assert_eq!(cache.get_fresh(&key, *clock.lock()), None);
         let stopped_res = cache

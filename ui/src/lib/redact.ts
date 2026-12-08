@@ -3,13 +3,13 @@ export const REDACTED_PLACEHOLDER = '<REDACTED>';
 export const REDACTED_MARKER = '[REDACTED]';
 
 export interface RedactedTextSegment {
-  // 文本切片内容
+  // Text slice content
   text: string;
-  // 是否为脱敏占位标记
+  // Whether this slice is a redaction placeholder marker
   redacted: boolean;
 }
 
-/** 判断文本是否包含脱敏占位标记 */
+/** Check whether text contains a redaction placeholder marker */
 export function containsRedactedMarker(text: string): boolean {
   return (
     text.includes(REDACTED_MASK) ||
@@ -18,7 +18,7 @@ export function containsRedactedMarker(text: string): boolean {
   );
 }
 
-/** 按脱敏占位标记拆分文本片段供高亮渲染 */
+/** Split text into segments around redaction markers for highlighted rendering */
 export function splitRedactedSegments(
   text: string,
   marker: string = REDACTED_MARKER,

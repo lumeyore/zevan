@@ -10,6 +10,7 @@ import { ZevanGlyph } from '@/components/zevan-glyph';
 import {
   fetchRuntimeMemory,
   type OverviewResponse,
+  type ResolvedLanguage,
   type RuntimeMemoryResponse,
   sleepAllUpstreams,
   sleepUpstream,
@@ -21,53 +22,41 @@ import {
   type MemoryUsageLevel,
   resolveMemoryUsageLevel,
 } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
 import { type Layer, openLayer, ownsEscape } from '@/lib/layers';
+import { getActiveLocale } from '@/lib/locale-store';
 import { resolveProjectTagStyle } from '@/lib/palette';
 import { useTheme } from '@/lib/theme';
 import { appToast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
 export interface ResourceUsageChild {
-  // 服务作用域
   scope: string;
-  // 服务原始名称
   name: string;
-  // 服务展示名称
   displayName: string;
-  // 服务图标配置
   icon: string | null;
-  // 所属项目名称
   projectName: string | null;
-  // 所属项目色标
   projectColor: string | null;
-  // 子进程 PID
   pid: number | null;
-  // 托管容器名称
   containerName: string | null;
-  // Compose 编排项目名
   composeProject: string | null;
-  // 是否为 Docker Compose 多容器栈
   isCompose: boolean;
-  // 子进程常驻内存字节数
   memoryBytes: number | null;
-  // 是否处于唤醒过渡态
   starting: boolean;
 }
 
 export interface ResourceUsageSummary {
-  // 网关主进程常驻内存字节数
   selfMemoryBytes: number | null;
-  // 运行中或唤醒中的托管与 STDIO 子项
   children: ResourceUsageChild[];
-  // 主进程与全部子项的合并总内存字节数
   totalMemoryBytes: number | null;
 }
 
-/** 筛选运行中托管或 STDIO 子进程并汇总总内存占用 */
+/** Filter running managed or STDIO child processes and sum total memory usage */
 export function buildResourceUsageSummary(
   overview: OverviewResponse | null,
   upstreams: UpstreamSummary[],
   liveMemory?: RuntimeMemoryResponse | null,
+  locale?: ResolvedLanguage,
 ): ResourceUsageSummary {
   const projectMap = new Map<string, { name: string; color: string | null }>();
   for (const proj of overview?.projects || []) {
@@ -130,15 +119,16 @@ export function buildResourceUsageSummary(
     });
   }
 
+  const activeLocale = locale ?? getActiveLocale();
   children.sort((a, b) => {
     if (a.memoryBytes != null && b.memoryBytes != null && a.memoryBytes !== b.memoryBytes) {
       return b.memoryBytes - a.memoryBytes;
     }
     if (a.memoryBytes != null && b.memoryBytes == null) return -1;
     if (a.memoryBytes == null && b.memoryBytes != null) return 1;
-    const nameDiff = a.displayName.localeCompare(b.displayName, 'zh-CN');
+    const nameDiff = a.displayName.localeCompare(b.displayName, activeLocale);
     if (nameDiff !== 0) return nameDiff;
-    return `${a.scope}/${a.name}`.localeCompare(`${b.scope}/${b.name}`);
+    return `${a.scope}/${a.name}`.localeCompare(`${b.scope}/${b.name}`, activeLocale);
   });
 
   const hasAnyMemory = selfMemoryBytes != null || children.some((c) => c.memoryBytes != null);
@@ -169,17 +159,13 @@ const POPOVER_GAP_PX = 8;
 const VIEWPORT_PADDING_PX = 8;
 
 export interface ResourcePopoverLayout {
-  // 浮层左边缘像素坐标
   left: number;
-  // 浮层底边缘像素坐标
   bottom: number;
-  // 浮层宽度像素值
   width: number;
-  // 动效缩放原点
   transformOrigin: string;
 }
 
-/** 按侧栏展开或收起态计算资源占用浮层位置与锁定宽度 */
+/** Compute popover position and locked width based on sidebar expanded/collapsed state */
 export function computeResourcePopoverLayout(
   rect: Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom' | 'width'>,
   viewport: { width: number; height: number },
@@ -206,7 +192,7 @@ export function computeResourcePopoverLayout(
   return { left, bottom, width, transformOrigin: 'bottom left' };
 }
 
-/** 返回内存占用档位对应的文字与圆点色阶类 */
+/** Return text and dot color classes for a memory severity tier */
 export function getMemoryUsageToneClasses(level: MemoryUsageLevel): {
   textClass: string;
   dotClass: string;
@@ -235,7 +221,7 @@ export function getMemoryUsageToneClasses(level: MemoryUsageLevel): {
   }
 }
 
-/** 侧边栏底部全局进程内存汇总入口与明细浮层 */
+/** Sidebar footer global process memory summary trigger and breakdown popover */
 export function SidebarResourceUsage({
   overview,
   upstreams,
@@ -245,7 +231,9 @@ export function SidebarResourceUsage({
   onRefreshUsage,
 }: SidebarResourceUsageProps) {
   const { resolved } = useTheme();
+  const { locale, t, plural } = useI18n();
   const isDark = resolved === 'dark';
+  const memoryTitle = t('terms.memory');
   const reduce = useReducedMotion();
 
   const [open, setOpen] = useState(false);
@@ -273,7 +261,7 @@ export function SidebarResourceUsage({
     };
   }, []);
 
-  // 登录态清空或总览重置时清理实时内存快照，收起浮层保留最新读数
+  // Clear live memory snapshot when auth resets or overview clears; keep latest reading when popover closes
   useEffect(() => {
     if (!overview) {
       setLiveMemory(null);
@@ -300,8 +288,8 @@ export function SidebarResourceUsage({
   }, []);
 
   const summary = useMemo(
-    () => buildResourceUsageSummary(overview, upstreams, liveMemory),
-    [overview, upstreams, liveMemory],
+    () => buildResourceUsageSummary(overview, upstreams, liveMemory, locale),
+    [overview, upstreams, liveMemory, locale],
   );
   const runningCount = summary.children.length;
   const totalLabel =
@@ -315,7 +303,7 @@ export function SidebarResourceUsage({
 
   const hasOverview = overview !== null;
 
-  // 窗口可见且已认证时按展开 5s / 收起 15s 自动轮询轻量内存端点，切后台立即停表，回前台立刻拉取并恢复
+  // Poll lightweight memory endpoint while visible and authenticated (5s open / 15s closed), pausing in background
   useEffect(() => {
     if (!hasOverview) return;
     const intervalMs = open ? POPOVER_REFRESH_INTERVAL_MS : COLLAPSED_REFRESH_INTERVAL_MS;
@@ -368,13 +356,13 @@ export function SidebarResourceUsage({
     );
   }, [collapsed]);
 
-  // 展开前同步对齐触发器宽度与坐标，避免首帧闪跳
+  // Align trigger width and coordinates synchronously before expanding to prevent first-frame jump
   useLayoutEffect(() => {
     if (!open) return;
     updatePopoverPosition();
   }, [open, updatePopoverPosition]);
 
-  // 打开浮层时接入全局层栈并监听外部点击、Escape 与尺寸变化
+  // Register popover in global layer stack and listen for outside clicks, Escape, and resize
   useEffect(() => {
     if (!open) return;
 
@@ -429,12 +417,15 @@ export function SidebarResourceUsage({
     try {
       await sleepUpstream(child.scope, child.name);
       if (!mountedRef.current) return;
-      appToast.success(`已休眠 ${child.displayName}`);
+      appToast.success(t('overview.resource.sleepSuccess', { name: child.displayName }));
       onRefresh();
       pollRuntimeMemory();
     } catch (err: unknown) {
       if (mountedRef.current) {
-        appToast.error(`休眠 ${child.displayName} 失败`, getErrorMessage(err));
+        appToast.error(
+          t('overview.resource.sleepFailed', { name: child.displayName }),
+          getErrorMessage(err),
+        );
       }
     } finally {
       if (mountedRef.current) {
@@ -454,12 +445,19 @@ export function SidebarResourceUsage({
       const res = await sleepAllUpstreams();
       if (!mountedRef.current) return;
       const totalSlept = res.sleptCount || 0;
-      appToast.success(totalSlept > 0 ? `已休眠 ${totalSlept} 个运行中实例` : '暂无运行中实例');
+      appToast.success(
+        totalSlept > 0
+          ? plural(totalSlept, {
+              one: t('overview.resource.sleepAllSuccessOne'),
+              other: t('overview.resource.sleepAllSuccess', { count: totalSlept }),
+            })
+          : t('overview.resource.sleepAllNone'),
+      );
       onRefresh();
       pollRuntimeMemory();
     } catch (err: unknown) {
       if (mountedRef.current) {
-        appToast.error('全部休眠失败', getErrorMessage(err));
+        appToast.error(t('overview.resource.sleepAllFailed'), getErrorMessage(err));
       }
     } finally {
       if (mountedRef.current) {
@@ -471,11 +469,15 @@ export function SidebarResourceUsage({
   const collapsedTooltip =
     summary.totalMemoryBytes != null
       ? runningCount > 0
-        ? `资源占用 ${totalLabel} · ${runningCount} 子进程`
-        : `资源占用 ${totalLabel}`
+        ? t('overview.resource.collapsedWithMemChildren', {
+            title: memoryTitle,
+            total: totalLabel,
+            count: runningCount,
+          })
+        : t('overview.resource.collapsedWithMem', { title: memoryTitle, total: totalLabel })
       : runningCount > 0
-        ? `资源占用 · ${runningCount} 子进程`
-        : '资源占用';
+        ? t('overview.resource.collapsedWithChildren', { title: memoryTitle, count: runningCount })
+        : memoryTitle;
 
   const popoverNode =
     typeof document !== 'undefined'
@@ -486,7 +488,7 @@ export function SidebarResourceUsage({
                 key="sidebar-resource-usage-popover"
                 ref={panelRef}
                 role="dialog"
-                aria-label="资源占用"
+                aria-label={memoryTitle}
                 initial={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.97, y: 4 }}
                 animate={{
                   opacity: 1,
@@ -507,20 +509,28 @@ export function SidebarResourceUsage({
                 }}
                 className="fixed z-50 overflow-hidden rounded-[10px] border border-border-strong bg-popover text-popover-foreground shadow-[0_12px_32px_-8px_rgba(15,23,42,0.2)] dark:shadow-[0_14px_36px_-8px_rgba(0,0,0,0.62)]"
               >
-                {/* 顶部标题与总计 */}
+                {/* Popover header and total memory summary */}
                 <div className="flex items-center justify-between gap-2 border-b border-border px-2.5 py-2">
-                  <span className="truncate text-[0.75rem] font-semibold text-foreground">
-                    资源占用
+                  <span
+                    title={memoryTitle}
+                    className="min-w-0 truncate text-[0.75rem] font-semibold text-foreground"
+                  >
+                    {memoryTitle}
                   </span>
-                  <span className="inline-flex shrink-0 items-center gap-1 text-[0.6875rem] tabular-nums text-ink-3">
-                    <span>总计</span>
-                    <span className={cn('font-mono font-semibold', totalTone.textClass)}>
+                  <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[0.6875rem] tabular-nums text-ink-3">
+                    <span>{t('overview.resource.totalLabel')}</span>
+                    <span
+                      className={cn(
+                        'whitespace-nowrap font-mono font-semibold',
+                        totalTone.textClass,
+                      )}
+                    >
                       {totalLabel}
                     </span>
                   </span>
                 </div>
 
-                {/* Zevan 本体主进程行 */}
+                {/* Zevan main gateway process row */}
                 <div className="flex items-center justify-between gap-2 px-2.5 py-2">
                   <div className="flex min-w-0 items-center gap-2">
                     <div className="grid size-5.5 shrink-0 place-items-center rounded-[5px] bg-[linear-gradient(180deg,#27292e_0%,#111214_100%)] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.12)] dark:bg-none dark:bg-[#ffffff]">
@@ -531,13 +541,13 @@ export function SidebarResourceUsage({
                         Zevan
                       </span>
                       <span className="shrink-0 rounded-[4px] bg-secondary px-1 py-[1px] text-[0.625rem] font-medium text-ink-3">
-                        本体
+                        {t('overview.resource.coreBadge')}
                       </span>
                     </div>
                   </div>
                   <span
                     className={cn(
-                      'shrink-0 font-mono text-[0.71875rem] tabular-nums',
+                      'shrink-0 whitespace-nowrap font-mono text-[0.71875rem] tabular-nums',
                       selfTone.textClass,
                     )}
                   >
@@ -545,11 +555,11 @@ export function SidebarResourceUsage({
                   </span>
                 </div>
 
-                {/* 运行中托管与 STDIO MCP 子项 */}
+                {/* Running managed and STDIO MCP subprocesses */}
                 <div className="border-t border-border p-1">
                   {runningCount === 0 ? (
                     <div className="px-2 py-2.5 text-center text-[0.71875rem] text-ink-3">
-                      无运行中子进程
+                      {t('overview.resource.noChildren')}
                     </div>
                   ) : (
                     <div className="max-h-[248px] space-y-0.5 overflow-y-auto">
@@ -568,7 +578,7 @@ export function SidebarResourceUsage({
                             ? `Compose · ${child.composeProject}`
                             : 'Compose'
                           : child.containerName
-                            ? `容器 ${child.containerName}`
+                            ? t('overview.resource.containerLabel', { name: child.containerName })
                             : child.pid != null
                               ? `PID ${child.pid}`
                               : null;
@@ -595,13 +605,17 @@ export function SidebarResourceUsage({
                                 className="mt-0.5 size-5 shrink-0 rounded-[5px]"
                               />
                               <div className="min-w-0 flex-1">
-                                <span className="block truncate text-[0.71875rem] leading-tight font-medium text-foreground">
+                                <span
+                                  title={child.displayName}
+                                  className="block truncate text-[0.71875rem] leading-tight font-medium text-foreground"
+                                >
                                   {child.displayName}
                                 </span>
                                 {hasSecondaryMeta && (
                                   <div className="mt-0.5 flex min-w-0 items-center gap-1">
                                     {projStyle && child.projectName && (
                                       <span
+                                        title={child.projectName}
                                         className="inline-flex max-w-[72px] shrink-0 items-center gap-1 rounded-[4px] border px-1 py-0 text-[0.625rem] font-medium"
                                         style={{
                                           backgroundColor: projStyle.backgroundColor,
@@ -617,12 +631,15 @@ export function SidebarResourceUsage({
                                       </span>
                                     )}
                                     {child.starting && (
-                                      <span className="shrink-0 text-[0.625rem] font-medium text-amber-700 dark:text-amber-300">
-                                        启动中…
+                                      <span className="shrink-0 whitespace-nowrap text-[0.625rem] font-medium text-amber-700 dark:text-amber-300">
+                                        {t('status.starting')}
                                       </span>
                                     )}
                                     {subMeta && (
-                                      <span className="min-w-0 truncate font-mono text-[0.625rem] text-ink-3">
+                                      <span
+                                        title={subMeta}
+                                        className="min-w-0 truncate font-mono text-[0.625rem] text-ink-3"
+                                      >
                                         {subMeta}
                                       </span>
                                     )}
@@ -634,7 +651,7 @@ export function SidebarResourceUsage({
                             <div className="flex shrink-0 items-center gap-1">
                               <span
                                 className={cn(
-                                  'font-mono text-[0.6875rem] tabular-nums',
+                                  'whitespace-nowrap font-mono text-[0.6875rem] tabular-nums',
                                   childTone.textClass,
                                 )}
                               >
@@ -642,7 +659,9 @@ export function SidebarResourceUsage({
                               </span>
                               <Tooltip
                                 content={
-                                  sleepingKeys[key] ? '休眠中…' : `休眠 ${child.displayName}`
+                                  sleepingKeys[key]
+                                    ? t('overview.resource.sleeping')
+                                    : t('overview.resource.sleepItem', { name: child.displayName })
                                 }
                                 side="top"
                                 sideOffset={5}
@@ -650,7 +669,9 @@ export function SidebarResourceUsage({
                                 <button
                                   type="button"
                                   disabled={isBusy}
-                                  aria-label={`休眠 ${child.displayName}`}
+                                  aria-label={t('overview.resource.sleepItem', {
+                                    name: child.displayName,
+                                  })}
                                   onClick={() => void handleSleepOne(child)}
                                   className="relative inline-flex size-6 shrink-0 items-center justify-center rounded-[5px] border border-border bg-card text-ink-2 transition-colors hover:border-border-strong hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 disabled:opacity-50 cursor-pointer after:content-[''] after:absolute after:-inset-1"
                                 >
@@ -665,11 +686,10 @@ export function SidebarResourceUsage({
                   )}
                 </div>
 
-                {/* 底栏全部休眠操作 */}
                 {runningCount > 0 && (
-                  <div className="flex items-center justify-between gap-2 border-t border-border px-2.5 py-2">
-                    <span className="truncate text-[0.6875rem] tabular-nums text-ink-3">
-                      {runningCount} 运行中
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-t border-border px-2.5 py-2">
+                    <span className="min-w-0 truncate text-[0.6875rem] tabular-nums text-ink-3">
+                      {t('overview.resource.runningCount', { count: runningCount })}
                     </span>
                     <Button
                       size="xs"
@@ -679,7 +699,11 @@ export function SidebarResourceUsage({
                       className="h-6 shrink-0 rounded-[6px] px-2 text-[0.6875rem]"
                     >
                       <Moon className="size-3" />
-                      <span>{sleepingAll ? '休眠中…' : '全部休眠'}</span>
+                      <span>
+                        {sleepingAll
+                          ? t('overview.resource.sleeping')
+                          : t('overview.resource.sleepAll')}
+                      </span>
                     </Button>
                   </div>
                 )}
@@ -697,7 +721,7 @@ export function SidebarResourceUsage({
           <button
             ref={triggerRef}
             type="button"
-            aria-label="资源占用"
+            aria-label={memoryTitle}
             aria-expanded={open}
             aria-haspopup="dialog"
             onClick={() => setOpen((v) => !v)}
@@ -739,12 +763,14 @@ export function SidebarResourceUsage({
               aria-hidden="true"
               className={cn('size-[6px] shrink-0 rounded-full', totalTone.dotClass)}
             />
-            <span className="truncate font-medium">资源占用</span>
+            <span title={memoryTitle} className="min-w-0 truncate font-medium">
+              {memoryTitle}
+            </span>
           </span>
-          <span className="flex shrink-0 items-center gap-1">
+          <span className="flex shrink-0 items-center gap-1 whitespace-nowrap">
             <span
               className={cn(
-                'font-mono text-[0.71875rem] font-medium tabular-nums',
+                'whitespace-nowrap font-mono text-[0.71875rem] font-medium tabular-nums',
                 totalTone.textClass,
               )}
             >

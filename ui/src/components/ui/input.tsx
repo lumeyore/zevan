@@ -2,7 +2,7 @@ import * as React from 'react';
 import { cn } from '@/lib/utils';
 
 export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
-  // 激活错误态红框
+  // Activate error red border
   error?: boolean;
 }
 
@@ -27,7 +27,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
 Input.displayName = 'Input';
 
 export interface TextareaProps extends React.TextareaHTMLAttributes<HTMLTextAreaElement> {
-  // 激活错误态红框
+  // Activate error red border
   error?: boolean;
 }
 
@@ -51,13 +51,13 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
 Textarea.displayName = 'Textarea';
 
 export interface LabelProps extends React.LabelHTMLAttributes<HTMLLabelElement> {
-  // 渲染必填星号标识
+  // Render required asterisk indicator
   required?: boolean;
 }
 
 export function Label({ className, required, children, ...props }: LabelProps) {
   return (
-    // biome-ignore lint/a11y/noLabelWithoutControl: 通用表单标签封装，调用方通过 htmlFor 或嵌套控件关联输入项
+    // biome-ignore lint/a11y/noLabelWithoutControl: generic form label wrapper; callers associate inputs via htmlFor or nesting
     <label
       className={cn('block text-[0.75rem] font-medium text-ink-2 select-none', className)}
       {...props}
@@ -73,13 +73,13 @@ export function Label({ className, required, children, ...props }: LabelProps) {
 }
 
 export interface FieldErrorProps {
-  // 行内校验错误文案
+  // Inline validation error message
   message?: string | null;
-  // 附加类名
+  // Extra class name
   className?: string;
 }
 
-/** 渲染输入框下方的行内错误文案 */
+/** Render inline validation error text below an input */
 export function FieldError({ message, className }: FieldErrorProps) {
   if (!message) return null;
   return (

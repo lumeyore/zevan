@@ -20,298 +20,29 @@ import {
   DialogTitle,
   getPopoverMotionProps,
 } from '@/components/ui/overlays';
-import {
-  type CallUpstreamToolResult,
-  callUpstreamTool,
-  type PlaygroundContentBlock,
-} from '@/lib/api';
+import { type CallUpstreamToolResult, callUpstreamTool } from '@/lib/api';
 import { formatDuration, formatDurationExactMs } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
+import { translate } from '@/lib/locale-store';
 import { useCopyFeedback } from '@/lib/toast';
+import {
+  type ArgsJsonValidationResult,
+  buildInitialArgsJson,
+  formatPlaygroundOutput,
+  type ParsedSchemaParam,
+  parseToolSchemaParams,
+  validateArgsJson,
+} from '@/lib/tool-playground';
 import { cn } from '@/lib/utils';
 
-export interface ParsedSchemaParam {
-  name: string;
-  typeLabel: string;
-  required: boolean;
-  defaultText?: string;
-  enumText?: string;
-  description?: string;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function resolveSchemaTypeLabel(prop: Record<string, unknown>): string {
-  if (typeof prop.type === 'string') {
-    if (prop.type === 'array' && isPlainRecord(prop.items)) {
-      const itemType = resolveSchemaTypeLabel(prop.items);
-      return itemType && itemType !== 'any' ? `array<${itemType}>` : 'array';
-    }
-    return prop.type;
-  }
-  if (Array.isArray(prop.type)) {
-    const parts = prop.type.filter((item): item is string => typeof item === 'string');
-    if (parts.length > 0) return parts.join(' | ');
-  }
-  const unionCandidates = Array.isArray(prop.anyOf)
-    ? prop.anyOf
-    : Array.isArray(prop.oneOf)
-      ? prop.oneOf
-      : null;
-  if (unionCandidates) {
-    const labels = unionCandidates
-      .filter(isPlainRecord)
-      .map((item) => resolveSchemaTypeLabel(item))
-      .filter((label) => label && label !== 'any');
-    if (labels.length > 0) {
-      return Array.from(new Set(labels)).join(' | ');
-    }
-  }
-  if (Array.isArray(prop.enum) && prop.enum.length > 0) {
-    return 'enum';
-  }
-  return 'any';
-}
-
-/** 解析 MCP 工具 JSON Schema 的 properties 与 required 并前置必填项 */
-export function parseToolSchemaParams(
-  inputSchema?: Record<string, unknown> | null,
-): ParsedSchemaParam[] {
-  if (!isPlainRecord(inputSchema) || !isPlainRecord(inputSchema.properties)) {
-    return [];
-  }
-
-  const requiredSet = new Set<string>(
-    Array.isArray(inputSchema.required)
-      ? inputSchema.required.filter((item): item is string => typeof item === 'string')
-      : [],
-  );
-
-  const params: ParsedSchemaParam[] = [];
-  for (const [name, rawProp] of Object.entries(inputSchema.properties)) {
-    const prop = isPlainRecord(rawProp) ? rawProp : {};
-    const defaultText =
-      'default' in prop && prop.default !== undefined ? JSON.stringify(prop.default) : undefined;
-
-    let enumText: string | undefined;
-    if (Array.isArray(prop.enum) && prop.enum.length > 0) {
-      enumText = prop.enum.map((item) => JSON.stringify(item)).join(' / ');
-    } else if ('const' in prop && prop.const !== undefined) {
-      enumText = JSON.stringify(prop.const);
-    }
-
-    const description =
-      typeof prop.description === 'string' && prop.description.trim()
-        ? prop.description.trim()
-        : undefined;
-
-    params.push({
-      name,
-      typeLabel: resolveSchemaTypeLabel(prop),
-      required: requiredSet.has(name),
-      defaultText,
-      enumText,
-      description,
-    });
-  }
-
-  return params.sort((a, b) => Number(b.required) - Number(a.required));
-}
-
-function buildPlaceholderValue(schema: Record<string, unknown>, depth = 0): unknown {
-  if ('default' in schema && schema.default !== undefined) {
-    return schema.default;
-  }
-  if (Array.isArray(schema.enum) && schema.enum.length > 0) {
-    return schema.enum[0];
-  }
-  if ('const' in schema && schema.const !== undefined) {
-    return schema.const;
-  }
-
-  let primaryType: string | undefined;
-  if (typeof schema.type === 'string') {
-    primaryType = schema.type;
-  } else if (Array.isArray(schema.type)) {
-    primaryType = schema.type.find(
-      (item): item is string => typeof item === 'string' && item !== 'null',
-    );
-  } else {
-    const unionCandidates = Array.isArray(schema.anyOf)
-      ? schema.anyOf
-      : Array.isArray(schema.oneOf)
-        ? schema.oneOf
-        : null;
-    const firstNonNull = unionCandidates?.find(
-      (item) => isPlainRecord(item) && item.type !== 'null',
-    );
-    if (isPlainRecord(firstNonNull)) {
-      return buildPlaceholderValue(firstNonNull, depth + 1);
-    }
-  }
-
-  switch (primaryType) {
-    case 'string':
-      return '';
-    case 'integer':
-    case 'number':
-      return 0;
-    case 'boolean':
-      return false;
-    case 'array':
-      return [];
-    case 'object':
-      return depth < 2 ? buildObjectFromRequiredFields(schema, depth + 1) : {};
-    default:
-      return '';
-  }
-}
-
-function buildObjectFromRequiredFields(
-  schema: Record<string, unknown>,
-  depth = 0,
-): Record<string, unknown> {
-  const requiredNames = Array.isArray(schema.required)
-    ? schema.required.filter((item): item is string => typeof item === 'string')
-    : [];
-  if (requiredNames.length === 0) {
-    return {};
-  }
-  const properties = isPlainRecord(schema.properties) ? schema.properties : {};
-  const out: Record<string, unknown> = {};
-  for (const fieldName of requiredNames) {
-    const fieldSchema = properties[fieldName];
-    out[fieldName] = isPlainRecord(fieldSchema) ? buildPlaceholderValue(fieldSchema, depth) : '';
-  }
-  return out;
-}
-
-/** 按入参结构生成初始模板 */
-export function buildInitialArgsJson(inputSchema?: Record<string, unknown> | null): string {
-  if (!isPlainRecord(inputSchema)) {
-    return '{}';
-  }
-  const obj = buildObjectFromRequiredFields(inputSchema, 0);
-  return Object.keys(obj).length === 0 ? '{}' : JSON.stringify(obj, null, 2);
-}
-
-export type ArgsJsonValidationResult =
-  | { valid: true; value: Record<string, unknown> }
-  | { valid: false; error: string };
-
-/** 校验试运行入参 JSON 对象 */
-export function validateArgsJson(raw: string): ArgsJsonValidationResult {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return {
-      valid: false,
-      error: '请输入合法的 JSON 对象（无参数可填写 {}）',
-    };
-  }
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    if (!isPlainRecord(parsed)) {
-      return {
-        valid: false,
-        error: '入参根节点必须为 JSON 对象（例如 {}），不支持数组或标量',
-      };
-    }
-    return { valid: true, value: parsed };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : '语法错误';
-    return { valid: false, error: `JSON 语法错误：${msg}` };
-  }
-}
-
-function tryPrettyJsonText(rawText: string): { text: string; parsed?: unknown } {
-  const trimmed = rawText.trim();
-  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
-    return { text: rawText };
-  }
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    return { text: JSON.stringify(parsed, null, 2), parsed };
-  } catch {
-    return { text: rawText };
-  }
-}
-
-function formatContentBlock(block: PlaygroundContentBlock): string {
-  if (block.type === 'text' && typeof block.text === 'string') {
-    return tryPrettyJsonText(block.text).text;
-  }
-  if (block.type === 'image') {
-    const mime = block.mimeType || 'image';
-    const len = typeof block.data === 'string' ? block.data.length : 0;
-    return `[图片 ${mime} · Base64 长度 ${len}]`;
-  }
-  if (block.type === 'audio') {
-    const mime = block.mimeType || 'audio';
-    const len = typeof block.data === 'string' ? block.data.length : 0;
-    return `[音频 ${mime} · Base64 长度 ${len}]`;
-  }
-  if (block.type === 'resource' && isPlainRecord(block.resource)) {
-    const uri = typeof block.resource.uri === 'string' ? block.resource.uri : '';
-    if (typeof block.resource.text === 'string') {
-      return uri ? `[资源 ${uri}]\n${block.resource.text}` : block.resource.text;
-    }
-    return JSON.stringify(block.resource, null, 2);
-  }
-  if (block.type === 'resource_link') {
-    const label = [block.name, block.uri].filter(Boolean).join(' · ');
-    return label ? `[资源链接] ${label}` : JSON.stringify(block, null, 2);
-  }
-  return JSON.stringify(block, null, 2);
-}
-
-/** 格式化试运行响应文本 */
-export function formatPlaygroundOutput(result: CallUpstreamToolResult): string {
-  if (!result.ok && !result.isError) {
-    return result.error || '调用失败';
-  }
-
-  const blocks = Array.isArray(result.content) ? result.content : [];
-  const hasStructured = result.structuredContent !== undefined && result.structuredContent !== null;
-
-  // 去重 `CallToolResult::structured()` 附带的重复文本块
-  let skipDuplicateTextBlock = false;
-  if (
-    hasStructured &&
-    blocks.length === 1 &&
-    blocks[0]?.type === 'text' &&
-    typeof blocks[0].text === 'string'
-  ) {
-    const maybeParsed = tryPrettyJsonText(blocks[0].text);
-    if (
-      maybeParsed.parsed !== undefined &&
-      JSON.stringify(maybeParsed.parsed) === JSON.stringify(result.structuredContent)
-    ) {
-      skipDuplicateTextBlock = true;
-    }
-  }
-
-  const sections: string[] = [];
-  if (!skipDuplicateTextBlock && blocks.length > 0) {
-    sections.push(blocks.map(formatContentBlock).join('\n\n'));
-  }
-  if (hasStructured) {
-    const structuredText = JSON.stringify(result.structuredContent, null, 2);
-    if (sections.length > 0) {
-      sections.push(`structuredContent:\n${structuredText}`);
-    } else {
-      sections.push(structuredText);
-    }
-  }
-
-  if (sections.length > 0) {
-    return sections.join('\n\n');
-  }
-  if (result.error) {
-    return result.error;
-  }
-  return '（工具返回空内容）';
-}
+export {
+  type ArgsJsonValidationResult,
+  buildInitialArgsJson,
+  formatPlaygroundOutput,
+  type ParsedSchemaParam,
+  parseToolSchemaParams,
+  validateArgsJson,
+};
 
 export interface ToolPlaygroundTarget {
   originalName: string;
@@ -331,7 +62,7 @@ export interface ToolPlaygroundCardProps {
   onAfterRun?: () => void;
 }
 
-/** 渲染右下角非阻塞单工具试运行悬浮卡片及宽窗视图 */
+/** Render bottom-right non-blocking single-tool playground card and expanded view */
 export function ToolPlaygroundCard({
   open,
   onOpenChange,
@@ -343,6 +74,7 @@ export function ToolPlaygroundCard({
   isToolAllowed,
   onAfterRun,
 }: ToolPlaygroundCardProps) {
+  const { t, locale } = useI18n();
   const [argsText, setArgsText] = useState('{}');
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<CallUpstreamToolResult | null>(null);
@@ -382,9 +114,15 @@ export function ToolPlaygroundCard({
     resetCopied();
   }, [open, scope, upstreamName, toolOriginalName, resetCopied]);
 
-  const validation = useMemo(() => validateArgsJson(argsText), [argsText]);
+  const validation = useMemo(() => {
+    void locale;
+    return validateArgsJson(argsText);
+  }, [argsText, locale]);
   const schemaParams = useMemo(() => parseToolSchemaParams(tool?.inputSchema), [tool?.inputSchema]);
-  const formattedOutput = useMemo(() => (result ? formatPlaygroundOutput(result) : ''), [result]);
+  const formattedOutput = useMemo(() => {
+    void locale;
+    return result ? formatPlaygroundOutput(result) : '';
+  }, [result, locale]);
 
   const handleResetTemplate = () => setArgsText(buildInitialArgsJson(tool?.inputSchema));
   const handleFormatArgs = () => {
@@ -411,7 +149,10 @@ export function ToolPlaygroundCard({
         isError: false,
         durationMs: 0,
         content: [],
-        error: err instanceof Error && err.message ? err.message : '试运行请求失败',
+        error:
+          err instanceof Error && err.message
+            ? err.message
+            : translate('upstreams.playground.requestFailed'),
       });
     } finally {
       if (mountedRef.current && seq === runSeqRef.current) {
@@ -422,7 +163,7 @@ export function ToolPlaygroundCard({
 
   const handleCopyResult = async () => {
     if (!formattedOutput) return;
-    await copyResult(formattedOutput, '已复制响应 JSON');
+    await copyResult(formattedOutput, t('upstreams.playground.copiedJson'));
   };
 
   const reduce = useReducedMotion();
@@ -432,14 +173,14 @@ export function ToolPlaygroundCard({
   const renderStatusBadge = () => {
     const dur = result ? formatDuration(result.durationMs) : '';
     const [variant, text] = running
-      ? (['warning', '调用中…'] as const)
+      ? (['warning', t('upstreams.playground.calling')] as const)
       : !result
-        ? (['secondary', '待运行'] as const)
+        ? (['secondary', t('upstreams.playground.ready')] as const)
         : result.ok
           ? (['success', `${dur} · 200 OK`] as const)
           : result.isError
-            ? (['warning', `${dur} · 工具错误`] as const)
-            : (['danger', `${dur} · 调用失败`] as const);
+            ? (['warning', t('upstreams.playground.statusToolError', { duration: dur })] as const)
+            : (['danger', t('upstreams.playground.statusCallFailed', { duration: dur })] as const);
     return (
       <Badge
         variant={variant}
@@ -457,7 +198,9 @@ export function ToolPlaygroundCard({
         <div className="flex min-h-[72px] items-center justify-center gap-2 rounded-[8px] border border-amber-500/35 bg-amber-500/10 px-3 py-3.5 text-[0.75rem] font-medium text-amber-800 dark:border-amber-400/35 dark:bg-amber-400/14 dark:text-amber-300">
           <ArrowsClockwise className="size-3.5 shrink-0 animate-spin" />
           <span className="truncate">
-            正在调用 {upstreamName}__{tool.originalName}…
+            {t('upstreams.playground.callingTool', {
+              tool: `${upstreamName}__${tool.originalName}`,
+            })}
           </span>
         </div>
       );
@@ -466,7 +209,7 @@ export function ToolPlaygroundCard({
     if (result === null) {
       return (
         <div className="flex min-h-[72px] items-center justify-center rounded-[8px] border border-dashed border-border-strong bg-card-subtle px-3 py-3.5 text-center text-[0.75rem] text-ink-3">
-          点击「运行测试」查看返回结果
+          {t('upstreams.playground.runPrompt')}
         </div>
       );
     }
@@ -474,7 +217,7 @@ export function ToolPlaygroundCard({
     return (
       <div className="flex min-h-0 flex-col gap-1.5">
         <div className="flex items-center justify-between gap-2 text-[0.6875rem] text-ink-3">
-          <span className="font-medium text-ink-2">响应结果</span>
+          <span className="font-medium text-ink-2">{t('upstreams.playground.responseTitle')}</span>
           <button
             type="button"
             onClick={() => void handleCopyResult()}
@@ -486,7 +229,7 @@ export function ToolPlaygroundCard({
             )}
           >
             <CopyStateIcon copied={copied} className="size-3" />
-            <span>{copied ? '已复制' : '复制 JSON'}</span>
+            <span>{copied ? t('common.copied') : t('upstreams.playground.copyJson')}</span>
           </button>
         </div>
 
@@ -511,22 +254,21 @@ export function ToolPlaygroundCard({
     <>
       {!expanded && (
         <motion.section
-          aria-label={`单工具试运行 ${tool.originalName}`}
+          aria-label={t('upstreams.playground.cardAria', { name: tool.originalName })}
           {...getPopoverMotionProps(reduce)}
           className="absolute right-3.5 bottom-3.5 z-30 flex w-[468px] max-w-[calc(100%-28px)] origin-bottom-right flex-col gap-2.5 rounded-[10px] border border-border-strong bg-popover p-4 text-popover-foreground shadow-[0_20px_44px_-14px_rgba(15,23,42,0.22),0_0_0_1px_rgba(17,18,20,0.08)] dark:shadow-[0_22px_48px_-14px_rgba(0,0,0,0.65),0_0_0_1px_rgba(255,255,255,0.1)]"
         >
-          {/* 顶栏标题、状态徽章与展开关闭 */}
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-1.5">
               <strong className="shrink-0 text-[0.8125rem] font-semibold text-foreground">
-                单工具试运行
+                {t('upstreams.playground.title')}
               </strong>
               <span className="truncate rounded-[6px] border border-border bg-secondary px-2 py-0.5 font-mono text-[0.6875rem] font-semibold text-foreground">
                 {tool.originalName}
               </span>
               {!isToolAllowed && (
                 <Badge variant="warning" className="shrink-0 rounded-[5px] px-1.5 py-[1px]">
-                  仅调试
+                  {t('upstreams.playground.debugOnly')}
                 </Badge>
               )}
             </div>
@@ -541,11 +283,11 @@ export function ToolPlaygroundCard({
                 className="h-6 rounded-[6px] px-1.5 text-[0.6875rem] text-ink-2 hover:text-foreground"
               >
                 <ArrowsOutSimple className="size-3" />
-                展开
+                {t('upstreams.playground.expand')}
               </Button>
               <button
                 type="button"
-                aria-label="关闭试运行卡"
+                aria-label={t('upstreams.playground.closeAria')}
                 onClick={() => onOpenChange(false)}
                 className="relative inline-flex size-6 items-center justify-center rounded-[6px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-1"
               >
@@ -555,7 +297,7 @@ export function ToolPlaygroundCard({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-1.5 text-[0.6875rem] text-ink-3">
-            <span className="font-medium text-ink-2">请求参数</span>
+            <span className="font-medium text-ink-2">{t('upstreams.playground.paramsLabel')}</span>
             <div className="flex items-center gap-1">
               <button
                 type="button"
@@ -563,7 +305,7 @@ export function ToolPlaygroundCard({
                 onClick={handleResetTemplate}
                 className="rounded-[5px] px-1.5 py-0.5 text-[0.65625rem] text-ink-2 transition-colors hover:bg-surface-hover hover:text-foreground disabled:opacity-45 cursor-pointer"
               >
-                重置
+                {t('upstreams.playground.reset')}
               </button>
               <button
                 type="button"
@@ -571,12 +313,11 @@ export function ToolPlaygroundCard({
                 onClick={handleFormatArgs}
                 className="rounded-[5px] px-1.5 py-0.5 text-[0.65625rem] text-ink-2 transition-colors hover:bg-surface-hover hover:text-foreground disabled:opacity-45 cursor-pointer"
               >
-                格式化
+                {t('upstreams.playground.format')}
               </button>
             </div>
           </div>
 
-          {/* 入参编辑区 */}
           <div className="space-y-1.5">
             {schemaParams.length > 0 && (
               <div className="flex flex-wrap items-center gap-1 text-[0.65625rem]">
@@ -606,7 +347,7 @@ export function ToolPlaygroundCard({
               </div>
             )}
             <Textarea
-              aria-label="试运行入参 JSON"
+              aria-label={t('upstreams.playground.argsAria')}
               value={argsText}
               onChange={(e) => setArgsText(e.target.value)}
               onKeyDown={(e) => {
@@ -631,10 +372,9 @@ export function ToolPlaygroundCard({
             )}
           </div>
 
-          {/* 执行动作条 */}
           <div className="flex items-center justify-between gap-2">
             <span className="truncate font-mono text-[0.6875rem] text-ink-3">
-              {upstreamTitle || upstreamName} · {scope === 'global' ? '全局' : scope}
+              {upstreamTitle || upstreamName} · {scope === 'global' ? t('common.global') : scope}
             </span>
             <Button
               type="button"
@@ -655,16 +395,20 @@ export function ToolPlaygroundCard({
               ) : (
                 <Play weight="fill" className="size-3 translate-x-[0.5px]" />
               )}
-              <span>{running ? '调用中…' : result ? '重新测试' : '运行测试'}</span>
+              <span>
+                {running
+                  ? t('upstreams.playground.calling')
+                  : result
+                    ? t('upstreams.playground.runAgain')
+                    : t('upstreams.playground.runTest')}
+              </span>
             </Button>
           </div>
 
-          {/* 三态结果反馈区 */}
           {renderFeedbackBody(false)}
         </motion.section>
       )}
 
-      {/* 展开宽大弹窗视图 */}
       <Dialog
         open={open && expanded}
         onOpenChange={(nextOpen) => {
@@ -684,16 +428,18 @@ export function ToolPlaygroundCard({
                   {upstreamTitle || upstreamName}
                 </span>
                 <span className="inline-flex items-center rounded-[6px] border border-border bg-card-subtle px-1.5 py-0.5 text-[0.6875rem] text-ink-3">
-                  {scope === 'global' ? '全局' : `项目: ${scope}`}
+                  {scope === 'global'
+                    ? t('common.global')
+                    : t('upstreams.playground.projectScope', { scope })}
                 </span>
                 {!isToolAllowed && (
                   <Badge variant="warning" className="rounded-[6px]">
-                    当前未对客户端开放 · 仅调试
+                    {t('upstreams.playground.notExposedDebugOnly')}
                   </Badge>
                 )}
               </div>
               <DialogDescription className="text-[0.75rem]">
-                {tool.description?.trim() || '填写请求参数并运行测试'}
+                {tool.description?.trim() || t('upstreams.playground.defaultDesc')}
               </DialogDescription>
             </div>
 
@@ -707,14 +453,16 @@ export function ToolPlaygroundCard({
                 className="h-6.5 rounded-[6px] px-2 text-[0.6875rem]"
               >
                 <ArrowsInSimple className="size-3" />
-                还原浮层
+                {t('upstreams.playground.collapse')}
               </Button>
             </div>
           </div>
 
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <Label htmlFor="playground-wide-args">入参 JSON (arguments)</Label>
+              <Label htmlFor="playground-wide-args">
+                {t('upstreams.playground.wideArgsLabel')}
+              </Label>
               <div className="flex items-center gap-1.5">
                 <Button
                   type="button"
@@ -725,7 +473,7 @@ export function ToolPlaygroundCard({
                   className="h-6 rounded-[6px] px-2 text-[0.6875rem]"
                 >
                   <ArrowsClockwise className="size-3" />
-                  重置模板
+                  {t('upstreams.playground.resetTemplate')}
                 </Button>
                 <Button
                   type="button"
@@ -736,7 +484,7 @@ export function ToolPlaygroundCard({
                   className="h-6 rounded-[6px] px-2 text-[0.6875rem]"
                 >
                   <Code className="size-3" />
-                  格式化
+                  {t('upstreams.playground.format')}
                 </Button>
               </div>
             </div>
@@ -783,7 +531,7 @@ export function ToolPlaygroundCard({
                   <span>{validation.error}</span>
                 </span>
               ) : (
-                <span className="text-ink-3">按 Ctrl + Enter 快捷运行</span>
+                <span className="text-ink-3">{t('upstreams.playground.shortcutHint')}</span>
               )}
               <div className="flex items-center gap-2">
                 <Button
@@ -793,7 +541,7 @@ export function ToolPlaygroundCard({
                   onClick={() => onOpenChange(false)}
                   className="h-7 rounded-[7px] px-2.5 text-[0.75rem]"
                 >
-                  关闭试运行
+                  {t('upstreams.playground.closePlayground')}
                 </Button>
                 <Button
                   type="button"
@@ -807,7 +555,13 @@ export function ToolPlaygroundCard({
                   ) : (
                     <Play weight="fill" className="size-3 translate-x-[0.5px]" />
                   )}
-                  <span>{running ? '调用中…' : result ? '重新测试' : '运行测试'}</span>
+                  <span>
+                    {running
+                      ? t('upstreams.playground.calling')
+                      : result
+                        ? t('upstreams.playground.runAgain')
+                        : t('upstreams.playground.runTest')}
+                  </span>
                 </Button>
               </div>
             </div>

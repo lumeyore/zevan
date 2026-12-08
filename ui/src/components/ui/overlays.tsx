@@ -3,6 +3,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog';
 import * as React from 'react';
 import { Drawer, type DrawerProps } from '@/components/motion/drawer';
 import { EASE_OUT } from '@/lib/ease';
+import { useI18n } from '@/lib/i18n';
 import { openLayer } from '@/lib/layers';
 import { mergeRefs } from '@/lib/merge-refs';
 import { cn } from '@/lib/utils';
@@ -11,16 +12,16 @@ export const Dialog = DialogPrimitive.Root;
 export const DialogTrigger = DialogPrimitive.Trigger;
 export const DialogClose = DialogPrimitive.Close;
 
-/** 主画布非滚动抽屉遮罩挂载节点标识 */
+/** Mount element ID for the non-scrolling main-canvas drawer backdrop */
 export const APP_MAIN_OVERLAY_HOST_ID = 'zevan-main-overlay-root';
 
-/** 悬浮层克制进场过渡 */
+/** Subtle entrance transition for popovers */
 export const OVERLAY_ENTER_TRANSITION = { duration: 0.15, ease: EASE_OUT } as const;
 
-/** 悬浮层克制退场过渡 */
+/** Subtle exit transition for popovers */
 export const OVERLAY_EXIT_TRANSITION = { duration: 0.11, ease: EASE_OUT } as const;
 
-/** 生成悬浮层克制进出场动效参数 */
+/** Build subtle entrance/exit motion props for popovers */
 export function getPopoverMotionProps(reduced: boolean | null, ready = true) {
   const hidden = reduced ? { opacity: 0 } : { opacity: 0, scale: 0.97 };
   return {
@@ -34,7 +35,7 @@ export function getPopoverMotionProps(reduced: boolean | null, ready = true) {
   };
 }
 
-/** 解析悬浮层按定位方向的缩放原点 */
+/** Resolve transform origin based on popover placement side */
 export function resolvePopoverTransformOrigin(placement?: string): string {
   const [side = 'bottom', align] = (placement ?? 'bottom-start').split('-');
   const v = side === 'top' ? 'bottom' : side === 'bottom' ? 'top' : 'center';
@@ -51,7 +52,7 @@ export function resolvePopoverTransformOrigin(placement?: string): string {
   return `${v} ${h}`;
 }
 
-/** 将已挂载的模态弹窗注册到全局焦点与按键层栈 */
+/** Register mounted modal dialog into the global focus and Escape layer stack */
 function DialogLayerBridge({ contentRef }: { contentRef: React.RefObject<HTMLDivElement | null> }) {
   React.useLayoutEffect(
     () =>
@@ -64,6 +65,9 @@ function DialogLayerBridge({ contentRef }: { contentRef: React.RefObject<HTMLDiv
   );
   return null;
 }
+
+/** Portal host for floating menus opened inside a Radix Dialog so focus, scroll, and dismissal stay within the modal boundary */
+export const DialogPortalContainerContext = React.createContext<HTMLElement | null>(null);
 
 export const DialogOverlay = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Overlay>,
@@ -81,8 +85,10 @@ export const DialogContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>
 >(({ className, children, ...props }, ref) => {
+  const { t } = useI18n();
   const contentRef = React.useRef<HTMLDivElement | null>(null);
-  const mergedRef = React.useMemo(() => mergeRefs(contentRef, ref), [ref]);
+  const [portalContainer, setPortalContainer] = React.useState<HTMLDivElement | null>(null);
+  const mergedRef = React.useMemo(() => mergeRefs(contentRef, setPortalContainer, ref), [ref]);
 
   return (
     <DialogPrimitive.Portal>
@@ -96,9 +102,11 @@ export const DialogContent = React.forwardRef<
         {...props}
       >
         <DialogLayerBridge contentRef={contentRef} />
-        {children}
+        <DialogPortalContainerContext.Provider value={portalContainer}>
+          {children}
+        </DialogPortalContainerContext.Provider>
         <DialogPrimitive.Close
-          aria-label="关闭弹窗"
+          aria-label={t('common.closeDialog')}
           className="absolute right-3.5 top-3.5 inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-1"
         >
           <X className="size-3.5" />
@@ -147,7 +155,7 @@ export function DialogFooter({ className, ...props }: React.HTMLAttributes<HTMLD
 const APP_DRAWER_PANEL_SURFACE =
   'max-w-none overflow-hidden rounded-[12px] border border-border bg-card text-foreground shadow-[0_16px_40px_-12px_rgba(15,23,42,0.18),0_0_0_1px_rgba(15,23,42,0.04)] dark:shadow-[0_20px_48px_-12px_rgba(0,0,0,0.62),0_0_0_1px_rgba(255,255,255,0.06)]';
 
-/** 解析应用悬浮侧抽屉的遮罩与面板定位类 */
+/** Resolve backdrop and panel positioning classes for the floating side drawer */
 export function resolveAppDrawerLayout(
   side: 'left' | 'right',
   contained: boolean,
@@ -173,7 +181,7 @@ export function resolveAppDrawerLayout(
   };
 }
 
-/** 渲染锚定于主画布非滚动视口层的悬浮侧抽屉 */
+/** Render floating side drawer anchored to the non-scrolling main-canvas viewport layer */
 export function AppDrawer({
   side = 'right',
   className,

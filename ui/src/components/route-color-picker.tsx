@@ -9,6 +9,7 @@ import {
   OVERLAY_EXIT_TRANSITION,
   resolvePopoverTransformOrigin,
 } from '@/components/ui/overlays';
+import { useI18n } from '@/lib/i18n';
 import {
   hexToRgb,
   isHexColor,
@@ -22,11 +23,11 @@ import {
 import { useTheme } from '@/lib/theme';
 import { cn } from '@/lib/utils';
 
-// 彩虹色环渐变定义
+// Conic rainbow wheel gradient definition
 const RAINBOW_CONIC_BG =
   'conic-gradient(from 0deg, #F58514, #F9CA10, #3BCE54, #23C6E7, #1D73ED, #9139D0, #E02985, #F58514)';
 
-/** 渲染路由色标联动实景预览标签 */
+/** Render live preview badge synced with route color selection */
 export function RouteColorPreviewTag({
   color,
   label,
@@ -65,42 +66,43 @@ export function RouteColorPreviewTag({
 }
 
 interface EyeDropperResult {
-  // 采样十六进制色值
+  // Sampled hex color value
   sRGBHex: string;
 }
 
 interface EyeDropperInstance {
-  // 打开系统屏幕取色器
+  // Open system screen eyedropper
   open: () => Promise<EyeDropperResult>;
 }
 
 declare global {
   interface Window {
-    // 浏览器原生取色器构造器
+    // Browser native EyeDropper constructor
     EyeDropper?: new () => EyeDropperInstance;
   }
 }
 
 export interface RouteColorPickerProps {
-  // 当前色标值
+  // Current color value
   value: string | null | undefined;
-  // 色标变更回调
+  // Color change callback
   onChange: (hex: string) => void;
-  // 承载表面类型：card/popover
+  // Host surface variant: card/popover
   surface?: 'card' | 'popover';
-  // 容器附加类名
+  // Extra container class name
   className?: string;
 }
 
 const STEP_ROWS = [1, 2, 3] as const;
 
-/** 全站统一 12×4 圆形路由色标选择器 */
+/** Shared 12x4 circular route color picker */
 export function RouteColorPicker({
   value,
   onChange,
   surface = 'card',
   className,
 }: RouteColorPickerProps) {
+  const { t } = useI18n();
   const reduce = useReducedMotion();
   const activeHex = useMemo(() => normalizePickerColorHex(value), [value]);
   const isCustomColor = useMemo(() => !isPresetRouteColor(activeHex), [activeHex]);
@@ -127,7 +129,7 @@ export function RouteColorPicker({
     setHexDraft(activeHex);
   }, [activeHex]);
 
-  // 同步计算 2D 色盘悬浮层坐标
+  // Synchronously compute 2D color popover coordinates
   useLayoutEffect(() => {
     if (!popoverOpen || !rainbowBtnRef.current || !popoverRef.current) return;
     const referenceEl = rainbowBtnRef.current;
@@ -146,7 +148,7 @@ export function RouteColorPicker({
     return autoUpdate(referenceEl, floatingEl, update);
   }, [popoverOpen]);
 
-  // 点击外部或按 Esc 关闭悬浮色盘
+  // Close floating color picker on outside click or Escape
   useEffect(() => {
     if (!popoverOpen) return;
     const onPointerDown = (ev: MouseEvent) => {
@@ -173,19 +175,19 @@ export function RouteColorPicker({
 
   const rgb = useMemo(() => hexToRgb(activeHex), [activeHex]);
 
-  // 处理预设圆点选择
+  // Handle preset swatch selection
   const handleSelectSwatch = (hex: string) => {
     onChange(hex.toUpperCase());
   };
 
-  // 处理 2D 色盘拖拽变更
+  // Handle 2D color picker drag change
   const handlePickerChange = (nextHex: string) => {
     const upper = nextHex.toUpperCase();
     setHexDraft(upper);
     onChange(upper);
   };
 
-  // 处理 HEX 文本框输入
+  // Handle HEX input text change
   const handleHexInputChange = (raw: string) => {
     const cleaned = raw.startsWith('#') ? raw.slice(0, 7) : `#${raw.slice(0, 6)}`;
     setHexDraft(cleaned.toUpperCase());
@@ -194,7 +196,7 @@ export function RouteColorPicker({
     }
   };
 
-  // 处理 RGB 单通道输入
+  // Handle single RGB channel input change
   const handleRgbChannelChange = (channel: 'r' | 'g' | 'b', raw: string) => {
     const parsed = raw.trim() === '' ? 0 : Number.parseInt(raw, 10);
     if (Number.isNaN(parsed)) return;
@@ -205,7 +207,7 @@ export function RouteColorPicker({
     onChange(nextHex);
   };
 
-  // 调用系统屏幕吸管取色
+  // Invoke native screen eyedropper
   const handleEyeDropper = async () => {
     if (!window.EyeDropper) return;
     try {
@@ -217,7 +219,7 @@ export function RouteColorPicker({
         onChange(upper);
       }
     } catch {
-      // 用户取消取色时静默退出
+      // Exit silently when user cancels color sampling
     }
   };
 
@@ -225,9 +227,8 @@ export function RouteColorPicker({
     <div
       className={cn('relative w-fit max-w-full select-none', className)}
       role="group"
-      aria-label="路由色标选择"
+      aria-label={t('projects.color.pickerAria')}
     >
-      {/* 首行 12 预设色点与右侧操作区 */}
       <div className="flex items-center px-1 py-1">
         <div className="grid shrink-0 grid-cols-12 gap-2">
           {ROUTE_COLOR_FAMILIES.map((family) => {
@@ -239,7 +240,7 @@ export function RouteColorPicker({
                 key={family.id}
                 type="button"
                 title={`${family.label} (${hex})`}
-                aria-label={`选择${family.label}主色 ${hex}`}
+                aria-label={t('projects.color.selectPrimaryAria', { label: family.label, hex })}
                 aria-pressed={selected}
                 onClick={() => handleSelectSwatch(hex)}
                 className={cn(
@@ -261,16 +262,20 @@ export function RouteColorPicker({
           })}
         </div>
 
-        {/* 预设区与自定义区细竖分隔线 */}
+        {/* Hairline vertical divider between presets and custom controls */}
         <span aria-hidden="true" className="mx-2.5 h-4 w-px shrink-0 bg-border" />
 
-        {/* 自定义色钮与色阶展开按钮 */}
+        {/* Custom swatch trigger and tonal ramp expand button */}
         <div className="flex shrink-0 items-center gap-1.5">
           <button
             ref={rainbowBtnRef}
             type="button"
-            title={isCustomColor ? `自定义颜色 (${activeHex})` : '自定义颜色'}
-            aria-label="打开自定义色盘"
+            title={
+              isCustomColor
+                ? t('projects.color.customWithHex', { hex: activeHex })
+                : t('projects.color.custom')
+            }
+            aria-label={t('projects.color.openCustomAria')}
             aria-expanded={popoverOpen}
             onClick={() => setPopoverOpen((prev) => !prev)}
             className={cn(
@@ -306,7 +311,11 @@ export function RouteColorPicker({
 
           <button
             type="button"
-            aria-label={expanded ? '收起更多色阶' : '展开更多色阶'}
+            aria-label={
+              expanded
+                ? t('projects.color.collapseShadesAria')
+                : t('projects.color.expandShadesAria')
+            }
             aria-expanded={expanded}
             onClick={() => setExpanded((prev) => !prev)}
             className="grid size-6 shrink-0 place-items-center rounded-[6px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
@@ -323,7 +332,7 @@ export function RouteColorPicker({
         </div>
       </div>
 
-      {/* 展开态阶梯色块 */}
+      {/* Expanded tonal ramp swatches */}
       <div
         className={cn(
           'grid transition-[grid-template-rows,opacity]',
@@ -347,7 +356,7 @@ export function RouteColorPicker({
                       type="button"
                       tabIndex={expanded ? 0 : -1}
                       title={`${family.label} ${stepIdx + 1} (${hex})`}
-                      aria-label={`选择${family.label}色阶 ${hex}`}
+                      aria-label={t('projects.color.selectShadeAria', { label: family.label, hex })}
                       aria-pressed={selected}
                       onClick={() => handleSelectSwatch(hex)}
                       className={cn(
@@ -373,14 +382,14 @@ export function RouteColorPicker({
         </div>
       </div>
 
-      {/* 自定义 2D 悬浮色盘 */}
+      {/* Custom 2D floating color popover */}
       <AnimatePresence onExitComplete={() => setFloatingCoords(null)}>
         {popoverOpen && (
           <motion.div
             key="route-color-popover"
             ref={popoverRef}
             role="dialog"
-            aria-label="自定义颜色选择器"
+            aria-label={t('projects.color.customDialogAria')}
             initial={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.97 }}
             animate={
               floatingCoords
@@ -412,15 +421,15 @@ export function RouteColorPicker({
             }
             className="zv-color-popover z-50 w-[248px] space-y-3 rounded-[10px] border border-border-strong bg-popover p-3 text-popover-foreground shadow-[0_12px_32px_-8px_rgba(15,23,42,0.18),0_0_0_1px_rgba(15,23,42,0.04)] dark:shadow-[0_16px_38px_-8px_rgba(0,0,0,0.62)]"
           >
-            {/* 饱和度面板与色相控制条 */}
+            {/* Saturation panel and hue slider */}
             <div className="relative">
               <HexColorPicker color={activeHex} onChange={handlePickerChange} />
               <div className="absolute bottom-[-6px] left-0 flex h-6 items-center gap-1.5">
                 {supportsEyeDropper && (
                   <button
                     type="button"
-                    title="屏幕取色"
-                    aria-label="屏幕吸管取色"
+                    title={t('projects.color.eyedropperTitle')}
+                    aria-label={t('projects.color.eyedropperAria')}
                     onClick={() => void handleEyeDropper()}
                     className="relative grid size-6 shrink-0 place-items-center rounded-[6px] border border-border bg-card-subtle text-ink-2 transition-colors hover:border-border-strong hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-1"
                   >
@@ -435,11 +444,11 @@ export function RouteColorPicker({
               </div>
             </div>
 
-            {/* 颜色数值格式切换与输入 */}
+            {/* Color format switcher and value inputs */}
             <div className="flex items-center gap-1.5 pt-1">
               <button
                 type="button"
-                aria-label="切换颜色数值格式"
+                aria-label={t('projects.color.toggleFormatAria')}
                 onClick={() => setInputMode((m) => (m === 'hex' ? 'rgb' : 'hex'))}
                 className="inline-flex h-7 shrink-0 items-center gap-1 rounded-[6px] border border-border bg-card-subtle px-2 text-[0.6875rem] font-semibold text-ink-2 transition-colors hover:border-border-strong hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer"
               >
@@ -450,7 +459,7 @@ export function RouteColorPicker({
               {inputMode === 'hex' ? (
                 <input
                   type="text"
-                  aria-label="HEX 色值"
+                  aria-label={t('projects.color.hexValueAria')}
                   value={hexDraft}
                   spellCheck={false}
                   onChange={(e) => handleHexInputChange(e.target.value)}
@@ -465,7 +474,7 @@ export function RouteColorPicker({
                       type="number"
                       min={0}
                       max={255}
-                      aria-label={`${ch.toUpperCase()} 分量`}
+                      aria-label={t('projects.color.channelAria', { channel: ch.toUpperCase() })}
                       value={rgb[ch]}
                       onChange={(e) => handleRgbChannelChange(ch, e.target.value)}
                       className="h-7 w-full min-w-0 rounded-[6px] border border-border bg-card-subtle px-1.5 text-center font-mono text-[0.71875rem] font-medium tabular-nums text-foreground transition-colors [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none focus:border-border-strong focus:bg-card focus:outline-none"

@@ -2,10 +2,6 @@
 import type { ConflictSourceItem } from "./ConflictSourceItem";
 
 /**
- * 同名多来源汇总组
+ * Conflict group across multiple sources with the same scope and upstream name.
  */
-export type ConflictGroup = { suggestedScope: string, suggestedName: string, 
-/**
- * 多份候选指纹是否存在差异
- */
-hasDifference: boolean, sources: Array<ConflictSourceItem>, };
+export type ConflictGroup = { suggestedScope: string, suggestedName: string, hasDifference: boolean, sources: Array<ConflictSourceItem>, };

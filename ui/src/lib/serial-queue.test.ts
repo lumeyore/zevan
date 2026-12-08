@@ -32,7 +32,7 @@ describe('createSerialWriteQueue', () => {
     expect(await third).toBe('third');
     expect(trace).toEqual(['start-1:1', 'end-1:2', 'start-2:2', 'start-3:2', 'end-3:3']);
 
-    // 状态为空时安全跳过
+    // Safely no-ops when state is empty
     state = null;
     expect(await enqueue(async () => 'never')).toBeUndefined();
   });

@@ -1,19 +1,19 @@
-/** 高开销工具阈值（≥1k 字符单元） */
+/** High-cost tool threshold (>= 1k token units) */
 export const HEAVY_TOOL_TOKEN_THRESHOLD = 1000;
 
-/** 批量停用零调用工具的最小冷启动观察窗口（24 小时） */
+/** Minimum cold-start observation window (24h) before bulk-disabling zero-call tools */
 export const COLD_START_MIN_AGE_SEC = 24 * 3600;
 
-/** 批量停用零调用工具的首日高活跃豁免阈值（7 日累计调用次数） */
+/** First-day high-activity exemption threshold (7-day cumulative calls) for bulk-disabling zero-call tools */
 export const COLD_START_MIN_CALLS = 10;
 
-/** 工具列表分段筛选维度 */
+/** Segmented filter dimensions for tool lists */
 export type ToolFilterMode = 'all' | 'heavy' | 'unused';
 
-/** 工具列表排序方式 */
+/** Sort modes for tool lists */
 export type ToolSortMode = 'default' | 'tokens_desc' | 'calls_desc';
 
-/** 参与瘦身治理与筛选的工具形状 */
+/** Minimal tool shape participating in trimming governance and filtering */
 export interface GovernableToolLike {
   originalName: string;
   exposedName?: string;
@@ -27,14 +27,14 @@ export interface GovernableToolLike {
   failed7d: number;
 }
 
-/** 工具分段筛选各桶计数 */
+/** Per-bucket counts for tool filter segments */
 export interface ToolFilterCounts {
   all: number;
   heavy: number;
   unused: number;
 }
 
-/** 批量停用零调用工具的冷启动评估结果 */
+/** Cold-start evaluation result for bulk-disabling zero-call tools */
 export interface ZeroCallTrimEligibility {
   eligible: boolean;
   hasUnusedPendingGate: boolean;
@@ -47,7 +47,7 @@ export interface ZeroCallTrimEligibility {
   totalCalls7d: number;
 }
 
-/** 纯本地零依赖提取说明文本首句 */
+/** Extract the first sentence of a description locally with zero dependencies */
 export function extractFirstSentence(raw: string): string {
   const normalized = raw.replace(/\r\n?/g, '\n').trim();
   if (!normalized) return '';
@@ -59,9 +59,9 @@ export function extractFirstSentence(raw: string): string {
   const singleLine = firstParagraph.replace(/\s*\n+\s*/g, ' ').trim();
   if (!singleLine) return '';
 
-  // 优先匹配中文句末标点
+  // Prefer CJK sentence-ending punctuation first
   const zhMatch = singleLine.match(/^(.+?[。！？])/);
-  // 匹配英文句末标点且避开小数与常见缩写
+  // Match English sentence-ending punctuation while avoiding decimals and common abbreviations
   const enMatch = singleLine.match(/^(.+?[.!?])(?=\s|$)/);
 
   const candidates: string[] = [];
@@ -80,7 +80,7 @@ export function extractFirstSentence(raw: string): string {
   return singleLine;
 }
 
-/** 判定单个工具在当前作用域是否处于启用态 */
+/** Determine whether a single tool is enabled in the active scope */
 export function isToolEffectivelyEnabled(
   tool: GovernableToolLike,
   enabledMap?: Readonly<Record<string, boolean>>,
@@ -89,7 +89,7 @@ export function isToolEffectivelyEnabled(
   return allowed && !tool.projectDisabled;
 }
 
-/** 计算冷启动保护下的批量停用零调用工具资格与节省预估 */
+/** Evaluate bulk-disable eligibility and estimated token savings under cold-start protection */
 export function evaluateZeroCallTrimEligibility(params: {
   tools: readonly GovernableToolLike[];
   catalogFetchedAt?: number | null;
@@ -137,7 +137,7 @@ export function evaluateZeroCallTrimEligibility(params: {
   };
 }
 
-/** 统计工具在各筛选分段的命中数 */
+/** Count tools matching each filter segment */
 export function countToolFilterBuckets(
   tools: readonly GovernableToolLike[],
   enabledMap?: Readonly<Record<string, boolean>>,
@@ -150,7 +150,7 @@ export function countToolFilterBuckets(
   return counts;
 }
 
-/** 按关键词、状态分段与排序规则筛选工具列表 */
+/** Filter and sort tools by keyword, status segment, and sort order */
 export function filterAndSortUpstreamTools<T extends GovernableToolLike>(
   tools: readonly T[],
   options: {

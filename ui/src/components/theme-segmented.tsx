@@ -2,17 +2,20 @@ import { Desktop, Moon, Sun } from '@phosphor-icons/react';
 import { useReducedMotion } from 'motion/react';
 import type React from 'react';
 import { EASE_OUT_CSS } from '@/lib/ease';
+import { useI18n } from '@/lib/i18n';
 import { type ThemeMode, useTheme } from '@/lib/theme';
 import { cn } from '@/lib/utils';
+import type { MessageKey } from '@/locales/types';
 
-const THEME_OPTIONS: Array<{ key: ThemeMode; icon: React.ElementType; label: string }> = [
-  { key: 'system', icon: Desktop, label: '系统' },
-  { key: 'light', icon: Sun, label: '亮色' },
-  { key: 'dark', icon: Moon, label: '暗色' },
+const THEME_OPTIONS: Array<{ key: ThemeMode; icon: React.ElementType; labelKey: MessageKey }> = [
+  { key: 'system', icon: Desktop, labelKey: 'theme.short.system' },
+  { key: 'light', icon: Sun, labelKey: 'theme.short.light' },
+  { key: 'dark', icon: Moon, labelKey: 'theme.short.dark' },
 ];
 
 export function ThemeSegmented({ className }: { className?: string }) {
   const { mode, setMode } = useTheme();
+  const { t } = useI18n();
   const reduce = useReducedMotion();
   const activeIndex = Math.max(
     0,
@@ -29,9 +32,9 @@ export function ThemeSegmented({ className }: { className?: string }) {
   return (
     <div
       role="radiogroup"
-      aria-label="外观主题"
+      aria-label={t('theme.ariaLabel')}
       className={cn(
-        'relative grid grid-cols-3 rounded-[9px] border border-border bg-card-subtle p-0.5',
+        'relative inline-grid min-w-[14rem] grid-cols-3 rounded-[9px] border border-border bg-card-subtle p-0.5',
         className,
       )}
     >
@@ -55,12 +58,12 @@ export function ThemeSegmented({ className }: { className?: string }) {
             aria-checked={selected}
             onClick={(e) => handlePick(e, opt.key)}
             className={cn(
-              'relative z-10 flex items-center justify-center gap-1 whitespace-nowrap rounded-[7px] py-1 text-[0.71875rem] font-medium transition-colors cursor-pointer select-none',
+              'relative z-10 flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[7px] px-2.5 py-1 text-[0.71875rem] font-medium transition-colors cursor-pointer select-none',
               selected ? 'text-foreground' : 'text-ink-2 hover:text-foreground',
             )}
           >
             <Icon weight={selected ? 'fill' : 'regular'} className="size-3.5 shrink-0" />
-            <span>{opt.label}</span>
+            <span>{t(opt.labelKey)}</span>
           </button>
         );
       })}

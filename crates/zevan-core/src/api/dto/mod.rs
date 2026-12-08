@@ -1,4 +1,4 @@
-//! 管理面公共、总览、调用审计响应 DTO 与 TypeScript 契约导出
+//! Shared, overview, and call audit response DTOs plus TypeScript contract exports.
 
 mod config;
 mod upstreams;
@@ -10,6 +10,7 @@ use ts_rs::TS;
 
 use crate::{
     config::{SleepPolicy, TransportKind},
+    i18n::{ResolvedLanguage, UiLanguage},
     managed::{LifecycleState, ServiceLifecycleSnapshot},
     state::ActiveSessionDto,
     store::{
@@ -20,7 +21,7 @@ use crate::{
 pub(super) use config::*;
 pub(super) use upstreams::*;
 
-/// 通用成功响应
+/// Generic success response.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -28,7 +29,7 @@ pub(super) struct OkResponse {
     pub ok: bool,
 }
 
-/// 网关健康检查响应
+/// Gateway health check response.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -40,7 +41,7 @@ pub(super) struct HealthResponse {
     pub running_instances: usize,
 }
 
-/// 上游服务展示状态枚举
+/// Display status enum for an upstream service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "lowercase")]
@@ -58,7 +59,7 @@ pub enum UpstreamStatus {
     Stopped,
 }
 
-/// 严格互斥的五态上游健康模型
+/// Mutually exclusive five-state upstream health model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "lowercase")]
@@ -84,7 +85,7 @@ impl From<LifecycleState> for UpstreamStatus {
 }
 
 impl UpstreamStatus {
-    /// 映射至严格互斥的五态健康模型
+    /// Maps display status into the mutually exclusive five-state health model.
     pub(crate) fn health(self) -> UpstreamHealth {
         match self {
             Self::Disabled => UpstreamHealth::Disabled,
@@ -100,13 +101,13 @@ impl UpstreamStatus {
         }
     }
 
-    /// 判断是否属于真实离线故障态
+    /// Returns whether the status represents a real offline failure state.
     pub(super) fn is_offline(self) -> bool {
         self.health() == UpstreamHealth::Offline
     }
 }
 
-/// 总览客户端活跃状态枚举
+/// Client activity status enum used in the overview.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "lowercase")]
@@ -116,7 +117,7 @@ pub(super) enum OverviewClientStatus {
     Idle,
 }
 
-/// 拓扑展示用最近业务调用摘要
+/// Recent business call summary for topology display.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(TS), ts(optional_fields = nullable))]
@@ -134,7 +135,7 @@ pub(super) struct RecentCallSummary {
     pub project_id: Option<String>,
 }
 
-/// 总览项目摘要条目
+/// Project summary item in the overview.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -158,7 +159,7 @@ pub(super) struct ProjectOverviewItem {
     pub online_sessions: usize,
 }
 
-/// 客户端当前关联的作用域条目
+/// Scope entry currently associated with a client.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(TS), ts(rename = "OverviewClientScope", optional_fields = nullable))]
@@ -168,7 +169,7 @@ pub(super) struct OverviewClientScopeDto {
     pub project_id: Option<String>,
 }
 
-/// 总览客户端聚合记录
+/// Aggregated client record in the overview.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(TS), ts(rename = "OverviewClientItem", optional_fields = nullable))]
@@ -190,7 +191,7 @@ pub(super) struct OverviewClientDto {
     pub accessible_server_keys: Vec<String>,
 }
 
-/// 总览右侧服务拓扑条目
+/// Right-side service topology entry in the overview.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -218,7 +219,7 @@ pub(super) struct OverviewServerItem {
     pub lifecycle: ServiceLifecycleSnapshot,
 }
 
-/// 总览入口令牌摘要条目
+/// Entry token summary item in the overview.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -233,7 +234,7 @@ pub(super) struct OverviewEntryTokenSummary {
     pub online: bool,
 }
 
-/// 总览已启用服务估算 Token 汇总
+/// Estimated token totals for enabled services in the overview.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -246,7 +247,7 @@ pub(super) struct OverviewTokenSummary {
     pub total_enabled_tokens: u64,
 }
 
-/// 总览全局服务与工具统计
+/// Global service and tool counts in the overview.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -256,7 +257,7 @@ pub(super) struct OverviewGlobalStats {
     pub tools_by_agent: IndexMap<String, usize>,
 }
 
-/// 待探测上游定位项
+/// Reference to an unprobed upstream service.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -265,7 +266,7 @@ pub(super) struct UnprobedUpstreamItem {
     pub name: String,
 }
 
-/// 异常上游实例摘要项
+/// Summary of a failed upstream instance.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -279,7 +280,7 @@ pub(super) struct FailedInstanceItem {
     pub message: String,
 }
 
-/// 总览待处理异常汇总
+/// Aggregated pending attention items in the overview.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -292,7 +293,7 @@ pub(super) struct OverviewPending {
     pub compatibility_notices: Vec<String>,
 }
 
-/// 网关总览接口完整响应
+/// Complete response payload for the gateway overview endpoint.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -320,7 +321,7 @@ pub(super) struct OverviewResponse {
     pub pending: OverviewPending,
 }
 
-/// 单个运行中服务的轻量内存快照项
+/// Lightweight memory snapshot item for a running service.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -331,7 +332,7 @@ pub(super) struct RuntimeServiceMemoryItem {
     pub memory_bytes: Option<u64>,
 }
 
-/// 轻量运行时内存采样响应
+/// Lightweight runtime memory sampling response.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -341,7 +342,7 @@ pub(super) struct RuntimeMemoryResponse {
     pub services: Vec<RuntimeServiceMemoryItem>,
 }
 
-/// 在线与近期会话列表响应
+/// Response for listing active and recent sessions.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -350,7 +351,7 @@ pub(super) struct SessionsListResponse {
     pub recent: Vec<SessionRecord>,
 }
 
-/// 手动同步冻结会话工具列表响应
+/// Response for manually syncing tool lists of frozen sessions.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -358,7 +359,7 @@ pub(super) struct SyncSessionToolsResponse {
     pub synced: usize,
 }
 
-/// 管理面调用日志摘要条目
+/// Admin API summary item for a call audit log.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(TS), ts(rename = "CallRecord"))]
@@ -380,7 +381,7 @@ pub(super) struct CallRecordDto {
 }
 
 impl CallRecordDto {
-    /// 从存储调用记录与客户端预设类型构造响应条目
+    /// Builds a response DTO from a stored call record and resolved client kind.
     pub(super) fn from_record(rec: CallRecord, client_kind: Option<String>) -> Self {
         Self {
             id: rec.id,
@@ -398,7 +399,7 @@ impl CallRecordDto {
     }
 }
 
-/// 管理面单条调用详情响应
+/// Admin API response for a single call detail record.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(TS), ts(rename = "CallDetailRecord"))]
@@ -428,7 +429,7 @@ pub(super) struct CallDetailRecordDto {
 }
 
 impl CallDetailRecordDto {
-    /// 从存储调用详情与客户端预设类型构造响应条目
+    /// Builds a response DTO from a stored call detail record and resolved client kind.
     pub(super) fn from_detail(rec: CallDetailRecord, client_kind: Option<String>) -> Self {
         Self {
             id: rec.id,
@@ -452,7 +453,7 @@ impl CallDetailRecordDto {
     }
 }
 
-/// 分页调用日志列表响应
+/// Paginated call audit log response.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -466,7 +467,7 @@ pub(super) struct CallListResponse {
     pub status_counts: CallStatusCounts,
 }
 
-/// 清空调用日志响应
+/// Response for clearing call audit logs.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -476,7 +477,7 @@ pub(super) struct ClearCallsResult {
     pub deleted: u64,
 }
 
-/// 网关实时路由事件，经 `GET /api/v1/events` SSE 广播
+/// Real-time gateway routing event broadcast over `GET /api/v1/events` SSE.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -557,11 +558,17 @@ pub enum GatewayEvent {
         ts: i64,
     },
     #[serde(rename_all = "camelCase")]
+    LocaleChanged {
+        language: UiLanguage,
+        resolved_language: ResolvedLanguage,
+        ts: i64,
+    },
+    #[serde(rename_all = "camelCase")]
     ResyncRequired { skipped: u64 },
 }
 
 impl GatewayEvent {
-    /// 返回 SSE 事件类型名
+    /// Returns the SSE event type name.
     pub fn event_name(&self) -> &'static str {
         match self {
             Self::SessionConnected { .. } => "session_connected",
@@ -573,11 +580,12 @@ impl GatewayEvent {
             Self::UpstreamWaking { .. } => "upstream_waking",
             Self::ToolOverridesChanged { .. } => "tool_overrides_changed",
             Self::SessionsSyncChanged { .. } => "sessions_sync_changed",
+            Self::LocaleChanged { .. } => "locale_changed",
             Self::ResyncRequired { .. } => "resync_required",
         }
     }
 
-    /// 构造上游状态变更事件
+    /// Constructs an upstream status changed event.
     pub(crate) fn upstream_status(scope: &str, name: &str, status: UpstreamStatus) -> Self {
         Self::UpstreamStatusChanged {
             scope: scope.to_string(),
@@ -587,7 +595,7 @@ impl GatewayEvent {
         }
     }
 
-    /// 构造上游唤醒中事件
+    /// Constructs an upstream waking event.
     pub(crate) fn upstream_waking(scope: &str, name: &str) -> Self {
         Self::UpstreamWaking {
             scope: scope.to_string(),
@@ -596,7 +604,7 @@ impl GatewayEvent {
         }
     }
 
-    /// 构造会话上线事件
+    /// Constructs a session connected event.
     pub(crate) fn session_connected(
         session_id: String,
         client_id: String,
@@ -614,7 +622,7 @@ impl GatewayEvent {
         }
     }
 
-    /// 构造会话冻结待同步状态变更事件
+    /// Constructs a frozen-sessions sync state changed event.
     pub(crate) fn sessions_sync_changed(frozen_pending_sessions: usize) -> Self {
         Self::SessionsSyncChanged {
             frozen_pending_sessions,
@@ -622,7 +630,16 @@ impl GatewayEvent {
         }
     }
 
-    /// 构造会话断线事件
+    /// Builds a locale changed notification event
+    pub(crate) fn locale_changed(language: UiLanguage) -> Self {
+        Self::LocaleChanged {
+            language,
+            resolved_language: language.resolve(),
+            ts: chrono::Utc::now().timestamp_millis(),
+        }
+    }
+
+    /// Constructs a session disconnected event.
     pub(crate) fn session_disconnected(
         session_id: String,
         client_id: String,
@@ -801,7 +818,7 @@ mod tests {
         ScanResult::export_all(&cfg).unwrap();
         ImportApplyResponse::export_all(&cfg).unwrap();
 
-        // 管理面请求载荷 DTO
+        // Admin request payload DTOs
         BackupActionPayload::export_all(&cfg).unwrap();
         ImportScanPayload::export_all(&cfg).unwrap();
         ImportApplyPayload::export_all(&cfg).unwrap();

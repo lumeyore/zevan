@@ -18,6 +18,7 @@ fn main() {
             "list_system_fonts",
             "pick_directory",
             "pick_compose_files",
+            "refresh_desktop_locale",
             "get_port_conflict_info",
             "retry_gateway_port",
             "save_new_gateway_port",

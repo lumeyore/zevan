@@ -22,14 +22,14 @@ export type GlobalShortcutAction =
   | { type: 'toggle-sidebar' }
   | { type: 'navigate-tab'; index: number };
 
-/** 判断按键事件是否处于 IME 组合输入态 */
+/** Check whether a keyboard event is part of an IME composition */
 export function isImeComposingEvent(
   e: Pick<KeyboardEventLike, 'isComposing' | 'keyCode'>,
 ): boolean {
   return Boolean(e.isComposing || e.keyCode === 229);
 }
 
-/** 判断按键事件目标是否处于可编辑输入区域 */
+/** Check whether a keyboard event target is inside an editable input area */
 export function isEditableTarget(target: EventTarget | null | undefined): boolean {
   const el = target as { tagName?: string; isContentEditable?: boolean } | null | undefined;
   if (!el) return false;
@@ -41,7 +41,7 @@ export function isEditableTarget(target: EventTarget | null | undefined): boolea
   );
 }
 
-/** 判断页面是否存在模态弹窗或浮层阻断全局快捷键 */
+/** Check whether an open modal dialog or overlay blocks global shortcuts */
 export function isModalOrOverlayOpen(
   doc: Pick<Document, 'querySelector'> | undefined = typeof document !== 'undefined'
     ? document
@@ -52,7 +52,7 @@ export function isModalOrOverlayOpen(
   return Boolean(doc.querySelector('[role="dialog"], [role="alertdialog"], [aria-modal="true"]'));
 }
 
-/** 解析全局快捷键动作并在 IME 或模态弹窗开启时阻断 */
+/** Resolve global shortcut action, blocking during IME composition or open modals */
 export function resolveGlobalShortcutAction(
   e: KeyboardEventLike,
   ctx: GlobalShortcutContext,
@@ -76,7 +76,7 @@ export function resolveGlobalShortcutAction(
   return null;
 }
 
-/** 判断命令面板快捷键是否允许触发切换 */
+/** Determine whether the command palette shortcut is allowed to toggle */
 export function shouldToggleCommandPalette(
   e: KeyboardEventLike,
   options: {

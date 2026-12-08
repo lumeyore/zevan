@@ -80,7 +80,7 @@ describe('lifecycle formatting and validators', () => {
     expect(formatMemoryBytes(2 * 1024 * 1024 * 1024)).toBe('2048 MB');
     expect(formatMemoryBytes(2087 * 1024 * 1024)).toBe('2087 MB');
 
-    // 总内存阈值边界：256 MB 橙、512 MB 红
+    // Total memory thresholds: amber at 256 MB, red at 512 MB
     expect(resolveMemoryUsageLevel(null, 'total')).toBe('unknown');
     expect(resolveMemoryUsageLevel(undefined, 'total')).toBe('unknown');
     expect(resolveMemoryUsageLevel(-1, 'total')).toBe('unknown');
@@ -91,7 +91,7 @@ describe('lifecycle formatting and validators', () => {
     expect(resolveMemoryUsageLevel(TOTAL_MEMORY_HIGH_BYTES - 1, 'total')).toBe('warn');
     expect(resolveMemoryUsageLevel(TOTAL_MEMORY_HIGH_BYTES, 'total')).toBe('high');
 
-    // 单进程阈值边界：128 MB 橙、256 MB 红
+    // Per-process thresholds: amber at 128 MB, red at 256 MB
     expect(resolveMemoryUsageLevel(null, 'process')).toBe('unknown');
     expect(resolveMemoryUsageLevel(0, 'process')).toBe('normal');
     expect(resolveMemoryUsageLevel(PROCESS_MEMORY_WARN_BYTES - 1, 'process')).toBe('normal');

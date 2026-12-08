@@ -20,6 +20,7 @@ import {
 import type { TokensResponse } from '@/lib/api';
 import * as api from '@/lib/api';
 import { parseSingleUpstreamJson, serializeUpstreamToJson } from '@/lib/upstream-json';
+import { zhCNUpstreams } from '@/locales/zh-CN/upstreams';
 import { installMiniDom } from '@/test-utils/mini-dom';
 
 function mkToken(
@@ -228,8 +229,9 @@ describe('upstream-visibility', () => {
       path.resolve(process.cwd(), 'src/components/upstream-visibility-editor.tsx'),
       'utf8',
     );
-    expect(src).toContain('客户端接入');
-    expect(src).not.toContain('访问令牌');
+    expect(src).toContain("t('upstreams.visibility.noTokensHint')");
+    expect(zhCNUpstreams['upstreams.visibility.noTokensHint']).toContain('客户端接入');
+    expect(zhCNUpstreams['upstreams.visibility.noTokensHint']).not.toContain('访问令牌');
   });
 });
 
@@ -290,7 +292,7 @@ describe('UpstreamVisibilityPopover SSE refresh stability', () => {
     expect(getDialog()).not.toBeNull();
     expect(fetchTokensSpy).toHaveBeenCalledTimes(1);
 
-    // 勾选第二个客户端形成未保存草稿
+    // Check second client to form an unsaved draft
     const cursorBtn = getDialog()?.findFirst(
       (el) => el.getAttribute('data-client-id') === 'cursor',
     );
@@ -299,13 +301,13 @@ describe('UpstreamVisibilityPopover SSE refresh stability', () => {
     });
     expect(getDialog()?.textContent).toContain('已选 2 项');
 
-    // 模拟 SSE 刷新父组件传入全新 agents.only 数组引用：浮层不关闭、草稿不丢失、不重复拉取令牌
+    // Simulate SSE refresh passing a fresh agents.only array reference: popover stays open, draft preserved, no refetch
     await renderPopover('global/demo', ['claude-code']);
     expect(getDialog()).not.toBeNull();
     expect(getDialog()?.textContent).toContain('已选 2 项');
     expect(fetchTokensSpy).toHaveBeenCalledTimes(1);
 
-    // 切换到另一服务时自动关闭浮层
+    // Switching to another service closes the popover automatically
     await renderPopover('global/other', []);
     expect(trigger?.getAttribute('aria-expanded')).toBe('false');
 

@@ -3,6 +3,6 @@ import type { OverrideSource } from "./OverrideSource";
 import type { ToolAnnotations } from "./ToolAnnotations";
 
 /**
- * 上游详情单工具条目
+ * Single tool entry in upstream detail responses.
  */
 export type UpstreamToolItem = { originalName: string, exposedName: string, effectiveName: string, aliasSuffix: string | null, description: string | null, effectiveDescription: string | null, overrideSource: OverrideSource, aliasSource: OverrideSource, descriptionSource: OverrideSource, estimatedTokens: number, originalEstimatedTokens: number, inputSchema: Record<string, unknown> | null, annotations?: ToolAnnotations | null, allowed: boolean, projectDisabled: boolean, calls7d: number, failed7d: number, };

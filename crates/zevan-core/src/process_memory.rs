@@ -1,4 +1,4 @@
-//! 跨平台进程与进程树内存采样及轻量缓存
+//! Cross-platform process and process-tree memory sampling with TTL caching.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -12,23 +12,23 @@ const DEFAULT_SAMPLE_TTL: Duration = Duration::from_secs(3);
 const DEFAULT_STALE_EVICT_AGE: Duration = Duration::from_secs(30);
 
 struct CachedSample {
-    // 采样时间戳
+    // Sampling timestamp
     sampled_at: Instant,
-    // 采样结果字节数
+    // Sampled memory bytes
     bytes: Option<u64>,
 }
 
 struct ProcessMemoryCache {
-    // 命中缓存有效期
+    // Cache hit TTL
     ttl: Duration,
-    // 过期条目清理阈值
+    // Stale entry eviction threshold
     evict_after: Duration,
-    // 按 PID 存储最近采样结果
+    // Latest sample per PID
     entries: Mutex<HashMap<u32, CachedSample>>,
 }
 
 impl ProcessMemoryCache {
-    /// 创建带 TTL 与清理周期的进程内存采样缓存
+    /// Creates a process memory cache with configured TTL and eviction thresholds.
     fn new(ttl: Duration, evict_after: Duration) -> Self {
         Self {
             ttl,
@@ -37,7 +37,7 @@ impl ProcessMemoryCache {
         }
     }
 
-    /// 读取缓存或执行采样并清理过期 PID 条目
+    /// Reads from cache or samples fresh memory bytes and evicts stale PID entries.
     fn sample_with(
         &self,
         pid: u32,
@@ -71,7 +71,7 @@ impl ProcessMemoryCache {
         sampled
     }
 
-    /// 使指定 PID 的缓存失效
+    /// Invalidates the cached memory entry for a specific PID.
     #[cfg(windows)]
     fn invalidate(&self, pid: u32) {
         self.entries.lock().remove(&pid);
@@ -80,27 +80,27 @@ impl ProcessMemoryCache {
 
 static MEMORY_CACHE: OnceLock<ProcessMemoryCache> = OnceLock::new();
 
-/// 返回全局进程内存采样缓存实例
+/// Returns the global process memory cache instance.
 fn global_memory_cache() -> &'static ProcessMemoryCache {
     MEMORY_CACHE
         .get_or_init(|| ProcessMemoryCache::new(DEFAULT_SAMPLE_TTL, DEFAULT_STALE_EVICT_AGE))
 }
 
-/// 进程树查询句柄，Windows 下持有只读 JobObject 句柄
+/// Process tree handle holding a read-only Windows JobObject when available.
 #[derive(Debug)]
 pub(crate) struct ProcessTreeHandle {
     #[cfg(windows)]
     inner: win_mem::QueryJobObject,
 }
 
-/// 待聚合内存的进程树目标描述
+/// Target descriptor for process-tree memory aggregation.
 #[derive(Clone, Copy)]
 pub(crate) struct ProcessTreeTarget<'a> {
     pub root_pid: Option<u32>,
     pub job: Option<&'a ProcessTreeHandle>,
 }
 
-/// Windows 子进程启动后挂载只读 JobObject 的包装器
+/// Wrapper that attaches a read-only JobObject after spawning a Windows child process.
 #[cfg(windows)]
 #[derive(Debug)]
 pub(crate) struct JobMemoryObserver {
@@ -109,7 +109,7 @@ pub(crate) struct JobMemoryObserver {
 
 #[cfg(windows)]
 impl JobMemoryObserver {
-    /// 创建只读 JobObject 观察器与结果接收槽
+    /// Creates a read-only JobObject observer and shared handle receiver slot.
     pub(crate) fn new_pair() -> (
         Self,
         std::sync::Arc<Mutex<Option<std::sync::Arc<ProcessTreeHandle>>>>,
@@ -136,12 +136,12 @@ impl process_wrap::tokio::CommandWrapper for JobMemoryObserver {
     }
 }
 
-/// 读取指定进程内存字节数并走 3 秒 TTL 缓存
+/// Samples memory bytes for a PID through the 3-second TTL cache.
 pub(crate) fn sample_process_memory_bytes(pid: u32) -> Option<u64> {
     global_memory_cache().sample_with(pid, Instant::now(), sample_process_memory_bytes_uncached)
 }
 
-/// 绕过缓存直接采样指定进程内存字节数
+/// Samples memory bytes for a PID directly, bypassing the cache.
 pub(crate) fn sample_process_memory_bytes_uncached(pid: u32) -> Option<u64> {
     if pid == 0 {
         return None;
@@ -161,18 +161,18 @@ pub(crate) fn sample_process_memory_bytes_uncached(pid: u32) -> Option<u64> {
     }
 }
 
-/// 进程父子索引与活跃进程集合
+/// Parent-to-children PID map paired with the set of live PIDs.
 #[cfg(any(windows, target_os = "linux"))]
 type ProcessTreeIndex = (HashMap<u32, Vec<u32>>, HashSet<u32>);
 
-/// 单次进程快照复用的批量进程树内存采样器
+/// Batch process-tree memory sampler reusing a single OS process snapshot.
 pub(crate) struct ProcessTreeSampler {
     #[cfg(any(windows, target_os = "linux"))]
     tree_snapshot: std::cell::OnceCell<ProcessTreeIndex>,
 }
 
 impl ProcessTreeSampler {
-    /// 创建可按需缓存一次系统进程快照的采样器
+    /// Creates a sampler that lazily caches one system process snapshot.
     pub(crate) fn new() -> Self {
         Self {
             #[cfg(any(windows, target_os = "linux"))]
@@ -180,12 +180,12 @@ impl ProcessTreeSampler {
         }
     }
 
-    /// 采样单个进程的独占工作集内存字节数
+    /// Samples private working-set memory bytes for a single PID.
     pub(crate) fn sample_pid(&self, pid: u32) -> Option<u64> {
         sample_process_memory_bytes(pid)
     }
 
-    /// 聚合单棵进程树的内存占用字节数
+    /// Aggregates memory bytes across a single process tree.
     pub(crate) fn sample_tree(
         &self,
         root_pid: Option<u32>,
@@ -194,7 +194,7 @@ impl ProcessTreeSampler {
         self.sample_trees(&[ProcessTreeTarget { root_pid, job }])
     }
 
-    /// 聚合多棵进程树去重后的总内存占用字节数
+    /// Aggregates deduplicated total memory bytes across multiple process trees.
     pub(crate) fn sample_trees(&self, targets: &[ProcessTreeTarget<'_>]) -> Option<u64> {
         let pids = self.collect_unique_tree_pids(targets);
         sum_memory_for_pids(&pids, sample_process_memory_bytes)
@@ -279,7 +279,7 @@ impl ProcessTreeSampler {
     }
 }
 
-/// 聚合单棵进程树的内存占用字节数
+/// Aggregates memory bytes for a single process tree.
 pub(crate) fn sample_process_tree_memory_bytes(
     root_pid: Option<u32>,
     job: Option<&ProcessTreeHandle>,
@@ -287,18 +287,18 @@ pub(crate) fn sample_process_tree_memory_bytes(
     ProcessTreeSampler::new().sample_tree(root_pid, job)
 }
 
-/// 聚合多棵进程树去重后的总内存占用字节数
+/// Aggregates deduplicated total memory bytes across multiple process trees.
 pub(crate) fn sample_process_trees_memory_bytes(targets: &[ProcessTreeTarget<'_>]) -> Option<u64> {
     ProcessTreeSampler::new().sample_trees(targets)
 }
 
-/// 单进程树目标元组类型
+/// Tuple representing a single process tree root PID and optional handle.
 pub(crate) type ProcessTreeEntry = (Option<u32>, Option<std::sync::Arc<ProcessTreeHandle>>);
 
-/// 服务级内存映射表
+/// Map of sampled memory bytes keyed by `(scope, upstream)`.
 pub(crate) type ServiceMemoryMap = HashMap<(String, String), Option<u64>>;
 
-/// 托管本地进程采样目标
+/// Local managed process memory sampling target.
 pub(crate) type ManagedLocalMemoryTarget = (
     String,
     String,
@@ -306,10 +306,10 @@ pub(crate) type ManagedLocalMemoryTarget = (
     Option<std::sync::Arc<ProcessTreeHandle>>,
 );
 
-/// STDIO 进程树分组映射表
+/// Map of STDIO process tree entries grouped by `(scope, upstream)`.
 pub(crate) type StdioMemoryMap = HashMap<(String, String), Vec<ProcessTreeEntry>>;
 
-/// 在单次系统快照内批量采样主进程、托管进程与 STDIO 实例组内存
+/// Batch-samples gateway self memory, managed local processes, and STDIO groups from one OS snapshot.
 pub(crate) fn sample_memory_batch(
     self_pid: u32,
     mut mem_map: ServiceMemoryMap,
@@ -334,7 +334,7 @@ pub(crate) fn sample_memory_batch(
     (self_mem, mem_map)
 }
 
-/// 按去重后的 PID 集合累加内存采样字节数
+/// Sums memory samples across a deduplicated set of PIDs.
 fn sum_memory_for_pids(
     pids: &HashSet<u32>,
     mut sampler: impl FnMut(u32) -> Option<u64>,
@@ -350,7 +350,7 @@ fn sum_memory_for_pids(
     sampled_any.then_some(total)
 }
 
-/// 提示操作系统回收当前进程闲置工作集物理页
+/// Hints the OS to trim idle working-set pages for the current process.
 pub fn trim_current_process_working_set() -> bool {
     #[cfg(windows)]
     {
@@ -364,7 +364,7 @@ pub fn trim_current_process_working_set() -> bool {
     }
 }
 
-/// 从父子关系映射广度优先收集根进程及全部后代 PID
+/// Performs breadth-first traversal to collect root and descendant PIDs.
 #[cfg(any(windows, target_os = "linux", test))]
 fn bfs_descendant_pids(
     roots: &[u32],
@@ -394,7 +394,7 @@ fn bfs_descendant_pids(
     out
 }
 
-/// 解析 Linux `/proc/<pid>/status` 文本，优先取 `RssAnon` 并回退 `VmRSS`
+/// Parses Linux `/proc/<pid>/status`, preferring `RssAnon` with fallback to `VmRSS`.
 #[cfg(any(target_os = "linux", test))]
 fn parse_linux_status_memory_bytes(content: &str) -> Option<u64> {
     let mut rss_anon = None;
@@ -479,7 +479,7 @@ mod win_mem {
         },
     };
 
-    /// 只读查询用 JobObject 句柄守卫，释放时不终止关联进程
+    /// Read-only Windows JobObject handle guard that does not terminate processes on drop.
     #[derive(Debug)]
     pub(super) struct QueryJobObject {
         raw: usize,
@@ -490,7 +490,7 @@ mod win_mem {
             HANDLE(self.raw as *mut c_void)
         }
 
-        /// 查询当前 JobObject 内所有活跃进程 ID
+        /// Lists all active PIDs associated with this JobObject.
         pub(super) fn list_pids(&self) -> Option<Vec<u32>> {
             let header_size = offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList);
             let mut capacity: usize = 32;
@@ -549,7 +549,7 @@ mod win_mem {
         }
     }
 
-    /// 创建只读 JobObject 并将目标子进程关联其中
+    /// Creates a read-only JobObject and assigns the target child process to it.
     pub(super) fn attach_query_job_object(proc_raw_handle: *mut c_void) -> Option<QueryJobObject> {
         if proc_raw_handle.is_null() {
             return None;
@@ -564,7 +564,7 @@ mod win_mem {
         Some(guard)
     }
 
-    /// 经 Toolhelp32 快照捕获全系统进程父子拓扑与存活 PID 集合
+    /// Captures the system-wide parent-child PID topology and live PID set via Toolhelp32.
     pub(super) fn capture_process_tree_snapshot() -> (HashMap<u32, Vec<u32>>, HashSet<u32>) {
         let mut children_by_parent: HashMap<u32, Vec<u32>> = HashMap::new();
         let mut alive_pids = HashSet::new();
@@ -610,7 +610,7 @@ mod win_mem {
         super::bfs_descendant_pids(roots, &children, &alive)
     }
 
-    /// 按 `EX2 -> EX -> 基础` 顺序查询进程专用工作集字节数
+    /// Queries process private working set in `EX2 -> EX -> basic` fallback order.
     fn query_handle_private_working_set(handle: HANDLE) -> Option<u64> {
         let cb2 = size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
         let mut counters_ex2 = PROCESS_MEMORY_COUNTERS_EX2 {
@@ -669,7 +669,7 @@ mod win_mem {
         ok.as_bool().then_some(counters.WorkingSetSize as u64)
     }
 
-    /// 采样 Windows 指定进程专用工作集字节数
+    /// Samples Windows private working-set memory bytes for a PID.
     pub(super) fn sample_windows_private_working_set(pid: u32) -> Option<u64> {
         if pid == std::process::id() {
             // SAFETY: `GetCurrentProcess` returns a pseudo-handle that must not be closed.
@@ -686,7 +686,7 @@ mod win_mem {
         sampled
     }
 
-    /// 提示 Windows 回收当前进程闲置工作集物理页
+    /// Hints Windows to trim idle working-set pages for the current process.
     pub(super) fn empty_current_process_working_set() -> bool {
         // SAFETY: `GetCurrentProcess` returns a valid pseudo-handle accepted by `K32EmptyWorkingSet`.
         unsafe { K32EmptyWorkingSet(GetCurrentProcess()).as_bool() }
@@ -743,7 +743,7 @@ mod tests {
                 "expected private working set ({private_ws}) <= total working set ({total_ws})"
             );
 
-            // 校验跨进程句柄路径（OpenProcess + K32GetProcessMemoryInfo EX2）在 Windows 正常采样
+            // Verify cross-process handle sampling (OpenProcess + K32GetProcessMemoryInfo EX2) on Windows
             let mut child = std::process::Command::new("cmd")
                 .args(["/C", "ping -n 3 127.0.0.1 >nul"])
                 .spawn()
@@ -783,7 +783,7 @@ mod tests {
         use process_wrap::tokio::{CommandWrap, CreationFlags, JobObject, KillOnDrop};
         use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
-        // 构造真实 `.cmd` 包装脚本派生常驻 node 孙进程，验证 JobObject 与快照均计入孙进程内存
+        // Spawn a real .cmd shim that forks a persistent node grandchild and verify JobObject + snapshot include it
         let dir = tempfile::tempdir().expect("tempdir");
         let shim_path = dir.path().join("child-worker.cmd");
         std::fs::write(
@@ -803,7 +803,7 @@ mod tests {
         let root_pid = child.id().expect("root pid");
         let job_handle = job_slot.lock().clone();
 
-        // 等待 cmd 派生出 node 子进程
+        // Wait for cmd to spawn the node child process
         let deadline = Instant::now() + Duration::from_secs(4);
         let mut tree_pids = Vec::new();
         while Instant::now() < deadline {
@@ -836,7 +836,7 @@ mod tests {
             "snapshot tree memory ({via_snapshot}) must exceed cmd root alone ({root_only})"
         );
 
-        // 启动第二个同上游实例，验证多实例聚合累加且重复目标自动去重
+        // Spawn a second instance for the same upstream to verify multi-instance summation and deduplication
         let mut cmd2 = tokio::process::Command::new("node");
         cmd2.args([
             "-e",
@@ -897,7 +897,7 @@ mod tests {
         assert_eq!(first, Some(42 * 1024 * 1024));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-        // TTL 内命中缓存，不重复触发系统调用
+        // Calls within TTL hit the cache without re-invoking the sampler
         let cached = cache.sample_with(101, t0 + Duration::from_secs(2), |_| {
             calls.fetch_add(1, Ordering::SeqCst);
             Some(99 * 1024 * 1024)
@@ -905,7 +905,7 @@ mod tests {
         assert_eq!(cached, Some(42 * 1024 * 1024));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-        // 超过 TTL 后重新采样
+        // Calls past TTL trigger a fresh sample
         let refreshed = cache.sample_with(101, t0 + Duration::from_secs(3), |_| {
             calls.fetch_add(1, Ordering::SeqCst);
             Some(64 * 1024 * 1024)
@@ -913,7 +913,7 @@ mod tests {
         assert_eq!(refreshed, Some(64 * 1024 * 1024));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
 
-        // 超过 30 秒后旧 PID 条目在下次采样时被清理
+        // Entries older than 30s are evicted on subsequent sampling
         let other = cache.sample_with(202, t0 + Duration::from_secs(35), |_| Some(16 * 1024));
         assert_eq!(other, Some(16 * 1024));
         let map = cache.entries.lock();

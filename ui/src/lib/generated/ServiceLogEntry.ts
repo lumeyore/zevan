@@ -2,6 +2,6 @@
 import type { LogStreamKind } from "./LogStreamKind";
 
 /**
- * 单条服务运行日志记录
+ * Single service runtime log record.
  */
 export type ServiceLogEntry = { seq: number, ts: number, stream: LogStreamKind, line: string, };

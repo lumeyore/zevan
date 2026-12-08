@@ -1,4 +1,4 @@
-//! 冷启动探活、历史目录缓存保护与编辑连接参数重探集成测试
+//! Integration tests for cold-start probing, historical catalog cache protection, and re-probing on connection edits.
 
 use std::{fs, sync::Arc, time::Duration};
 
@@ -99,7 +99,7 @@ async fn startup_http_probe_liveness_and_standby_catalog_protection() {
     )
     .unwrap();
 
-    // 预置历史 catalog 缓存，模拟重启前目录与过滤配置
+    // Seed historical catalog cache to simulate pre-restart catalog and filter state
     {
         let store = ZevanStore::open(&paths.db_file).unwrap();
         let schema = Arc::new(serde_json::Map::from_iter([(
@@ -189,7 +189,7 @@ async fn startup_http_probe_liveness_and_standby_catalog_protection() {
         }
     };
 
-    // 阶段 1：冷启动关闭启动探测，全部历史缓存项返回 standby 且不拉起 STDIO
+    // Phase 1: cold start with startup probe disabled leaves cached items in standby without spawning STDIO
     let gw_cold = start_gateway_with_options(
         Some(data_dir.clone()),
         GatewayStartOptions {
@@ -212,7 +212,7 @@ async fn startup_http_probe_liveness_and_standby_catalog_protection() {
     assert!(!stdio_flag.exists());
     gw_cold.shutdown().await;
 
-    // 阶段 2：默认启动触发全局异步 HTTP 探测，项目远程上游保持 standby
+    // Phase 2: default startup probes global HTTP upstreams asynchronously while project upstreams stay standby
     let gw = start_gateway(Some(data_dir)).await.expect("start gateway");
     let base = format!("http://{}", gw.listen_addr);
     let probed_list = wait_until(
@@ -232,7 +232,7 @@ async fn startup_http_probe_liveness_and_standby_catalog_protection() {
         "standby"
     );
 
-    // 接入显式项目会话触发按需探测
+    // Connecting an explicit project session triggers on-demand project probing
     let proj_client = connect_agent(
         &format!("{base}/gateway?project=proj-probe"),
         entry_token,
@@ -276,7 +276,7 @@ async fn startup_http_probe_liveness_and_standby_catalog_protection() {
         .unwrap();
     assert_eq!(health["runningInstances"], 0);
 
-    // 不可达 HTTP 转 failed 后保留历史目录、过滤规则与总览失败态
+    // Unreachable HTTP transitions to failed while preserving cached catalog, filter rules, and overview failure entry
     let dead_detail = get_json(&base, "/upstreams/global/dead-http").await;
     assert_eq!(dead_detail["status"], "failed");
     assert!(
@@ -310,7 +310,7 @@ async fn startup_http_probe_liveness_and_standby_catalog_protection() {
             .any(|u| u["scope"] == "global" && u["name"] == "dead-http")
     );
 
-    // 改非连接字段 title 保留验活；改 headers 清除验活并自动重探恢复
+    // Editing non-connection field title preserves liveness; editing headers clears liveness and auto-reprobes
     let live_detail = get_json(&base, "/upstreams/global/live-http").await;
     let mut title_def = live_detail["definition"].clone();
     title_def["title"] = json!("Live HTTP Renamed");
@@ -361,7 +361,7 @@ async fn startup_http_probe_liveness_and_standby_catalog_protection() {
     )
     .await;
 
-    // 不可达端口拉起后手动重测恢复 ready 且保留原黑名单过滤
+    // Starting the unreachable port and manually testing restores ready while keeping denylist filters
     let recovered_listener = TcpListener::bind(dead_http_addr).await.unwrap();
     let recovered_svc = StreamableHttpService::new(
         || Ok(MockHttpUpstream),

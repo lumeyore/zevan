@@ -3,6 +3,6 @@ import type { OverviewClientScope } from "./OverviewClientScope";
 import type { OverviewClientStatus } from "./OverviewClientStatus";
 
 /**
- * 总览客户端聚合记录
+ * Aggregated client record in the overview.
  */
 export type OverviewClientItem = { id: string, name: string, clientKind?: string | null, tokenId?: string | null, tokenSuffix?: string | null, color: string, scopes: Array<OverviewClientScope>, status: OverviewClientStatus, online: boolean, lastSeenAt?: number | null, lastTool?: string | null, lastLatencyMs?: number | null, accessibleServerKeys: Array<string>, };

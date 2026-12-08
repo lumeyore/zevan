@@ -33,6 +33,8 @@ import {
   type UpstreamDetail,
 } from '@/lib/api';
 import { normalizeVisibilityClientId } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
+import { translate } from '@/lib/locale-store';
 import { appToast, readClipboardText } from '@/lib/toast';
 import { parseSmartPasteInput } from '@/lib/upstream-command';
 import {
@@ -54,7 +56,7 @@ export interface UseUpstreamSheetControllerOptions {
   onSaved: (saved?: UpstreamSavedContext) => void;
 }
 
-/** 解析表单粘贴 JSON 中的有效候选服务 */
+/** Parse valid candidate service from pasted JSON in form mode */
 export function resolveFormPastedJsonCandidate(pasted: string): ParsedServiceCandidate | null {
   const trimmed = pasted.trim();
   if (!trimmed.startsWith('{')) return null;
@@ -73,7 +75,7 @@ export function resolveFormPastedJsonCandidate(pasted: string): ParsedServiceCan
   return candidate;
 }
 
-/** 管理上游配置抽屉的表单/JSON 双向同步、智能粘贴、脏草稿保护与提交动作 */
+/** Manage form/JSON two-way sync, smart paste, dirty-draft protection, and submit actions for upstream drawer */
 export function useUpstreamSheetController({
   open,
   onOpenChange,
@@ -81,6 +83,7 @@ export function useUpstreamSheetController({
   defaultScope,
   onSaved,
 }: UseUpstreamSheetControllerOptions) {
+  const { locale } = useI18n();
   const isEdit = Boolean(detail?.revision);
 
   const [mode, setMode] = useState<ConfigMode>('form');
@@ -179,19 +182,16 @@ export function useUpstreamSheetController({
   const isDockerExternalEnv =
     form.managedRuntime === 'docker' &&
     (form.managedDockerMode === 'attach' || form.managedDockerMode === 'compose');
-  const kvMaps = useMemo(() => resolveFormKvMaps(form, detail), [form, detail]);
+  const kvMaps = useMemo(() => resolveFormKvMaps(form, detail, locale), [form, detail, locale]);
   const activeKvError =
     form.transport === 'stdio'
       ? kvMaps.env.error
       : kvMaps.headers.error ||
         (form.managedEnabled && !isDockerExternalEnv ? kvMaps.managedEnv.error : null);
-  const idleSleepError = useMemo(
-    () =>
-      form.sleepPolicy === 'on_demand' && (form.transport === 'stdio' || form.managedEnabled)
-        ? validateIdleSleepMinutes(form.idleSleepMinutes)
-        : null,
-    [form.sleepPolicy, form.transport, form.managedEnabled, form.idleSleepMinutes],
-  );
+  const idleSleepError =
+    form.sleepPolicy === 'on_demand' && (form.transport === 'stdio' || form.managedEnabled)
+      ? validateIdleSleepMinutes(form.idleSleepMinutes)
+      : null;
 
   const buildDefinition = useCallback(
     (): UpstreamDef =>
@@ -241,7 +241,10 @@ export function useUpstreamSheetController({
         item.rawName.trim().toLowerCase() !== detail.name.toLowerCase()
       ) {
         setIgnoredKeyNotice(
-          `编辑模式下主键保持 "${detail.name}" 不变，已忽略 JSON 中的键名 "${item.rawName}"`,
+          translate('upstreamsForm.json.editKeyIgnored', {
+            name: detail.name,
+            rawName: item.rawName,
+          }),
         );
       } else {
         setIgnoredKeyNotice(null);
@@ -267,8 +270,8 @@ export function useUpstreamSheetController({
   );
 
   const jsonAnalysis = useMemo(
-    () => parseSingleUpstreamJson(jsonText, selectedMultiKey),
-    [jsonText, selectedMultiKey],
+    () => parseSingleUpstreamJson(jsonText, selectedMultiKey, locale),
+    [jsonText, selectedMultiKey, locale],
   );
 
   const handleFormJsonPaste = useCallback(
@@ -279,7 +282,7 @@ export function useUpstreamSheetController({
       e.preventDefault();
       applyParsedCandidate(candidate);
       setJsonText(pasted);
-      appToast.success('已自动解析并填充 MCP JSON 配置');
+      appToast.success(translate('upstreamsForm.paste.formJsonFilled'));
     },
     [applyParsedCandidate],
   );
@@ -289,7 +292,10 @@ export function useUpstreamSheetController({
     if (!raw) return;
     const hit = parseSmartPasteInput(raw);
     if (!hit) {
-      appToast.error('未能识别剪贴板内容', '支持 mcpServers JSON、STDIO 命令或服务 URL');
+      appToast.error(
+        translate('upstreamsForm.paste.unrecognizedTitle'),
+        translate('upstreamsForm.paste.unrecognizedDesc'),
+      );
       return;
     }
 
@@ -408,13 +414,10 @@ export function useUpstreamSheetController({
   };
 
   const isJsonLockedOriginal = isEdit && hasRedactedSecrets && !showSecrets && !jsonEdited;
-  const jsonBlockingError = useMemo(
-    () => resolveJsonBlockingError(mode, isJsonLockedOriginal, jsonAnalysis),
-    [mode, isJsonLockedOriginal, jsonAnalysis],
-  );
+  const jsonBlockingError = resolveJsonBlockingError(mode, isJsonLockedOriginal, jsonAnalysis);
   const nameValidationError = useMemo(
-    () => (isEdit || !name.trim() ? null : validateUpstreamSlug(name)),
-    [isEdit, name],
+    () => (isEdit || !name.trim() ? null : validateUpstreamSlug(name, locale)),
+    [isEdit, name, locale],
   );
 
   const effectiveNameError = isEdit ? null : nameValidationError || errors.name;

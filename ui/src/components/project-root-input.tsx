@@ -2,27 +2,28 @@ import { FolderOpen } from '@phosphor-icons/react';
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useI18n } from '@/lib/i18n';
 import { isTauriDesktop, pickProjectDirectory } from '@/lib/tauri';
 import { cn } from '@/lib/utils';
 
 export interface ProjectRootInputProps {
-  // 当前项目根目录值
+  // Current project root directory value
   value: string;
-  // 激活错误态红框
+  // Activate error red border
   error?: boolean;
-  // 输入或选完目录后的值变更回调
+  // Value change callback after typing or folder selection
   onChange: (nextRoot: string) => void;
-  // 系统目录选择器确认后的附加回调
+  // Additional callback invoked after native folder picker confirms
   onPicked?: (pickedRoot: string) => void;
-  // 输入框占位提示
+  // Input placeholder text
   placeholder?: string;
-  // 附加给输入框的类名
+  // Extra class name for the input element
   inputClassName?: string;
-  // 禁用输入与目录选择
+  // Disable input and folder selection
   disabled?: boolean;
 }
 
-/** 项目根目录输入框，桌面端附带系统文件夹选择按钮 */
+/** Project root directory input with native folder picker button on desktop */
 export function ProjectRootInput({
   value,
   error,
@@ -32,6 +33,7 @@ export function ProjectRootInput({
   inputClassName,
   disabled,
 }: ProjectRootInputProps) {
+  const { t } = useI18n();
   const isDesktop = isTauriDesktop();
   const [picking, setPicking] = useState(false);
   const pickingRef = useRef(false);
@@ -93,11 +95,11 @@ export function ProjectRootInput({
         variant="outline"
         disabled={disabled || picking}
         onClick={() => void handlePick()}
-        title="打开系统文件夹选择器"
+        title={t('projects.form.browseFolderTitle')}
         className="h-8 shrink-0 rounded-[8px] px-2.5 text-[0.75rem]"
       >
         <FolderOpen className="size-3.5 shrink-0" />
-        <span>选择目录</span>
+        <span>{t('projects.form.browseFolder')}</span>
       </Button>
     </div>
   );

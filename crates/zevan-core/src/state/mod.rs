@@ -1,4 +1,4 @@
-//! 网关全局共享状态门面与跨子系统流程编排，统一协调配置、会话与探活子模块
+//! Global shared gateway state facade orchestrating config, session, and probe subsystems.
 
 mod config_coord;
 mod probe_scheduler;
@@ -57,10 +57,10 @@ use probe_scheduler::{ProbeEnv, ProbeHost, ProbeScheduler};
 use reconcile_debounce::ReconcileDebouncer;
 use session_registry::{SessionRegistry, StreamRegistration};
 
-/// 实时路由事件广播队列容量
+/// Broadcast channel capacity for real-time routing events.
 const GATEWAY_EVENT_CAPACITY: usize = 256;
 
-/// 网关全局状态门面，持有三个互不引用的子系统协调器
+/// Global gateway state facade owning three independent subsystem coordinators.
 pub struct GatewayState {
     pub paths: DataPaths,
     pub desktop_executable: Option<PathBuf>,
@@ -117,7 +117,7 @@ impl ProbeHost for GatewayState {
 }
 
 impl GatewayState {
-    /// 使用已加载的配置快照初始化网关状态与后台监听
+    /// Initializes gateway state and background watchers from a preloaded config snapshot.
     pub(crate) fn initialize_with_snapshot(
         paths: DataPaths,
         initial_snapshot: ConfigSnapshot,
@@ -214,43 +214,33 @@ impl GatewayState {
     pub fn set_reconcile_debounce(&self, delay: Duration) {
         self.reconcile_debouncer.set_delay(delay);
     }
-
     pub async fn flush_reconcile_sessions(&self) {
         self.reconcile_debouncer.flush().await;
     }
-
     pub fn count_frozen_pending_sessions(&self) -> usize {
         self.sessions.count_frozen_pending_sessions()
     }
-
     pub fn set_bound_port(&self, port: u16) {
         self.config.set_bound_port(port);
     }
-
     pub fn set_project_activation_probe_enabled(&self, enabled: bool) {
         self.probes.set_project_activation_probe_enabled(enabled);
     }
-
     pub fn notify_offline_recheck(&self) {
         self.probes.notify_offline_recheck();
     }
-
     pub fn set_call_idle_timeout_override(&self, timeout: Option<Duration>) {
         self.config.set_call_idle_timeout_override(timeout);
     }
-
     pub fn effective_call_idle_timeout(&self, snap: &ConfigSnapshot) -> Duration {
         self.config.effective_call_idle_timeout(snap)
     }
-
     pub fn effective_listen_port(&self, snap: &ConfigSnapshot) -> u16 {
         self.config.effective_listen_port(snap)
     }
-
     pub fn effective_mcp_base_url(&self, snap: &ConfigSnapshot) -> String {
         self.config.effective_mcp_base_url(snap)
     }
-
     pub fn current_snapshot(&self) -> Arc<ConfigSnapshot> {
         self.config.current_snapshot()
     }
@@ -294,27 +284,35 @@ impl GatewayState {
     }
 
     pub async fn reload_from_disk(&self) -> ZevanResult<()> {
+        let _guard = self.config.reload_lock.lock().await;
         let fresh = self.config.load_strict_or_record(&self.paths)?;
-        self.apply_new_snapshot(fresh).await;
+        self.apply_new_snapshot_locked(fresh).await;
         Ok(())
     }
 
     pub async fn reload_from_disk_if_changed(&self) -> ZevanResult<bool> {
+        let _guard = self.config.reload_lock.lock().await;
         let fresh = self.config.load_strict_or_record(&self.paths)?;
         if self.config.is_unchanged(&fresh) {
             return Ok(false);
         }
-        self.apply_new_snapshot(fresh).await;
+        self.apply_new_snapshot_locked(fresh).await;
         Ok(true)
     }
 
-    /// 应用最新配置快照并协调上游池、托管运行态、离线复检与在线会话视图
+    /// Applies the new config snapshot and reconciles upstreams, runtimes, probes, and sessions.
     pub async fn apply_new_snapshot(&self, fresh: ConfigSnapshot) {
-        let was_frozen = self.current_snapshot().config.data.freeze_session_tools;
-        let now_frozen = fresh.config.data.freeze_session_tools;
+        let _guard = self.config.reload_lock.lock().await;
+        self.apply_new_snapshot_locked(fresh).await;
+    }
+
+    async fn apply_new_snapshot_locked(&self, fresh: ConfigSnapshot) {
         let valid_fps = config_coord::build_valid_fingerprints(&fresh);
         let fresh_arc = Arc::new(fresh);
-        self.config.replace_snapshot(fresh_arc.clone());
+        let prev = self.config.replace_snapshot(fresh_arc.clone());
+        if prev.config.data.language != fresh_arc.config.data.language {
+            self.emit_event(GatewayEvent::locale_changed(fresh_arc.config.data.language));
+        }
         self.upstream_pool.reconcile_with_config(&valid_fps);
         self.upstream_pool.retain_configured_resources(&fresh_arc);
         self.store
@@ -324,7 +322,7 @@ impl GatewayState {
             .reconcile_with_config(&fresh_arc)
             .await;
         self.probes.notify_offline_recheck();
-        if was_frozen && !now_frozen {
+        if prev.config.data.freeze_session_tools && !fresh_arc.config.data.freeze_session_tools {
             self.reconcile_debouncer.cancel();
             self.recompute_views_inner(false).await;
         } else {
@@ -332,7 +330,7 @@ impl GatewayState {
         }
     }
 
-    /// 异步启动所有已启用且策略为 `always_on` 的托管服务
+    /// Asynchronously starts all enabled managed services configured with `always_on` policy.
     pub fn spawn_always_on_managed_services(self: &Arc<Self>) {
         let snap = self.current_snapshot();
         self.upstream_pool
@@ -340,7 +338,7 @@ impl GatewayState {
             .spawn_always_on_services(&snap);
     }
 
-    /// 调度防抖合并的会话视图重算，防抖为零时同步直通执行
+    /// Schedules a debounced session view reconciliation, running inline when debounce delay is zero.
     pub async fn schedule_reconcile_sessions(&self) {
         if self.reconcile_debouncer.delay_ms() == 0 {
             self.reconcile_debouncer.cancel();
@@ -350,7 +348,7 @@ impl GatewayState {
         }
     }
 
-    /// 立即强制同步全部在线会话工具视图并清除冻结待同步计数
+    /// Immediately syncs tool views across all active sessions and clears the frozen pending counter.
     pub async fn sync_session_tools(&self) -> usize {
         self.reconcile_debouncer.cancel();
         self.recompute_views_inner(true).await
@@ -365,15 +363,9 @@ impl GatewayState {
     async fn recompute_views_inner(&self, force_sync: bool) -> usize {
         #[cfg(test)]
         self.view_recompute_count.fetch_add(1, Ordering::Relaxed);
-        let snap = self.current_snapshot();
         let outcome = self
             .sessions
-            .recompute_views(
-                snap,
-                || self.current_snapshot(),
-                self.store.clone(),
-                force_sync,
-            )
+            .recompute_views(|| self.current_snapshot(), self.store.clone(), force_sync)
             .await;
         for ev in outcome.fallbacks {
             self.emit_event(ev);
@@ -571,7 +563,7 @@ impl GatewayState {
         self.sessions.touch_session(id);
     }
 
-    /// 在单次读锁内刷新活跃时间并投影会话字段
+    /// Refreshes session activity and projects session fields under a single read lock.
     pub(crate) fn with_session_touched<R>(
         &self,
         id: &str,
@@ -772,7 +764,7 @@ mod tests {
         }
     }
 
-    /// 构造空会话视图
+    /// Builds an empty session view.
     fn empty_session_view() -> SessionView {
         SessionView {
             tools: Vec::new(),
@@ -782,7 +774,7 @@ mod tests {
         }
     }
 
-    /// 校验客户端标识归并
+    /// Verifies client identity and client ID normalization.
     #[test]
     fn client_identity_and_id_normalization() {
         assert_eq!(canonical_client_identity(Some("ZCode"), "codex"), "ZCode");
@@ -796,15 +788,15 @@ mod tests {
         assert_eq!(build_client_id("  ", None), "default");
     }
 
-    /// 校验内联会话升级长流与计数去重
+    /// Verifies inline sessions upgrade to gateway streams with deduplicated online counts.
     #[tokio::test]
     async fn inline_session_upgrades_to_gateway_stream_and_deduplicates_count() {
-        // 初始化临时状态目录
+        // Initialize temporary state directory
         let dir = tempfile::tempdir().unwrap();
         let paths = DataPaths::from_root(dir.path().to_path_buf());
         let state = GatewayState::initialize(paths).expect("init state");
 
-        // 登记内联无状态会话
+        // Register a stateless inline session
         state.touch_or_register_inline_session(
             SessionRegistration::new(
                 String::new(),
@@ -827,7 +819,7 @@ mod tests {
         );
         assert_eq!(state.list_active_sessions().len(), 1);
 
-        // 升级为网关长流
+        // Upgrade to a gateway stream
         let became_online = state.register_gateway_stream(
             "gw-1".into(),
             Some("demo".into()),
@@ -846,15 +838,15 @@ mod tests {
             Some(&1)
         );
 
-        // 释放长流回落离线
+        // Unregister stream and fall back to offline
         state.unregister_gateway_stream("gw-1", "stream_closed");
         assert_eq!(state.count_online_connections(), 0);
         assert!(state.count_online_connections_by_project().is_empty());
         assert_eq!(state.list_recent_gateway_activities(0).len(), 1);
     }
 
-    /// 校验 `/gateway` 自动路由长流切项同步且不重复计数
-    /// 校验内联会话激活项目后升级长流时继承绑定
+    /// Verifies `/gateway` auto-routing streams sync project changes without duplicate counting.
+    /// Verifies inline project activation transfers to newly upgraded gateway streams.
     #[tokio::test]
     async fn auto_mode_gateway_stream_syncs_project_and_inherits_inline_binding() {
         let dir = tempfile::tempdir().unwrap();
@@ -862,7 +854,7 @@ mod tests {
         let state = GatewayState::initialize(paths).expect("init state");
         let mut rx = state.subscribe_events();
 
-        // 建立默认 `/gateway` 自动路由独立长流，初始仅全局
+        // Establish a standalone `/gateway` auto-routing stream starting in global scope
         let became_online = state.register_gateway_stream(
             "gw-auto-1".into(),
             None,
@@ -882,7 +874,7 @@ mod tests {
             }
         ));
 
-        // 验证无会话调用同步更新长流项目
+        // Verify stateless project switch updates the active stream's bound project
         state.set_auto_session_project(AutoProjectSwitchParams {
             session_id: "inline:qoder",
             agent: "qoder",
@@ -917,7 +909,7 @@ mod tests {
             Some(&1)
         );
 
-        // 验证释放长流后新建流继承绑定
+        // Verify a newly opened stream inherits the inline session's active project after disconnect
         state.unregister_gateway_stream("gw-auto-1", "stream_closed");
         state.set_auto_session_project(AutoProjectSwitchParams {
             session_id: "inline:qoder",
@@ -951,8 +943,8 @@ mod tests {
         state.unregister_gateway_stream("gw-auto-2", "stream_closed");
     }
 
-    /// 校验离线远程上游退避序列遵循 `30s -> 60s -> 120s` 封顶
-    /// 恢复、重置或指纹变更后立即归零并取消旧复检
+    /// Verifies offline remote upstream backoff follows `30s -> 60s -> 120s` capped schedule.
+    /// Resets cleanly and cancels stale probes on recovery, reset, or fingerprint change.
     #[test]
     fn offline_recheck_backoff_caps_at_120s_and_resets_cleanly() {
         let backoff = OfflineRecheckBackoff::default();
@@ -968,13 +960,13 @@ mod tests {
         let mut active = HashMap::from([(key.clone(), "fp_v1".to_string())]);
 
         let t0 = Instant::now();
-        // 首次登记离线态：等待首档 30s，立即扫描时未到期
+        // Initial offline registration waits for the first 30s tier and is not immediately due
         let (due_init, earliest_0, _) = tracker.sync_and_collect_due(&active, &parent_ct, t0);
         assert!(due_init.is_empty());
         assert_eq!(tracker.entry_step("global", "remote-mcp"), Some(0));
         assert_eq!(earliest_0, Some(t0 + Duration::from_secs(30)));
 
-        // 29s 时仍未到期；30s 到期派发第 1 次复检
+        // Not due at 29s; becomes due at 30s and dispatches first recheck
         let (due_29s, _, _) =
             tracker.sync_and_collect_due(&active, &parent_ct, t0 + Duration::from_secs(29));
         assert!(due_29s.is_empty());
@@ -983,7 +975,7 @@ mod tests {
         assert_eq!(due_1.len(), 1);
         let gen1 = due_1[0].1;
 
-        // 第 1 次复检失败推进至 step=1，下次等待 60s
+        // First recheck failure advances to step=1 with a 60s next interval
         tracker.on_recheck_still_failed(&key, gen1, t1);
         assert_eq!(tracker.entry_step("global", "remote-mcp"), Some(1));
         assert!(
@@ -997,7 +989,7 @@ mod tests {
         assert_eq!(due_2.len(), 1);
         let gen2 = due_2[0].1;
 
-        // 第 2 次复检失败推进至 step=2，下次等待 120s
+        // Second recheck failure advances to step=2 with a 120s next interval
         tracker.on_recheck_still_failed(&key, gen2, t2);
         assert_eq!(tracker.entry_step("global", "remote-mcp"), Some(2));
         assert!(
@@ -1011,13 +1003,13 @@ mod tests {
         assert_eq!(due_3.len(), 1);
         let gen3 = due_3[0].1;
 
-        // 第 3 次失败推进至 step=3，间隔封顶在 120s
+        // Third failure advances to step=3 with interval capped at 120s
         tracker.on_recheck_still_failed(&key, gen3, t3);
         assert_eq!(tracker.entry_step("global", "remote-mcp"), Some(3));
         let (_, earliest_capped, _) = tracker.sync_and_collect_due(&active, &parent_ct, t3);
         assert_eq!(earliest_capped, Some(t3 + Duration::from_secs(120)));
 
-        // 在途重置取消旧令牌并归零 step=0，旧代数不污染
+        // Mid-flight reset cancels old token, resets step=0, and ignores stale epoch results
         let t4 = t3 + Duration::from_secs(120);
         let (due_4, _, _) = tracker.sync_and_collect_due(&active, &parent_ct, t4);
         assert_eq!(due_4.len(), 1);
@@ -1033,7 +1025,7 @@ mod tests {
         tracker.on_recheck_still_failed(&key, stale_gen, t_reset + Duration::from_secs(1));
         assert_eq!(tracker.entry_step("global", "remote-mcp"), Some(0));
 
-        // 探通恢复后清除记录，下次断连从 step=0 起步
+        // Recovery clears backoff state so the next disconnect starts again at step=0
         tracker.on_recheck_recovered(&key);
         assert_eq!(tracker.entry_step("global", "remote-mcp"), None);
         let t_reoffline = t_reset + Duration::from_secs(500);
@@ -1074,7 +1066,7 @@ mod tests {
         }
     }
 
-    /// 启动带命中计数的本地 HTTP 上游
+    /// Spawns a local mock HTTP upstream that counts probe hits.
     async fn spawn_counting_mock_http(
         name: &'static str,
         tool_name: &'static str,
@@ -1116,7 +1108,7 @@ mod tests {
         (addr, hits, ct, handle)
     }
 
-    /// 构造测试用远程 HTTP 上游定义
+    /// Builds a remote HTTP upstream definition for tests.
     fn mock_http_upstream(addr: std::net::SocketAddr, enabled: bool) -> UpstreamDef {
         UpstreamDef {
             transport: crate::config::TransportKind::Http,
@@ -1128,7 +1120,7 @@ mod tests {
         }
     }
 
-    /// 校验启动探测仅探测全局远程上游
+    /// Verifies startup probes touch only global remote upstreams.
     #[tokio::test]
     async fn startup_http_probes_only_touch_global_remote_upstreams() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1190,7 +1182,7 @@ mod tests {
         let _ = dis_h.await;
     }
 
-    /// 校验后台离线复检跳过闲置项目
+    /// Verifies background offline recheck skips idle projects and probes active ones.
     #[tokio::test]
     async fn background_offline_recheck_skips_idle_projects_and_checks_active_projects() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1278,7 +1270,7 @@ mod tests {
         let _ = idle_h.await;
     }
 
-    /// 校验项目激活按需探测行为边界
+    /// Verifies project activation probes check only non-online remote upstreams.
     #[tokio::test]
     async fn project_activation_probe_checks_only_non_online_remote_upstreams() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1340,7 +1332,7 @@ mod tests {
         .expect("write project");
 
         let state = GatewayState::initialize(paths).expect("init state");
-        // 预置远程就绪状态
+        // Seed a ready remote upstream liveness entry
         let rdy_fp = rdy_def.catalog_fingerprint(Some(&proj_root_str));
         state
             .store
@@ -1408,7 +1400,7 @@ mod tests {
         let _ = dis_h.await;
     }
 
-    /// 校验活跃项目集合与按需离线重检过滤
+    /// Verifies active project collection and active-only offline recheck filtering.
     #[tokio::test]
     async fn active_project_ids_and_active_only_recheck_filter_correctly() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1498,7 +1490,7 @@ mod tests {
         assert!(auto_hits.load(Ordering::SeqCst) >= 1);
         assert_eq!(idle_hits.load(Ordering::SeqCst), 0);
 
-        // 指定闲置项目作用域时仍可显式重检
+        // Explicitly specifying an idle project scope still triggers recheck
         let idle_stats = state
             .recheck_offline_upstreams(Some("proj-idle"), true)
             .await
@@ -1522,7 +1514,7 @@ mod tests {
         let _ = idle_h.await;
     }
 
-    /// 校验跨项目探测共享并发信号量
+    /// Verifies cross-project activation probes share the global concurrency semaphore.
     #[tokio::test]
     async fn project_activation_probes_share_global_concurrency_semaphore() {
         use std::sync::atomic::AtomicUsize;
@@ -1595,7 +1587,7 @@ mod tests {
         assert_eq!(spawned_a, 4);
         assert_eq!(spawned_b, 4);
 
-        // 等待跨项目探测全部完成
+        // Wait for all cross-project probes to complete
         let deadline = Instant::now() + Duration::from_secs(5);
         while total_hits.load(Ordering::SeqCst) < 8 && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1612,7 +1604,7 @@ mod tests {
         let _ = server_handle.await;
     }
 
-    /// 校验运行期绑定端口优先于磁盘未重启配置地址
+    /// Verifies the active bound port takes precedence over unapplied disk listen config.
     #[tokio::test]
     async fn effective_mcp_base_url_prefers_bound_port_over_unapplied_config_listen() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1635,7 +1627,7 @@ mod tests {
         state.shutdown_ct.cancel();
     }
 
-    /// 校验并发会话视图重算按唯一键去重共享 Arc 且保护并发切项不回退
+    /// Verifies concurrent view recomputation deduplicates shared Arcs and guards against session drift.
     #[tokio::test]
     async fn concurrent_recompute_deduplicates_views_and_guards_session_drift() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1715,7 +1707,7 @@ mod tests {
             })
             .unwrap();
 
-        // 注册两个同参自动路由会话验证去重共享同一 Arc<SessionView>
+        // Register two identical auto-routing sessions to verify they share one Arc<SessionView>
         for sid in ["sess-1", "sess-2"] {
             state.register_session(
                 SessionRegistration::new(
@@ -1754,7 +1746,7 @@ mod tests {
             );
         }
 
-        // 验证切项更新更高的 view_epoch 后不会被旧代数写回覆盖
+        // Verify a newer view_epoch from project switching cannot be overwritten by stale recomputation
         let snap = state.current_snapshot();
         let alpha_view = Arc::new(build_session_view_for_context(
             &snap,
@@ -1785,7 +1777,7 @@ mod tests {
         state.shutdown_ct.cancel();
     }
 
-    /// 校验单次远程探测仅写一次目录、取消探测零落库且备份重载仅重算一次视图
+    /// Verifies remote probes persist catalogs once, cancelled probes skip writes, and reload recomputes once.
     #[tokio::test]
     async fn remote_probe_persists_catalog_once_skips_cancelled_and_backup_reloads_once() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1811,7 +1803,7 @@ mod tests {
         let state = GatewayState::initialize(paths).expect("init state");
         assert_eq!(state.store.catalog_upsert_count(), 0);
 
-        // 自动探测成功后 catalog 写入次数必须严格为 1
+        // Successful auto-probe must persist catalog exactly once
         assert!(state.spawn_upstream_auto_probe("global".into(), "once-http".into()));
         let fp = mock_http_upstream(ok_addr, true).catalog_fingerprint(None);
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -1828,7 +1820,7 @@ mod tests {
             "single remote probe must write catalog exactly once"
         );
 
-        // 构造慢响应 HTTP 服务并在探测中途取消，验证零落库与零验活污染
+        // Build a slow HTTP server and cancel mid-probe to verify zero catalog or liveness writes
         let slow_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let slow_addr = slow_listener.local_addr().unwrap();
         let slow_entered = Arc::new(Notify::new());
@@ -1875,7 +1867,7 @@ mod tests {
                 .is_none()
         );
 
-        // 校验 reload_from_disk 仅触发 1 次全量会话视图重算
+        // Verify reload_from_disk triggers exactly one full session view recomputation
         let before_recompute = state.view_recompute_count();
         state.reload_from_disk().await.unwrap();
         assert_eq!(state.view_recompute_count() - before_recompute, 1);
@@ -1887,7 +1879,7 @@ mod tests {
         let _ = slow_h.await;
     }
 
-    /// 校验新建会话代数递增、项目激活探测可即时取消且在线汇总与详情去重一致
+    /// Verifies increasing session epochs, cancellable project probes, and aligned online deduplication.
     #[tokio::test]
     async fn new_session_epochs_project_probe_cancellation_and_online_dedup_align() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1895,7 +1887,7 @@ mod tests {
         let paths = DataPaths::from_root(dir.to_path_buf());
         paths.ensure_dirs().expect("ensure dirs");
 
-        // 构造慢响应项目远程上游以验证激活探测受 auto_probe_tokens 管控
+        // Build a slow project remote upstream to verify activation probes register in auto_probe_tokens
         let slow_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let slow_addr = slow_listener.local_addr().unwrap();
         let slow_entered = Arc::new(Notify::new());
@@ -1941,7 +1933,7 @@ mod tests {
             false,
         );
 
-        // 验证新建会话均分配正递增 view_epoch
+        // Verify newly registered sessions receive strictly increasing positive view_epoch values
         state.register_session(
             SessionRegistration::new(
                 "sess-a".into(),
@@ -1983,7 +1975,7 @@ mod tests {
             );
         }
 
-        // 验证未开流会话与同 ID 独立网关长流共存时汇总数与详情列表严格一致
+        // Verify streamless session and standalone gateway stream with the same ID deduplicate consistently
         state.register_gateway_stream(
             "stream-a".into(),
             Some("alpha".into()),
@@ -2002,7 +1994,7 @@ mod tests {
         );
         assert_eq!(detail_list.len(), 3);
 
-        // 验证项目激活探测登记 auto_probe_tokens 且删除项目时立即释放串行锁
+        // Verify project activation probe registers in auto_probe_tokens and project deletion cancels it promptly
         let spawned = state.spawn_project_http_probes_if_needed("alpha");
         assert_eq!(spawned, 1);
         slow_entered.notified().await;
@@ -2023,7 +2015,7 @@ mod tests {
         let _ = slow_h.await;
     }
 
-    /// 校验管理面静态聚合缓存命中以及目录写入、配置变更后的精准失效
+    /// Verifies admin static aggregation cache hits and invalidation on catalog or config updates.
     #[tokio::test]
     async fn admin_static_agg_caches_by_revisions_and_invalidates_on_catalog_or_config_change() {
         let dir = tempfile::tempdir().unwrap();
@@ -2051,7 +2043,7 @@ mod tests {
         let state = GatewayState::initialize(paths.clone()).expect("init state");
         let snap1 = state.current_snapshot();
 
-        // 首次聚合触发计算，二次复用同一 Arc 缓存
+        // First aggregation computes; second reuses the cached Arc
         let agg1 = state.admin_static_agg(&snap1).unwrap();
         assert_eq!(state.admin_agg_compute_count(), 1);
         assert_eq!(agg1.global_default_tool_count, 0);
@@ -2059,7 +2051,7 @@ mod tests {
         assert_eq!(state.admin_agg_compute_count(), 1);
         assert!(Arc::ptr_eq(&agg1, &agg1_repeat));
 
-        // 写入新目录后 catalog_rev 递增，缓存自动失效并反映最新工具与 Token 数
+        // Writing a catalog bumps catalog_rev, invalidating the cache with updated tool and token counts
         let schema = Arc::new(
             serde_json::json!({ "type": "object", "properties": { "q": { "type": "string" } } })
                 .as_object()
@@ -2087,7 +2079,7 @@ mod tests {
                 .is_some_and(|s| s.has_catalog && s.token_totals.estimated_tokens > 0)
         );
 
-        // 配置变更并重载后缓存按新修订重算
+        // Updating and reloading config recomputes the cache under the new revision
         let mut cfg = snap1.config.data.clone();
         cfg.tool_name_budget = 40;
         crate::config::save_versioned_json(
@@ -2109,7 +2101,7 @@ mod tests {
         assert!(Arc::ptr_eq(&agg3, &agg3_repeat));
     }
 
-    /// 校验 P-03 惰性内联会话续期不重复触发视图构建，仅在新建或上下文变化时构建
+    /// Verifies lazy inline session renewal skips view building unless created or context changes.
     #[tokio::test]
     async fn inline_session_renewal_skips_lazy_view_builder_until_context_changes() {
         let dir = tempfile::tempdir().unwrap();
@@ -2141,16 +2133,16 @@ mod tests {
             created
         };
 
-        // 首次登记触发一次视图构建
+        // Initial registration builds the session view once
         assert!(call_inline(None, true));
         assert_eq!(build_calls.load(Ordering::SeqCst), 1);
 
-        // 同上下文重复续期绝不重复构建视图
+        // Repeated renewals with the same context skip view building
         assert!(!call_inline(None, true));
         assert!(!call_inline(None, true));
         assert_eq!(build_calls.load(Ordering::SeqCst), 1);
 
-        // 切换至激活项目上下文时按需构建一次新视图
+        // Switching to an active project context builds a new view once
         assert!(!call_inline(Some("alpha".into()), true));
         assert_eq!(build_calls.load(Ordering::SeqCst), 2);
         assert_eq!(
@@ -2161,7 +2153,7 @@ mod tests {
             Some("alpha")
         );
 
-        // 已激活项目时收到无项目心跳，保留原项目且不触发视图构建
+        // Project-less heartbeat while a project is active preserves the project without rebuilding
         assert!(!call_inline(None, true));
         assert_eq!(build_calls.load(Ordering::SeqCst), 2);
         assert_eq!(
@@ -2172,7 +2164,7 @@ mod tests {
             Some("alpha")
         );
 
-        // 已有同客户端持久会话时仅续期，不触发视图构建
+        // Existing persistent session for the same client renews without building an inline view
         state.register_session(
             SessionRegistration::new(
                 "sess-persist".into(),
@@ -2211,5 +2203,44 @@ mod tests {
         assert!(!persist_created);
         assert!(persist_view.is_some());
         assert_eq!(persist_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn concurrent_disk_reloads_emit_single_locale_changed_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::from_root(dir.path().to_path_buf());
+        let state = GatewayState::initialize(paths.clone()).unwrap();
+        let mut ev_rx = state.subscribe_events();
+
+        let snap = state.current_snapshot();
+        let mut next_cfg = snap.config.data.clone();
+        next_cfg.language = crate::i18n::UiLanguage::De;
+        crate::config::save_versioned_json(
+            &paths.config_file,
+            &paths.backups_dir,
+            "config",
+            Some(&snap.config.revision),
+            &next_cfg,
+        )
+        .unwrap();
+
+        let (r1, r2) = tokio::join!(
+            state.reload_from_disk(),
+            state.reload_from_disk_if_changed()
+        );
+        r1.unwrap();
+        r2.unwrap();
+
+        let mut locale_events = 0usize;
+        while let Ok(ev) = ev_rx.try_recv() {
+            if ev.event_name() == "locale_changed" {
+                locale_events += 1;
+            }
+        }
+        assert_eq!(locale_events, 1);
+        assert_eq!(
+            state.current_snapshot().config.data.language,
+            crate::i18n::UiLanguage::De
+        );
     }
 }

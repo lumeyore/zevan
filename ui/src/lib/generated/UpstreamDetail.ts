@@ -10,6 +10,6 @@ import type { UpstreamToolItem } from "./UpstreamToolItem";
 import type { UpstreamWhereUsed } from "./UpstreamWhereUsed";
 
 /**
- * 单个上游详情接口响应
+ * Response for fetching a single upstream's details.
  */
 export type UpstreamDetail = { serviceId: string, scope: string, name: string, icon: string | null, revision: string, status: UpstreamStatus, health: UpstreamHealth, lifecycle: ServiceLifecycleSnapshot, estimatedTokens: number, originalEstimatedTokens: number, failure: UpstreamRuntimeStatus | null, definition: UpstreamDef, redactedDefinition: UpstreamDef, catalogFetchedAt: number | null, instructions: string | null, instances: Array<InstanceInfo>, tools: Array<UpstreamToolItem>, whereUsed: UpstreamWhereUsed, recentErrors: Array<CallRecord>, };

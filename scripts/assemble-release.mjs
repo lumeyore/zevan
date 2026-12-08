@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * Zevan 跨平台发布产物校验、latest.json 组装与 SHA256SUMS 生成脚本，零第三方依赖
+ * Cross-platform release verifier, latest.json assembler, and SHA256SUMS generator (zero dependencies)
  *
- * 用法
+ * Usage
  * - `node scripts/assemble-release.mjs --version <ver> [--tag <tag>] [--stage-dir <dir>] [--changelog <path>] [--notes-out <path>]`
  */
 
@@ -30,7 +30,7 @@ function asciiCompare(a, b) {
 }
 
 /**
- * 归一化并校验语义化版本字符串
+ * Normalize and validate a semantic version string
  */
 export function normalizeVersion(raw) {
   if (typeof raw !== 'string') {
@@ -44,7 +44,7 @@ export function normalizeVersion(raw) {
 }
 
 /**
- * 返回指定版本的三平台 × 双架构必需产物与更新清单映射
+ * Return required artifacts and updater manifest mapping across all 3 platforms x 2 architectures
  */
 export function expectedReleaseSpec(rawVersion) {
   const version = normalizeVersion(rawVersion);
@@ -76,7 +76,7 @@ export function expectedReleaseSpec(rawVersion) {
 }
 
 /**
- * 提取 CHANGELOG.md 中对应版本的说明正文
+ * Extract release notes for the given version from CHANGELOG.md
  */
 export function extractChangelogNotes(changelogText, rawVersion) {
   const version = normalizeVersion(rawVersion);
@@ -250,7 +250,7 @@ function validateAndCollectUpdaterPlatforms(assetsDir, metaDir, metaFiles, spec)
 }
 
 /**
- * 校验三平台产物、提取发行说明、组装 latest.json 并生成 SHA256SUMS.txt
+ * Validate cross-platform assets, extract release notes, assemble latest.json, and write SHA256SUMS.txt
  */
 export function assembleRelease(options) {
   const {
@@ -359,7 +359,7 @@ export function assembleRelease(options) {
 }
 
 /**
- * 解析命令行参数
+ * Parse CLI arguments
  */
 export function parseCliArgs(argv) {
   const opts = {

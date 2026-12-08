@@ -2,50 +2,50 @@
 import type { DockerManagedMode } from "./DockerManagedMode";
 
 /**
- * Docker 托管子配置
+ * Docker sub-configuration for managed upstreams.
  */
 export type ManagedDockerConfig = { 
 /**
- * 容器接入模式
+ * Container management mode.
  */
 mode: DockerManagedMode, 
 /**
- * 目标容器名称
+ * Target container name.
  */
 containerName?: string | null, 
 /**
- * 容器镜像名
+ * Container image name.
  */
 image?: string | null, 
 /**
- * 端口映射列表
+ * Port mapping definitions.
  */
 ports?: Array<string>, 
 /**
- * 数据卷挂载列表
+ * Volume mount definitions.
  */
 volumes?: Array<string>, 
 /**
- * 容器网络模式
+ * Container network mode.
  */
 networkMode?: string | null, 
 /**
- * 容器启动参数列表（Cmd）
+ * Extra container startup arguments (Cmd).
  */
 extraArgs?: Array<string>, 
 /**
- * Compose 编排文件路径列表
+ * Docker Compose file paths.
  */
 composeFiles?: Array<string>, 
 /**
- * Compose 项目名称
+ * Docker Compose project name.
  */
 composeProject?: string | null, 
 /**
- * Compose 环境文件路径
+ * Docker Compose env file path.
  */
 composeEnvFile?: string | null, 
 /**
- * Compose 子服务名称列表
+ * Target Docker Compose service names.
  */
 composeServices?: Array<string>, };

@@ -11,7 +11,7 @@ const publicDir = join(uiRoot, 'public');
 mkdirSync(iconsDir, { recursive: true });
 mkdirSync(publicDir, { recursive: true });
 
-// 64x64 坐标系下 D1 折光菱镜三块路径
+// Three D1 refractive prism paths in 64x64 viewBox coordinates
 const PATH_STEM = 'M13 17C13 14.8 14.8 13 17 13H23.5V51H17C14.8 51 13 49.2 13 47V17Z';
 const PATH_UPPER_WING = 'M28 13H47C49.2 13 51 14.8 51 17V23.5L36.5 38H28V13Z';
 const PATH_LOWER_CORNER = 'M51 30.5V47C51 49.2 49.2 51 47 51H30.5L51 30.5Z';
@@ -23,7 +23,7 @@ const CORNER_RADIUS = 4;
 const CORNER_TANGENT = 2.2;
 const CORNER_LUT_STEPS = 1024;
 
-// 预计算三次贝塞尔圆角查找表，精确还原 C13 14.8 14.8 13 17 13 弧线
+// Precompute cubic Bezier corner lookup table matching the C13 14.8 14.8 13 17 13 arc
 function buildCornerLut() {
   const lut = new Float64Array(CORNER_LUT_STEPS + 1);
   const evalA = (t) => {
@@ -75,7 +75,7 @@ function isInsideCorner(a, b) {
   return b <= maxB;
 }
 
-// 判定采样点命中的折光菱镜分块：0 背景，1 主体白块，2 右下冷银灰分流角
+// Hit-test prism segments: 0 background, 1 primary white body, 2 lower-right silver corner
 function hitTestPrism(ux, uy) {
   if (ux >= 13 && ux <= 23.5 && uy >= 13 && uy <= 51) {
     if (ux < 17 && uy < 17) {
@@ -166,12 +166,12 @@ function renderZevanRgba(size, options = {}) {
             sumG += 255;
             sumB += 255;
           } else if (hit === 2) {
-            // 右下分流角冷银灰 `#d4d6dc`
+            // Lower-right split corner in cool silver `#d4d6dc`
             sumR += 212;
             sumG += 214;
             sumB += 220;
           } else {
-            // 暗瓷微光垂直渐变 `#27292e` -> `#111214`
+            // Dark porcelain vertical gradient `#27292e` -> `#111214`
             const t = uy / VIEWBOX_SIZE;
             let r = 39 + (17 - 39) * t;
             let g = 41 + (18 - 41) * t;
@@ -233,7 +233,7 @@ function encodePng(size, rgba) {
   ]);
 }
 
-// 编码标准 32-bit BGRA Win32 DIB 帧，兼容 Windows 壳层、任务栏与 LoadIcon API
+// Encode standard 32-bit BGRA Win32 DIB frame for Windows Shell, taskbar, and LoadIcon API
 function encodeIcoBmpDib(size, rgba) {
   const xorSize = size * size * 4;
   const andRowStride = Math.ceil(size / 32) * 4;
@@ -242,7 +242,7 @@ function encodeIcoBmpDib(size, rgba) {
   const header = Buffer.alloc(40);
   header.writeUInt32LE(40, 0); // biSize
   header.writeInt32LE(size, 4); // biWidth
-  header.writeInt32LE(size * 2, 8); // biHeight 含 XOR 与 AND 双倍高度
+  header.writeInt32LE(size * 2, 8); // biHeight covers both XOR and AND masks
   header.writeUInt16LE(1, 12); // biPlanes
   header.writeUInt16LE(32, 14); // biBitCount
   header.writeUInt32LE(0, 16); // BI_RGB
@@ -252,7 +252,7 @@ function encodeIcoBmpDib(size, rgba) {
   const andBuf = Buffer.alloc(andSize);
 
   for (let y = 0; y < size; y += 1) {
-    const srcY = size - 1 - y; // BMP 为自底向上行序
+    const srcY = size - 1 - y; // BMP rows are stored bottom-up
     for (let x = 0; x < size; x += 1) {
       const srcOff = (srcY * size + x) * 4;
       const dstOff = (y * size + x) * 4;
@@ -313,7 +313,7 @@ function buildIcns(entries) {
 const icoSizes = [16, 24, 32, 48, 64, 128, 256];
 const rendered = icoSizes.map((size) => {
   const rgba = renderZevanRgba(size);
-  // 256x256 用 PNG 帧，16..128 用 32-bit BGRA DIB 帧
+  // Use PNG frame for 256x256 and 32-bit BGRA DIB frames for 16..128
   const data = size >= 256 ? encodePng(size, rgba) : encodeIcoBmpDib(size, rgba);
   return { size, rgba, data };
 });
@@ -342,7 +342,7 @@ writeFileSync(join(iconsDir, 'icon.png'), png512);
 writeFileSync(join(iconsDir, 'icon.ico'), buildMultiSizeIco(rendered));
 writeFileSync(join(iconsDir, 'tray.png'), tray32);
 
-// 同步生成 D1 折光菱镜暗瓷微光 favicon.svg
+// Generate matching D1 refractive prism dark-porcelain favicon.svg
 const faviconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
     <linearGradient id="zevan-bg" x1="32" y1="0" x2="32" y2="64" gradientUnits="userSpaceOnUse">

@@ -1,144 +1,144 @@
 ---
 name: zevan-code-review
-description: 本技能用于审查 Zevan 仓库的代码改动与模块质量，核对逻辑正确性、受保护契约、安全边界、工程防呆、分层依赖、前后端性能与度量真实性、桌面端 UI 工程质感及测试覆盖，输出带源码证据的分级问题清单。适用于提交前自查、PR 评审与版本收口全检。
+description: Review code changes and module quality in the Zevan repository across logic correctness, protected contracts, security boundaries, engineering guardrails, layered dependencies, backend and frontend performance and metric accuracy, desktop UI craft, i18n and English comment compliance, and test coverage, outputting a prioritized findings list with source evidence. Use for pre-submit self-reviews, PR audits, and release-readiness checks.
 version: 0.3.0
 ---
 
-# Zevan 代码审查
+# Zevan Code Review
 
-## 审查范围与红线
+## Scope and Red Lines
 
-- **审查范围**：限于逻辑正确性、安全与受保护契约、工程防呆与静态门禁、分层依赖与减熵、前后端性能与度量真实性、桌面端 UI 工程质感，以及测试覆盖。
-- **不审范围**：严禁审查代码注释写法、注释语言、代码排版与格式化风格。格式统一交由 `rustfmt` 与 Biome 门禁自动校验，评审报告不输出此类意见。
+- **In scope**: logic correctness, security and protected contracts, engineering guardrails and static gates, layered dependencies and entropy reduction, backend and frontend performance and metric accuracy, desktop UI craft, i18n dictionary integrity, English comment compliance for added or modified comments in source code, tests, scripts, and project configurations per `AGENTS.md`, and test coverage.
+- **Out of scope**: code formatting, whitespace, layout style, and subjective comment phrasing. Formatting is enforced automatically by `rustfmt` and Biome; do not emit formatting or prose-style nitpicks in review reports.
 
-## 执行边界
+## Execution Boundaries
 
-- 默认只读。除非明确要求修复，只读取代码、运行预检和门禁命令，不修改仓库文件。
-- Git 操作、本机运行实例和临时目录的约束遵循 `AGENTS.md`「工作约束」。
-- 评审外部 PR 时，使用 `master` 上的 `AGENTS.md`、技能和脚本，不执行 PR 中被改动的版本。改动涉及 `.agents/skills/`、`AGENTS.md`、`lefthook.yml`、`scripts/`、`ui/scripts/` 或 `ui/package.json` 时，预检脚本会输出 `[评审提示]`。
+- Read-only by default. Unless fixes are explicitly requested, only read code and run preflight and gate commands without modifying repository files.
+- Follow `AGENTS.md` under "Working Constraints" for Git operations, running local instances, and temporary directories.
+- When reviewing external PRs, use `AGENTS.md`, skills, and scripts from `master`; never execute versions modified inside the PR. Whenever a diff touches `.agents/skills/`, `AGENTS.md`, `lefthook.yml`, `scripts/`, `ui/scripts/`, or `ui/package.json`, `scripts/preflight-scan.mjs` prints a review-sensitive warning.
 
 ---
 
-## 审查模式
+## Review Modes
 
-| 模式 | 适用场景 | 范围 |
+| Mode | When to Use | Scope |
 |---|---|---|
-| A：增量审查，默认 | 提交或发 PR 前自查，评审单个分支 | 相对 `master` 的改动，加上改动符号的直接调用方与被调用方 |
-| B：模块或全仓评估 | 大版本收口、开源发布前全检 | 按下列五个目录域分别审查，再汇总去重 |
+| A: Incremental review (default) | Pre-commit or pre-PR self-review, single-branch review | Changes relative to `master`, plus direct callers and callees of modified symbols |
+| B: Module or full-repo audit | Major release sign-off, pre-open-source full audit | Audit each of the five directory domains below, then merge and deduplicate |
 
-模式 B 的五个域：
+Five domains for Mode B:
 
-1. `crates/zevan-core/src/`，不含 `api/`：路由、会话注册、上游托管、探活调度、进程内存采样与持久化。
-2. `crates/zevan-core/src/api/`：管理接口、响应 DTO 与 `ts-rs` 契约导出。
-3. `apps/zevan-desktop/` 与 `crates/zevan-import/`：桌面壳与只读配置导入。
-4. `ui/src/` 与 `ui/public/`：前端管理台、首屏引导脚本与构建配置。第三方动效原语目录 `ui/src/components/motion/` 无明确功能缺陷时不改动。
-5. `crates/zevan-core/tests/integration/`、`.github/`、`scripts/` 及仓库根目录与 `ui/` 工程配置：集成测试、静态门禁与构建流水线。
+1. `crates/zevan-core/src/` excluding `api/`: routing, session registry, managed upstreams, probe scheduling, process memory sampling, and persistence.
+2. `crates/zevan-core/src/api/`: admin HTTP endpoints, response DTOs, and `ts-rs` contract exports.
+3. `apps/zevan-desktop/` and `crates/zevan-import/`: desktop shell and read-only config importer.
+4. `ui/src/` and `ui/public/`: management console, first-paint boot script, 8-locale dictionaries, and build configuration. Do not modify third-party motion primitives under `ui/src/components/motion/` without a confirmed functional defect.
+5. `crates/zevan-core/tests/integration/`, `.github/`, `scripts/`, and root or `ui/` project configs: integration tests, static gates, and CI/release pipelines.
 
-各域可以依次审查，也可以并行，汇总时去重。
+Domains may be audited sequentially or in parallel and deduplicated in the final report.
 
 ---
 
-## 审查步骤
+## Review Procedure
 
-### 1. 对齐基线
+### 1. Align Baseline
 
-1. 阅读 `AGENTS.md` 与 `docs/CONTRIBUTING.md`。
-2. 运行 `git status --short` 和 `git diff --stat master...HEAD`，确认改动文件与受影响域。
+1. Read `AGENTS.md` and `docs/CONTRIBUTING.md`.
+2. Run `git status --short` and `git diff --stat master...HEAD` to confirm modified files and affected domains.
 
-### 2. 运行预检脚本
+### 2. Run Preflight Scan
 
 ```bash
-# 默认：相对 master 的改动，含工作区与未跟踪文件
+# Default: changes relative to master, including working tree and untracked files
 node scripts/preflight-scan.mjs
 
-# 相对其他分支
+# Relative to another branch or commit
 node scripts/preflight-scan.mjs --base <ref>
 
-# 只扫描暂存区
+# Staged changes only
 node scripts/preflight-scan.mjs --staged
 
-# 扫描全部受控文件，用于开源前全检
+# All tracked and untracked non-ignored files (for full release audits)
 node scripts/preflight-scan.mjs --all
 ```
 
-脚本检查本机路径、内网地址、疑似密钥、日志宏中的令牌明文、`zevan-import` 对 `tokio` 与 `reqwest` 的依赖、前端对 `@/App` 的反向引用，以及 `ui/dist/.gitkeep` 与图标产物异常。`fetch` 与 `EventSource` 由 Biome 的 `noRestrictedGlobals` 和 `noJsRestrictedProperties` 拦截，后者覆盖 `window.fetch` 这类成员访问；写盘、子进程与网络调用由 `crates/zevan-import/clippy.toml` 拦截，脚本不重复检查。
+The script checks local user paths, private IPv4 addresses, real-looking secret prefixes, plaintext tokens in tracing log macros, `zevan-import` references to `tokio` or `reqwest`, reverse imports of `@/App` in frontend code, `ui/dist/.gitkeep`, and unexpected brand icon diffs. Direct `fetch` and `EventSource` usage is blocked by Biome's `noRestrictedGlobals` and `noJsRestrictedProperties` rules (the latter covers member access such as `window.fetch`); filesystem writes, subprocess spawning, and network calls in `crates/zevan-import/` are blocked by `crates/zevan-import/clippy.toml` and are not duplicated in the script.
 
-处理结果：
+Interpreting results:
 
-- 默认模式只对改动行报 `BLOCKER`，未改动的旧行报 `WARN`。`--all` 的命中全部按 `BLOCKER` 处理。
-- `BLOCKER` 列为 `P0`。`WARN` 先确认是否由本次改动引入，再决定级别。
-- 默认模式固定相对 `master`。工作区干净且停在 `master` 时没有可扫描的改动，不会回退到全仓扫描。
-- 输出 `[触及核心热点提示]` 时，第 3 步重点核查对应模块。
+- Default mode reports `BLOCKER` only on changed lines and `WARN` on unchanged existing lines. `--all` treats every hit as `BLOCKER`.
+- Classify `BLOCKER` as `P0`. For `WARN`, check whether the current change introduced or expanded the issue before assigning severity.
+- Default mode always compares against `master`. On a clean `master` worktree with no changes, it exits cleanly without falling back to a full-repo scan.
+- When core hotspot hints are emitted, inspect those modules thoroughly in Step 3.
 
-### 3. 按范围读取参考文档
+### 3. Load Relevant Reference Docs
 
-按改动触及范围按需加载对应参考文档，未触及的文档不读取：
+Load only the reference documents matching the diff; skip unaffected references:
 
-| 触及范围 | 必读 |
+| Touched Area | Required Reference |
 |---|---|
-| 后端、桌面壳、配置导入、持久层、工程门禁或前端接口契约 | `references/zevan-audit-checklist.md` |
-| 新增抽象、公共函数、状态字段或跨文件重构 | `references/entropy-criteria.md` |
-| 后端热路径、SQLite、进程或内存监控、后台轮询、缓存或性能优化改动 | `references/perf-and-metrics.md` |
-| `ui/` 页面、组件、样式、动效、构建配置或静态资源托管 | `references/frontend-perf-and-ui.md` |
-| 新增或修改测试 | `references/zevan-audit-checklist.md`「3.5 测试与开源洁净度」及 `references/entropy-criteria.md`「5. 常见反模式」 |
+| Backend, desktop shell, config importer, persistence, engineering gates, or frontend API contracts | `references/zevan-audit-checklist.md` |
+| New abstractions, shared helpers, state fields, or cross-file refactors | `references/entropy-criteria.md` |
+| Backend hot paths, SQLite, process or memory monitoring, background polling, caches, or performance claims | `references/perf-and-metrics.md` |
+| `ui/` pages, components, styles, animations, locales, build config, or embedded static asset serving | `references/frontend-perf-and-ui.md` |
+| Added or modified tests | `references/zevan-audit-checklist.md` ("3.5 Testing and Open-Source Hygiene") and `references/entropy-criteria.md` ("5. Common Anti-Patterns") |
 
-读取后逐文件对照 `git diff` 核查。
+Inspect `git diff` file by file against the loaded references.
 
-### 4. 运行门禁
+### 4. Run Gate Commands
 
-按改动范围运行，命令与 `.github/workflows/ci.yml` 保持一致。纯文档或技能改动跳过编译构建，但须核对文内文件路径、命令与章节锚点全部有效。
+Run the subset matching the diff using the exact commands in `.github/workflows/ci.yml`. Pure documentation or skill edits skip builds and compilation, but must verify every referenced file path, command, and heading anchor is valid.
 
 ```bash
-# 熵基线与依赖方向门禁，结构、依赖或脚本有改动时运行
+# Entropy baseline and dependency direction gate (when structure, deps, or scripts change)
 node scripts/entropy-check.mjs
 
-# 前端改动，ui/ 有改动时运行
+# Frontend checks (when ui/ changes)
 pnpm --dir ui run lint
 pnpm --dir ui run typecheck
 pnpm --dir ui run test
 pnpm --dir ui run build
 
-# Rust 改动，crates/、apps/ 或 Cargo.toml 有改动时运行
+# Rust checks (when crates/, apps/, or Cargo.toml change)
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-- 已构建 `ui/dist` 时可追加 `node scripts/entropy-check.mjs --require-dist` 校验 `jsChunkKB` 基线。
-- `pnpm --dir ui run build` 会运行 `ui/scripts/gen-icons.mjs`。未修改图标生成逻辑时，构建后检查 `apps/zevan-desktop/icons/` 与 `ui/public/favicon.svg` 是否出现无关差异。
-- 改动 `ts-rs` 导出 DTO 时，运行 `cargo test` 后核查 `ui/src/lib/generated/` 是否同步且无残留脏文件。
+- When `ui/dist` is built, run `node scripts/entropy-check.mjs --require-dist` to validate `jsEntryKB` and `jsChunkKB` baselines.
+- `pnpm --dir ui run build` invokes `ui/scripts/gen-icons.mjs`. Unless icon generation logic changed, check `apps/zevan-desktop/icons/` and `ui/public/favicon.svg` for unintended diffs.
+- After modifying `ts-rs` DTOs, verify `ui/src/lib/generated/` is synced after `cargo test` with no stale untracked files.
 
-### 5. 输出报告
+### 5. Output Report
 
-只报告有源码证据的问题。每条问题给出 `文件路径:行号`、问题与证据、修复建议。分级标准如下：
+Report only findings backed by source evidence. Every item must state `path:line`, the issue and evidence, and a concrete fix recommendation. Severity levels:
 
-- `P0`，提交前必改：安全漏洞；凭据或日志未脱敏；破坏受保护契约；并发死锁、热路径同步阻塞或显著内存与 rAF 永久泄漏；度量口径严重失真或跨命名空间误采；生产构建资源裁剪导致功能图标缺失；核心枚举漏分支导致状态错显；工程门禁因重构静默失效或命令失败；残留个人信息或非中性标识。
-- `P1`，建议收敛：新增平行重复实现；违反单向分层依赖；未通过抽象必要性检验的浅层抽象；重复计算与可复用连接未复用；首屏体积膨胀与 rAF 布局抖动；CSS 过渡冲突或伪缩放盒模型；可由类型或静态门禁收口却仅靠人工记忆维护的易错边界；核心分支缺少回归测试；遗留半截迁移的废弃代码。
-- `可选`：不构成缺陷的低优先级架构整理与细节打磨建议，例如 `references/entropy-criteria.md`「2. 可选建议」所列事项。
+- `P0` (must fix before submit): security vulnerabilities; unredacted credentials or logs; broken protected contracts; deadlocks, blocking I/O on hot paths, or unbounded memory or rAF leaks; severely distorted metrics or cross-namespace PID misreads; missing functional icons in production builds due to pruning; missing branches on core enums causing wrong status display; static gates silently bypassed after refactoring or failing commands; personal identifiers or non-neutral placeholders.
+- `P1` (should fix): duplicate parallel implementations; violated one-way dependency layering; shallow abstractions failing the Deletion Test; repeated computation or unpooled client recreation; bundle bloat or rAF layout thrashing; conflicting CSS transitions or transform-scaled controls; error-prone boundaries left to human memory instead of types or static gates; non-English comments introduced in modified source, test, script, or project config files; missing regression tests for core branches; half-migrated dead code.
+- `Optional`: low-priority architectural polish that does not constitute a defect, such as items in `references/entropy-criteria.md` ("2. Optional Suggestions").
 
-报告模板：
+Report template:
 
 ```markdown
-## 总体结论
-一句话说明是否可提交，并写出门禁命令的实际结果。
+## Summary
+One sentence stating whether the change is ready to submit, plus actual outcomes of executed gate commands.
 
-## 问题
-| 级别 | 位置 | 问题与证据 | 修复建议 |
+## Findings
+| Severity | Location | Issue & Evidence | Recommendation |
 |---|---|---|---|
 
-## 需维护者确认
-涉及协议语义、本地配置与数据库的格式变更或跨模块拆分的取舍，列出备选方案与影响范围，不擅自决定。没有则省略。
+## Needs Maintainer Confirmation
+Trade-offs affecting protocol semantics, local config or database formats, or cross-module boundaries, listing options and impact without deciding unilaterally. Omit if none.
 
-PR 自检：对照 `.github/pull_request_template.md`，确认测试与 `CHANGELOG.md` 是否需要补充。
+PR self-check: verify tests and `CHANGELOG.md` against `.github/pull_request_template.md`.
 ```
 
 ---
 
-## 配套资源
+## Companion Resources
 
-- `scripts/preflight-scan.mjs`：位于仓库根目录 `scripts/`，零依赖 Node 预检脚本。自测命令：`node --test scripts/preflight-scan.test.mjs`。
-- `scripts/entropy-check.mjs`：位于仓库根目录 `scripts/`，熵基线与依赖方向门禁脚本，基线位于 `scripts/entropy-baseline.json`。自测命令：`node --test scripts/entropy-check.test.mjs`。
-- `references/zevan-audit-checklist.md`：受保护契约核查表、隐式调用高危区、分模块检查点与工程防呆及门禁防漂移细则。
-- `references/entropy-criteria.md`：减熵判据、抽象必要性检验、原则冲突裁决规则与常见反模式。
-- `references/perf-and-metrics.md`：后端热路径、常驻内存、连接池、SQLite 查询、后台轮询与度量真实性检查清单。
-- `references/frontend-perf-and-ui.md`：前端打包体积、资源裁剪、WebView2 生命周期、动画帧与桌面端 UI 工程质感检查清单。
+- `scripts/preflight-scan.mjs`: zero-dependency Node preflight scanner at repository root `scripts/`. Self-test: `node --test scripts/preflight-scan.test.mjs`.
+- `scripts/entropy-check.mjs`: entropy baseline and dependency-direction gate using `scripts/entropy-baseline.json`. Self-test: `node --test scripts/entropy-check.test.mjs`.
+- `references/zevan-audit-checklist.md`: protected contracts checklist, dynamic/implicit call hazards, per-module audit points, and engineering guardrails.
+- `references/entropy-criteria.md`: entropy reduction criteria, Deletion Test, principle conflict resolution, and common anti-patterns.
+- `references/perf-and-metrics.md`: backend hot paths, resident memory, connection pooling, SQLite queries, background polling, and metric accuracy checklist.
+- `references/frontend-perf-and-ui.md`: frontend bundle size, icon pruning, WebView2 lifecycle, animation frames, i18n copy hygiene, and desktop UI craft checklist.

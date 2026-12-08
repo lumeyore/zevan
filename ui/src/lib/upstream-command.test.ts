@@ -137,7 +137,7 @@ describe('CommandLineInput chip truncation and click-to-multiline', () => {
     const argChips = host.findAll((el) => el.getAttribute('data-command-chip') === 'arg');
     expect(cmdChip).not.toBeNull();
     expect(cmdChip?.tagName).toBe('BUTTON');
-    // 外层 flex 容器不能直接带 truncate，文本截断交由内层 span 处理
+    // Outer flex container must not carry truncate directly; delegate truncation to inner span
     expect(cmdChip?.className.split(/\s+/)).not.toContain('truncate');
     expect(cmdChip?.className).toContain('max-w-full');
     expect(cmdChip?.className).toContain('min-h-[22px]');
@@ -151,7 +151,7 @@ describe('CommandLineInput chip truncation and click-to-multiline', () => {
     expect(argChips[1].textContent).toBe(argPath);
     expect(host.textContent).not.toContain('max-w-[14rem]');
 
-    // 点击命令芯片直接切入多行编辑模式
+    // Clicking the command chip switches directly into multiline edit mode
     await act(async () => {
       cmdChip?.click();
       await Promise.resolve();
@@ -277,7 +277,7 @@ describe('upstream-kv-field paste parsing & lossless secret masking', () => {
       { key: 'AUTH', masked: true, disp: `Bearer ${REDACTED_MASK}` },
     ]);
 
-    // 新增一行并提交时，原脱敏行 100% 保持真实值，绝不写回 ••••••••
+    // Adding a new row preserves untouched redacted rows 100% verbatim without writing back ••••••••
     const merged = mergeKvPasteIntoRows(rows, null, [['DEBUG', '1']]);
     const submitted = kvRowsToMap(merged, plain, redacted);
     expect(submitted.error).toBeNull();
@@ -288,14 +288,14 @@ describe('upstream-kv-field paste parsing & lossless secret masking', () => {
       DEBUG: '1',
     });
 
-    // 即使草稿带入原脱敏占位符，也自动还原原值
+    // Restore original secret value even when draft contains the redacted placeholder
     const fromRedactedText = kvTextToRows(`API_KEY=${REDACTED_MASK}\nNEW_K=ok`, plain, redacted);
     expect(kvRowsToMap(fromRedactedText, plain, redacted).map).toEqual({
       API_KEY: 'sk-real-secret',
       NEW_K: 'ok',
     });
 
-    // 空键名与重复键名显式报错
+    // Empty and duplicate keys report explicit validation errors
     expect(kvRowsToMap([{ id: '1', key: '', value: 'orphan' }]).error).toContain('未填写键名');
     expect(
       kvRowsToMap([

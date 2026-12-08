@@ -2,6 +2,6 @@
 import type { UpstreamDef } from "./UpstreamDef";
 
 /**
- * 上游配置草稿脱敏预览响应
+ * Response for previewing a redacted upstream config draft.
  */
 export type RedactUpstreamPreviewResponse = { redactedDefinition: UpstreamDef, };

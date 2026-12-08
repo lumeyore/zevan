@@ -1,4 +1,4 @@
-//! 网关核心路由、三类传输转发、自定义请求头与项目级禁用工具隔离集成测试
+//! Integration tests for core gateway routing, three-transport forwarding, custom headers, and project disabled tools.
 
 use std::{collections::BTreeMap, fs, net::SocketAddr, sync::Arc, time::Duration};
 
@@ -81,7 +81,7 @@ async fn core_gateway_end_to_end_verification() {
     )
     .await;
 
-    // 校验 `/mcp` 404、无令牌 401、跨源 403 与令牌隔离
+    // Verify 404 on /mcp, 401 without token, 403 on cross-origin, and token boundary isolation
     let base = &h.base_url;
     let guard_cases = [
         (
@@ -115,7 +115,7 @@ async fn core_gateway_end_to_end_verification() {
         );
     }
 
-    // 未登记项目拒绝握手且不污染在线会话与活跃项目
+    // Unregistered project rejects handshake without polluting active sessions or projects
     assert!(
         connect_agent(
             &h.gateway_url(Some("not-registered")),
@@ -136,7 +136,7 @@ async fn core_gateway_end_to_end_verification() {
             .any(|v| v == "not-registered")
     );
 
-    // 探测三上游后不应残留常驻实例
+    // Probing all three upstreams leaves no lingering pooled instances
     for (scope, name) in [
         ("global", "glob-http"),
         ("demo", "ij-sse"),
@@ -155,7 +155,7 @@ async fn core_gateway_end_to_end_verification() {
         .unwrap();
     assert_eq!(health_before["runningInstances"], 0);
 
-    // 全局入口对 claude-code 自动路由，暴露元工具与全局工具
+    // Global entry auto-routes claude-code and exposes meta-tools plus global tools
     let mut claude_global = connect_agent(&h.gateway_url(None), &h.entry_token, "claude-code")
         .await
         .expect("connect claude global");
@@ -168,7 +168,7 @@ async fn core_gateway_end_to_end_verification() {
         ]
     );
 
-    // 显式项目会话严格隔离全局上游
+    // Explicit project session strictly isolates away global upstreams
     let mut claude_demo =
         connect_agent(&h.gateway_url(Some("demo")), &h.entry_token, "claude-code")
             .await
@@ -204,7 +204,7 @@ async fn core_gateway_end_to_end_verification() {
         vec!["echo-cli__whoami", "ij-sse__open_file"]
     );
 
-    // 验证三类传输转发与 session 级 STDIO 进程隔离
+    // Verify forwarding across all three transports and session-level STDIO process isolation
     assert_eq!(
         call_tool_text(claude_global.peer(), "glob-http__ping_global", None).await,
         "pong:ping_global"
@@ -231,7 +231,7 @@ async fn core_gateway_end_to_end_verification() {
     let _ = codex_demo.close().await;
     tokio::time::sleep(Duration::from_millis(200)).await;
 
-    // 核查调用统计与未登记项目审计
+    // Verify call audit stats and unregistered-project rejection records
     let demo_calls = h.admin_get("/calls?project=demo").await;
     let recorded = demo_calls["items"].as_array().unwrap();
     assert_eq!(recorded.len(), 5);
@@ -257,7 +257,7 @@ async fn core_gateway_end_to_end_verification() {
             .any(|item| item["detail"] == "not-registered")
     );
 
-    // 验证 `.mcp.json` 与 `.codex/config.toml` 配置扫描与冲突检测
+    // Verify .mcp.json and .codex/config.toml config scanning and conflict detection
     fs::write(
         demo_root.join(".mcp.json"),
         r#"{ "mcpServers": { "docs-mcp": { "type": "http", "url": "http://127.0.0.1:19101/mcp" } } }"#,
@@ -336,7 +336,7 @@ async fn streamable_http_custom_api_key_header_verification() {
     let h = TestGatewayHarness::start_with_options(global, vec![], GatewayStartOptions::default())
         .await;
 
-    // 缺少 X-API-Key 的探测必须返回 401 失败
+    // Probe missing X-API-Key must fail with 401
     let unauth_resp = h
         .admin_post(
             "/upstreams/test",
@@ -358,7 +358,7 @@ async fn streamable_http_custom_api_key_header_verification() {
         "expected 401/auth error, got: {err_msg}"
     );
 
-    // 携带正确 X-API-Key 的探测必须成功并拉取工具
+    // Probe carrying valid X-API-Key succeeds and discovers tools
     let ok_resp = h.assert_probe_ok("global", "ov-http").await;
     assert!(
         ok_resp["tools"]
@@ -368,7 +368,7 @@ async fn streamable_http_custom_api_key_header_verification() {
             .any(|t| t["name"] == "ping_global")
     );
 
-    // 正式会话调用 tools/call 时透传 X-API-Key 且不重复
+    // Live session tools/call forwards X-API-Key exactly once without duplication
     let mut client = connect_agent(&h.gateway_url(None), &h.entry_token, "claude-code")
         .await
         .expect("connect agent");

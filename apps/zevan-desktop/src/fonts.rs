@@ -1,23 +1,23 @@
-//! 本机系统字体按需枚举、归一化与缓存模块
+//! On-demand local system font enumeration, normalization, and caching.
 
 use std::collections::HashMap;
 
 use serde::Serialize;
 use tokio::sync::OnceCell;
 
-/// 本机系统字体选项
+/// Local system font option.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SystemFontOption {
-    // CSS 规范字体族名
+    // Canonical CSS font family name
     pub family: String,
-    // 优先简体中文展示名称
+    // Preferred Simplified Chinese display label
     pub label: String,
-    // 是否为中文或东亚字体
+    // Whether this is a Chinese or East Asian font
     pub is_cjk: bool,
 }
 
-/// 字体名称语言标签
+/// Font name language tag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FontLanguage {
     EnglishUs,
@@ -35,7 +35,7 @@ pub(crate) enum FontLanguage {
 
 static SYSTEM_FONTS_CACHE: OnceCell<Vec<SystemFontOption>> = OnceCell::const_new();
 
-// 常见符号与图标字体黑名单
+// Blocklist of common symbol and icon fonts
 const EXCLUDED_FAMILIES: &[&str] = &[
     "bookshelf symbol 7",
     "dingbats",
@@ -56,7 +56,7 @@ const EXCLUDED_FAMILIES: &[&str] = &[
     "zapf dingbats",
 ];
 
-// 常用中文字体置顶顺序
+// Pinning order for common Chinese fonts
 const PREFERRED_CJK_FAMILIES: &[&str] = &[
     "microsoft yahei ui",
     "microsoft yahei",
@@ -79,7 +79,7 @@ const PREFERRED_CJK_FAMILIES: &[&str] = &[
     "lxgw wenkai",
 ];
 
-// 常见东亚字体族前缀关键字
+// Common East Asian font family prefix keywords
 const KNOWN_CJK_PREFIXES: &[&str] = &[
     "dengxian",
     "fangsong",
@@ -115,7 +115,7 @@ const KNOWN_CJK_PREFIXES: &[&str] = &[
     "yu mincho",
 ];
 
-// 常见东亚字体规范英文族名与本地化名称映射
+// Mapping between canonical English family names and localized East Asian names
 const KNOWN_CJK_ALIASES: &[(&str, &str, FontLanguage)] = &[
     (
         "Microsoft YaHei UI",
@@ -187,7 +187,7 @@ const KNOWN_CJK_ALIASES: &[(&str, &str, FontLanguage)] = &[
     ("PMingLiU", "新細明體", FontLanguage::ChineseTraditional),
 ];
 
-/// 在后台线程执行扫描并写入进程级缓存
+/// Runs font scanning on a background thread and populates the process-level cache.
 async fn get_or_init_fonts<F>(
     cache: &OnceCell<Vec<SystemFontOption>>,
     scanner: F,
@@ -199,18 +199,18 @@ where
         .get_or_try_init(|| async move {
             tokio::task::spawn_blocking(scanner)
                 .await
-                .map_err(|e| format!("扫描系统字体失败: {e}"))
+                .map_err(|e| format!("failed to scan system fonts: {e}"))
         })
         .await?;
     Ok(fonts.clone())
 }
 
-/// 按需读取并缓存本机已安装系统字体列表
+/// Lists and caches locally installed system fonts on demand.
 pub(crate) async fn list_system_fonts_cached() -> Result<Vec<SystemFontOption>, String> {
     get_or_init_fonts(&SYSTEM_FONTS_CACHE, scan_system_fonts).await
 }
 
-/// 通过轻量系统原生接口枚举已安装字体族
+/// Enumerates installed font families via lightweight native OS APIs.
 fn scan_system_fonts() -> Vec<SystemFontOption> {
     #[cfg(windows)]
     let raw_faces = scan_windows_gdi_fonts();
@@ -225,7 +225,7 @@ fn scan_system_fonts() -> Vec<SystemFontOption> {
     normalize_font_entries(refs)
 }
 
-/// 将单个系统字体名称扩展为规范族名与本地化别名对
+/// Expands a single system font name into canonical family and localized alias pairs.
 fn expand_single_family_name(
     raw_name: &str,
     cjk_lang_hint: Option<FontLanguage>,
@@ -277,7 +277,7 @@ fn scan_windows_gdi_fonts() -> Vec<Vec<(String, FontLanguage)>> {
     };
 
     struct Collector {
-        // 按原始字体名与字符集分类去重
+        // Deduplicate by raw font name and charset bucket
         seen: HashSet<String>,
         faces: Vec<Vec<(String, FontLanguage)>>,
     }
@@ -356,7 +356,7 @@ fn scan_windows_gdi_fonts() -> Vec<Vec<(String, FontLanguage)>> {
     collector.faces
 }
 
-/// 将 `fc-list` 语言标签映射为内部语言枚举
+/// Maps an `fc-list` language tag to the internal language enum.
 #[cfg(any(not(windows), test))]
 fn map_fc_lang(raw: &str) -> FontLanguage {
     let lower = raw.trim().to_ascii_lowercase();
@@ -379,7 +379,7 @@ fn map_fc_lang(raw: &str) -> FontLanguage {
     }
 }
 
-/// 解析 `fc-list : family familylang` 标准输出为字体名称对集合
+/// Parses `fc-list : family familylang` stdout into font name pairs.
 #[cfg(any(not(windows), test))]
 pub(crate) fn parse_fc_list_output(output: &str) -> Vec<Vec<(String, FontLanguage)>> {
     let mut faces = Vec::new();
@@ -493,15 +493,15 @@ fn scan_unix_fallback_fonts() -> Vec<Vec<(String, FontLanguage)>> {
 }
 
 struct FamilyAccumulator {
-    // CSS 规范字体族名
+    // Canonical CSS font family name
     family: String,
-    // 当前最佳本地化名称及优先级
+    // Best localized display label found so far and its priority
     label: Option<(u8, String)>,
-    // 是否属于中文或东亚字体
+    // Whether the font belongs to Chinese or East Asian scripts
     is_cjk: bool,
 }
 
-/// 校验字体族名称是否适合作为界面字体候选
+/// Checks whether a font family name is valid as a UI font candidate.
 fn is_valid_family_name(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -515,12 +515,12 @@ fn is_valid_family_name(raw: &str) -> bool {
     })
 }
 
-/// 判断字体族是否在符号字体黑名单中
+/// Checks whether a font family is in the symbol font blocklist.
 fn is_excluded_family(family_lower: &str) -> bool {
     EXCLUDED_FAMILIES.contains(&family_lower)
 }
 
-/// 判断字符是否属于东亚表意或假名谚文区间
+/// Checks whether a character falls in East Asian CJK, Kana, or Hangul ranges.
 fn is_cjk_char(ch: char) -> bool {
     matches!(
         ch as u32,
@@ -532,12 +532,12 @@ fn is_cjk_char(ch: char) -> bool {
     )
 }
 
-/// 判断文本是否包含中文或东亚文字
+/// Checks whether text contains any Chinese or East Asian characters.
 fn contains_cjk_char(text: &str) -> bool {
     text.chars().any(is_cjk_char)
 }
 
-/// 判断语言标签是否属于英语变体
+/// Checks whether a language tag represents an English variant.
 fn is_english_language(lang: FontLanguage) -> bool {
     match lang {
         FontLanguage::EnglishUs => true,
@@ -547,7 +547,7 @@ fn is_english_language(lang: FontLanguage) -> bool {
     }
 }
 
-/// 判断语言标签是否属于东亚语言
+/// Checks whether a language tag represents an East Asian language.
 fn is_cjk_language(lang: FontLanguage) -> bool {
     match lang {
         FontLanguage::ChineseSimplified
@@ -560,14 +560,14 @@ fn is_cjk_language(lang: FontLanguage) -> bool {
     }
 }
 
-/// 判断英文族名是否命中常见中文字体前缀
+/// Checks whether an English family name matches a known CJK font prefix.
 fn is_known_cjk_family(family_lower: &str) -> bool {
     KNOWN_CJK_PREFIXES
         .iter()
         .any(|prefix| family_lower.starts_with(prefix))
 }
 
-/// 计算展示名称优先级
+/// Computes display label priority.
 fn label_priority(name: &str, lang: FontLanguage) -> u8 {
     let has_cjk = contains_cjk_char(name);
     match lang {
@@ -583,7 +583,7 @@ fn label_priority(name: &str, lang: FontLanguage) -> u8 {
     }
 }
 
-/// 从单个字面的名称表中挑选 CSS 规范字体族名
+/// Selects the canonical CSS font family name from a face's name entries.
 fn pick_canonical_family<'a>(valid_entries: &[(&'a str, FontLanguage)]) -> Option<&'a str> {
     valid_entries
         .iter()
@@ -598,7 +598,7 @@ fn pick_canonical_family<'a>(valid_entries: &[(&'a str, FontLanguage)]) -> Optio
         .map(|(name, _)| *name)
 }
 
-/// 归一化、去重并排序字体族列表
+/// Normalizes, deduplicates, and sorts the font family list.
 pub(crate) fn normalize_font_entries<'a>(
     faces: impl IntoIterator<Item = &'a [(String, FontLanguage)]>,
 ) -> Vec<SystemFontOption> {
@@ -695,11 +695,11 @@ mod tests {
 
     use super::*;
 
-    /// 校验多字重去重、简体中文名称优先与竖排符号字体过滤
+    /// Verifies weight deduplication, Simplified Chinese label priority, and vertical/symbol filtering.
     #[test]
     fn normalize_deduplicates_weights_and_filters_vertical_and_symbol_fonts() {
         let samples = [
-            // 同一字体族的多个字重面应合并为一条
+            // Multiple weight faces of the same family collapse into one entry
             vec![
                 ("Microsoft YaHei".to_string(), FontLanguage::EnglishUs),
                 ("微软雅黑".to_string(), FontLanguage::ChineseSimplified),
@@ -709,20 +709,20 @@ mod tests {
                 ("微軟雅黑".to_string(), FontLanguage::ChineseTraditional),
             ],
             vec![("microsoft yahei".to_string(), FontLanguage::EnglishUs)],
-            // Windows 竖排虚拟字体应被过滤
+            // Filter out Windows vertical virtual fonts
             vec![
                 ("@Microsoft YaHei".to_string(), FontLanguage::EnglishUs),
                 ("@微软雅黑".to_string(), FontLanguage::ChineseSimplified),
             ],
-            // macOS 隐藏系统字体应被过滤
+            // Filter out hidden macOS system fonts
             vec![(".SF NS".to_string(), FontLanguage::EnglishUs)],
-            // 符号与图标字体应被过滤
+            // Filter out symbol and icon fonts
             vec![("Wingdings".to_string(), FontLanguage::EnglishUs)],
             vec![("Webdings".to_string(), FontLanguage::EnglishUs)],
             vec![("Symbol".to_string(), FontLanguage::EnglishUs)],
             vec![("Marlett".to_string(), FontLanguage::EnglishUs)],
             vec![("Segoe MDL2 Assets".to_string(), FontLanguage::EnglishUs)],
-            // 空名称与非法字符应被过滤
+            // Filter out blank names and invalid characters
             vec![("   ".to_string(), FontLanguage::EnglishUs)],
             vec![("Bad\"Font".to_string(), FontLanguage::EnglishUs)],
             vec![("Bad\\Font".to_string(), FontLanguage::EnglishUs)],
@@ -745,7 +745,7 @@ mod tests {
         );
     }
 
-    /// 校验中文字体优先排序与其余字体字母序排列
+    /// Verifies CJK fonts sort first and remaining fonts sort alphabetically.
     #[test]
     fn normalize_sorts_preferred_cjk_then_other_cjk_then_latin_alphabetically() {
         let samples = [
@@ -792,7 +792,7 @@ mod tests {
         assert_eq!(result[4].label, "Arial");
     }
 
-    /// 校验无简体中文名时回退繁体中文或英文族名
+    /// Verifies fallback to Traditional Chinese or English family name when Simplified Chinese is absent.
     #[test]
     fn normalize_falls_back_label_when_zh_cn_missing() {
         let samples = [
@@ -829,7 +829,7 @@ mod tests {
         assert!(cn_only.is_cjk);
     }
 
-    /// 校验中文字体别名合并与 Linux fc-list 输出解析
+    /// Verifies Chinese font alias merging and Linux fc-list output parsing.
     #[test]
     fn alias_expansion_and_fc_list_parsing_merge_localized_families() {
         let raw_samples = [
@@ -880,7 +880,7 @@ Wingdings:familylang=en
         );
     }
 
-    /// 校验 Windows 原生 GDI 字体枚举结果非空且无符号字体泄漏
+    /// Verifies Windows native GDI font enumeration is non-empty and excludes symbol fonts.
     #[cfg(windows)]
     #[test]
     fn windows_gdi_font_scan_returns_normalized_system_fonts() {
@@ -907,7 +907,7 @@ Wingdings:familylang=en
         }
     }
 
-    /// 校验并发首次扫描去重且后续调用命中缓存
+    /// Verifies concurrent first scans deduplicate and subsequent calls hit cache.
     #[tokio::test]
     async fn cache_deduplicates_concurrent_scans_and_reuses_result() {
         use std::sync::{

@@ -1,4 +1,4 @@
-//! MCP Streamable HTTP 网关入口、鉴权与工具路由
+//! MCP Streamable HTTP gateway entrypoint, authentication, and tool routing.
 
 use std::{
     pin::Pin,
@@ -39,11 +39,13 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     config::ConfigSnapshot,
     error::ZevanError,
-    mcp_routing::{resolve_auto_call_target, validate_tool_target_in_snapshot},
+    mcp_routing::{
+        parse_scoped_prompt_name, parse_scoped_resource_uri, resolve_auto_call_target,
+        resolve_visible_upstream_for_session, validate_tool_target_in_snapshot,
+    },
     naming::{
         AUTO_CALL_TOOL, AUTO_USE_PROJECT_TOOL, SessionView, ToolTarget, build_auto_session_view,
         build_session_view_for_context, diagnose_blocked_tool, format_auto_project_tools_summary,
-        is_visible_to_agent, resolve_auto_mode_upstreams, resolve_effective_upstreams,
     },
     redact::{prepare_payload_for_storage, redact_error_text},
     state::{
@@ -54,26 +56,26 @@ use crate::{
     upstream::{CallUpstreamParams, PeerForwardTarget, UpstreamCallOutcome, build_instance_key},
 };
 
-/// 网关内置元工具归属服务名
+/// Built-in upstream name attributed to gateway meta-tools.
 pub(crate) const BUILTIN_GATEWAY_UPSTREAM: &str = "zevan";
 
-/// 注入到 `initialize` 请求扩展中的真实会话 ID
+/// Active session ID injected into `initialize` request extensions.
 #[derive(Debug, Clone)]
 pub(crate) struct CurrentSessionId(pub String);
 
-/// 鉴权通过时命中的入口令牌名称
+/// Matched entry token name recorded after authentication.
 #[derive(Debug, Clone)]
 pub(crate) struct MatchedTokenName(pub String);
 
-/// 匹配入口令牌显式绑定的 agent 名称
+/// Explicit bound agent name configured on the matched entry token.
 #[derive(Debug, Clone)]
 pub(crate) struct BoundTokenAgent(pub String);
 
-/// 匹配入口令牌显式选择的预设客户端类型
+/// Explicit preset client kind configured on the matched entry token.
 #[derive(Debug, Clone)]
 pub(crate) struct BoundTokenClientKind(pub String);
 
-/// 包装 `LocalSessionManager` 以追踪会话创建、活跃、SSE 断连与 DELETE 关闭
+/// Wraps `LocalSessionManager` to track session creation, activity, SSE disconnects, and DELETE closes.
 pub(crate) struct TrackingSessionManager {
     inner: Arc<LocalSessionManager>,
     state: Arc<GatewayState>,
@@ -194,7 +196,7 @@ impl SessionManager for TrackingSessionManager {
     }
 }
 
-/// `subscriptions/listen` 退出或 drop 时收敛离线态
+/// Converges session offline state when `subscriptions/listen` exits or drops.
 struct SubscriptionSessionGuard {
     state: Arc<GatewayState>,
     session_id: String,
@@ -207,7 +209,7 @@ impl Drop for SubscriptionSessionGuard {
     }
 }
 
-/// 面向各客户端的 MCP 服务端处理器
+/// MCP server handler serving connected clients.
 #[derive(Clone)]
 pub(crate) struct ZevanMcpHandler {
     state: Arc<GatewayState>,
@@ -218,7 +220,7 @@ impl ZevanMcpHandler {
         Self { state }
     }
 
-    /// 校验项目是否已登记
+    /// Ensures the requested project ID is registered.
     fn ensure_registered_project(
         &self,
         snap: &ConfigSnapshot,
@@ -231,7 +233,7 @@ impl ZevanMcpHandler {
         if snap.projects.contains_key(pid) {
             return Ok(());
         }
-        // 记录拦截日志
+        // Record rejection audit entry
         let _ = self
             .state
             .store
@@ -244,18 +246,18 @@ impl ZevanMcpHandler {
                 token_id: token_name.map(String::from),
                 server_id: None,
                 tool_name: format!("project:{pid}"),
-                reason: format!("未登记的项目：{pid}"),
+                reason: format!("unregistered project: {pid}"),
                 ts: Utc::now().timestamp_millis(),
             });
         }
         Err(McpError::invalid_params(
-            format!("未登记的项目：{pid}"),
+            format!("unregistered project: {pid}"),
             None,
         ))
     }
 
-    /// 构建并激活无会话内联视图
-    /// `auto_mode` 优先复用在线会话或继承长流项目
+    /// Builds and activates a stateless inline tool view.
+    /// In `auto_mode`, prefers reusing an active session or inheriting the stream project.
     fn activate_inline_view(
         &self,
         snap: &ConfigSnapshot,
@@ -319,7 +321,7 @@ impl ZevanMcpHandler {
         (inline_id, effective_project, view)
     }
 
-    /// 预处理调用请求入参脱敏载荷
+    /// Prepares a redacted request payload for audit storage.
     fn prepare_request_payload(
         record_payloads: bool,
         arguments: Option<&rmcp::model::JsonObject>,
@@ -334,7 +336,7 @@ impl ZevanMcpHandler {
         prepare_payload_for_storage(req_val)
     }
 
-    /// 预处理调用响应出参脱敏载荷
+    /// Prepares a redacted response payload for audit storage.
     fn prepare_result_payload(
         record_payloads: bool,
         res: &CallToolResult,
@@ -347,7 +349,7 @@ impl ZevanMcpHandler {
             .and_then(prepare_payload_for_storage)
     }
 
-    /// 落库策略拦截记录并广播事件
+    /// Persists a policy-blocked call record and broadcasts the event.
     #[allow(clippy::too_many_arguments)]
     fn record_blocked_call(
         &self,
@@ -399,7 +401,7 @@ impl ZevanMcpHandler {
         });
     }
 
-    /// 落库网关内置元工具调用记录
+    /// Persists a call record for a built-in gateway meta-tool.
     #[allow(clippy::too_many_arguments)]
     fn record_builtin_call(
         &self,
@@ -445,24 +447,24 @@ impl ZevanMcpHandler {
         });
     }
 
-    /// 规范化内置元工具响应并补齐 `ResultType::COMPLETE`
+    /// Normalizes a built-in meta-tool response and fills `ResultType::COMPLETE`.
     fn complete_tool_result(mut res: CallToolResult) -> CallToolResponse {
         res.result_type.get_or_insert(ResultType::COMPLETE);
         CallToolResponse::Complete(res)
     }
 
-    /// 生成当前可用项目列表提示文案
+    /// Formats a hint listing currently available registered projects.
     fn available_projects_hint(snap: &ConfigSnapshot) -> String {
         if snap.projects.is_empty() {
-            "当前暂无已登记项目。".to_string()
+            "No registered projects.".to_string()
         } else {
             let ids: Vec<&str> = snap.projects.keys().map(String::as_str).collect();
-            format!("当前可用项目：{}", ids.join(", "))
+            format!("Available projects: {}", ids.join(", "))
         }
     }
 
-    /// 更新自动路由会话与长流项目视图
-    /// 连接支持时异步发送 `notifications/tools/list_changed`
+    /// Updates the active project binding for an auto-routing session and its streams.
+    /// Asynchronously emits `notifications/tools/list_changed` when supported by the connection.
     #[allow(clippy::too_many_arguments)]
     fn switch_auto_session_project(
         &self,
@@ -514,7 +516,7 @@ impl ZevanMcpHandler {
         new_view
     }
 
-    /// 处理自动项目路由内置元工具 `zevan__use_project`
+    /// Handles the auto-routing built-in meta-tool `zevan__use_project`.
     #[allow(clippy::too_many_arguments)]
     fn handle_auto_use_project(
         &self,
@@ -538,7 +540,7 @@ impl ZevanMcpHandler {
                 } else {
                     let Some((canonical, _)) = snap.find_project_case_insensitive(trimmed) else {
                         let hint = Self::available_projects_hint(snap);
-                        let err_msg = format!("未找到项目 `{trimmed}`。{hint}");
+                        let err_msg = format!("Project `{trimmed}` not found. {hint}");
                         let res = CallToolResult::error(vec![ContentBlock::text(err_msg.clone())]);
                         self.record_builtin_call(
                             snap,
@@ -558,7 +560,8 @@ impl ZevanMcpHandler {
                 }
             }
             Some(_) => {
-                let err_msg = "参数 `project` 必须为项目 ID 字符串，或为 null/空字符串。";
+                let err_msg =
+                    "Parameter `project` must be a project ID string, null, or empty string.";
                 let res = CallToolResult::error(vec![ContentBlock::text(err_msg)]);
                 self.record_builtin_call(
                     snap,
@@ -602,7 +605,7 @@ impl ZevanMcpHandler {
         Ok(Self::complete_tool_result(res))
     }
 
-    /// 处理内置元工具 `zevan__call_tool`，复用过滤与转发链路
+    /// Handles the built-in meta-tool `zevan__call_tool`, reusing filtering and forwarding paths.
     #[allow(clippy::too_many_arguments)]
     async fn handle_auto_call_tool(
         &self,
@@ -626,7 +629,7 @@ impl ZevanMcpHandler {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         else {
-            let err_msg = "缺少必填参数 `tool`（目标工具名称）。";
+            let err_msg = "Missing required parameter `tool` (target tool name).";
             let res = CallToolResult::error(vec![ContentBlock::text(err_msg)]);
             self.record_builtin_call(
                 snap,
@@ -644,8 +647,9 @@ impl ZevanMcpHandler {
         };
 
         if raw_tool == AUTO_USE_PROJECT_TOOL || raw_tool == AUTO_CALL_TOOL {
-            let err_msg =
-                format!("不支持通过 `{AUTO_CALL_TOOL}` 递归调用内置元工具 `{raw_tool}`。");
+            let err_msg = format!(
+                "Recursive call to built-in meta-tool `{raw_tool}` via `{AUTO_CALL_TOOL}` is not supported."
+            );
             self.record_blocked_call(
                 snap,
                 started,
@@ -667,7 +671,7 @@ impl ZevanMcpHandler {
             None | Some(serde_json::Value::Null) => Some(serde_json::Map::new()),
             Some(serde_json::Value::Object(obj)) => Some(obj.clone()),
             Some(_) => {
-                let err_msg = "参数 `arguments` 必须为 JSON 对象。";
+                let err_msg = "Parameter `arguments` must be a JSON object.";
                 let res = CallToolResult::error(vec![ContentBlock::text(err_msg)]);
                 self.record_builtin_call(
                     snap,
@@ -685,13 +689,13 @@ impl ZevanMcpHandler {
             }
         };
 
-        // 附带 project 时先于 CallStarted 同步项目绑定
-        // 非空切至目标，空串回全局，省略或 null 保持不变
+        // Synchronize project binding before CallStarted when project arg is provided
+        // Non-empty switches to target, empty resets to global, omitted or null leaves unchanged
         if let Some(proj_val) = args_map.get("project")
             && !proj_val.is_null()
         {
             let Some(raw_proj) = proj_val.as_str() else {
-                let err_msg = "参数 `project` 必须为项目 ID 字符串或 null。";
+                let err_msg = "Parameter `project` must be a project ID string or null.";
                 let res = CallToolResult::error(vec![ContentBlock::text(err_msg)]);
                 self.record_builtin_call(
                     snap,
@@ -724,7 +728,7 @@ impl ZevanMcpHandler {
             } else {
                 let Some((canonical, _)) = snap.find_project_case_insensitive(trimmed_proj) else {
                     let hint = Self::available_projects_hint(snap);
-                    let err_msg = format!("未找到项目 `{trimmed_proj}`。{hint}");
+                    let err_msg = format!("Project `{trimmed_proj}` not found. {hint}");
                     self.record_blocked_call(
                         snap,
                         started,
@@ -817,11 +821,11 @@ impl ZevanMcpHandler {
                 &diag.reason,
                 Some(&args_map),
             );
-            let user_msg = if diag.reason.contains("已覆写重命名为") {
+            let user_msg = if diag.reason.contains("was renamed to") {
                 diag.reason
             } else {
                 format!(
-                    "未找到或无权调用工具 `{raw_tool}`（请确认所属项目已激活且服务/工具处于启用状态）。"
+                    "Tool `{raw_tool}` not found or not permitted (verify project activation and service/tool status)."
                 )
             };
             return Ok(Self::complete_tool_result(CallToolResult::error(vec![
@@ -829,7 +833,7 @@ impl ZevanMcpHandler {
             ])));
         };
 
-        // 工具属项目且目标上游仍启用时，先于 CallStarted 补齐项目同步
+        // Synchronize active project before CallStarted when invoking an enabled project-scoped upstream
         let t_proj = Some(target.defined_in.as_str());
         if target.defined_in != "global"
             && project_opt.as_deref() != t_proj
@@ -862,7 +866,7 @@ impl ZevanMcpHandler {
         .await
     }
 
-    /// 执行上游工具调用并处理实时安全校验、超时、补齐字段与落库
+    /// Executes an upstream tool call with live safety checks, timeout, result normalization, and audit logging.
     #[allow(clippy::too_many_arguments)]
     async fn execute_upstream_tool_call(
         &self,
@@ -877,7 +881,7 @@ impl ZevanMcpHandler {
         arguments: Option<rmcp::model::JsonObject>,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        // 项目上游归属该项目，全局上游归属全局
+        // Project upstreams belong to that project; global upstreams belong to global
         let target_project = if target.defined_in == "global" {
             None
         } else {
@@ -907,8 +911,8 @@ impl ZevanMcpHandler {
             }
         };
 
-        // 模板展开优先用上游归属项目
-        // 全局上游含项目模板变量时回退当前会话项目
+        // Prefer the upstream's owning project for template expansion
+        // Fall back to the active session project when a global upstream references project template variables
         let runtime_project = target_project.or(session_project.as_deref());
         let project_root = runtime_project
             .and_then(|pid| snap.projects.get(pid))
@@ -974,8 +978,8 @@ impl ZevanMcpHandler {
 
         match outcome {
             UpstreamCallOutcome::Result(mut res) => {
-                // 旧版 MCP 上游省略 result_type，统一补齐 ResultType::COMPLETE
-                // 新版客户端收到 `"resultType": "complete"`，旧版客户端由 rmcp 自动剥离
+                // Legacy MCP upstreams omit result_type; default to ResultType::COMPLETE
+                // Newer clients receive `"resultType": "complete"`; rmcp strips it automatically for older clients
                 res.result_type.get_or_insert(ResultType::COMPLETE);
 
                 let is_err = res.is_error == Some(true);
@@ -1019,14 +1023,14 @@ impl ZevanMcpHandler {
                     &finish_meta,
                     CallStatus::Cancelled,
                     false,
-                    Some("客户端已取消请求"),
+                    Some("request cancelled by client"),
                     None,
                 );
                 Err(McpError::internal_error("request cancelled", None))
             }
             UpstreamCallOutcome::TimedOut(timeout) => {
                 let err_msg = format!(
-                    "UPSTREAM_TIMEOUT: 上游在 {}ms 内未返回结果或进度",
+                    "UPSTREAM_TIMEOUT: upstream returned no result or progress within {}ms",
                     timeout.as_millis()
                 );
                 self.finish_tool_call(
@@ -1042,32 +1046,32 @@ impl ZevanMcpHandler {
     }
 }
 
-/// 工具调用收尾参数
+/// Parameters for finalizing a tool call audit record and completion event.
 struct ToolCallFinish<'a> {
-    // 会话ID
+    // Session ID
     session_id: &'a str,
-    // 项目标识
+    // Project identifier
     project: &'a str,
-    // 客户端标识
+    // Client identifier
     agent: &'a str,
-    // 客户端稳定ID
+    // Stable client ID
     client_id: &'a str,
-    // 客户端规范名
+    // Canonical client name
     canonical_name: &'a str,
-    // 上游名称
+    // Upstream name
     upstream: &'a str,
-    // 原始工具名
+    // Original tool name
     tool: &'a str,
-    // 调用ID
+    // Call ID
     call_id: &'a str,
-    // 耗时毫秒
+    // Elapsed duration in milliseconds
     duration_ms: i64,
-    // 请求载荷
+    // Prepared request payload
     prepared_request: Option<&'a PreparedPayload>,
 }
 
 impl ZevanMcpHandler {
-    /// 落库调用日志并广播完成事件
+    /// Enqueues a call audit record and broadcasts the call-finished event.
     fn finish_tool_call(
         &self,
         meta: &ToolCallFinish<'_>,
@@ -1076,7 +1080,7 @@ impl ZevanMcpHandler {
         error: Option<&str>,
         prepared_response: Option<&PreparedPayload>,
     ) {
-        // 写入调用日志异步队列，避免热路径阻塞工作线程
+        // Enqueue call audit record asynchronously to avoid blocking worker threads on the hot path
         let _ = self.state.store.enqueue_call(OwnedCallRecord {
             ts: 0,
             session_id: meta.session_id.to_string(),
@@ -1094,7 +1098,7 @@ impl ZevanMcpHandler {
             request_truncated: meta.prepared_request.is_some_and(|p| p.truncated),
             response_truncated: prepared_response.is_some_and(|p| p.truncated),
         });
-        // 广播调用完成事件
+        // Broadcast call-finished event
         self.state.emit_event(GatewayEvent::CallFinished {
             call_id: meta.call_id.to_string(),
             client_id: meta.client_id.to_string(),
@@ -1200,7 +1204,7 @@ impl ServerHandler for ZevanMcpHandler {
             Some(client_name.as_str()),
         );
 
-        // 校验项目登记状态
+        // Verify project registration
         self.ensure_registered_project(
             &snap,
             req_scope.project.as_deref(),
@@ -1276,7 +1280,7 @@ impl ServerHandler for ZevanMcpHandler {
             return Ok(ListToolsResult::with_all_items(view.tools.clone()));
         }
 
-        // 处理无会话状态请求
+        // Handle stateless request without an active session
         let scope = extract_stateless_scope(&context);
         self.ensure_registered_project(&snap, scope.project.as_deref(), None)?;
         let (_, _, view) = self.activate_inline_view(&snap, &scope);
@@ -1294,12 +1298,15 @@ impl ServerHandler for ZevanMcpHandler {
             .forward_upstream_rpc(
                 &context,
                 &upstream_name,
-                "资源",
+                "resource",
                 ForwardRpcOp::ReadResource(request),
             )
             .await?;
         let ForwardRpcResult::ReadResource(inner) = res else {
-            return Err(McpError::internal_error("非预期资源响应类型", None));
+            return Err(McpError::internal_error(
+                "unexpected resource response type",
+                None,
+            ));
         };
         Ok(ReadResourceResponse::Complete(inner))
     }
@@ -1315,12 +1322,15 @@ impl ServerHandler for ZevanMcpHandler {
             .forward_upstream_rpc(
                 &context,
                 &upstream_name,
-                "提示词",
+                "prompt",
                 ForwardRpcOp::GetPrompt(request),
             )
             .await?;
         let ForwardRpcResult::GetPrompt(inner) = res else {
-            return Err(McpError::internal_error("非预期提示词响应类型", None));
+            return Err(McpError::internal_error(
+                "unexpected prompt response type",
+                None,
+            ));
         };
         Ok(GetPromptResponse::Complete(inner))
     }
@@ -1333,7 +1343,7 @@ impl ServerHandler for ZevanMcpHandler {
         let started = Instant::now();
         let snap = self.state.current_snapshot();
 
-        // 解析会话与工具视图
+        // Resolve active session and tool view
         let req_sid = extract_session_id_from_context(&context);
         let found_session = req_sid.as_deref().and_then(|sid| {
             self.state.with_session_touched(sid, |s| {
@@ -1374,7 +1384,7 @@ impl ServerHandler for ZevanMcpHandler {
                         &scope.client_identity,
                     );
                     let inline_sid = format!("inline:{}", build_client_id(canonical, Some(pid)));
-                    let reason = format!("未登记的项目：{pid}");
+                    let reason = format!("unregistered project: {pid}");
                     self.record_blocked_call(
                         &snap,
                         started,
@@ -1471,15 +1481,15 @@ impl ServerHandler for ZevanMcpHandler {
                 &diag.reason,
                 request.arguments.as_ref(),
             );
-            let err_msg = if diag.reason.contains("已覆写重命名为") {
+            let err_msg = if diag.reason.contains("was renamed to") {
                 diag.reason
             } else {
-                format!("未找到工具 `{exposed_name}`")
+                format!("Tool `{exposed_name}` not found")
             };
             return Err(McpError::invalid_params(err_msg, None));
         };
 
-        // auto 模式直调项目工具且目标上游仍启用时，先于 CallStarted 同步项目
+        // In auto mode, synchronize project binding before CallStarted when directly calling an enabled project tool
         let t_proj = Some(target.defined_in.as_str());
         if auto_mode
             && target.defined_in != "global"
@@ -1515,7 +1525,7 @@ impl ServerHandler for ZevanMcpHandler {
 }
 
 impl ZevanMcpHandler {
-    /// 解析资源或提示词透传请求所属会话上下文
+    /// Resolves session context for forwarded resource or prompt requests.
     fn resolve_request_session_context(
         &self,
         snap: &ConfigSnapshot,
@@ -1563,7 +1573,7 @@ impl ZevanMcpHandler {
         ))
     }
 
-    /// 校验会话权限、定位可见上游并执行共用进度与超时链路的 RPC 透传
+    /// Validates session permissions, locates the visible upstream, and forwards RPC with shared progress/timeout handling.
     async fn forward_upstream_rpc(
         &self,
         context: &RequestContext<RoleServer>,
@@ -1584,7 +1594,9 @@ impl ZevanMcpHandler {
         )
         .ok_or_else(|| {
             McpError::invalid_params(
-                format!("未找到或无权访问{resource_label}所属服务 `{upstream_name}`"),
+                format!(
+                    "upstream `{upstream_name}` for {resource_label} not found or not permitted"
+                ),
                 None,
             )
         })?;
@@ -1642,65 +1654,6 @@ enum ForwardRpcResult {
     GetPrompt(rmcp::model::GetPromptResult),
 }
 
-/// 解析 `<upstream>::<uri>` 或 `zevan://<upstream>/<uri>` 格式的资源地址
-fn parse_scoped_resource_uri(raw_uri: &str) -> Result<(String, String), McpError> {
-    if let Some((upstream, inner_uri)) = raw_uri.split_once("::")
-        && !upstream.trim().is_empty()
-        && !inner_uri.trim().is_empty()
-    {
-        return Ok((upstream.trim().to_string(), inner_uri.to_string()));
-    }
-    if let Some(rest) = raw_uri.strip_prefix("zevan://")
-        && let Some((upstream, inner_uri)) = rest.split_once('/')
-        && !upstream.trim().is_empty()
-        && !inner_uri.trim().is_empty()
-    {
-        return Ok((upstream.trim().to_string(), inner_uri.to_string()));
-    }
-    Err(McpError::invalid_params(
-        format!(
-            "资源 URI `{raw_uri}` 缺少目标服务前缀（支持 `<service>::<uri>` 或 `zevan://<service>/<uri>`）"
-        ),
-        None,
-    ))
-}
-
-/// 解析 `<upstream>__<prompt>` 或 `<upstream>::<prompt>` 格式的提示词名称
-fn parse_scoped_prompt_name(raw_name: &str) -> Result<(String, String), McpError> {
-    for sep in ["__", "::"] {
-        if let Some((upstream, prompt)) = raw_name.split_once(sep)
-            && !upstream.trim().is_empty()
-            && !prompt.trim().is_empty()
-        {
-            return Ok((upstream.trim().to_string(), prompt.to_string()));
-        }
-    }
-    Err(McpError::invalid_params(
-        format!("提示词名称 `{raw_name}` 缺少目标服务前缀（支持 `<service>__<prompt>`）"),
-        None,
-    ))
-}
-
-/// 按会话作用域与客户端可见性定位上游定义
-fn resolve_visible_upstream_for_session<'a>(
-    snap: &'a ConfigSnapshot,
-    project_id: Option<&str>,
-    auto_mode: bool,
-    visibility_agent: &str,
-    upstream_name: &str,
-) -> Option<(String, &'a crate::config::UpstreamDef)> {
-    let upstreams = if auto_mode {
-        resolve_auto_mode_upstreams(snap, project_id)
-    } else {
-        resolve_effective_upstreams(snap, project_id)
-    };
-    let (defined_in, def) = upstreams.get(upstream_name)?;
-    if !def.enabled || !is_visible_to_agent(&def.agents, visibility_agent) {
-        return None;
-    }
-    Some((defined_in.clone(), *def))
-}
-
 pub(crate) fn build_mcp_service(
     state: Arc<GatewayState>,
     shutdown_ct: CancellationToken,
@@ -1733,7 +1686,7 @@ pub(crate) fn build_mcp_service(
     )
 }
 
-/// 全局 Host 与 Origin 安全校验中间件
+/// Global Host and Origin security validation middleware.
 pub(crate) async fn host_and_origin_guard(
     State(state): State<Arc<GatewayState>>,
     req: Request<Body>,
@@ -1750,8 +1703,8 @@ pub(crate) async fn host_and_origin_guard(
     next.run(req).await
 }
 
-/// 保障 `/gateway` 入口层长流响应在存活期间维持在线态
-/// 流关闭或客户端 TCP 断开被 Drop 时立即收敛离线态
+/// Keeps `/gateway` streaming responses marked online while alive.
+/// Converges offline state immediately on drop when the stream or client TCP connection closes.
 struct GatewayStreamDropGuard<S> {
     inner: S,
     state: Arc<GatewayState>,
@@ -1780,7 +1733,7 @@ impl<S> Drop for GatewayStreamDropGuard<S> {
     }
 }
 
-/// `/gateway` 入口令牌鉴权、脱敏日志与连接追踪中间件
+/// Entry-token authentication, redacted logging, and connection tracking middleware for `/gateway`.
 pub(crate) async fn mcp_auth_guard(
     State(state): State<Arc<GatewayState>>,
     mut req: Request<Body>,
@@ -1790,7 +1743,7 @@ pub(crate) async fn mcp_auth_guard(
     let Some(token) = extract_bearer_token(req.headers()) else {
         let _ = state
             .store
-            .record_rejected("entry_token", "缺少 Authorization Bearer 入口令牌");
+            .record_rejected("entry_token", "missing Authorization Bearer entry token");
         return (
             StatusCode::UNAUTHORIZED,
             "Unauthorized: missing entry token",
@@ -1801,7 +1754,9 @@ pub(crate) async fn mcp_auth_guard(
     let matched = find_matching_entry_token(&snap.config.data.entry_tokens, token);
 
     let Some(entry) = matched else {
-        let _ = state.store.record_rejected("entry_token", "入口令牌不匹配");
+        let _ = state
+            .store
+            .record_rejected("entry_token", "entry token mismatch");
         return (
             StatusCode::UNAUTHORIZED,
             "Unauthorized: invalid entry token",
@@ -1842,7 +1797,7 @@ pub(crate) async fn mcp_auth_guard(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from);
-    // 未指定 project 时启用自动项目路由
+    // Enable automatic project routing when no explicit project query param is given
     let auto_mode = project.is_none();
     let req_mcp_method = req
         .headers()
@@ -1876,7 +1831,7 @@ pub(crate) async fn mcp_auth_guard(
                 .as_deref()
                 .is_some_and(|m| m.eq_ignore_ascii_case("subscriptions/listen")));
 
-    // 仅输出脱敏后的连接摘要，严禁记录任何明文 token
+    // Log only a redacted connection summary; never log plaintext tokens
     tracing::info!(
         target: "zevan::gateway",
         token = %token_name,
@@ -1899,7 +1854,7 @@ pub(crate) async fn mcp_auth_guard(
         return resp;
     }
 
-    // 未登记项目返回 JSON-RPC 错误，不登记在线会话或活跃记录
+    // Return JSON-RPC error for unregistered projects without recording an online session or activity
     if let Some(ref pid) = project
         && !state.current_snapshot().projects.contains_key(pid)
     {
@@ -1945,7 +1900,7 @@ pub(crate) async fn mcp_auth_guard(
     resp
 }
 
-/// `/api/v1` 管理令牌鉴权中间件，拒绝入口令牌
+/// Admin-token authentication middleware for `/api/v1`, rejecting entry tokens.
 pub(crate) async fn admin_auth_guard(
     State(state): State<Arc<GatewayState>>,
     req: Request<Body>,
@@ -1953,13 +1908,17 @@ pub(crate) async fn admin_auth_guard(
 ) -> Response {
     let snap = state.current_snapshot();
     let Some(token) = extract_bearer_token(req.headers()) else {
-        let _ = state.store.record_rejected("admin_token", "缺少管理令牌");
-        return ZevanError::Unauthorized("缺少管理令牌".into()).into_response();
+        let _ = state
+            .store
+            .record_rejected("admin_token", "missing admin token");
+        return ZevanError::Unauthorized("missing admin token".into()).into_response();
     };
 
     if !constant_time_token_eq(token, &snap.config.data.admin_token) {
-        let _ = state.store.record_rejected("admin_token", "管理令牌不匹配");
-        return ZevanError::Unauthorized("管理令牌无效".into()).into_response();
+        let _ = state
+            .store
+            .record_rejected("admin_token", "admin token mismatch");
+        return ZevanError::Unauthorized("invalid admin token".into()).into_response();
     }
 
     next.run(req).await
@@ -1980,38 +1939,40 @@ fn verify_host_and_origin(
     if let Some(host_val) = headers.get(http::header::HOST) {
         let host_str = host_val
             .to_str()
-            .map_err(|_| "非法的 Host 请求头编码".to_string())?
+            .map_err(|_| "invalid Host header encoding".to_string())?
             .trim();
         let allowed = host_str.eq_ignore_ascii_case(&format!("127.0.0.1:{expected_port}"))
             || host_str.eq_ignore_ascii_case(&format!("localhost:{expected_port}"))
             || host_str.eq_ignore_ascii_case("127.0.0.1")
             || host_str.eq_ignore_ascii_case("localhost");
         if !allowed {
-            return Err(format!("拒绝非本机 Host 请求头: {host_str}"));
+            return Err(format!("Rejected non-loopback Host header: {host_str}"));
         }
     } else if let Some(auth) = uri.authority() {
         let h = auth.host();
         if !h.eq_ignore_ascii_case("127.0.0.1") && !h.eq_ignore_ascii_case("localhost") {
-            return Err(format!("拒绝非本机 Authority: {auth}"));
+            return Err(format!("Rejected non-loopback Authority: {auth}"));
         }
     } else {
-        return Err("缺少 Host 请求头".into());
+        return Err("missing Host header".into());
     }
 
     if let Some(origin_val) = headers.get(http::header::ORIGIN) {
         let origin_str = origin_val
             .to_str()
-            .map_err(|_| "非法的 Origin 请求头编码".to_string())?
+            .map_err(|_| "invalid Origin header encoding".to_string())?
             .trim();
         let expect_ip = format!("http://127.0.0.1:{expected_port}");
         let expect_local = format!("http://localhost:{expected_port}");
-        // 兼容 Tauri Windows WebView2 桌面壳自身页面来源
+        // Allow Tauri WebView2 desktop shell origins.
         let is_self = origin_str.eq_ignore_ascii_case(&expect_ip)
             || origin_str.eq_ignore_ascii_case(&expect_local)
             || origin_str.eq_ignore_ascii_case("http://tauri.localhost")
             || origin_str.eq_ignore_ascii_case("https://tauri.localhost");
         if !is_self {
-            return Err(format!("拒绝跨源 Origin 请求: {origin_str}"));
+            return Err(format!(
+                "Rejected cross-origin Origin request: {origin_str}"
+            ));
         }
     }
 
@@ -2039,9 +2000,9 @@ fn extract_session_id_from_context(context: &RequestContext<RoleServer>) -> Opti
         .map(String::from)
 }
 
-/// 按优先级解析客户端身份
-/// 优先取绑定 agent 或命名令牌，次取 `clientInfo.name`
-/// 均为空时回退 `"default"`
+/// Resolves client identity by priority.
+/// Prefers bound agent or named token, then `clientInfo.name`,
+/// falling back to `"default"` when none are set.
 fn resolve_client_identity(
     token_name: Option<&str>,
     bound_agent: Option<&str>,
@@ -2062,17 +2023,17 @@ fn resolve_client_identity(
     "default".to_string()
 }
 
-/// 请求令牌作用域
+/// Token and routing scope extracted from an incoming request.
 struct RequestTokenScope {
-    // 显式项目标识，存在时启用纯项目硬隔离
+    // Explicit project ID; enables strict single-project isolation when present
     project: Option<String>,
-    // 是否启用自动路由，未传 project 启用，传参恒为 false
+    // Auto-routing flag: true when project is omitted, always false when specified
     auto_mode: bool,
-    // 命中令牌名
+    // Matched token name
     token_name: Option<String>,
-    // 绑定代理名
+    // Bound agent name
     bound_agent: Option<String>,
-    // 预设客户端类型
+    // Preset client kind
     client_kind: Option<String>,
 }
 
@@ -2088,7 +2049,7 @@ impl Default for RequestTokenScope {
     }
 }
 
-/// 提取请求扩展与项目参数
+/// Extracts request token extensions and project query parameters.
 fn extract_request_token_scope(context: &RequestContext<RoleServer>) -> RequestTokenScope {
     context
         .extensions
@@ -2128,7 +2089,7 @@ struct StatelessScope {
 }
 
 impl StatelessScope {
-    /// 构造会话登记参数
+    /// Converts stateless scope metadata into a session registration payload.
     fn to_registration(&self, id: String, project: Option<String>) -> SessionRegistration {
         let ctx = SessionContext::new(
             project,
@@ -2146,7 +2107,7 @@ impl StatelessScope {
     }
 }
 
-/// 提取无会话请求作用域
+/// Extracts stateless scope parameters from a request context.
 fn extract_stateless_scope(context: &RequestContext<RoleServer>) -> StatelessScope {
     let req_scope = extract_request_token_scope(context);
     let client_info = context.client_info();
@@ -2197,13 +2158,13 @@ fn extract_tool_error_text(res: &CallToolResult) -> String {
     }
 }
 
-/// 以常量时间比较两个令牌字符串
+/// Compares two token strings in constant time.
 fn constant_time_token_eq(provided: &str, expected: &str) -> bool {
     use subtle::ConstantTimeEq;
     bool::from(provided.as_bytes().ct_eq(expected.as_bytes()))
 }
 
-/// 遍历全部已配置入口令牌并按常量时间匹配，不提前退出
+/// Scans all configured entry tokens in constant time without early exit.
 fn find_matching_entry_token<'a>(
     tokens: &'a [crate::config::EntryToken],
     provided: &str,

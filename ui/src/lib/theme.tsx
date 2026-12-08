@@ -1,6 +1,9 @@
 import type React from 'react';
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { type ResolvedLanguage, resolveBootLocale } from '@/lib/locale-core';
+import { buildLocaleFontStack, getDefaultFontStackForLocale } from '@/lib/locale-fonts';
+import { useActiveLocaleSnapshot } from '@/lib/locale-store';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 
@@ -13,8 +16,7 @@ export const DEFAULT_FONT_SIZE = 14;
 export const MIN_FONT_SIZE = 12;
 export const MAX_FONT_SIZE = 20;
 
-export const DEFAULT_FONT_STACK =
-  '"Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, sans-serif';
+export const DEFAULT_FONT_STACK = getDefaultFontStackForLocale('en');
 
 interface ThemeContextValue {
   mode: ThemeMode;
@@ -58,28 +60,31 @@ function applyResolvedThemeDom(nextResolved: 'light' | 'dark') {
   root.style.colorScheme = nextResolved;
 }
 
-// biome-ignore lint/suspicious/noControlCharactersInRegex: 剔除字体名中的控制字符与转义字符
+// biome-ignore lint/suspicious/noControlCharactersInRegex: strip control and CSS escape characters from custom font names
 const UNSAFE_CUSTOM_FONT_CHARS_RE = /["';\\{}(),\r\n\u0000-\u001f\u007f]/g;
 
-/** 清理自定义字体名中的特殊与控制字符 */
+/** Removes unsafe control and CSS delimiter characters from a custom font name. */
 export function sanitizeCustomFontName(raw: string): string {
   return raw.replace(UNSAFE_CUSTOM_FONT_CHARS_RE, '').trim();
 }
 
-/** 构造包含微软雅黑回退链的 CSS 字体栈 */
-export function buildFontStack(customFont: string): string {
-  const clean = sanitizeCustomFontName(customFont);
-  if (!clean) return DEFAULT_FONT_STACK;
-  return `"${clean}", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif`;
+/** Returns the default system sans-serif CSS font stack for the specified locale. */
+export function getDefaultFontStack(locale: ResolvedLanguage = 'en'): string {
+  return getDefaultFontStackForLocale(locale);
 }
 
-function applyTypographyDom(customFont: string, size: number) {
+/** Builds a CSS font stack with an optional sanitized custom font ahead of the locale default stack. */
+export function buildFontStack(customFont: string, locale: ResolvedLanguage = 'en'): string {
+  return buildLocaleFontStack(customFont, locale, sanitizeCustomFontName);
+}
+
+function applyTypographyDom(customFont: string, size: number, locale: ResolvedLanguage) {
   const root = document.documentElement;
   const clamped = clampFontSize(size);
-  // 全站正文基准为 `0.8125rem` 即 `13/16 rem`，根字号按 `(targetPx / 13) * 16px` 换算
+  // Base body size is 0.8125rem (13/16 rem), so root px scales as (targetPx / 13) * 16px.
   const rootPx = `${((clamped / 13) * 16).toFixed(4)}px`;
   root.style.setProperty('--zv-root-size', rootPx);
-  root.style.setProperty('--zv-font-sans', buildFontStack(customFont));
+  root.style.setProperty('--zv-font-sans', buildFontStack(customFont, locale));
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
@@ -116,9 +121,14 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     applyResolvedThemeDom(resolved);
   }, [resolved]);
 
+  const localeSnapshot = useActiveLocaleSnapshot();
+  const effectiveLocale = localeSnapshot.hydrated
+    ? localeSnapshot.resolved
+    : resolveBootLocale().resolved;
+
   useEffect(() => {
-    applyTypographyDom(customFont, fontSize);
-  }, [customFont, fontSize]);
+    applyTypographyDom(customFont, fontSize, effectiveLocale);
+  }, [customFont, fontSize, effectiveLocale]);
 
   const setMode = useCallback(
     (next: ThemeMode, origin?: ThemeTransitionOrigin) => {
@@ -141,7 +151,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         }
       ).startViewTransition;
 
-      // 切换瞬间冻结全站 CSS transition 同步换色
+      // Freeze global CSS transitions during switch so colors update synchronously
       root.classList.add('theme-switching');
 
       if (!prefersReduced && typeof startVT === 'function') {

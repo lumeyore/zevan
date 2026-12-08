@@ -1,12 +1,12 @@
-# 文本文件统一以 LF 入库与检出：Biome 配置为 lineEnding=lf，
-# 若 Windows 下 core.autocrlf=true 检出为 CRLF，前端 lint 会整体报格式错误。
+# Enforce LF line endings for text files (Biome uses lineEnding=lf;
+# checking out CRLF via core.autocrlf=true on Windows breaks frontend lint)
 * text=auto eol=lf
 
-# 二进制资源禁止换行符转换
+# Disable line-ending conversion for binary assets
 *.png binary
 *.ico binary
 *.icns binary
 *.woff2 binary
 
-# ts-rs 自动生成的 TypeScript 契约文件，保留原生输出以与 cargo test export_ts_bindings 保持一致
+# Keep ts-rs generated TypeScript contracts verbatim to match cargo test export_ts_bindings
 ui/src/lib/generated/*.ts -whitespace linguist-generated=true

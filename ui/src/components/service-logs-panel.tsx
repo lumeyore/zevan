@@ -11,6 +11,8 @@ import {
   type ServiceLogEntry,
 } from '@/lib/api';
 import { getErrorMessage } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
+import { translate } from '@/lib/locale-store';
 import { appToast, copyWithToast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
@@ -23,7 +25,7 @@ interface ServiceLogsPanelProps {
   isRunning: boolean;
 }
 
-/** 格式化毫秒时间戳为时分秒毫秒 */
+/** Format millisecond timestamp as HH:mm:ss.SSS */
 function formatLogTimestamp(tsMs: number): string {
   const date = new Date(tsMs);
   if (Number.isNaN(date.getTime())) return '--:--:--';
@@ -34,7 +36,7 @@ function formatLogTimestamp(tsMs: number): string {
   return `${hh}:${mm}:${ss}.${ms}`;
 }
 
-/** 解析日志流标签样式 */
+/** Resolve styling classes for log stream badges */
 function resolveStreamMeta(stream: LogStreamKind): {
   label: string;
   badgeClass: string;
@@ -55,30 +57,30 @@ function resolveStreamMeta(stream: LogStreamKind): {
 }
 
 export interface ServiceLogScrollKey {
-  // 末尾日志序号
+  // Tail log sequence number
   latestSeq: number | null;
-  // 当前列表条目数
+  // Current visible entry count
   length: number;
 }
 
 export interface ServiceLogSnapshotKey {
-  // 首个条目序号
+  // First entry sequence number
   firstSeq: number | null;
-  // 末尾条目序号
+  // Last entry sequence number
   latestSeq: number | null;
-  // 返回条目数
+  // Returned entry count
   length: number;
-  // 缓冲总量
+  // Total entries in buffer
   total: number;
-  // 缓冲容量
+  // Buffer capacity
   capacity: number;
-  // 当前流筛选
+  // Active stream filter
   stream: LogFilterStream;
-  // 当前关键词筛选
+  // Active keyword filter
   keyword: string;
 }
 
-/** 构造日志快照签名用于跳过无变更轮询重渲染 */
+/** Build log snapshot signature to skip redundant re-renders on unchanged polls */
 export function buildLogSnapshotKey(
   entries: readonly ServiceLogEntry[],
   total: number,
@@ -97,7 +99,7 @@ export function buildLogSnapshotKey(
   };
 }
 
-/** 判断两次日志快照是否完全一致 */
+/** Check whether two log snapshots are identical */
 export function isLogSnapshotUnchanged(
   prev: ServiceLogSnapshotKey | null,
   next: ServiceLogSnapshotKey,
@@ -114,7 +116,7 @@ export function isLogSnapshotUnchanged(
   );
 }
 
-/** 计算日志自动滚动触发键，满载缓冲时依赖末尾 seq 变化 */
+/** Compute auto-scroll trigger key using tail seq when the ring buffer is full */
 export function resolveLogAutoScrollKey(entries: readonly ServiceLogEntry[]): ServiceLogScrollKey {
   return {
     latestSeq: entries.length > 0 ? entries[entries.length - 1].seq : null,
@@ -122,7 +124,7 @@ export function resolveLogAutoScrollKey(entries: readonly ServiceLogEntry[]): Se
   };
 }
 
-/** 判断新日志快照是否需要触发自动滚底 */
+/** Determine whether a new log snapshot should trigger auto-scroll to bottom */
 export function shouldAutoScrollLogs(
   prev: ServiceLogScrollKey,
   next: ServiceLogScrollKey,
@@ -132,24 +134,24 @@ export function shouldAutoScrollLogs(
   return prev.latestSeq !== next.latestSeq || prev.length !== next.length;
 }
 
-/** 控制日志轮询、清空与切换服务的请求序号竞态 */
+/** Coordinate sequence races across log polling, clearing, and service switching */
 export class ServiceLogRequestGuard {
   private seq = 0;
   private clearToken: number | null = null;
 
-  /** 签发拉取序号，清空期间跳过后台轮询 */
+  /** Issue a fetch sequence number, skipping background polls while clearing */
   beginFetch(isPoll: boolean): number | null {
     if (isPoll && this.clearToken !== null) return null;
     this.seq += 1;
     return this.seq;
   }
 
-  /** 判断响应序号是否仍为最新有效请求 */
+  /** Check whether a response sequence number still matches the latest active request */
   isCurrent(token: number): boolean {
     return token === this.seq;
   }
 
-  /** 标记开始清空并作废全部在途拉取响应，返回本次清空序号 */
+  /** Mark clear start, invalidate all in-flight fetches, and return the clear sequence number */
   beginClear(): number | null {
     if (this.clearToken !== null) return null;
     this.seq += 1;
@@ -157,7 +159,7 @@ export class ServiceLogRequestGuard {
     return this.clearToken;
   }
 
-  /** 结束指定清空请求并推进序号隔离并发回调 */
+  /** Finish a clear request and advance sequence to isolate concurrent callbacks */
   endClear(token: number, succeeded: boolean): boolean {
     if (this.clearToken !== token) return false;
     this.clearToken = null;
@@ -167,7 +169,7 @@ export class ServiceLogRequestGuard {
     return true;
   }
 
-  /** 切换服务或卸载时作废旧服务在途拉取与清空请求 */
+  /** Invalidate in-flight fetches and clears when switching services or unmounting */
   resetTarget(): void {
     this.seq += 1;
     this.clearToken = null;
@@ -183,7 +185,7 @@ interface VirtualizedLogViewportProps {
   onDisableAutoScroll: () => void;
 }
 
-/** 虚拟化渲染服务日志视口，隔离搜索输入状态避免重绘 */
+/** Virtualized service log viewport isolating search input state from log re-renders */
 const VirtualizedLogViewport = memo(function VirtualizedLogViewport({
   entries,
   loading,
@@ -192,6 +194,7 @@ const VirtualizedLogViewport = memo(function VirtualizedLogViewport({
   autoScroll,
   onDisableAutoScroll,
 }: VirtualizedLogViewportProps) {
+  const { t } = useI18n();
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const prevScrollKeyRef = useRef<ServiceLogScrollKey>({ latestSeq: null, length: 0 });
 
@@ -236,12 +239,12 @@ const VirtualizedLogViewport = memo(function VirtualizedLogViewport({
       {entries.length === 0 ? (
         <div className="flex h-full items-center justify-center text-[0.75rem] text-zinc-400">
           {loading
-            ? '正在加载运行日志…'
+            ? t('upstreams.logs.loading')
             : loadError
-              ? `加载日志失败：${loadError}`
+              ? t('upstreams.logs.loadFailedInline', { error: loadError })
               : hasFilter
-                ? '当前筛选条件下暂无匹配日志'
-                : '暂无运行日志，启动托管服务或 STDIO 实例后将自动采集'}
+                ? t('upstreams.logs.noMatch')
+                : t('upstreams.logs.empty')}
         </div>
       ) : (
         <div
@@ -295,6 +298,7 @@ const VirtualizedLogViewport = memo(function VirtualizedLogViewport({
 });
 
 export function ServiceLogsPanel({ scope, name, active, isRunning }: ServiceLogsPanelProps) {
+  const { t, plural } = useI18n();
   const [stream, setStream] = useState<LogFilterStream>('all');
   const [keyword, setKeyword] = useState('');
   const [debouncedKeyword, setDebouncedKeyword] = useState('');
@@ -321,7 +325,7 @@ export function ServiceLogsPanel({ scope, name, active, isRunning }: ServiceLogs
     };
   }, []);
 
-  // 切换服务时立即清空旧日志与错误状态，避免短暂闪现上一个服务的日志
+  // Clear stale logs and error state immediately on service switch to prevent flashing previous logs
   useEffect(() => {
     void scope;
     void name;
@@ -365,7 +369,7 @@ export function ServiceLogsPanel({ scope, name, active, isRunning }: ServiceLogs
           stream,
           debouncedKeyword,
         );
-        // 静默轮询快照未变且无错误恢复时跳过状态更新
+        // Skip state updates when a silent poll returns an unchanged snapshot with no error recovery
         if (
           silent &&
           loadErrorRef.current === null &&
@@ -385,7 +389,7 @@ export function ServiceLogsPanel({ scope, name, active, isRunning }: ServiceLogs
         const msg = getErrorMessage(err);
         setLoadError(msg);
         if (!silent) {
-          appToast.error('加载运行日志失败', msg);
+          appToast.error(translate('upstreams.logs.loadFailedToast'), msg);
         }
       } finally {
         if (mountedRef.current && requestGuardRef.current.isCurrent(seq) && !silent) {
@@ -445,7 +449,17 @@ export function ServiceLogsPanel({ scope, name, active, isRunning }: ServiceLogs
     const text = entries
       .map((entry) => `[${formatLogTimestamp(entry.ts)}] [${entry.stream}] ${entry.line}`)
       .join('\n');
-    await copyWithToast(text, `已复制 ${entries.length} 条日志`);
+    await copyWithToast(
+      text,
+      plural(
+        entries.length,
+        {
+          one: t('upstreams.logs.copiedCountOne'),
+          other: t('upstreams.logs.copiedCountOther'),
+        },
+        { count: entries.length },
+      ),
+    );
   };
 
   const handleClear = async () => {
@@ -462,11 +476,11 @@ export function ServiceLogsPanel({ scope, name, active, isRunning }: ServiceLogs
       setLoadError(null);
       setConfirmClearOpen(false);
       setClearing(false);
-      appToast.success('已清空服务运行日志');
+      appToast.success(t('upstreams.logs.clearedToast'));
     } catch (err: unknown) {
       if (!requestGuardRef.current.endClear(clearToken, false) || !mountedRef.current) return;
       setClearing(false);
-      appToast.error('清空日志失败', getErrorMessage(err));
+      appToast.error(t('upstreams.logs.clearFailedToast'), getErrorMessage(err));
     }
   };
 
@@ -476,12 +490,12 @@ export function ServiceLogsPanel({ scope, name, active, isRunning }: ServiceLogs
         <div className="flex flex-wrap items-center gap-2">
           <div
             role="tablist"
-            aria-label="日志流筛选"
+            aria-label={t('upstreams.logs.streamFilterAria')}
             className="inline-flex items-center gap-0.5 rounded-[7px] border border-border bg-card p-0.5 text-[0.6875rem]"
           >
             {(
               [
-                { value: 'all', label: '全部' },
+                { value: 'all', label: t('upstreams.logs.streamAll') },
                 { value: 'stdout', label: 'stdout' },
                 { value: 'stderr', label: 'stderr' },
               ] as const
@@ -512,14 +526,14 @@ export function ServiceLogsPanel({ scope, name, active, isRunning }: ServiceLogs
             <Input
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
-              placeholder="过滤日志关键词…"
-              aria-label="过滤运行日志"
+              placeholder={t('upstreams.logs.keywordPlaceholder')}
+              aria-label={t('upstreams.logs.keywordAria')}
               className={cn('h-7.5 w-48 bg-card pl-7.5 text-[0.75rem]', keyword && 'pr-7')}
             />
             {keyword && (
               <button
                 type="button"
-                aria-label="清空日志搜索"
+                aria-label={t('upstreams.logs.clearKeywordAria')}
                 onClick={() => setKeyword('')}
                 className="absolute right-1.5 top-1.5 inline-flex size-4.5 items-center justify-center rounded-[5px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-[7px]"
               >
@@ -538,7 +552,7 @@ export function ServiceLogsPanel({ scope, name, active, isRunning }: ServiceLogs
             className="h-7 rounded-[6px] px-2 text-[0.6875rem]"
           >
             <ArrowDown className="size-3" />
-            自动滚动
+            {t('upstreams.logs.autoScroll')}
           </Button>
           <Button
             type="button"
@@ -549,7 +563,7 @@ export function ServiceLogsPanel({ scope, name, active, isRunning }: ServiceLogs
             className="h-7 rounded-[6px] px-2 text-[0.6875rem]"
           >
             <ArrowsClockwise className={cn('size-3', loading && 'animate-spin')} />
-            刷新
+            {t('upstreams.logs.refresh')}
           </Button>
           <Button
             type="button"
@@ -560,7 +574,7 @@ export function ServiceLogsPanel({ scope, name, active, isRunning }: ServiceLogs
             className="h-7 rounded-[6px] px-2 text-[0.6875rem]"
           >
             <Copy className="size-3" />
-            复制
+            {t('common.copy')}
           </Button>
           <Button
             type="button"
@@ -571,7 +585,7 @@ export function ServiceLogsPanel({ scope, name, active, isRunning }: ServiceLogs
             className="h-7 rounded-[6px] px-2 text-[0.6875rem] text-destructive hover:text-destructive"
           >
             <Trash className="size-3" />
-            清空
+            {t('upstreams.logs.clear')}
           </Button>
         </div>
       </div>
@@ -588,7 +602,11 @@ export function ServiceLogsPanel({ scope, name, active, isRunning }: ServiceLogs
 
         <div className="flex items-center justify-between border-t border-white/[0.08] bg-[#161922] px-3 py-1.5 text-[0.6875rem] tabular-nums text-zinc-400">
           <span>
-            显示 {entries.length} 条 · 缓冲总量 {total} / {capacity}
+            {t('upstreams.logs.footerCount', {
+              shown: entries.length,
+              total,
+              capacity,
+            })}
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span
@@ -597,7 +615,7 @@ export function ServiceLogsPanel({ scope, name, active, isRunning }: ServiceLogs
                 isRunning ? 'bg-emerald-400' : 'bg-zinc-500',
               )}
             />
-            {isRunning ? '实时轮询中' : '未在运行'}
+            {isRunning ? t('upstreams.logs.polling') : t('upstreams.logs.notRunning')}
           </span>
         </div>
       </div>
@@ -605,10 +623,10 @@ export function ServiceLogsPanel({ scope, name, active, isRunning }: ServiceLogs
       <ConfirmDialog
         open={confirmClearOpen}
         onOpenChange={setConfirmClearOpen}
-        title="确认清空运行日志"
-        description={`将清空 ${name} 当前内存缓冲与本地日志文件，此操作不可撤销。`}
-        confirmText="确认清空"
-        busyText="清空中…"
+        title={t('upstreams.logs.confirmClearTitle')}
+        description={t('upstreams.logs.confirmClearDesc', { name })}
+        confirmText={t('upstreams.logs.confirmClearBtn')}
+        busyText={t('upstreams.logs.clearingBtn')}
         busy={clearing}
         onConfirm={handleClear}
       />

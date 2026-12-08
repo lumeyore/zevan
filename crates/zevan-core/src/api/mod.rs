@@ -1,4 +1,4 @@
-//! 管理面路由装配、静态页与公共辅助
+//! Admin router assembly, embedded UI serving, and shared API helpers.
 
 mod backup;
 mod calls;
@@ -50,14 +50,14 @@ const UI_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self';
 #[folder = "../../ui/dist"]
 struct UiAssets;
 
-/// 修订号查询参数
+/// Query parameters carrying an expected config revision.
 #[derive(Deserialize)]
 pub(super) struct RevisionQuery {
-    // 期望文件修订号
+    // Expected file revision hash
     pub(super) revision: Option<String>,
 }
 
-/// 组装公开访问路由
+/// Builds unauthenticated public routes.
 pub(crate) fn public_routes() -> Router<Arc<GatewayState>> {
     Router::new()
         .route("/health", get(get_health))
@@ -67,7 +67,7 @@ pub(crate) fn public_routes() -> Router<Arc<GatewayState>> {
         .route("/ui/{*path}", get(serve_ui_asset))
 }
 
-/// 组装管理面接口路由
+/// Builds admin API routes.
 pub(crate) fn admin_api_routes() -> Router<Arc<GatewayState>> {
     Router::new()
         .route("/overview", get(overview::get_overview))
@@ -204,7 +204,7 @@ pub(crate) fn admin_api_routes() -> Router<Arc<GatewayState>> {
         .route("/import/apply", post(backup::import_apply))
 }
 
-/// 为请求生成追踪标识并写入响应头与日志上下文
+/// Generates a per-request trace ID and attaches it to response headers and tracing spans.
 async fn request_id_middleware(req: Request<Body>, next: Next) -> Response {
     let request_id = uuid::Uuid::new_v4().to_string();
     let span = tracing::info_span!(
@@ -221,7 +221,7 @@ async fn request_id_middleware(req: Request<Body>, next: Next) -> Response {
     resp
 }
 
-/// 组装完整 HTTP 网关路由
+/// Assembles the full HTTP gateway router.
 pub(crate) fn build_full_router(
     state: Arc<GatewayState>,
     shutdown_ct: CancellationToken,
@@ -275,7 +275,7 @@ async fn serve_ui_asset(Path(path): Path<String>) -> Response {
     }
 }
 
-/// 按嵌入资源路径返回对应的缓存控制头
+/// Returns the Cache-Control header value for an embedded UI asset path.
 fn cache_control_for_embedded_file(file_path: &str) -> &'static str {
     if file_path.starts_with("assets/") {
         "public, max-age=31536000, immutable"
@@ -356,7 +356,7 @@ async fn stream_gateway_events(
     )
 }
 
-/// 查找匹配的入口令牌
+/// Finds a matching entry token by name or token value.
 pub(super) fn find_entry_token<'a>(
     cfg: &'a AppConfig,
     name: &str,
@@ -379,12 +379,12 @@ pub(super) fn find_entry_token<'a>(
     })
 }
 
-/// 查询客户端关联预设类型
+/// Resolves the preset client kind associated with an agent name.
 pub(super) fn resolve_client_kind_for_agent(cfg: &AppConfig, agent: &str) -> Option<String> {
     find_entry_token(cfg, agent, None).and_then(|(_, t)| t.client_kind.clone())
 }
 
-/// 解析调用记录归属的上游定义作用域
+/// Resolves the defining upstream scope for a call record.
 pub(super) fn resolve_upstream_call_scope<'a>(
     snap: &'a ConfigSnapshot,
     project: &'a str,
@@ -405,14 +405,14 @@ pub(super) fn resolve_upstream_call_scope<'a>(
     "global"
 }
 
-/// 从按时间倒序的调用记录中选取首条业务上游调用
+/// Selects the first business upstream call from a reverse-chronological call list.
 pub(super) fn find_latest_business_call(calls: &[CallRecord]) -> Option<&CallRecord> {
     calls
         .iter()
         .find(|rec| !rec.upstream.is_empty() && rec.upstream != "zevan" && rec.status != "blocked")
 }
 
-/// 将业务调用记录构造为拓扑展示用最近调用摘要
+/// Builds a recent call summary DTO for topology display.
 fn build_recent_call_summary(
     cfg: &AppConfig,
     rec: &CallRecord,
@@ -436,7 +436,7 @@ fn build_recent_call_summary(
     }
 }
 
-/// 校验并持久化全局配置后重载
+/// Validates, persists, and reloads the global configuration.
 pub(super) async fn save_and_reload_config(
     state: &GatewayState,
     expected_rev: Option<&str>,
@@ -455,7 +455,7 @@ pub(super) async fn save_and_reload_config(
     Ok(rev)
 }
 
-/// 解析可空 JSON 请求体
+/// Parses an optional JSON request body, returning default when empty.
 pub(super) fn parse_optional_body<T: Default + for<'de> Deserialize<'de>>(
     bytes: &Bytes,
 ) -> ZevanResult<T> {
@@ -463,10 +463,10 @@ pub(super) fn parse_optional_body<T: Default + for<'de> Deserialize<'de>>(
         return Ok(T::default());
     }
     serde_json::from_slice(bytes)
-        .map_err(|e| ZevanError::Validation(format!("请求体 JSON 格式非法: {e}")))
+        .map_err(|e| ZevanError::Validation(format!("invalid JSON request body: {e}")))
 }
 
-/// 解析三态可选文本字段
+/// Deserializes a three-state optional text patch field.
 pub(super) fn deserialize_patch_optional_text<'de, D>(
     deserializer: D,
 ) -> Result<Option<Option<String>>, D::Error>
@@ -477,7 +477,7 @@ where
     Ok(Some(normalize_optional_text(opt.as_deref())))
 }
 
-/// 在阻塞线程池执行存储层只读查询
+/// Executes a read-only store query on the blocking thread pool.
 pub(super) async fn run_store_read<T, F>(store: &Arc<ZevanStore>, f: F) -> ZevanResult<T>
 where
     T: Send + 'static,
@@ -486,10 +486,10 @@ where
     let store = Arc::clone(store);
     tokio::task::spawn_blocking(move || f(&store))
         .await
-        .map_err(|err| ZevanError::Internal(format!("存储读任务异常中止: {err}")))?
+        .map_err(|err| ZevanError::Internal(format!("storage read task aborted: {err}")))?
 }
 
-/// 乐观重试更新 `config.json` 派生配置，修订号冲突时重读磁盘最新版再写
+/// Updates derived `config.json` state with optimistic retry on revision conflicts.
 pub(super) fn update_config_with_retry<F>(paths: &DataPaths, mut mutate: F) -> ZevanResult<()>
 where
     F: FnMut(&mut AppConfig) -> bool,
@@ -519,7 +519,7 @@ where
     Err(ZevanError::RevisionConflict)
 }
 
-/// 解析会话对应的客户端展示名称
+/// Resolves the display name for a session's client.
 fn resolve_session_display_name(
     token_name: Option<&str>,
     client_name: &str,
@@ -542,7 +542,7 @@ fn resolve_session_display_name(
     None
 }
 
-/// 为运行中实例补全所属会话的客户端展示名称
+/// Enriches running upstream instances with owning session client display names.
 async fn enrich_instances_client_names(
     state: &GatewayState,
     instances: &mut [crate::upstream::InstanceInfoDto],
@@ -588,7 +588,7 @@ async fn enrich_instances_client_names(
     }
 }
 
-/// 补充受托管服务离线异常项并按作用域与名称去重
+/// Appends offline managed service failures deduplicated by scope and name.
 fn append_offline_server_failures(
     servers: &[dto::OverviewServerItem],
     failed_upstreams: &mut Vec<dto::FailedInstanceItem>,
@@ -616,12 +616,12 @@ fn append_offline_server_failures(
                 .lifecycle
                 .last_error
                 .clone()
-                .unwrap_or_else(|| "服务离线".into()),
+                .unwrap_or_else(|| "service offline".into()),
         });
     }
 }
 
-/// 轻量运行时内存采样接口，读取主进程与运行中托管服务内存
+/// Lightweight runtime memory endpoint reporting gateway process and running managed service memory.
 async fn get_runtime_memory(State(state): State<Arc<GatewayState>>) -> impl IntoResponse {
     let (self_memory_bytes, memory_map) =
         state.upstream_pool.sample_running_memory_with_self().await;

@@ -1,24 +1,26 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { previewRedactedUpstream, type UpstreamDef, type UpstreamDetail } from '@/lib/api';
 import { getErrorMessage } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
+import { translate } from '@/lib/locale-store';
 import { serializeUpstreamToJson } from '@/lib/upstream-json';
 
 export interface RedactedUpstreamPreviewState {
-  // 当前可用于脱敏展示的上游定义
+  // Upstream definition available for redacted display
   definition: UpstreamDef | null;
-  // 格式化后的脱敏 JSON 展示文本
+  // Formatted redacted JSON display string
   jsonText: string;
-  // 草稿是否相对原始配置发生变更
+  // Whether draft differs from original config
   changed: boolean;
-  // 后端脱敏预览是否正在请求
+  // Whether backend redaction preview request is in flight
   loading: boolean;
-  // 脱敏预览请求错误信息
+  // Error message from redaction preview request
   error: string | null;
 }
 
 const REDACT_PREVIEW_DEBOUNCE_MS = 150;
 
-/** 为上游配置抽屉提供脱敏预览，未改动直读详情脱敏副本，改动后防抖请求后端 */
+/** Provide redacted preview for upstream drawer: use detail copy when clean, debounce backend preview when dirty */
 export function useRedactedUpstreamPreview(params: {
   open: boolean;
   isEdit: boolean;
@@ -29,6 +31,7 @@ export function useRedactedUpstreamPreview(params: {
   hasBlockingError: boolean;
 }): RedactedUpstreamPreviewState {
   const { open, isEdit, detail, draft, forceDraft, showSecrets, hasBlockingError } = params;
+  const { t } = useI18n();
   const [draftRedacted, setDraftRedacted] = useState<UpstreamDef | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -71,7 +74,7 @@ export function useRedactedUpstreamPreview(params: {
         .catch((err: unknown) => {
           if (seq !== reqSeqRef.current) return;
           setDraftRedacted(null);
-          setError(getErrorMessage(err, '生成脱敏预览失败'));
+          setError(getErrorMessage(err, translate('upstreamsForm.json.redactPreviewFailed')));
           setLoading(false);
         });
     }, REDACT_PREVIEW_DEBOUNCE_MS);
@@ -87,9 +90,9 @@ export function useRedactedUpstreamPreview(params: {
     if (!isEdit || !detail) return '';
     if (!changed) return serializeUpstreamToJson(detail.name, detail.redactedDefinition);
     if (error) return error;
-    if (loading || !definition) return '正在生成脱敏预览…';
+    if (loading || !definition) return t('upstreamsForm.json.redactPreviewLoading');
     return serializeUpstreamToJson(detail.name, definition);
-  }, [isEdit, detail, changed, error, loading, definition]);
+  }, [isEdit, detail, changed, error, loading, definition, t]);
 
   return {
     definition,

@@ -1,4 +1,4 @@
-//! 预设客户端映射、令牌色标与工具覆写配置模型
+//! Preset client mapping, token colors, and tool override configuration models.
 
 use std::{collections::HashMap, sync::OnceLock};
 
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::manifest::{deserialize_optional_color, deserialize_optional_trimmed};
 use crate::secret::SecretToken;
 
-/// 内置预设客户端标识清单
+/// Built-in canonical preset client identifiers.
 pub(crate) const PRESET_CLIENT_IDS: &[&str] = &[
     "claude-code",
     "codex",
@@ -126,7 +126,7 @@ const PRESET_CLIENT_ALIASES: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// 折叠客户端别名为连字符小写键
+/// Collapses a client alias into a lowercase hyphenated lookup key.
 pub(super) fn collapse_client_alias_key(raw: &str) -> String {
     raw.trim()
         .split(|c: char| c.is_whitespace() || c == '_' || c == '-')
@@ -136,7 +136,7 @@ pub(super) fn collapse_client_alias_key(raw: &str) -> String {
         .join("-")
 }
 
-/// 匹配内置预设客户端规范标识
+/// Resolves a client name or alias to a built-in canonical preset client ID.
 pub(crate) fn resolve_preset_client_id(raw: &str) -> Option<&'static str> {
     static MAP: OnceLock<HashMap<String, &'static str>> = OnceLock::new();
     let trimmed = raw.trim().to_lowercase();
@@ -158,7 +158,7 @@ pub(crate) fn resolve_preset_client_id(raw: &str) -> Option<&'static str> {
         .copied()
 }
 
-/// 归一化客户端可见性标识
+/// Normalizes a client visibility identifier.
 pub(crate) fn normalize_visibility_agent_id(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty()
@@ -186,17 +186,17 @@ pub(super) fn default_agents() -> IndexMap<String, AgentMapping> {
     map
 }
 
-/// 默认入口令牌色标
+/// Default entry token hex color.
 #[cfg(test)]
 const DEFAULT_TOKEN_COLOR: &str = "#2ead94";
 
-/// 十二色标准路由主色表
+/// Twelve-color standard route palette.
 const TOKEN_PALETTE_COLORS: &[&str] = &[
     "#2ead94", "#3226b5", "#d36e09", "#c01b6e", "#16a8c5", "#792ab2", "#2caf42", "#105ecb",
     "#d6ac05", "#8ab526", "#9f653c", "#52525b",
 ];
 
-/// 校验并归一化十六进制色标
+/// Validates and normalizes a 6-digit hex token color.
 pub(crate) fn normalize_token_color(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -212,12 +212,12 @@ pub(crate) fn normalize_token_color(raw: &str) -> Option<String> {
     None
 }
 
-/// 按序号生成默认十六进制色标
+/// Picks a default hex color by token index.
 fn default_color_for_token(index: usize) -> String {
     TOKEN_PALETTE_COLORS[index % TOKEN_PALETTE_COLORS.len()].to_string()
 }
 
-/// 按哈希为客户端生成稳定色标
+/// Computes a deterministic hex color from a client key hash.
 pub(crate) fn stable_color_for_key(key: &str) -> String {
     let mut hash: u32 = 2_166_136_261;
     for b in key.trim().to_ascii_lowercase().as_bytes() {
@@ -227,7 +227,7 @@ pub(crate) fn stable_color_for_key(key: &str) -> String {
     TOKEN_PALETTE_COLORS[(hash as usize) % TOKEN_PALETTE_COLORS.len()].to_string()
 }
 
-/// 为新建令牌分配未占用十六进制色标
+/// Allocates the next unused hex color for a new entry token.
 pub(crate) fn next_available_token_color(existing: &[EntryToken]) -> String {
     let used: std::collections::HashSet<String> = existing
         .iter()
@@ -242,8 +242,8 @@ pub(crate) fn next_available_token_color(existing: &[EntryToken]) -> String {
     default_color_for_token(existing.len())
 }
 
-/// 校验并归一化预设客户端标识
-/// 仅限 `1..=32` 位小写字母、数字和连字符
+/// Validates and normalizes a preset client kind identifier.
+/// Allows `1..=32` lowercase alphanumeric characters and hyphens.
 pub(crate) fn normalize_client_kind(raw: &str) -> Option<String> {
     let trimmed = raw.trim().to_ascii_lowercase();
     if trimmed.is_empty() || trimmed.len() > 32 {
@@ -269,13 +269,13 @@ pub struct EntryToken {
     pub name: String,
     #[cfg_attr(test, ts(type = "string"))]
     pub token: SecretToken,
-    /// 专用于特定 agent 时的显式绑定标识
+    /// Explicit bound agent identifier when dedicated to a specific agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    /// 显式选择的预设客户端类型标识
+    /// Explicitly selected preset client kind identifier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_kind: Option<String>,
-    /// 接入令牌十六进制色标
+    /// Entry token hex badge color.
     #[serde(
         default,
         deserialize_with = "deserialize_optional_color",
@@ -301,7 +301,7 @@ pub struct AgentMapping {
     pub client_names: Vec<String>,
 }
 
-/// 工具覆写作用域类型
+/// Scope level for a tool override.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
@@ -310,7 +310,7 @@ pub enum OverrideScopeType {
     Client,
 }
 
-/// 反序列化工具覆写列表并平滑忽略已移除的旧版 `profile` 作用域条目
+/// Deserializes tool overrides while silently dropping removed legacy `profile` entries.
 pub(super) fn deserialize_tool_overrides_ignoring_legacy_profiles<'de, D>(
     deserializer: D,
 ) -> Result<Vec<ToolOverrideRecord>, D::Error>
@@ -336,35 +336,35 @@ where
     Ok(out)
 }
 
-/// 工具覆写记录
+/// Tool metadata override record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ToolOverrideRecord {
-    /// 所属服务标识
+    /// Owning service identifier.
     pub service_id: String,
-    /// 上游原始工具名
+    /// Original upstream tool name.
     pub original_tool_name: String,
-    /// 覆写作用域类型
+    /// Override scope level.
     pub scope_type: OverrideScopeType,
-    /// 作用域目标标识
+    /// Target scope identifier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope_id: Option<String>,
-    /// 覆写后缀别名
+    /// Custom tool alias suffix.
     #[serde(
         default,
         deserialize_with = "deserialize_optional_trimmed",
         skip_serializing_if = "Option::is_none"
     )]
     pub alias_suffix: Option<String>,
-    /// 覆写工具描述
+    /// Custom tool description.
     #[serde(
         default,
         deserialize_with = "deserialize_optional_trimmed",
         skip_serializing_if = "Option::is_none"
     )]
     pub description: Option<String>,
-    /// 最后更新秒级时间戳
+    /// Last update timestamp in Unix seconds.
     #[serde(default)]
     pub updated_at: i64,
 }
@@ -374,7 +374,7 @@ mod tests {
     use super::*;
     use crate::config::{AppConfig, token_suffix};
 
-    /// 校验令牌色标与客户端标识归一化
+    /// Verifies token color and client kind normalization.
     #[test]
     fn token_color_and_client_kind_normalization() {
         assert_eq!(normalize_token_color(" Teal "), None);
@@ -414,13 +414,13 @@ mod tests {
         let hashed = stable_color_for_key("unmapped-client");
         assert!(normalize_token_color(&hashed).is_some());
 
-        // 校验旧命名色标在配置校验时被拒绝
+        // Verify legacy named colors fail validation
         let mut bad_cfg = with_one_cfg;
         bad_cfg.entry_tokens[0].color = Some("teal".into());
         assert!(bad_cfg.validate().is_err());
     }
 
-    /// 校验预设客户端归一化与身份优先级
+    /// Verifies preset client normalization and four-tier client visibility resolution priority.
     #[test]
     fn client_visibility_priority_and_all_19_presets_normalize_cleanly() {
         assert_eq!(PRESET_CLIENT_IDS.len(), 19);
@@ -440,7 +440,7 @@ mod tests {
             color: Some("#3226b5".into()),
         });
 
-        // 校验四级身份解析优先级
+        // Verify four-tier client identity resolution priority
         assert_eq!(
             cfg.resolve_client_visibility_id(
                 Some("claude-code"),
@@ -480,7 +480,7 @@ mod tests {
             "unknown"
         );
 
-        // 校验全部 19 个预设客户端别名归一化
+        // Verify alias normalization for all 19 preset clients
         let cases = [
             ("Claude Code", "claude-code"),
             ("codex-mcp-client", "codex"),

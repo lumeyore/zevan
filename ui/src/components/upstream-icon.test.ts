@@ -128,7 +128,7 @@ describe('upstream-icon catalog and persistence', () => {
     ) as { mcpServers: Record<string, { icon?: string }> };
     expect(withUpperAliasJson.mcpServers['postgres-dev']?.icon).toBeUndefined();
 
-    // 目录外合法手写 slug 往返保留，不静默清空
+    // Valid custom slugs outside the preset catalog round-trip cleanly without silent clearing
     const withCustomSlugJson = JSON.parse(
       serializeUpstreamToJson('postgres-dev', {
         icon: 'custom-mcp-2',

@@ -1,4 +1,4 @@
-//! 网关长流与近期活跃客户端记录管理，不依赖同级状态子模块
+//! Gateway stream tracking and recent client activity records without sibling state dependencies.
 
 use std::collections::{HashMap, HashSet};
 
@@ -6,10 +6,10 @@ use chrono::Utc;
 
 use super::{ActiveSessionDto, SessionRegistry, build_client_id, canonical_client_identity};
 
-/// 近期 HTTP 活跃记录保留窗口秒数
+/// Retention window in seconds for recent HTTP gateway activity records.
 const RECENT_ACTIVITY_RETENTION_SECS: i64 = 15 * 60;
 
-/// 入口层活跃长流记录
+/// Active gateway-level stream connection record.
 #[derive(Debug, Clone)]
 pub struct GatewayStreamRecord {
     pub id: String,
@@ -25,14 +25,14 @@ pub struct GatewayStreamRecord {
 }
 
 impl GatewayStreamRecord {
-    /// 生成不含项目后缀的基础客户端标识
+    /// Builds the base client identifier without a project suffix.
     pub(crate) fn base_client_id(&self) -> String {
         let canonical = canonical_client_identity(self.token_name.as_deref(), &self.agent);
         build_client_id(canonical, None)
     }
 }
 
-/// 入口层近期活跃客户端记录
+/// Recent authenticated HTTP gateway activity record.
 #[derive(Debug, Clone)]
 pub struct GatewayActivityRecord {
     pub client_id: String,
@@ -43,19 +43,19 @@ pub struct GatewayActivityRecord {
     pub last_seen_at: i64,
 }
 
-/// 判断独立网关长流是否已被同客户端活跃会话覆盖
+/// Returns whether a standalone gateway stream is already covered by an active stream-backed session.
 fn is_stream_covered(st: &GatewayStreamRecord, covered_stream_clients: &HashSet<String>) -> bool {
     covered_stream_clients.contains(&st.client_id)
         || (st.auto_mode && covered_stream_clients.contains(&st.base_client_id()))
 }
 
 impl SessionRegistry {
-    /// 写入网关长流记录
+    /// Inserts a gateway stream record.
     pub(super) fn insert_gateway_stream_record(&self, rec: GatewayStreamRecord) {
         self.gateway_streams.write().insert(rec.id.clone(), rec);
     }
 
-    /// 移除并返回指定网关长流记录
+    /// Removes and returns a gateway stream record by ID.
     pub(super) fn remove_gateway_stream_record(
         &self,
         stream_id: &str,
@@ -63,7 +63,7 @@ impl SessionRegistry {
         self.gateway_streams.write().remove(stream_id)
     }
 
-    /// 记录或刷新近期活跃客户端条目
+    /// Inserts or refreshes a recent client activity record.
     pub(crate) fn record_recent_activity(
         &self,
         client_id: &str,
@@ -93,12 +93,12 @@ impl SessionRegistry {
         }
     }
 
-    /// 移除指定客户端的近期活跃缓存
+    /// Removes the recent activity entry for a client ID.
     pub(crate) fn clear_recent_activity(&self, client_id: &str) {
         self.recent_gateway_activity.write().remove(client_id);
     }
 
-    /// 清理超过保留窗口的近期活跃记录
+    /// Prunes recent activity records older than the retention window.
     pub(crate) fn prune_recent_activity(&self) {
         let cutoff = Utc::now().timestamp() - RECENT_ACTIVITY_RETENTION_SECS;
         self.recent_gateway_activity
@@ -106,7 +106,7 @@ impl SessionRegistry {
             .retain(|_, rec| rec.last_seen_at >= cutoff);
     }
 
-    /// 续期同客户端网关长流，`auto_mode` 按基础标识匹配
+    /// Refreshes activity timestamps on matching gateway streams (`auto_mode` matches by base client ID).
     pub(crate) fn touch_gateway_streams_for_mode(
         &self,
         base_client_id: &str,
@@ -130,7 +130,7 @@ impl SessionRegistry {
         touched
     }
 
-    /// 同步同客户端自动长流的项目绑定，返回 `(是否命中, 是否变更, 备选会话 ID)`
+    /// Syncs project binding on matching auto-routing streams, returning `(matched, changed, fallback_sid)`.
     pub(super) fn sync_auto_streams_project(
         &self,
         base_client_id: &str,
@@ -167,7 +167,7 @@ impl SessionRegistry {
         (matched_stream, any_changed, fallback_stream_id)
     }
 
-    /// 查询客户端自动路由长流当前绑定的项目 ID
+    /// Returns the currently bound project ID of a client's active auto-routing stream.
     pub(crate) fn find_auto_stream_project(&self, canonical_name: &str) -> Option<String> {
         let base_client_id = build_client_id(canonical_name, None);
         let streams = self.gateway_streams.read();
@@ -179,7 +179,7 @@ impl SessionRegistry {
             .map(|(_, p)| p)
     }
 
-    /// 列出全部活跃网关长流，按启动时间倒序
+    /// Lists all active gateway streams sorted newest-first by start time.
     pub(crate) fn list_active_gateway_streams(&self) -> Vec<GatewayStreamRecord> {
         let mut out: Vec<GatewayStreamRecord> =
             self.gateway_streams.read().values().cloned().collect();
@@ -187,7 +187,7 @@ impl SessionRegistry {
         out
     }
 
-    /// 列出指定时间之后的近期活跃客户端记录
+    /// Lists recent gateway activity records at or after `since_ts`.
     pub(crate) fn list_recent_gateway_activities(
         &self,
         since_ts: i64,
@@ -203,7 +203,7 @@ impl SessionRegistry {
         out
     }
 
-    /// 累加未被已开流会话覆盖的独立网关长流在线计数
+    /// Adds uncovered standalone gateway streams into online connection counts.
     pub(super) fn accumulate_uncovered_streams(
         &self,
         covered: &HashSet<String>,
@@ -221,7 +221,7 @@ impl SessionRegistry {
         }
     }
 
-    /// 累加全部入口层长流到巡检在线统计
+    /// Adds all gateway streams into maintenance online counts.
     pub(super) fn accumulate_all_streams(
         &self,
         total: &mut usize,
@@ -236,7 +236,7 @@ impl SessionRegistry {
         }
     }
 
-    /// 追加指定项目下未被活跃会话覆盖的独立网关长流 DTO
+    /// Appends uncovered standalone gateway streams for a project as session DTOs.
     pub(super) fn append_uncovered_project_streams(
         &self,
         project_id: &str,
@@ -267,7 +267,7 @@ impl SessionRegistry {
             });
         }
     }
-    /// 收集当前活跃长流绑定的项目 ID
+    /// Collects project IDs bound to active gateway streams.
     pub(super) fn collect_stream_project_ids(&self, active: &mut HashSet<String>) {
         let streams = self.gateway_streams.read();
         for st in streams.values() {

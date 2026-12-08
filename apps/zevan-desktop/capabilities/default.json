@@ -24,6 +24,7 @@
     "allow-open-external-url",
     "allow-list-system-fonts",
     "allow-pick-directory",
-    "allow-pick-compose-files"
+    "allow-pick-compose-files",
+    "allow-refresh-desktop-locale"
   ]
 }

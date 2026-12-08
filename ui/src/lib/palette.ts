@@ -1,33 +1,50 @@
 /**
- * 全站路由色标与项目标签配色工具
+ * Shared route color and project badge palette utilities
  */
 
+import { translate } from '@/lib/locale-store';
+import type { MessageKey } from '@/locales/types';
+
 export interface RouteColorFamily {
-  // 色系标识
+  // Color family identifier
   id: string;
-  // 色系名称
-  label: string;
-  // 由深到浅四阶色值
+  // Localized color family label
+  readonly label: string;
+  // Four shades from dark to light
   steps: readonly [string, string, string, string];
 }
 
-/** 12 色系 × 4 阶标准路由色板 */
-export const ROUTE_COLOR_FAMILIES: readonly RouteColorFamily[] = [
-  { id: 'orange', label: '橙', steps: ['#D36E09', '#F58514', '#F79E45', '#F9BA7B'] },
-  { id: 'yellow', label: '黄', steps: ['#D6AC05', '#F9CA10', '#FAD542', '#FCE179'] },
-  { id: 'lime', label: '黄绿', steps: ['#8AB526', '#A4D435', '#B7DD5F', '#CCE78D'] },
-  { id: 'green', label: '绿', steps: ['#2CAF42', '#3BCE54', '#64D877', '#91E39F'] },
-  { id: 'teal', label: '青绿', steps: ['#2EAD94', '#3ECCAF', '#66D6C0', '#92E2D2'] },
-  { id: 'cyan', label: '青', steps: ['#16A8C5', '#23C6E7', '#51D2EC', '#83DFF1'] },
-  { id: 'blue', label: '蓝', steps: ['#105ECB', '#1D73ED', '#4C90F0', '#80B0F5'] },
-  { id: 'indigo', label: '靛蓝', steps: ['#3226B5', '#4235D4', '#6A5FDD', '#958DE7'] },
-  { id: 'purple', label: '紫', steps: ['#792AB2', '#9139D0', '#A862DA', '#C18FE5'] },
-  { id: 'pink', label: '粉', steps: ['#C01B6E', '#E02985', '#E7559E', '#EE87BA'] },
-  { id: 'brown', label: '棕', steps: ['#9F653C', '#BC7B4E', '#CA9772', '#D9B59B'] },
-  { id: 'gray', label: '中性灰', steps: ['#52525B', '#71717A', '#A1A1AA', '#D4D4D8'] },
-] as const;
+function makeColorFamily(
+  id: string,
+  labelKey: MessageKey,
+  steps: readonly [string, string, string, string],
+): RouteColorFamily {
+  return {
+    id,
+    get label() {
+      return translate(labelKey);
+    },
+    steps,
+  };
+}
 
-/** 默认项目主色值 */
+/** Standard 12-family x 4-shade route color palette. */
+export const ROUTE_COLOR_FAMILIES: readonly RouteColorFamily[] = [
+  makeColorFamily('orange', 'projects.color.orange', ['#D36E09', '#F58514', '#F79E45', '#F9BA7B']),
+  makeColorFamily('yellow', 'projects.color.yellow', ['#D6AC05', '#F9CA10', '#FAD542', '#FCE179']),
+  makeColorFamily('lime', 'projects.color.lime', ['#8AB526', '#A4D435', '#B7DD5F', '#CCE78D']),
+  makeColorFamily('green', 'projects.color.green', ['#2CAF42', '#3BCE54', '#64D877', '#91E39F']),
+  makeColorFamily('teal', 'projects.color.teal', ['#2EAD94', '#3ECCAF', '#66D6C0', '#92E2D2']),
+  makeColorFamily('cyan', 'projects.color.cyan', ['#16A8C5', '#23C6E7', '#51D2EC', '#83DFF1']),
+  makeColorFamily('blue', 'projects.color.blue', ['#105ECB', '#1D73ED', '#4C90F0', '#80B0F5']),
+  makeColorFamily('indigo', 'projects.color.indigo', ['#3226B5', '#4235D4', '#6A5FDD', '#958DE7']),
+  makeColorFamily('purple', 'projects.color.purple', ['#792AB2', '#9139D0', '#A862DA', '#C18FE5']),
+  makeColorFamily('pink', 'projects.color.pink', ['#C01B6E', '#E02985', '#E7559E', '#EE87BA']),
+  makeColorFamily('brown', 'projects.color.brown', ['#9F653C', '#BC7B4E', '#CA9772', '#D9B59B']),
+  makeColorFamily('gray', 'projects.color.gray', ['#52525B', '#71717A', '#A1A1AA', '#D4D4D8']),
+];
+
+/** Default project accent color */
 export const DEFAULT_ROUTE_COLOR_HEX = '#3226B5';
 
 const ROUTE_PRIMARY_HEXES: readonly string[] = ROUTE_COLOR_FAMILIES.map((fam) => fam.steps[0]);
@@ -56,12 +73,12 @@ function fnv1aHash(input: string): number {
   return hash >>> 0;
 }
 
-/** 校验六位十六进制颜色字符串 */
+/** Validate a 6-digit hex color string */
 export function isHexColor(value: string): boolean {
   return /^#[0-9a-fA-F]{6}$/.test(value.trim());
 }
 
-/** 归一化色标为大写十六进制色值 */
+/** Normalize a color tag to uppercase hex */
 export function normalizePickerColorHex(color: string | null | undefined): string {
   const raw = (color || '').trim();
   if (isHexColor(raw)) {
@@ -70,19 +87,19 @@ export function normalizePickerColorHex(color: string | null | undefined): strin
   return DEFAULT_ROUTE_COLOR_HEX;
 }
 
-/** 判断颜色是否属于预设阶梯色 */
+/** Check whether a color belongs to the preset tonal ramp */
 export function isPresetRouteColor(hex: string): boolean {
   return ALL_PRESET_HEX_SET.has(hex.trim().toUpperCase());
 }
 
-/** 挑选下一个未占用的首行主色 */
+/** Pick the next unused primary accent color from the top row */
 export function nextAvailableRouteColor(usedColors: Array<string | null | undefined>): string {
   const usedPrimary = new Set<string>();
   for (const item of usedColors) {
     if (!item) continue;
     usedPrimary.add(normalizePickerColorHex(item));
   }
-  // 优先轮换前十一列彩色主色
+  // Rotate across the first 11 chromatic primary swatches first
   for (let i = 0; i < 11; i += 1) {
     if (!usedPrimary.has(ROUTE_PRIMARY_HEXES[i])) {
       return ROUTE_PRIMARY_HEXES[i];
@@ -94,7 +111,7 @@ export function nextAvailableRouteColor(usedColors: Array<string | null | undefi
   return ROUTE_PRIMARY_HEXES[usedColors.length % ROUTE_PRIMARY_HEXES.length];
 }
 
-/** 解析令牌十六进制色值 */
+/** Resolve hex color value for a token */
 export function resolveTokenColorHex(
   color: string | null | undefined,
   fallbackSeed = 'default',
@@ -106,7 +123,7 @@ export function resolveTokenColorHex(
   return ROUTE_PRIMARY_HEXES[fnv1aHash(fallbackSeed) % ROUTE_PRIMARY_HEXES.length];
 }
 
-/** 解析项目十六进制主色值 */
+/** Resolve primary hex color value for a project */
 export function resolveProjectColorHex(color: string | null | undefined): string {
   const raw = (color || '').trim().toLowerCase();
   if (isHexColor(raw)) {
@@ -116,21 +133,21 @@ export function resolveProjectColorHex(color: string | null | undefined): string
 }
 
 export interface ProjectTagStyle {
-  // 主色值
+  // Primary color value
   hex: string;
-  // 浅染背景色
+  // Soft tinted background color
   backgroundColor: string;
-  // 边框色
+  // Border color
   borderColor: string;
-  // 可读文字色
+  // Readable foreground text color
   color: string;
-  // 高亮背景色
+  // Highlighted background color
   activeBackgroundColor: string;
-  // 高亮边框色
+  // Highlighted border color
   activeBorderColor: string;
 }
 
-/** 生成项目徽章在亮暗双主题下的可读配色 */
+/** Generate readable project badge colors for light and dark themes */
 export function resolveProjectTagStyle(
   color: string | null | undefined,
   isDark: boolean,
@@ -149,7 +166,7 @@ export function resolveProjectTagStyle(
   };
 }
 
-/** 计算上游服务节点稳定色值 */
+/** Compute a stable color for an upstream service node */
 export function resolveServerColorHex(serverId: string): string {
   const lower = serverId.trim().toLowerCase();
   if (lower.includes('github') || lower.includes('git')) {
@@ -161,7 +178,7 @@ export function resolveServerColorHex(serverId: string): string {
   return SERVER_HEX_CYCLE[fnv1aHash(lower) % SERVER_HEX_CYCLE.length];
 }
 
-/** 为 #RRGGBB 附加两位透明度后缀 */
+/** Append a two-digit alpha hex suffix to #RRGGBB */
 export function withHexAlpha(hex: string, alphaHex: string): string {
   const clean = hex.trim();
   if (/^#[0-9a-fA-F]{6}$/.test(clean)) {
@@ -170,7 +187,7 @@ export function withHexAlpha(hex: string, alphaHex: string): string {
   return clean;
 }
 
-/** 解析六位十六进制颜色为 RGB 三元组 */
+/** Parse a 6-digit hex color into an RGB tuple */
 export function hexToRgb(hex: string): { r: number; g: number; b: number } {
   const clean = hex.trim().replace(/^#/, '');
   if (!/^[0-9a-fA-F]{6}$/.test(clean)) {
@@ -183,7 +200,7 @@ export function hexToRgb(hex: string): { r: number; g: number; b: number } {
   };
 }
 
-/** 转换 RGB 分量为大写十六进制色值 */
+/** Convert RGB components to an uppercase hex color string */
 export function rgbToHex(r: number, g: number, b: number): string {
   const toByte = (n: number) =>
     Math.max(0, Math.min(255, Math.round(Number.isFinite(n) ? n : 0)))
@@ -193,14 +210,14 @@ export function rgbToHex(r: number, g: number, b: number): string {
   return `#${toByte(r)}${toByte(g)}${toByte(b)}`;
 }
 
-/** 判断背景色上应使用亮色或暗色前景图标 */
+/** Determine whether a background requires light or dark foreground icons */
 export function isLightHexSurface(hex: string): boolean {
   const { r, g, b } = hexToRgb(hex);
   const yiq = (r * 299 + g * 587 + b * 114) / 1000;
   return yiq >= 175;
 }
 
-/** 生成两字符大写缩写微标 */
+/** Generate a two-character uppercase monogram badge */
 export function buildNodeMonogram(name: string): string {
   const clean = name.trim();
   if (!clean) return 'MC';

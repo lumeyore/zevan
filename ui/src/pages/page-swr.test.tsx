@@ -96,6 +96,7 @@ function makeSettingsResponse(idleStopMinutes = 15, revision = 's-1'): SettingsR
     repositoryUrl: 'https://github.com/lumeyore/zevan',
     freezeSessionTools: false,
     frozenPendingSessions: 0,
+    resolvedLanguage: 'en',
     seenClientNames: [],
     autostart: { supported: false, enabled: false },
     config: {
@@ -111,6 +112,7 @@ function makeSettingsResponse(idleStopMinutes = 15, revision = 's-1'): SettingsR
       callIdleTimeoutSec: 300,
       recordCallPayloads: true,
       freezeSessionTools: false,
+      language: 'system',
       closeToTray: true,
       autoCheckUpdates: true,
     },
@@ -158,7 +160,7 @@ describe('page SWR caching and TokensPage request decoupling', () => {
     const first = mountNode(createElement(TokensPage, { refreshTrigger: 0, onSaved: () => {} }));
     await first.render();
 
-    // fetchTokens 先返回即可渲染核心令牌列表，不被未返回的 clients/status 与 snapshots 阻塞
+    // Renders core token list as soon as fetchTokens resolves without blocking on clients/status or snapshots
     expect(first.host.textContent).toContain('Claude Code');
     expect(first.host.textContent).not.toContain('已接入');
 
@@ -191,7 +193,7 @@ describe('page SWR caching and TokensPage request decoupling', () => {
     expect(first.host.textContent).toContain('配置快照1');
     await first.unmount();
 
-    // 二次挂载时即使全部请求仍在途，首帧直接渲染内存缓存，随后静默刷新
+    // On remount with all fetches in flight, renders in-memory cache on frame 1 then refreshes silently
     const remountTokens = createDeferred<TokensResponse>();
     const remountClients = createDeferred<ClientsStatusResponse>();
     const remountSnaps = createDeferred<ClientSnapshotsListResponse>();
@@ -277,7 +279,7 @@ describe('page SWR caching and TokensPage request decoupling', () => {
     ).toHaveLength(0);
     await p2.unmount();
 
-    // CallsPage 同筛选条件切回直出
+    // CallsPage renders cached results immediately when returning with identical filters
     const callSample: CallListResponse = {
       items: [
         {
@@ -322,7 +324,7 @@ describe('page SWR caching and TokensPage request decoupling', () => {
     await s1.render();
     await s1.unmount();
 
-    // 二次挂载：后台刷新尚未完成前用户修改了监听地址，后台返回新配置不得覆盖未保存编辑
+    // On remount, if user edits listen address before background refresh resolves, refresh must not overwrite draft
     const pendingRefresh = createDeferred<SettingsResponse>();
     vi.spyOn(api, 'getSettings').mockReturnValueOnce(pendingRefresh.promise);
 
@@ -333,7 +335,7 @@ describe('page SWR caching and TokensPage request decoupling', () => {
     );
     expect(listenInput?.value).toBe('127.0.0.1:18765');
 
-    // 通过 React DOM 输入事件修改草稿为脏态
+    // Dirty the form draft via React DOM input event
     const reactPropsKey = Object.keys(listenInput ?? {}).find((k) => k.startsWith('__reactProps$'));
     expect(reactPropsKey).toBeDefined();
     await act(async () => {
@@ -350,7 +352,7 @@ describe('page SWR caching and TokensPage request decoupling', () => {
       await Promise.resolve();
     });
 
-    // 用户未保存草稿必须保留，不被后台静默刷新覆盖
+    // Unsaved user draft must remain intact and not be overwritten by silent background refresh
     expect(listenInput?.value).toBe('127.0.0.1:19999');
     await s2.unmount();
   });

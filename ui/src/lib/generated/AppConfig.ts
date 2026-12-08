@@ -2,20 +2,25 @@
 import type { AgentMapping } from "./AgentMapping";
 import type { EntryToken } from "./EntryToken";
 import type { ToolOverrideRecord } from "./ToolOverrideRecord";
+import type { UiLanguage } from "./UiLanguage";
 
 /**
- * `config.json` 网关自身配置
+ * Gateway application configuration (`config.json`).
  */
 export type AppConfig = { schemaVersion: number, listen: string, adminToken: string, entryTokens: Array<EntryToken>, agents: { [key in string]: AgentMapping }, toolNameBudget: number, idleStopMinutes: number, sessionIdleMinutes: number, callLogRetentionDays: number, callIdleTimeoutSec: number, recordCallPayloads: boolean, 
 /**
- * 关闭窗口时最小化到托盘开关
+ * Minimize window to system tray on close.
  */
 closeToTray: boolean, autoCheckUpdates: boolean, 
 /**
- * 在线会话工具列表冻结开关
+ * Freeze tool lists for active sessions until manually synced.
  */
 freezeSessionTools: boolean, 
 /**
- * 工具覆写配置
+ * Preferred UI language (`"system"` or one of the 8 supported BCP-47 tags)
+ */
+language: UiLanguage, 
+/**
+ * Tool metadata override records.
  */
 toolOverrides?: Array<ToolOverrideRecord>, };

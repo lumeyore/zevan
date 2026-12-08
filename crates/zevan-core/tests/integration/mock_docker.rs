@@ -1,4 +1,4 @@
-//! 本地 Mock Docker Engine 集成测试夹具
+//! Local mock Docker Engine fixture for integration tests.
 
 use std::{
     collections::{BTreeMap, HashMap},

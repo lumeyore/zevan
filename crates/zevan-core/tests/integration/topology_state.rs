@@ -1,4 +1,4 @@
-//! 在线状态、SSE 订阅生命周期、入口长流计数与总览作用域拓扑集成测试
+//! Integration tests for online state, SSE subscription lifecycle, gateway stream counts, and overview topology.
 
 use std::{sync::Arc, time::Duration};
 
@@ -60,7 +60,7 @@ async fn topology_online_state_and_subscription_lifecycle_verification() {
     )
     .await;
 
-    // 订阅管理面 SSE 事件流，验证 session_connected / session_disconnected 实时广播
+    // Subscribe to admin SSE stream to verify real-time session_connected / session_disconnected broadcasts
     let sse_resp = h
         .http
         .get(format!("{}/api/v1/events", h.base_url))
@@ -93,7 +93,7 @@ async fn topology_online_state_and_subscription_lifecycle_verification() {
     });
     tokio::time::sleep(Duration::from_millis(80)).await;
 
-    // 场景 1：命名令牌 Zcode 仅完成 initialize
+    // Case 1: named token Zcode completes initialize only
     let zcode_sid = h
         .init_mcp_session(zcode_token, "zcode", "1.0.0", false)
         .await;
@@ -110,7 +110,7 @@ async fn topology_online_state_and_subscription_lifecycle_verification() {
     assert_eq!(zcode_cards[0]["status"], "online");
     assert_eq!(ov_init["onlineSessions"], 1);
 
-    // 场景 2：DELETE `/gateway` 下线并广播 session_disconnected
+    // Case 2: DELETE /gateway disconnects session and broadcasts session_disconnected
     let del_resp = h
         .http
         .delete(format!("{}/gateway", h.base_url))
@@ -138,7 +138,7 @@ async fn topology_online_state_and_subscription_lifecycle_verification() {
     assert_eq!(ag_never["online"], false);
     assert!(ag_never["lastSeenAt"].is_null());
 
-    // 场景 3：2026-07-28 内联 discover、subscriptions/listen 长流升级与断开
+    // Case 3: 2026-07-28 inline discover, subscriptions/listen stream upgrade, and disconnect
     let inline_meta = json!({
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
         "io.modelcontextprotocol/clientInfo": { "name": "antigravity", "version": "2.0.0" },
@@ -194,7 +194,7 @@ async fn topology_online_state_and_subscription_lifecycle_verification() {
         true
     );
 
-    // 断开 subscriptions/listen 流广播下线并保留 recent 态
+    // Dropping subscriptions/listen stream broadcasts disconnect and retains recent state
     drop(listen_stream);
     wait_until(
         Duration::from_secs(2),
@@ -214,7 +214,7 @@ async fn topology_online_state_and_subscription_lifecycle_verification() {
     )
     .await;
 
-    // 场景 4：2026-07-28 通知入口追踪 + GET /gateway SSE Drop Guard
+    // Case 4: 2026-07-28 notification tracking and GET /gateway SSE drop guard
     let notif_resp = h
         .post_mcp_raw(
             zcode_token,
@@ -309,7 +309,7 @@ async fn topology_online_state_and_subscription_lifecycle_verification() {
     h.shutdown().await;
 }
 
-/// 校验项目列表与总览统计独立长流口径一致
+/// Verifies project list and overview count standalone gateway streams consistently.
 #[tokio::test]
 async fn project_list_counts_gateway_stream_consistent_with_overview() {
     let temp_dir = tempfile::tempdir().unwrap();
@@ -352,7 +352,7 @@ async fn project_list_counts_gateway_stream_consistent_with_overview() {
     h.shutdown().await;
 }
 
-/// 校验总览作用域隔离与跨作用域客户端聚合
+/// Verifies overview scope isolation, reachability, and cross-scope client aggregation.
 #[tokio::test]
 async fn overview_topology_scope_reachability_and_metadata() {
     let temp_dir = tempfile::tempdir().unwrap();
@@ -568,7 +568,7 @@ async fn overview_topology_scope_reachability_and_metadata() {
         .iter()
         .map(|s| (s["scope"].as_str().unwrap(), s["label"].as_str().unwrap()))
         .collect();
-    assert_eq!(zcode_scopes, vec![("global", "全局"), ("nova", "NOVA")]);
+    assert_eq!(zcode_scopes, vec![("global", "Global"), ("nova", "NOVA")]);
     assert_eq!(
         str_list(&zcode_cli["accessibleServerKeys"]),
         vec![

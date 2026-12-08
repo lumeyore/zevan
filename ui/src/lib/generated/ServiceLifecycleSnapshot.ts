@@ -3,6 +3,6 @@ import type { LifecycleState } from "./LifecycleState";
 import type { SleepPolicy } from "./SleepPolicy";
 
 /**
- * 服务级生命周期状态快照
+ * Service-level lifecycle status snapshot.
  */
 export type ServiceLifecycleSnapshot = { state: LifecycleState, managed: boolean, sleepPolicy: SleepPolicy, idleSleepSec: number, pid: number | null, containerName: string | null, composeProject?: string | null, composeContainerCount?: number | null, memoryBytes: number | null, lastActiveAt: number | null, startedAt: number | null, restartCount: number, lastError: string | null, };

@@ -56,6 +56,7 @@ function makeSettingsResponse(overrides?: {
     repositoryUrl: 'https://github.com/lumeyore/zevan',
     freezeSessionTools,
     frozenPendingSessions: overrides?.frozenPendingSessions ?? 0,
+    resolvedLanguage: 'en',
     seenClientNames: [],
     autostart: { supported: false, enabled: false },
     config: {
@@ -71,6 +72,7 @@ function makeSettingsResponse(overrides?: {
       callIdleTimeoutSec: 300,
       recordCallPayloads: true,
       freezeSessionTools,
+      language: 'system',
       closeToTray: true,
       autoCheckUpdates: true,
     },
@@ -131,7 +133,7 @@ describe('SettingsRuntimeCard & SettingsPage cache protection', () => {
     expect(offHtml).not.toContain('已同步');
     expect(offHtml).not.toContain('同步 (');
 
-    // 已保存开启态 + 0 待同步：展示置灰禁用「已同步」且非大胶囊圆角
+    // Saved enabled + 0 pending syncs: shows muted disabled "Synced" button without pill radius
     const syncedHtml = renderToStaticMarkup(
       createElement(SettingsRuntimeCard, {
         dataDir: 'D:/Workspaces/zevan-test',
@@ -150,7 +152,7 @@ describe('SettingsRuntimeCard & SettingsPage cache protection', () => {
     expect(syncedHtml).toContain('rounded-[6px]');
     expect(syncedHtml).not.toContain('rounded-full border');
 
-    // 已保存开启态 + 2 待同步：展示琥珀色圆点与「同步 (2)」
+    // Saved enabled + 2 pending syncs: shows amber dot and "Sync (2)" button
     const pendingHtml = renderToStaticMarkup(
       createElement(SettingsRuntimeCard, {
         dataDir: 'D:/Workspaces/zevan-test',
@@ -184,9 +186,12 @@ describe('SettingsRuntimeCard & SettingsPage cache protection', () => {
       .mockResolvedValueOnce(
         makeSettingsResponse({ freezeSessionTools: false, frozenPendingSessions: 0 }),
       );
-    const updateSettingsSpy = vi
-      .spyOn(api, 'updateSettings')
-      .mockResolvedValueOnce({ ok: true, revision: 'rev-2', restartRequired: false });
+    const updateSettingsSpy = vi.spyOn(api, 'updateSettings').mockResolvedValueOnce({
+      ok: true,
+      revision: 'rev-2',
+      restartRequired: false,
+      resolvedLanguage: 'en',
+    });
     const syncSpy = vi.spyOn(api, 'syncSessionTools').mockResolvedValueOnce({ synced: 2 });
     const toastSpy = vi.spyOn(appToast, 'success');
     const onSaved = vi.fn();
@@ -218,7 +223,7 @@ describe('SettingsRuntimeCard & SettingsPage cache protection', () => {
       expect(onSaved).toHaveBeenCalledTimes(1);
       expect(host.textContent).toContain('已同步');
 
-      // 切换前缀缓存保护开关触发未保存脏态计数，保存时原样透传后端隐藏配置项
+      // Toggling prefix cache protection increments dirty count and preserves hidden backend fields on save
       const freezeSwitch = host.findFirst((el) => el.getAttribute('aria-label') === '前缀缓存保护');
       expect(freezeSwitch).not.toBeNull();
       await act(async () => {

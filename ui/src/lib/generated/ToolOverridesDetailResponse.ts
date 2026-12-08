@@ -5,6 +5,6 @@ import type { ToolOverrideScopesView } from "./ToolOverrideScopesView";
 import type { ToolOverrideUpstreamView } from "./ToolOverrideUpstreamView";
 
 /**
- * 单工具覆写详情接口响应
+ * Response for fetching override details of a single tool.
  */
 export type ToolOverridesDetailResponse = { revision: string, serviceId: string, scope: string, name: string, originalToolName: string, orphaned: boolean, context: ToolOverrideContextView, upstream: ToolOverrideUpstreamView, scopes: ToolOverrideScopesView, effective: ResolvedToolOverride, };

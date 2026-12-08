@@ -2,6 +2,6 @@
 import type { UsageGroupRow } from "./UsageGroupRow";
 
 /**
- * 上游使用位置与近七天调用分布
+ * Upstream usage locations and 7-day call breakdown.
  */
 export type UpstreamWhereUsed = { scope: string, configuredProjects: Array<string>, visibleAgents: Array<string>, actualCalls7d: Array<UsageGroupRow>, };

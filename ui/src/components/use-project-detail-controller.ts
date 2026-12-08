@@ -20,6 +20,8 @@ import {
 } from '@/lib/api';
 import { isFreezeSessionToolsEnabled } from '@/lib/cache-protection';
 import { getErrorMessage } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
+import { translate } from '@/lib/locale-store';
 import {
   buildExclusiveServicesSummary,
   buildPreviewAgentOptions,
@@ -41,13 +43,14 @@ export interface ProjectDetailControllerOptions {
   onChanged?: () => void;
 }
 
-/** 管理项目详情页数据加载、实时事件同步与单工具开关写队列 */
+/** Manage project detail data fetching, live event sync, and serial tool toggle write queue */
 export function useProjectDetailController({
   projectId,
   refreshTrigger,
   onSubscribeGatewayEvent,
   onChanged,
 }: ProjectDetailControllerOptions) {
+  const { locale } = useI18n();
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const [detailTab, setDetailTab] = useState<ProjectDetailTab>('services');
   const [disabledTools, setDisabledTools] = useState<string[]>([]);
@@ -262,13 +265,13 @@ export function useProjectDetailController({
         }
         const msg = getErrorMessage(err);
         setDetailError(msg);
-        appToast.error('加载项目详情失败', msg);
+        appToast.error(translate('projects.detail.loadFailed'), msg);
       }
     },
     [projectId],
   );
 
-  // 切换客户端视角并刷新预览
+  // Switch client perspective and refresh preview
   const handlePreviewAgentChange = useCallback(
     async (nextAgent: string) => {
       previewAgentRef.current = nextAgent;
@@ -290,7 +293,7 @@ export function useProjectDetailController({
           activeProjectRef.current === targetId &&
           pSeq === previewSeqRef.current
         ) {
-          appToast.error('切换工具预览视角失败', getErrorMessage(err));
+          appToast.error(translate('projects.detail.previewSwitchFailed'), getErrorMessage(err));
         }
       }
     },
@@ -327,7 +330,7 @@ export function useProjectDetailController({
     const prev = lastRefreshTriggerRef.current;
     const sameProject = prev.projectId === projectId;
     lastRefreshTriggerRef.current = { projectId, trigger: refreshTrigger };
-    // 同项目下若刚由 SSE 触发过刷新则合并本次重复拉取，避免双倍五请求风暴
+    // Coalesce duplicate fetches when SSE just refreshed this project to avoid double five-request bursts
     if (
       sameProject &&
       lastDetailLoadRef.current.projectId === projectId &&
@@ -338,7 +341,7 @@ export function useProjectDetailController({
     void loadDetail(projectId);
   }, [projectId, refreshTrigger, loadDetail]);
 
-  // 订阅实时 SSE 事件以同步当前项目绑定状态与最近调用摘要
+  // Subscribe to live SSE events to sync current project bindings and latest call summary
   useEffect(() => {
     const scheduleDetailRefresh = (immediate = false) => {
       const scheduledAt = Date.now();
@@ -372,7 +375,7 @@ export function useProjectDetailController({
         return;
       }
       if (ev.type === 'upstream_status_changed') {
-        // 顶层共享事件流已触发 refreshTrigger，仅无顶层托管时本地补刷
+        // Top-level shared stream already triggers refreshTrigger; refresh locally only when unmanaged
         if (!onSubscribeGatewayEvent && ev.scope === curPid) {
           scheduleDetailRefresh(false);
         }
@@ -454,7 +457,13 @@ export function useProjectDetailController({
           latestDetailRef.current = updated;
           setDetail(updated);
           if (isFreezeSessionToolsEnabled()) {
-            appToast.toolMutationSuccess(nextEnabled ? '已启用项目工具' : '已禁用项目工具');
+            appToast.toolMutationSuccess(
+              translate(
+                nextEnabled
+                  ? 'projects.detail.toolEnabledToast'
+                  : 'projects.detail.toolDisabledToast',
+              ),
+            );
           }
         }
       });
@@ -470,7 +479,7 @@ export function useProjectDetailController({
           : disabledToolsRef.current.filter((x) => x !== toolKey);
         disabledToolsRef.current = rolledBack;
         setDisabledTools(rolledBack);
-        appToast.error('保存失败', getErrorMessage(err));
+        appToast.error(translate('projects.detail.saveFailed'), getErrorMessage(err));
       }
     } finally {
       const nextPending = Math.max(
@@ -539,8 +548,9 @@ export function useProjectDetailController({
         upstreamStatusMap,
         overviewSnapshot,
         projectId,
+        locale,
       }),
-    [detail, upstreamStatusMap, overviewSnapshot, projectId],
+    [detail, upstreamStatusMap, overviewSnapshot, projectId, locale],
   );
 
   const { otherProjectsCount, otherUpstreamsCount } = useMemo(() => {

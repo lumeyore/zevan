@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Zevan 本地最小可行性能冒烟采集脚本（零外部依赖，仅手动触发）
+// Minimal local performance smoke collector for Zevan (zero external dependencies, manual run)
 
 import fs from 'node:fs';
 import http from 'node:http';
@@ -12,24 +12,24 @@ import zlib from 'node:zlib';
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, '..');
 
-export const HELP_TEXT = `用法: node scripts/perf-smoke.mjs [选项]
+export const HELP_TEXT = `Usage: node scripts/perf-smoke.mjs [options]
 
-测量前端构建产物（entryJsKB / totalJsKB / gzipKB / cssKB）、桌面可执行文件与 NSIS 安装包体积，
-以及可选对本机运行实例或隔离端口的冷/热 HTTP 接口延迟（P50 / P95 / P99）。
+Measure frontend build artifacts (entryJsKB / totalJsKB / gzipKB / cssKB), desktop executable and
+NSIS installer sizes, plus optional cold/hot HTTP latency (P50 / P95 / P99) against a local gateway.
 
-选项:
-  -h, --help                输出帮助信息并退出
-  --dist-dir <dir>          前端构建产物目录（默认 ui/dist）
-  --exe <path>              桌面可执行文件路径（默认探测 target/release/zevan-desktop.exe）
-  --nsis <path>             NSIS 安装包路径（默认探测 target/release/bundle/nsis/*-setup.exe）
-  --gateway-url <url>       网关 HTTP 基址（如 http://127.0.0.1:18765）
-  --token <token>           可选管理令牌（不回显到报告中）
-  --endpoint <path>         接口路径（默认传令牌时为 /api/v1/overview，否则 /health）
-  --iterations <n>          热调用采样次数，范围 1..500（默认 20）
-  --warmup <n>              预热请求次数，范围 0..100（默认 3）
-  --timeout-ms <n>          单次请求超时毫秒，范围 100..60000（默认 5000）
-  --json                    以 JSON 格式输出结果
-  --out <file>              同步将 JSON 报告写入指定路径
+Options:
+  -h, --help                Show this help text and exit
+  --dist-dir <dir>          Frontend dist directory (default: ui/dist)
+  --exe <path>              Desktop executable path (default: probe target/release/zevan-desktop.exe)
+  --nsis <path>             NSIS installer path (default: probe target/release/bundle/nsis/*-setup.exe)
+  --gateway-url <url>       Gateway HTTP base URL (e.g. http://127.0.0.1:18765)
+  --token <token>           Optional admin token (omitted from output report)
+  --endpoint <path>         Endpoint path (defaults to /api/v1/overview with token, else /health)
+  --iterations <n>          Hot sample count, range 1..500 (default: 20)
+  --warmup <n>              Warmup request count, range 0..100 (default: 3)
+  --timeout-ms <n>          Per-request timeout in ms, range 100..60000 (default: 5000)
+  --json                    Print output as JSON
+  --out <file>              Write the JSON report to the specified path
 `;
 
 function round2(value) {
@@ -38,16 +38,16 @@ function round2(value) {
 
 function parseIntInRange(raw, flagName, min, max) {
   if (!/^-?\d+$/.test(String(raw ?? ''))) {
-    throw new Error(`${flagName} 需要整数参数，收到: ${raw}`);
+    throw new Error(`${flagName} requires an integer value, got: ${raw}`);
   }
   const num = Number.parseInt(raw, 10);
   if (num < min || num > max) {
-    throw new Error(`${flagName} 超出允许范围 [${min}, ${max}]，收到: ${num}`);
+    throw new Error(`${flagName} out of allowed range [${min}, ${max}], got: ${num}`);
   }
   return num;
 }
 
-/** 解析并校验命令行参数 */
+/** Parse and validate CLI arguments */
 export function parseArgs(argv, cwd = REPO_ROOT) {
   const opts = {
     help: false,
@@ -68,7 +68,7 @@ export function parseArgs(argv, cwd = REPO_ROOT) {
     const arg = argv[i];
     const readNext = () => {
       if (i + 1 >= argv.length) {
-        throw new Error(`参数 ${arg} 缺少取值`);
+        throw new Error(`Missing value for argument ${arg}`);
       }
       i += 1;
       return argv[i];
@@ -90,10 +90,10 @@ export function parseArgs(argv, cwd = REPO_ROOT) {
       try {
         parsed = new URL(rawUrl);
       } catch {
-        throw new Error(`--gateway-url 不是合法 URL: ${rawUrl}`);
+        throw new Error(`--gateway-url is not a valid URL: ${rawUrl}`);
       }
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        throw new Error(`--gateway-url 仅支持 http/https: ${rawUrl}`);
+        throw new Error(`--gateway-url only supports http/https: ${rawUrl}`);
       }
       opts.gatewayUrl = parsed.origin;
     } else if (arg === '--token') {
@@ -101,7 +101,7 @@ export function parseArgs(argv, cwd = REPO_ROOT) {
     } else if (arg === '--endpoint') {
       const ep = readNext();
       if (!ep.startsWith('/')) {
-        throw new Error(`--endpoint 必须以 / 开头，收到: ${ep}`);
+        throw new Error(`--endpoint must start with /, got: ${ep}`);
       }
       opts.endpoint = ep;
     } else if (arg === '--iterations') {
@@ -113,7 +113,7 @@ export function parseArgs(argv, cwd = REPO_ROOT) {
     } else if (arg === '--out') {
       opts.outPath = path.resolve(cwd, readNext());
     } else {
-      throw new Error(`未知参数: ${arg}`);
+      throw new Error(`Unknown argument: ${arg}`);
     }
   }
 
@@ -123,7 +123,7 @@ export function parseArgs(argv, cwd = REPO_ROOT) {
   return opts;
 }
 
-/** 计算排序后数组的分位数（线性插值） */
+/** Compute percentile on a sorted numeric array using linear interpolation */
 export function percentile(sortedValues, ratio) {
   if (!Array.isArray(sortedValues) || sortedValues.length === 0) {
     return null;
@@ -137,7 +137,7 @@ export function percentile(sortedValues, ratio) {
   return round2(sortedValues[lo] * (1 - weight) + sortedValues[hi] * weight);
 }
 
-/** 汇总冷热延迟统计指标 */
+/** Aggregate cold and hot latency statistics */
 export function computeLatencyStats(samplesMs, coldMs = null) {
   if (!Array.isArray(samplesMs) || samplesMs.length === 0) {
     return {
@@ -217,7 +217,7 @@ function detectEntryJsRelativePaths(distDir) {
   return results;
 }
 
-/** 测量前端构建产物 JS/CSS/Gzip 体积 */
+/** Measure JS, CSS, and gzipped sizes of frontend build artifacts */
 export function measureDistArtifacts(distDir) {
   if (!fs.existsSync(distDir)) {
     return {
@@ -294,7 +294,7 @@ export function measureDistArtifacts(distDir) {
   };
 }
 
-/** 测量单个二进制或安装包产物大小 */
+/** Measure the size of a single binary or installer artifact */
 export function measureBinaryFile(filePath) {
   if (!filePath || !fs.existsSync(filePath)) {
     return {
@@ -372,14 +372,14 @@ function singleHttpRequest(targetUrl, token, timeoutMs) {
       },
     );
     req.on('timeout', () => {
-      req.destroy(new Error(`请求超时（>${timeoutMs}ms）`));
+      req.destroy(new Error(`Request timed out (>${timeoutMs}ms)`));
     });
     req.on('error', reject);
     req.end();
   });
 }
 
-/** 对目标网关接口执行冷调用 + 预热 + 热调用分位采样 */
+/** Run cold request, warmup, and hot percentile sampling against a gateway endpoint */
 export async function measureEndpointLatency({
   gatewayUrl,
   endpoint,
@@ -423,23 +423,23 @@ export async function measureEndpointLatency({
   };
 }
 
-/** 格式化人类可读的汇总文本 */
+/** Format human-readable summary report */
 export function formatTextReport(report) {
   const lines = [
-    `Zevan 性能冒烟汇总 (${report.timestamp})`,
-    `前端产物 (${report.artifacts.dist.present ? '已发现' : '缺失'}):`,
+    `Zevan Performance Smoke Summary (${report.timestamp})`,
+    `Frontend artifacts (${report.artifacts.dist.present ? 'present' : 'missing'}):`,
     `  entryJsKB : ${report.artifacts.dist.entryJsKB} KB`,
     `  totalJsKB : ${report.artifacts.dist.totalJsKB} KB (${report.artifacts.dist.jsFileCount} files)`,
     `  gzipKB    : ${report.artifacts.dist.gzipKB} KB`,
     `  cssKB     : ${report.artifacts.dist.cssKB} KB (${report.artifacts.dist.cssFileCount} files)`,
-    `桌面二进制:`,
-    `  exe       : ${report.artifacts.exe.present ? `${report.artifacts.exe.mib} MiB (${report.artifacts.exe.bytes} bytes)` : '未构建'}`,
-    `  nsis      : ${report.artifacts.nsis.present ? `${report.artifacts.nsis.mib} MiB (${report.artifacts.nsis.bytes} bytes)` : '未构建'}`,
+    `Desktop binaries:`,
+    `  exe       : ${report.artifacts.exe.present ? `${report.artifacts.exe.mib} MiB (${report.artifacts.exe.bytes} bytes)` : 'not built'}`,
+    `  nsis      : ${report.artifacts.nsis.present ? `${report.artifacts.nsis.mib} MiB (${report.artifacts.nsis.bytes} bytes)` : 'not built'}`,
   ];
   if (report.latency) {
     const s = report.latency.stats;
     lines.push(
-      `接口延迟 (${report.latency.gatewayUrl}${report.latency.endpoint}):`,
+      `Endpoint latency (${report.latency.gatewayUrl}${report.latency.endpoint}):`,
       `  cold      : ${s.coldMs ?? 'n/a'} ms`,
       `  hot P50   : ${s.p50Ms ?? 'n/a'} ms`,
       `  hot P95   : ${s.p95Ms ?? 'n/a'} ms`,
@@ -450,7 +450,7 @@ export function formatTextReport(report) {
   return lines.join('\n');
 }
 
-/** 执行完整 CLI 采集流程 */
+/** Execute the full CLI collection workflow */
 export async function runCli(argv, cwd = REPO_ROOT) {
   const opts = parseArgs(argv, cwd);
   if (opts.help) {

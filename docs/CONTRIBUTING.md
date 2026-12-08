@@ -1,187 +1,197 @@
-# 参与贡献 Zevan
+# Contributing to Zevan
 
-感谢关注 Zevan。
+English | [简体中文](./CONTRIBUTING.zh-CN.md)
 
-## 贡献范围
+Thank you for your interest in Zevan.
 
-| 类型 | 方式 |
+## Scope of Contributions
+
+| Type | Workflow |
 | --- | --- |
-| Bug 修复、文档改进、测试补充 | 直接提交 PR |
-| 新功能、行为调整 | 可以直接提交 PR，改动较大时建议先开 Issue 对齐思路 |
-| 大范围重构、跨模块结构调整 | 先开 Issue 讨论，暂不接受直接提交的 PR |
+| Bug fixes, documentation improvements, additional tests | Open a PR directly |
+| New features, behavior adjustments | Open a PR directly; for larger changes, open an issue first to align on design |
+| Large-scale refactoring, cross-module structural changes | Open an issue to discuss first; direct PRs are not accepted without prior alignment |
 
-Zevan 是运行在本机、供单个用户使用的 MCP 网关。以下方向现阶段不考虑：
+Zevan is a local MCP gateway designed for a single user on a local machine. The following directions are out of scope:
 
-- 局域网或公网访问、远程部署
-- 多用户、多租户和账号体系
-- MCP 以外的协议转换或通用 API 代理
-- MCP 服务市场
+- LAN or public internet exposure, or remote deployment
+- Multi-user, multi-tenant, or account systems
+- Non-MCP protocol translation or generic API proxying
+- MCP server marketplaces
 
-## 提问与反馈
+## Questions and Feedback
 
-通过仓库的 Issue 模板提交。提交前先搜索有没有相同的 Issue，已有的需求在原 Issue 下点赞即可。
+Submit reports and suggestions through the repository's issue templates. Search existing issues before opening a new one, and upvote existing requests with 👍 instead of filing duplicates.
 
-- Bug 报告：按模板填写版本、操作系统、运行方式、AI 客户端和接入方式、最小复现步骤与相关日志。日志默认在 `~/.zevan/logs/`。
-- 功能建议：重点写遇到的问题和使用场景。
+- Bug reports: fill in the template with version, OS, run mode, AI client and endpoint mode, minimal reproduction steps, and relevant logs. Logs default to `~/.zevan/logs/`.
+- Feature requests: focus on the underlying problem and concrete use case.
 
 > [!CAUTION]
-> 粘贴配置或日志前，删除其中的令牌、`Authorization` 请求头、密钥，以及本机路径里的个人信息。
+> Before pasting configs or logs, remove tokens, `Authorization` headers, secrets, and personal information from local file paths.
 
-## 报告安全漏洞
+## Reporting Security Vulnerabilities
 
-安全问题不要通过公开的 Issue 或 PR 披露，报告方式见 [`SECURITY.md`](../SECURITY.md)。
+Do not disclose security vulnerabilities through public issues or pull requests. Follow the private reporting process in [`SECURITY.md`](../SECURITY.md).
 
-## 开发环境
+## Development Environment
 
-| 工具 | 版本 | 说明 |
+| Tool | Version | Notes |
 | --- | --- | --- |
-| Rust | `1.98.1` | Rust Edition 2024，由 [`rust-toolchain.toml`](../rust-toolchain.toml) 锁定并自动包含 `rustfmt` 和 `clippy` |
-| Node.js | 22 及以上 | 前端构建、`cargo test` 中的 `stdio` 端到端测试和 `scripts/` 检查脚本都依赖 `node` |
-| pnpm | 12 | 与 CI 一致 |
-| cargo-deny | 可选 | 新增或升级 Rust 依赖时用于执行 `cargo deny check`，规则见 [`deny.toml`](../deny.toml) |
+| Rust | `1.98.1` | Rust Edition 2024, pinned by [`rust-toolchain.toml`](../rust-toolchain.toml) with `rustfmt` and `clippy` included |
+| Node.js | 22+ | Required for frontend builds, `stdio` end-to-end tests in `cargo test`, and scripts under `scripts/` |
+| pnpm | 12 | Matches CI |
+| cargo-deny | Optional | Used to run `cargo deny check` when adding or upgrading Rust dependencies; policy is in [`deny.toml`](../deny.toml) |
 
-构建桌面端还需要系统级依赖。Windows 需要 WebView2 运行时和 Visual Studio C++ 构建工具；macOS 需要 Xcode Command Line Tools；Ubuntu 和 Debian 需要 `build-essential`、`pkg-config`、`libssl-dev`、`libgtk-3-dev`、`libwebkit2gtk-4.1-dev`、`libayatana-appindicator3-dev`、`librsvg2-dev` 和 `libxdo-dev`。Windows、macOS 与 Linux 三平台均已纳入 [CI 验证](../.github/workflows/ci.yml)。
+Building the desktop shell requires platform system dependencies. Windows requires the WebView2 Runtime and Visual Studio C++ build tools. macOS requires Xcode Command Line Tools. Ubuntu and Debian require `build-essential`, `pkg-config`, `libssl-dev`, `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, and `libxdo-dev`. Windows, macOS, and Linux are all verified in [CI](../.github/workflows/ci.yml).
 
-首次准备：
+Initial setup:
 
 ```bash
 pnpm --dir ui install
 pnpm --dir ui run hooks:install
 ```
 
-第二条命令会安装 [`lefthook.yml`](../lefthook.yml) 配置的 Git 钩子：
+The second command installs the Git hooks configured in [`lefthook.yml`](../lefthook.yml):
 
-- `pre-commit`：检查前端 Biome、Rust 格式、空白字符、暂存区预检扫描，并在改动 Rust 接口模型时提示同步前端类型绑定。
-- `commit-msg`：调用 `scripts/check-commit-msg.mjs` 校验提交信息格式。
-- `pre-push`：运行 Clippy、前端类型检查、熵基线检查，并拦截未提交的前端类型绑定漂移。
+- `pre-commit`: runs frontend Biome checks, Rust formatting checks, Git whitespace checks, staged preflight scanning, and reminds you to refresh TypeScript bindings when Rust API models change.
+- `commit-msg`: runs `scripts/check-commit-msg.mjs` to validate commit message formatting.
+- `pre-push`: runs Clippy, frontend typechecking, entropy baseline checks, and blocks uncommitted frontend TypeScript binding drift.
 
-常用命令：
+Common commands:
 
-| 场景 | 命令 |
+| Task | Command |
 | --- | --- |
-| 启动命令行网关 | `cargo run -p zevan-core --bin zevan` |
-| 启动桌面端 | `cargo run -p zevan-desktop` |
-| 启动前端开发服务器 | `pnpm --dir ui run dev` |
-| 构建前端产物 | `pnpm --dir ui run build` |
-| 刷新前端类型绑定 | `cargo test -p zevan-core --lib export_ts_bindings` |
+| Run CLI gateway | `cargo run -p zevan-core --bin zevan` |
+| Run desktop app | `cargo run -p zevan-desktop` |
+| Start frontend dev server | `pnpm --dir ui run dev` |
+| Build frontend assets | `pnpm --dir ui run build` |
+| Refresh frontend TypeScript bindings | `cargo test -p zevan-core --lib export_ts_bindings` |
 
-- 前端开发服务器默认监听 `5173` 端口，将 `/api`、`/health` 和 `/gateway` 代理到 `127.0.0.1:18765`，通过 `/ui/` 访问。
-- 仅改动后端时无需先构建前端，仓库内保留的 `ui/dist/.gitkeep` 能让 Rust 正常编译。启动内嵌管理台或桌面端前必须先运行 `pnpm --dir ui run build`，否则 `/ui/` 会返回 404。
-- 调试时把数据目录指到仓库外的独立临时路径，避免读写本机 `~/.zevan`。可以设置 `ZEVAN_HOME` 环境变量，启动命令行网关时也可以追加 `-- --data-dir <目录>`。Windows 下如果已有运行中的桌面端进程占用 `target/`，编译和测试可额外指定 `--target-dir <临时目录>`。
+- The frontend dev server listens on port `5173`, proxies `/api`, `/health`, and `/gateway` to `127.0.0.1:18765`, and serves the UI under `/ui/`.
+- Backend-only changes do not require rebuilding the frontend; the tracked `ui/dist/.gitkeep` placeholder keeps Rust compilation working. Before starting the embedded admin UI or desktop app, you must run `pnpm --dir ui run build`, otherwise `/ui/` returns 404.
+- When debugging, point the data directory to an isolated temporary path outside the repository so you never touch `~/.zevan`. Set `ZEVAN_HOME` or pass `-- --data-dir <dir>` to the CLI gateway. On Windows, if a running desktop instance locks `target/`, pass `--target-dir <temp-dir>` for builds and tests.
 
-## 代码结构
+## Repository Structure
 
-| 目录 | 职责 |
+| Path | Responsibility |
 | --- | --- |
-| `crates/zevan-core/src/` | 网关核心：`mcp_server.rs` 与 `mcp_routing.rs` 负责协议入口与路由，`api/` 负责管理接口与 DTO 导出，`config/` 与 `config_io.rs` 负责配置和版本迁移，`upstream.rs`、`upstream_transport.rs` 与 `sse_client.rs` 负责上游连接与传输，`managed/` 与 `docker/` 负责本机进程和容器托管，`state/` 负责共享状态与探活调度，`store.rs` 与 `store/` 负责 SQLite 持久化，`client_setup.rs`、`backup.rs`、`redact.rs`、`tool_overrides.rs`、`naming.rs` 负责客户端接入、脱敏备份与工具命名，`bin/zevan.rs` 为命令行入口 |
-| `crates/zevan-core/tests/` | `integration/` 单二进制集成测试套件，按路由、鉴权、托管生命周期、存储和前缀缓存保护等业务领域拆分子模块，复用 `harness/` 夹具 |
-| `crates/zevan-import/src/` | 只读扫描并归一化各客户端的 MCP 配置，包含 TOML/JSON 解析与展示脱敏，提供可选 `ts-export` 特性导出前端类型 |
-| `apps/zevan-desktop/` | Tauri 2 桌面壳，负责窗口、系统托盘、单实例唤醒、开机自启、端口冲突诊断、系统字体与目录选择及应用内更新；包含主配置 `tauri.conf.json`、Windows/macOS/Linux 三平台打包配置 `tauri.*.conf.json`、`capabilities/` 与 `icons/` |
-| `ui/` | React 19、TypeScript、Tailwind CSS 4、Vite 6 与 Biome 2 管理台前端，含页面 `src/pages/`、组件 `src/components/`、接口封装与通用逻辑 `src/lib/`、自动生成的类型目录 `src/lib/generated/`、测试夹具 `src/test-utils/` 与图标生成脚本 `scripts/gen-icons.mjs` |
-| `scripts/` | 零第三方依赖的 Node.js 门禁与工具脚本，含预检扫描 `preflight-scan.mjs`、熵基线与依赖方向检查 `entropy-check.mjs` 及 `entropy-baseline.json`、提交信息校验 `check-commit-msg.mjs`、本地性能冒烟 `perf-smoke.mjs` 以及对应的 `*.test.mjs` 单元测试 |
-| `.github/` | CI 工作流 `workflows/ci.yml`、Issue 模板与 PR 模板 |
-| `docs/` | 贡献指南与文档展示素材 `docs/images/` |
+| `crates/zevan-core/src/` | Core gateway: `mcp_server.rs` and `mcp_routing.rs` handle MCP entrypoints and routing; `api/` handles admin endpoints and DTO exports; `config/` and `config_io.rs` handle configs and schema migrations; `upstream.rs`, `upstream_transport.rs`, and `sse_client.rs` manage upstream connections and transports; `managed/` and `docker/` handle managed local processes and containers; `state/` owns shared state and probe scheduling; `store.rs` and `store/` handle SQLite persistence; `i18n.rs` defines UI language contracts and OS locale detection; `client_setup.rs`, `backup.rs`, `redact.rs`, `tool_overrides.rs`, and `naming.rs` handle client onboarding, redacted backups, and tool naming; `bin/zevan.rs` is the CLI entrypoint |
+| `crates/zevan-core/tests/` | Single-binary integration test suite under `integration/`, split by domain including routing, auth, managed lifecycle, storage, and prefix cache protection, reusing fixtures in `harness/` |
+| `crates/zevan-import/src/` | Read-only scanner and normalizer for external AI client MCP configs, covering TOML/JSON parsing and display redaction, with an optional `ts-export` feature for frontend bindings |
+| `apps/zevan-desktop/` | Tauri 2 desktop shell handling window lifecycle, system tray, single-instance wake, autostart, port conflict diagnostics, system fonts, native directory/file pickers, in-app updates, and static 8-language shell strings in `src/locale.rs`; includes `tauri.conf.json`, platform bundle configs `tauri.*.conf.json`, `capabilities/`, and `icons/` |
+| `ui/` | Management console built with React 19, TypeScript, Tailwind CSS 4, Vite 6, and Biome 2, containing pages in `src/pages/`, components in `src/components/`, API client and shared helpers in `src/lib/`, auto-generated bindings in `src/lib/generated/`, 8-language dictionaries in `src/locales/`, test utilities in `src/test-utils/`, and icon generation in `scripts/gen-icons.mjs` |
+| `scripts/` | Zero-dependency Node.js gate and release scripts: `preflight-scan.mjs`, `entropy-check.mjs` with `entropy-baseline.json`, `check-commit-msg.mjs`, `assemble-release.mjs`, `perf-smoke.mjs`, and their `*.test.mjs` unit tests |
+| `.github/` | CI and release workflows in `workflows/`, issue templates, and PR template |
+| `docs/` | Contributing guides (`CONTRIBUTING.md`, `CONTRIBUTING.zh-CN.md`), 7 localized READMEs (`README.<lang>.md`), and documentation assets in `docs/images/` |
 
-### 自动生成文件与提交边界
+### Generated Files and Commit Boundaries
 
-- `ui/src/lib/generated/`：由 `ts-rs` 通过 `cargo test` 中的 `export_ts_bindings` 导出并随仓库提交，禁止手工修改。修改 Rust 接口 DTO 后须运行 `cargo test -p zevan-core --lib export_ts_bindings` 或完整 `cargo test --workspace --locked`，将变更一并提交，CI 会校验该目录无漂移。
-- `ui/dist/`、`apps/zevan-desktop/gen/schemas/` 与 `apps/zevan-desktop/permissions/autogenerated/`：均属构建期自动生成产物，已在 `.gitignore` 中忽略，不要强制提交。必须保留占位文件 `ui/dist/.gitkeep`，否则未构建前端时编译会失败，`preflight-scan.mjs` 也会拦截。
-- 8 个品牌图标文件：`apps/zevan-desktop/icons/` 下的 `32x32.png`、`128x128.png`、`128x128@2x.png`、`icon.icns`、`icon.png`、`icon.ico`、`tray.png` 与 `ui/public/favicon.svg`，由 `ui/scripts/gen-icons.mjs` 统一生成。每次执行 `pnpm --dir ui run build` 都会重新生成这 8 个文件，非修改品牌图标时不要提交它们附带的无关差异。
+- `ui/src/lib/generated/`: exported by `ts-rs` via `export_ts_bindings` during `cargo test` and committed to the repository; never edit by hand. After changing Rust API DTOs, run `cargo test -p zevan-core --lib export_ts_bindings` or `cargo test --workspace --locked` and commit the updated files. CI checks for binding drift.
+- `ui/dist/`, `apps/zevan-desktop/gen/schemas/`, and `apps/zevan-desktop/permissions/autogenerated/`: build-time outputs ignored via `.gitignore`; do not force-commit them. Keep `ui/dist/.gitkeep`, otherwise backend-only compilation fails and `preflight-scan.mjs` blocks the change.
+- Brand icon assets: 7 files under `apps/zevan-desktop/icons/` (`32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.icns`, `icon.png`, `icon.ico`, `tray.png`) plus `ui/public/favicon.svg` (8 total) are regenerated by `ui/scripts/gen-icons.mjs` on every `pnpm --dir ui run build`. Do not commit unrelated icon diffs unless you intentionally changed brand icons.
 
-## 测试与检查
+### Internationalization Conventions
 
-提交 PR 前，按改动范围在本地跑完以下检查，要求 0 警告、0 失败。CI 在 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 中运行同一组命令。
+- Zevan supports 8 concrete UI locales (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `de`, `fr`, `es`) plus the `system` follow-OS preference. The canonical enums `UiLanguage` and `ResolvedLanguage` live in `crates/zevan-core/src/i18n.rs` and are exported to `ui/src/lib/generated/`.
+- Frontend dictionaries live under `ui/src/locales/<locale>/` and are split by domain (`common.ts`, `overview.ts`, `upstreams.ts`, `upstreams-form.ts`, `projects.ts`, `tokens.ts`, `import.ts`, `calls.ts`, `settings.ts`, `icons.ts`, combined in `index.ts`). Each locale bundle is loaded lazily on demand via `ui/src/locales/loader.ts`.
+- `ui/src/locales/en/` defines the authoritative key schema in `ui/src/locales/types.ts`. When adding or editing UI copy, update `en` and all 7 sibling locales together, keep `{name}` interpolation placeholders identical across all 8 locales, and follow the core domain glossary.
+- Never hardcode user-facing CJK copy or fixed `zh-CN` / `en-US` locale tags in `ui/src/` production files outside `ui/src/locales/` and explicit allowlisted infrastructure modules. Native desktop shell strings (tray menus, window titles, and file pickers) live in `apps/zevan-desktop/src/locale.rs` across all 8 locales.
+- Vitest gates in `ui/src/locales/locales.test.ts` and `ui/src/locales/no-hardcoded-cjk.test.ts` verify 100% key parity, placeholder parity, core glossary consistency, zero empty entries, and zero hardcoded CJK UI strings.
+
+## Testing and Checks
+
+Before opening a PR, run the checks matching your change scope locally and ensure zero warnings and zero failures. CI runs the same commands in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
 
 ```bash
-# ui/ 有改动时
+# When ui/ changes
 pnpm --dir ui run lint
 pnpm --dir ui run typecheck
 pnpm --dir ui run test
 pnpm --dir ui run build
 
-# crates/、apps/ 或 Cargo.toml 有改动时
+# When crates/, apps/, or Cargo.toml change
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 git diff --exit-code ui/src/lib/generated/
 
-# 新增或升级 Rust 依赖时
+# When adding or upgrading Rust dependencies
 cargo deny check
 
-# 仓库脚本与全仓门禁
+# Repository scripts and workspace gates
 node --test scripts/*.test.mjs
 node scripts/preflight-scan.mjs --all
 node scripts/entropy-check.mjs --require-dist
 ```
 
-- 日常本地自检可用 `node scripts/preflight-scan.mjs` 只扫描相对 `master` 的改动；未构建前端时可运行 `node scripts/entropy-check.mjs` 跳过 `ui/dist` 体积检查。
-- 改动后端 DTO 后，除 `git diff --exit-code ui/src/lib/generated/` 外，还需检查 `git status --porcelain ui/src/lib/generated/`，确保新增的类型文件也已纳入提交。
-- 新功能和 Bug 修复需要附带测试，禁止通过删除、跳过或放宽既有业务与安全断言来让测试通过。模块内逻辑写单元测试，跨网关、上游和存储的链路测试放在 `crates/zevan-core/tests/integration/` 并优先复用 `harness/` 夹具与表驱动用例；前端测试使用 Vitest，可复用 `ui/src/test-utils/`；Rust 快照测试由 `insta` 维护在 `crates/zevan-core/src/snapshots/`。测试中的路径统一使用临时目录，令牌使用明显虚构的占位值，例如 `demo`、`test-secret-*` 或 `zv_*_test`。
+- For day-to-day local checks, `node scripts/preflight-scan.mjs` scans only changes relative to `master`, and `node scripts/entropy-check.mjs` skips the `ui/dist` bundle size check when the frontend has not been built.
+- After changing backend DTOs, check `git status --porcelain ui/src/lib/generated/` in addition to `git diff --exit-code ui/src/lib/generated/` so newly generated files are not left untracked.
+- Features and bug fixes must include tests; never delete, skip, or relax existing business or security assertions to pass tests. Place module-level logic tests in unit tests and cross-layer gateway, upstream, and storage flows in `crates/zevan-core/tests/integration/`, reusing `harness/` fixtures and table-driven cases. Frontend tests use Vitest with `ui/src/test-utils/`, and Rust snapshots live under `crates/zevan-core/src/snapshots/` via `insta`. Use temporary directories for paths and clearly synthetic tokens such as `demo`, `test-secret-*`, or `zv_*_test`.
 
-## 架构与安全边界
+## Architecture and Security Boundaries
 
-### 模块职责与依赖方向
+### Module Responsibilities and Dependency Direction
 
-依赖方向固定为 `zevan-desktop → zevan-core → zevan-import`，禁止反向引用。除 crate 级依赖方向外，仓库还通过 `scripts/entropy-check.mjs`、`scripts/preflight-scan.mjs`、`clippy` 与 Biome 强制校验以下模块边界：
+Crate dependencies strictly flow one way: `zevan-desktop → zevan-core → zevan-import`. Reverse dependencies are prohibited. Beyond crate boundaries, `scripts/entropy-check.mjs`, `scripts/preflight-scan.mjs`, `clippy`, and Biome enforce the following module boundaries:
 
-- `crates/zevan-import`：保持纯只读，禁止引入 `tokio` 或 `reqwest`，并通过 `crates/zevan-import/clippy.toml` 禁用写盘、子进程和网络调用。
-- `crates/zevan-core/src/store.rs` 与 `src/store/`：只允许引用 `crate::error` 与 `crate::store`，不得反向依赖其他业务模块。
-- `crates/zevan-core/src/state/`：同级子系统彼此隔离，不得互相引用，由 `state/mod.rs` 统一协调。
-- `apps/zevan-desktop`：只负责桌面壳与系统集成，不承载网关业务协议逻辑。
-- `ui/src/`：只通过 `ui/src/lib/api.ts` 封装的 HTTP 和 SSE 接口访问网关；Biome 禁止组件直接调用全局 `fetch` 或 `EventSource`，子组件与页面也不得反向引入 `@/App`。
+- `crates/zevan-import`: stays strictly read-only, forbids `tokio` and `reqwest`, and blocks disk writes, subprocesses, and network calls via `crates/zevan-import/clippy.toml`.
+- `crates/zevan-core/src/store.rs` and `src/store/`: may only reference `crate::error` and `crate::store`, never higher-level business modules.
+- `crates/zevan-core/src/state/`: sibling subsystems stay isolated from one another and are coordinated through `state/mod.rs`.
+- `apps/zevan-desktop`: handles only desktop shell and OS integration, without gateway protocol logic.
+- `ui/src/`: accesses the gateway exclusively through HTTP and SSE helpers in `ui/src/lib/api.ts`. Biome forbids calling global `fetch` or `EventSource` directly, and pages or child components must not import `@/App`.
 
-### 受保护契约
+### Protected Contracts
 
-要改动下列任一语义时，先开 Issue 讨论，并在 PR 中写明影响范围与兼容方案。
+Open an issue to discuss any change to the semantics below, and document the impact and compatibility plan in the PR description.
 
-- `/gateway` 默认按项目自动路由，`/gateway?project=<id>` 显式隔离单项目，内置元工具 `zevan__use_project` 和 `zevan__call_tool` 保持兼容。
-- 网关只监听 `127.0.0.1`，保留 `host_and_origin_guard` 对 `Host` 和 `Origin` 的校验。入口令牌只用于 `/gateway`，管理令牌只用于 `/api/v1/*` 且只通过请求头传递，不得出现在 URL 查询参数、日志或错误响应中。
-- 调用载荷和默认的备份导出必须脱敏。`note`、`color` 等纯展示字段不得进入任何 MCP 协议响应。
-- `~/.zevan` 配置文件与 `zevan.db` 表结构变更必须追加迁移并递增版本号，禁止原地改写已发布的 `MIGRATION_V*` 或既有迁移函数；不写降级分支，旧版本程序遇到更高版本数据时只读打开并拒绝写回；真正可选的字段保留缺省值。对外部对端的兼容保持不变，包括 MCP 多版本协议、旧版 HTTP+SSE 上游、各客户端配置解析和 Windows `.cmd` 启动。
-- 源码、测试与文档一律不能出现个人用户名、本机绝对路径、内网地址、内部域名或真实凭据；示例与测试的路径和令牌统一使用临时目录与明显虚构的占位值，例如 `demo`、`test-secret-*`。
+- `/gateway` defaults to automatic project routing, `/gateway?project=<id>` explicitly isolates a single project, and the built-in meta-tools `zevan__use_project` and `zevan__call_tool` remain compatible.
+- The gateway listens exclusively on `127.0.0.1` and preserves `Host` and `Origin` validation in `host_and_origin_guard`. Entry tokens only access `/gateway`; admin tokens only access `/api/v1/*` via request headers and must never appear in URL query parameters, logs, or error responses.
+- Call payloads and default backup exports must be redacted. Display-only fields such as `note` and `color` must never enter any MCP protocol response.
+- Changes to `~/.zevan` configuration files and `zevan.db` tables must append a migration and increment the version; never modify released `MIGRATION_V*` statements or existing migration functions in place. Do not add downgrade branches; older binaries must open newer data read-only and refuse writes. Keep genuinely optional fields defaulted. External peer compatibility remains preserved, including multiple MCP protocol versions, legacy HTTP+SSE upstreams, client config parsers, and Windows `.cmd` launching.
+- Source code, tests, and documentation must never contain personal usernames, local absolute user paths, private IP addresses, internal domains, or real credentials. Use temporary directories and synthetic placeholders such as `demo` and `test-secret-*`.
 
-## 编码规范
+## Coding Standards
 
-- Rust 按 [`rustfmt.toml`](../rustfmt.toml) 格式化，遵循 workspace lint 约束，禁止 `unsafe` 代码，并启用了 `unwrap_used`、`expect_used`、`panic`、`dbg_macro`、`todo` 与 `unimplemented` 警告。
-- 前端使用 Biome 检查和格式化，不引入 ESLint 或 Prettier。文本文件统一用 LF 换行，由 `.gitattributes` 约束。
-- 注释保持简短准确，不保留注释掉的代码。
-- 仓库通过 `scripts/entropy-check.mjs` 与 [`scripts/entropy-baseline.json`](../scripts/entropy-baseline.json) 守住文件规模与技术债指标，新增源码文件不超过 800 行，新增测试文件不超过 600 行。大改动触及既有超长文件时按内聚子职责拆分，禁止用只透传参数的浅层包装文件绕过行数限制；若改动使既有指标下降，可按脚本提示在同一改动中同步下调基线。
-- 不提交过程草稿、临时脚本、调试截图、日志和构建产物。
+- Format Rust code according to [`rustfmt.toml`](../rustfmt.toml) and comply with workspace lints: `unsafe` code is forbidden, and `unwrap_used`, `expect_used`, `panic`, `dbg_macro`, `todo`, and `unimplemented` are denied as warnings.
+- Lint and format frontend code with Biome; do not introduce ESLint or Prettier. All text files use LF line endings as enforced by `.gitattributes`.
+- Write concise, accurate English comments across source code, tests, scripts, and project configuration files. Do not keep commented-out code.
+- File size and technical-debt ratchets are enforced by `scripts/entropy-check.mjs` and [`scripts/entropy-baseline.json`](../scripts/entropy-baseline.json): new production files must stay within 800 lines, and new test files within 600 lines. When large changes touch existing oversized files, split along cohesive sub-responsibilities rather than adding shallow pass-through wrappers. If a change lowers a tracked metric, tighten the baseline in the same change as suggested by the script.
+- Never commit scratch drafts, temporary scripts, debug screenshots, logs, or build outputs.
 
-## 提交信息规范
+## Commit Message Convention
 
-提交信息采用 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/) 格式，由 `commit-msg` 钩子调用 `scripts/check-commit-msg.mjs` 校验，PR 标题同样适用：
+Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/), enforced by the `commit-msg` hook via `scripts/check-commit-msg.mjs`. Pull request titles follow the same rule:
 
 ```text
 <type>: <subject>
 ```
 
-- `type` 限于 `feat`、`fix`、`refactor`、`docs`、`test`、`chore`、`perf`、`build`、`ci`，须为小写。
-- 提交信息默认不带 scope，英文冒号后保留一个空格。
-- `subject` 简要说明改动，语言不限，可以包含代码标识符，长度 4 到 100 个字符，末尾不加句号或感叹号。
-- 破坏性变更在冒号前加 `!`，并在正文写明 `BREAKING CHANGE: <影响以及迁移或重建方式>`。
-- Git 自动生成的 `Merge`、`Revert`、`fixup!`、`squash!`、`amend!` 提交会自动放行。
+- `type` must be lowercase and one of `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`, `build`, or `ci`.
+- Omit scope by default, and keep a single space after the colon.
+- `subject` briefly describes the change in any language, may contain code identifiers, must be 4 to 100 characters long, and must not end with a period or exclamation mark.
+- Mark breaking changes with `!` before the colon and add `BREAKING CHANGE: <impact and migration or rebuild instructions>` in the body.
+- Git-generated `Merge`, `Revert`, `fixup!`, `squash!`, and `amend!` commits are automatically allowed.
 
 ```text
-feat: 支持调用日志按项目与状态组合分页查询
-fix: 构建前端后补回 ui/dist/.gitkeep 避免工作区出现删除差异
+feat: support combined project and status pagination for call logs
+fix: restore ui/dist/.gitkeep after frontend build to keep worktree clean
 ```
 
-## Pull Request 流程
+## Pull Request Process
 
-1. Fork 仓库，基于 `master` 创建分支。一个 PR 只解决一个问题。
-2. 按「测试与检查」跑通改动范围对应的命令，包括预检扫描与熵基线检查；修改 Rust 接口 DTO 时确认 `ui/src/lib/generated/` 已同步。
-3. 确认未混入无关的品牌图标差异、临时文件或构建产物。
-4. PR 标题遵循「提交信息规范」，CI 会自动校验。
-5. 按 [PR 模板](../.github/pull_request_template.md) 填写描述。有关联 Issue 时写上 `Closes #<编号>`；涉及受保护契约或本地数据格式变更时说明影响及是否需要迁移或重建。
-6. CI 失败时先修复。评审提出的修改在同一分支上继续提交。
+1. Fork the repository and create a branch from `master`. Keep each PR focused on a single concern.
+2. Run the relevant checks listed under "Testing and Checks", including preflight and entropy checks. If you changed Rust API DTOs, ensure `ui/src/lib/generated/` is up to date.
+3. Verify no unrelated brand icon diffs, temporary files, or build artifacts are included.
+4. Format the PR title according to "Commit Message Convention"; CI validates it automatically.
+5. Complete the [PR template](../.github/pull_request_template.md). Reference related issues with `Closes #<number>`, and document impact and migration or rebuild steps for any protected contract or persistence format change.
+6. Fix any CI failures and push review revisions to the same branch.
 
-## 使用 AI 辅助
+## Using AI Assistance
 
-- 可以用 AI 工具辅助开发，但提交前要自己读懂并在本地验证全部改动，不提交自己解释不了的代码。
-- 评审中的回复基于你自己的理解。
-- 让 AI Coding Agent 在本仓库自主工作时，它需要遵守根目录 [`AGENTS.md`](../AGENTS.md) 的约束。
+- AI tools are welcome, provided you read, understand, and locally verify every change before submitting. Never submit code you cannot explain.
+- Review responses should reflect your own understanding.
+- When an AI coding agent operates autonomously in this repository, it must follow [`AGENTS.md`](../AGENTS.md).
 
-## 许可协议
+## License
 
-Zevan 以 [MIT License](../LICENSE) 开源，提交贡献即表示同意以相同协议授权。新增依赖的许可证必须与 MIT 兼容并通过 `cargo deny check` 策略校验，规则见 [`deny.toml`](../deny.toml)，同时在 PR 描述中注明新增依赖名称和许可证。
+Zevan is licensed under the [MIT License](../LICENSE). By submitting a contribution, you agree to license it under the same terms. Any new dependency must have an MIT-compatible license that passes `cargo deny check` per [`deny.toml`](../deny.toml), and must be listed with its license in the PR description.

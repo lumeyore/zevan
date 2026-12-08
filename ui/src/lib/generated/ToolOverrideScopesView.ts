@@ -2,6 +2,6 @@
 import type { ToolOverrideRecord } from "./ToolOverrideRecord";
 
 /**
- * 单工具作用域覆写分组视图
+ * Scoped override group view for a single tool.
  */
 export type ToolOverrideScopesView = { default: ToolOverrideRecord | null, clients: Array<ToolOverrideRecord>, };

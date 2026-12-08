@@ -1,4 +1,4 @@
-//! 确定性 Token 估算与工具覆写解析
+//! Deterministic token estimation and tool metadata override resolution.
 
 use std::collections::{HashMap, HashSet};
 
@@ -21,19 +21,19 @@ use crate::{
     store::{CachedCatalog, CatalogEntry},
 };
 
-/// 禁止被上游工具覆写占用的网关内置受保护元工具名
+/// Reserved gateway meta-tool names that upstream tool overrides cannot claim.
 const RESERVED_META_TOOLS: &[&str] = &[AUTO_USE_PROJECT_TOOL, AUTO_CALL_TOOL];
 
-/// 单个工具定义 JSON 包装结构固定开销
+/// Fixed JSON wrapper token overhead per tool definition.
 const TOOL_SCHEMA_BASE_OVERHEAD_TOKENS: usize = 8;
 
-/// Schema 递归遍历最大深度上限
+/// Maximum recursion depth when traversing JSON schemas.
 const MAX_SCHEMA_DEPTH: usize = 32;
 
-/// 超出深度上限的子树固定估算 Token 数
+/// Fixed token estimate for schema subtrees exceeding maximum depth.
 const SCHEMA_DEPTH_OVERFLOW_TOKENS: usize = 4;
 
-/// 生效覆写来源层级
+/// Effective source tier of a resolved tool override.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
@@ -43,29 +43,29 @@ pub(crate) enum OverrideSource {
     Client,
 }
 
-/// 单个工具的轻量覆写名称与描述解析结果
+/// Lightweight resolved tool override names and descriptions without token estimation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResolvedToolOverrideNames {
-    /// 上游原始工具名
+    /// Original upstream tool name.
     pub original_name: String,
-    /// 生效的覆写别名后缀
+    /// Effective override alias suffix, if set.
     pub alias_suffix: Option<String>,
-    /// 最终参与拼接的后缀名
+    /// Final suffix appended after `<upstream>__`.
     pub effective_suffix: String,
-    /// 最终对外暴露的完整工具名
+    /// Final externally exposed tool name.
     pub effective_name: String,
-    /// 最终生效描述文本
+    /// Final effective tool description.
     pub effective_description: Option<String>,
-    /// 最高优先级生效覆写来源
+    /// Highest-priority override source applied to this tool.
     pub override_source: OverrideSource,
-    /// 名称覆写来源层级
+    /// Override source tier for the alias suffix.
     pub alias_source: OverrideSource,
-    /// 描述覆写来源层级
+    /// Override source tier for the description.
     pub description_source: OverrideSource,
 }
 
 impl ResolvedToolOverrideNames {
-    /// 基于预计算 Schema Token 计算当前生效与原始工具定义 Token 数
+    /// Computes effective and original token estimates from precomputed schema tokens.
     pub(crate) fn estimate_tokens(
         &self,
         upstream_name: &str,
@@ -92,7 +92,7 @@ impl ResolvedToolOverrideNames {
         (effective, original)
     }
 
-    /// 附加预计算 Token 结果构造完整覆写结构体
+    /// Attaches precomputed token estimates to produce a full resolved override.
     pub(crate) fn with_tokens(
         self,
         upstream_name: &str,
@@ -117,47 +117,47 @@ impl ResolvedToolOverrideNames {
     }
 }
 
-/// 单个工具的覆写合并与 Token 估算结果
+/// Merged override resolution and token estimate for a single tool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ResolvedToolOverride {
-    /// 上游原始工具名
+    /// Original upstream tool name.
     pub original_name: String,
-    /// 生效的覆写别名后缀
+    /// Effective override alias suffix, if set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alias_suffix: Option<String>,
-    /// 最终参与拼接的后缀名
+    /// Final suffix appended after `<upstream>__`.
     pub effective_suffix: String,
-    /// 最终对外暴露的完整工具名
+    /// Final externally exposed tool name.
     pub effective_name: String,
-    /// 最终生效描述文本
+    /// Final effective tool description.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effective_description: Option<String>,
-    /// 最高优先级生效覆写来源
+    /// Highest-priority override source applied to this tool.
     pub override_source: OverrideSource,
-    /// 名称覆写来源层级
+    /// Override source tier for the alias suffix.
     pub alias_source: OverrideSource,
-    /// 描述覆写来源层级
+    /// Override source tier for the description.
     pub description_source: OverrideSource,
-    /// 生效定义预估 Token 数
+    /// Estimated tokens for the effective tool definition.
     pub estimated_tokens: usize,
-    /// 上游原始定义预估 Token 数
+    /// Estimated tokens for the original upstream tool definition.
     pub original_estimated_tokens: usize,
 }
 
-/// 服务级 Token 汇总统计
+/// Aggregated token totals for an upstream service.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ServiceTokenTotals {
-    /// 已启用工具生效预估 Token 总和
+    /// Sum of effective estimated tokens across enabled tools.
     pub estimated_tokens: usize,
-    /// 已启用工具原始预估 Token 总和
+    /// Sum of original estimated tokens across enabled tools.
     pub original_estimated_tokens: usize,
-    /// 已启用工具数量
+    /// Count of enabled tools.
     pub enabled_tool_count: usize,
 }
 
-/// 判断字符是否属于中日韩或全角宽字符区间
+/// Returns whether a character falls within CJK or fullwidth Unicode ranges.
 fn is_cjk_char(ch: char) -> bool {
     matches!(
         ch as u32,
@@ -172,21 +172,21 @@ fn is_cjk_char(ch: char) -> bool {
     )
 }
 
-/// 零分配 Token 统计累加器
+/// Zero-allocation deterministic token accumulator.
 #[derive(Default)]
 struct TokenAccumulator {
-    /// 英文与数字分段 Token 计数
+    /// Token count from ASCII alphanumeric word segments.
     word_tokens: usize,
-    /// 中日韩与全角字符计数
+    /// Count of CJK and fullwidth characters.
     cjk_chars: usize,
-    /// 标点与 JSON 结构符号计数
+    /// Count of punctuation and JSON structural symbols.
     punct_chars: usize,
-    /// 深度截断产生的固定 Token 计数
+    /// Fixed tokens added by depth overflow pruning.
     fixed_tokens: usize,
 }
 
 impl TokenAccumulator {
-    /// 累加文本中的词、宽字符与标点计数
+    /// Accumulates word, wide-character, and punctuation counts from a text slice.
     fn push_text(&mut self, text: &str) {
         let mut ascii_run = 0usize;
         for ch in text.chars() {
@@ -209,7 +209,7 @@ impl TokenAccumulator {
         }
     }
 
-    /// 按有界深度遍历 JSON 对象映射并累加 Token 计数
+    /// Traverses a JSON object map with bounded depth and accumulates token counts.
     fn push_map(&mut self, map: &Map<String, Value>, depth: usize) {
         self.punct_chars = self
             .punct_chars
@@ -221,7 +221,7 @@ impl TokenAccumulator {
         }
     }
 
-    /// 按有界深度遍历 JSON 值并累加 Token 计数
+    /// Traverses a JSON value with bounded depth and accumulates token counts.
     fn push_value(&mut self, value: &Value, depth: usize) {
         if depth >= MAX_SCHEMA_DEPTH {
             self.fixed_tokens = self
@@ -255,7 +255,7 @@ impl TokenAccumulator {
         }
     }
 
-    /// 汇总最终估算 Token 数量
+    /// Finalizes and returns the estimated total token count.
     fn finish(self) -> usize {
         self.word_tokens
             .saturating_add(self.cjk_chars.saturating_mul(3).div_ceil(2))
@@ -271,7 +271,7 @@ impl std::fmt::Write for TokenAccumulator {
     }
 }
 
-/// 确定性估算任意文本的 Token 数量
+/// Deterministically estimates token count for arbitrary text.
 pub(crate) fn estimate_text_tokens(text: &str) -> usize {
     if text.is_empty() {
         return 0;
@@ -281,21 +281,21 @@ pub(crate) fn estimate_text_tokens(text: &str) -> usize {
     acc.finish()
 }
 
-/// 直接遍历 JSON Schema 值估算 Token 数量
+/// Estimates token count by traversing a JSON schema value directly.
 pub fn estimate_schema_value_tokens(input_schema: &Value) -> usize {
     let mut acc = TokenAccumulator::default();
     acc.push_value(input_schema, 0);
     acc.finish()
 }
 
-/// 预计算 MCP 工具 `inputSchema` 的 Token 数
+/// Precomputes token count for an MCP tool's `inputSchema`.
 pub(crate) fn estimate_tool_schema_tokens(tool: &Tool) -> usize {
     let mut acc = TokenAccumulator::default();
     acc.push_map(&tool.input_schema, 0);
     acc.finish()
 }
 
-/// 基于预计算 Schema Token 估算单个工具定义的有效 Token 数
+/// Estimates effective token count for a single tool using precomputed schema tokens.
 pub(crate) fn estimate_tool_tokens_with_schema(
     effective_name: &str,
     effective_description: Option<&str>,
@@ -310,7 +310,7 @@ pub(crate) fn estimate_tool_tokens_with_schema(
     (TOOL_SCHEMA_BASE_OVERHEAD_TOKENS + name_tokens + desc_tokens + schema_tokens).max(1)
 }
 
-/// 归一化覆写查询上下文中的客户端标识
+/// Normalizes a client identifier for override lookup context.
 pub(crate) fn normalize_override_client_id(raw: Option<&str>) -> Option<String> {
     let text = raw?.trim();
     if text.is_empty()
@@ -325,7 +325,7 @@ pub(crate) fn normalize_override_client_id(raw: Option<&str>) -> Option<String> 
 }
 
 impl ToolOverrideRecord {
-    /// 判断覆写记录是否匹配指定作用域类型与标识
+    /// Returns whether this override record matches the given scope type and scope ID.
     pub(crate) fn matches_scope(
         &self,
         scope_type: OverrideScopeType,
@@ -343,7 +343,7 @@ impl ToolOverrideRecord {
     }
 }
 
-/// 从已归属目标工具的候选记录中单遍解析覆写名称与描述
+/// Resolves effective override names and descriptions in a single pass over matching records.
 fn resolve_override_names_from_records<'a, I>(
     matching_records: I,
     upstream_name: &str,
@@ -417,7 +417,7 @@ where
     }
 }
 
-/// 基于快照派生索引轻量解析单个工具的生效覆写名称与描述
+/// Resolves effective override names and descriptions using the snapshot's derived index.
 pub(crate) fn resolve_tool_override_names_in_snapshot(
     snap: &ConfigSnapshot,
     scope: &str,
@@ -441,7 +441,7 @@ pub(crate) fn resolve_tool_override_names_in_snapshot(
     )
 }
 
-/// 基于快照派生索引与预计算 Schema Token 解析单个工具的生效覆写与 Token 数
+/// Resolves effective override and token estimates using the snapshot index and precomputed schema tokens.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_tool_override_with_schema_tokens_in_snapshot(
     snap: &ConfigSnapshot,
@@ -465,7 +465,7 @@ pub(crate) fn resolve_tool_override_with_schema_tokens_in_snapshot(
     .with_tokens(upstream_name, upstream_description, schema_tokens, budget)
 }
 
-/// 轻量解析单个工具的生效覆写名称与描述，不执行 Schema 序列化与 Token 估算
+/// Resolves effective override names and descriptions without serializing schemas or estimating tokens.
 pub(crate) fn resolve_tool_override_names(
     overrides: &[ToolOverrideRecord],
     scope: &str,
@@ -490,7 +490,7 @@ pub(crate) fn resolve_tool_override_names(
     )
 }
 
-/// 复用预计算 Schema Token 解析单个工具的生效覆写与 Token 数
+/// Resolves effective override and token estimates reusing precomputed schema tokens.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_tool_override_with_schema_tokens(
     overrides: &[ToolOverrideRecord],
@@ -514,7 +514,7 @@ pub(crate) fn resolve_tool_override_with_schema_tokens(
     .with_tokens(upstream_name, upstream_description, schema_tokens, budget)
 }
 
-/// 写入或更新单条作用域工具覆写记录，两项均为空时删除该记录
+/// Inserts or updates a scoped tool override, deleting it when both alias and description are empty.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn upsert_tool_override_record(
     overrides: &mut Vec<ToolOverrideRecord>,
@@ -528,16 +528,15 @@ pub(crate) fn upsert_tool_override_record(
 ) -> ZevanResult<Option<ToolOverrideRecord>> {
     let orig = original_tool_name.trim();
     if orig.is_empty() {
-        return Err(ZevanError::Validation("原始工具名称不能为空".into()));
+        return Err(ZevanError::Validation("tool name cannot be empty".into()));
     }
 
     let normalized_scope_id = match scope_type {
         OverrideScopeType::Default => None,
         OverrideScopeType::Client => {
-            let cid = normalize_override_client_id(raw_scope_id).ok_or_else(|| {
-                ZevanError::Validation("client 作用域必须指定有效客户端标识".into())
-            })?;
-            Some(cid)
+            Some(normalize_override_client_id(raw_scope_id).ok_or_else(|| {
+                ZevanError::Validation("client scope requires a valid client identifier".into())
+            })?)
         }
     };
 
@@ -547,7 +546,7 @@ pub(crate) fn upsert_tool_override_record(
     }
     let description = normalize_optional_text(raw_description);
 
-    // 移除旧的同键记录
+    // Remove previous record with the same scope key
     overrides.retain(|rec| {
         !(matches_service_id(&rec.service_id, scope, upstream_name)
             && rec.original_tool_name == orig
@@ -571,7 +570,7 @@ pub(crate) fn upsert_tool_override_record(
     Ok(Some(record))
 }
 
-/// 删除匹配条件的一个或多个工具覆写记录，返回删除条数
+/// Deletes matching tool override records and returns the removed count.
 pub(crate) fn delete_tool_override_records(
     overrides: &mut Vec<ToolOverrideRecord>,
     scope: &str,
@@ -595,7 +594,7 @@ pub(crate) fn delete_tool_override_records(
     before - overrides.len()
 }
 
-/// 校验候选覆写集合在同服务下是否存在重名、别名冲突或内置元工具保留名碰撞
+/// Validates candidate overrides for duplicate names, alias collisions, and reserved meta-tool conflicts.
 pub fn validate_tool_override_conflicts(
     candidate_overrides: &[ToolOverrideRecord],
     scope: &str,
@@ -603,7 +602,7 @@ pub fn validate_tool_override_conflicts(
     catalog_tools: &[Tool],
     budget: usize,
 ) -> ZevanResult<()> {
-    // 收集该服务全部原始工具名，并按原始工具名索引当前服务覆写记录
+    // Collect all original tool names for this service and index its override records
     let mut all_tool_names: Vec<&str> = Vec::with_capacity(catalog_tools.len());
     let mut seen_tools: HashSet<&str> = HashSet::with_capacity(catalog_tools.len());
     for tool in catalog_tools {
@@ -658,7 +657,7 @@ pub fn validate_tool_override_conflicts(
             );
             if RESERVED_META_TOOLS.contains(&resolved.effective_name.as_str()) {
                 return Err(ZevanError::Validation(format!(
-                    "生效工具名 `{}` 与网关内置受保护元工具重名，不允许使用",
+                    "effective tool name `{}` conflicts with a reserved gateway meta-tool",
                     resolved.effective_name
                 )));
             }
@@ -666,7 +665,7 @@ pub fn validate_tool_override_conflicts(
                 && other != orig
             {
                 return Err(ZevanError::Conflict(format!(
-                    "工具 `{orig}` 的别名后缀 `{}` 与同服务工具 `{other}` 冲突",
+                    "tool `{orig}` alias suffix `{}` conflicts with `{other}` in the same service",
                     resolved.effective_suffix
                 )));
             }
@@ -674,7 +673,7 @@ pub fn validate_tool_override_conflicts(
                 && other != orig
             {
                 return Err(ZevanError::Conflict(format!(
-                    "工具 `{orig}` 的生效工具名 `{}` 与同服务工具 `{other}` 冲突",
+                    "tool `{orig}` effective name `{}` conflicts with `{other}` in the same service",
                     resolved.effective_name
                 )));
             }
@@ -684,7 +683,7 @@ pub fn validate_tool_override_conflicts(
     Ok(())
 }
 
-/// 基于预计算目录缓存统计单个上游已启用工具的生效与原始 Token 汇总
+/// Computes effective and original enabled tool token totals for a service from cached catalogs.
 pub(crate) fn compute_service_token_totals(
     snap: &ConfigSnapshot,
     scope: &str,
@@ -739,7 +738,7 @@ pub(crate) fn compute_service_token_totals(
     totals
 }
 
-/// 判断覆写记录对应的上游原始工具是否已被移除
+/// Returns whether an override record refers to a tool no longer present in the upstream catalog.
 pub(crate) fn is_override_orphaned(
     catalog: Option<&CatalogEntry>,
     original_tool_name: &str,
@@ -752,7 +751,7 @@ pub(crate) fn is_override_orphaned(
         .any(|t| t.name.as_ref() == original_tool_name)
 }
 
-/// 清理指定服务下所有失效孤立覆写记录，返回移除数量
+/// Removes all orphaned override records for a service and returns the removed count.
 pub(crate) fn remove_orphaned_overrides(
     overrides: &mut Vec<ToolOverrideRecord>,
     scope: &str,
@@ -773,7 +772,7 @@ pub(crate) fn remove_orphaned_overrides(
     before - overrides.len()
 }
 
-/// 删除上游服务时级联清理归属该服务的全部工具覆写记录
+/// Cascade-deletes all tool overrides belonging to a deleted upstream service.
 pub(crate) fn remove_overrides_for_upstream(
     overrides: &mut Vec<ToolOverrideRecord>,
     scope: &str,
@@ -784,7 +783,7 @@ pub(crate) fn remove_overrides_for_upstream(
     before - overrides.len()
 }
 
-/// 删除项目时级联清理该项目下所有上游服务的工具覆写记录
+/// Cascade-deletes all tool overrides belonging to upstreams under a deleted project.
 pub(crate) fn remove_overrides_for_project(
     overrides: &mut Vec<ToolOverrideRecord>,
     project_id: &str,
@@ -795,7 +794,7 @@ pub(crate) fn remove_overrides_for_project(
     before - overrides.len()
 }
 
-/// 项目改名时同步更新项目级服务的覆写 `serviceId`
+/// Updates project-scoped override `serviceId` values when a project is renamed.
 pub(crate) fn rename_project_in_overrides(
     overrides: &mut [ToolOverrideRecord],
     old_project_id: &str,
@@ -935,7 +934,7 @@ mod tests {
             },
         ];
 
-        // 默认作用域命中 default
+        // Default scope resolves default override
         let r_def = resolve_tool_override_for_tool(&overrides, "global", "github", &tool, None, 52);
         assert_eq!(r_def.effective_name, "github__find_issues");
         assert_eq!(
@@ -944,7 +943,7 @@ mod tests {
         );
         assert_eq!(r_def.override_source, OverrideSource::Default);
 
-        // 客户端作用域：alias 命中 client，description 回退到 default
+        // Client scope: alias resolves from client while description falls back to default
         let r_client = resolve_tool_override_for_tool(
             &overrides,
             "global",
@@ -970,7 +969,7 @@ mod tests {
             mk_tool("read_file", "Read file"),
         ];
 
-        // 别名与另一工具原始名冲突
+        // Alias collides with another tool's original name
         let conflict_orig = vec![ToolOverrideRecord {
             service_id: "fs".into(),
             original_tool_name: "list_files".into(),
@@ -985,7 +984,7 @@ mod tests {
         assert!(matches!(err, ZevanError::Conflict(_)));
         assert!(err.to_string().contains("read_file"));
 
-        // 跨层合并后两个工具产生相同别名（default + client）
+        // Cross-layer merge causes two tools to resolve to the same alias (default + client)
         let cross_layer = vec![
             ToolOverrideRecord {
                 service_id: "fs".into(),
@@ -1012,7 +1011,7 @@ mod tests {
         assert!(err2.to_string().contains("list_files"));
     }
 
-    /// 校验裁剪冲突检查与全量客户端枚举严格等价
+    /// Verifies pruned conflict validation matches full client-dimension enumeration.
     #[test]
     fn pruned_conflict_validation_matches_full_cartesian_oracle() {
         let tools = vec![
@@ -1026,7 +1025,7 @@ mod tests {
             .collect();
         let budget = 52;
 
-        // 全量客户端维度基准预言机
+        // Exhaustive client-dimension reference oracle
         let oracle_validate = |overrides: &[ToolOverrideRecord],
                                scope: &str,
                                upstream: &str,
@@ -1234,7 +1233,7 @@ mod tests {
             assert_eq!(actual, expected, "mismatch on scenario `{label}`");
         }
 
-        // 同时验证轻量名解析与预计算 Token 解析与完整版字段完全一致
+        // Verify lightweight name resolution and precomputed token resolution match the full path exactly
         let sample_overrides = vec![
             mk_rec(
                 "fs",
@@ -1287,7 +1286,7 @@ mod tests {
         assert_eq!(cached, full);
     }
 
-    /// 构造指定层数的嵌套对象 Schema
+    /// Builds a nested JSON object schema of the specified depth.
     fn build_nested_object_schema(depth: usize) -> Value {
         let mut current = json!({ "type": "string", "description": "leaf value" });
         for level in (0..depth).rev() {
@@ -1299,7 +1298,7 @@ mod tests {
         current
     }
 
-    /// 构造指定层数的嵌套数组 Schema
+    /// Builds a nested JSON array schema of the specified depth.
     fn build_nested_array_schema(depth: usize) -> Value {
         let mut current = json!("leaf");
         for _ in 0..depth {
@@ -1431,7 +1430,7 @@ mod tests {
         let tok_64 = estimate_schema_value_tokens(&over_64);
 
         assert!(tok_32 > tok_16);
-        // 超出 32 层的部分统一按固定值计算，共享前 32 层结构的更深树结果一致
+        // Subtrees beyond depth 32 use a constant estimate, so deeper trees with matching prefixes yield equal counts
         assert_eq!(tok_35, tok_64);
         assert!(tok_64 > 0);
 

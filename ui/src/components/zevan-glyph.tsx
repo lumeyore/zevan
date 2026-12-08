@@ -11,7 +11,7 @@ export type NavTab =
 
 export type ZevanGlyphVariant = 'monochrome' | 'gloss' | 'adaptive';
 
-// 64x64 坐标系下 D1 折光菱镜矢量路径
+// D1 refractive prism vector paths in 64x64 viewBox coordinates
 export const ZEVAN_GLYPH_PATHS = {
   stem: 'M13 17C13 14.8 14.8 13 17 13H23.5V51H17C14.8 51 13 49.2 13 47V17Z',
   upperWing: 'M28 13H47C49.2 13 51 14.8 51 17V23.5L36.5 38H28V13Z',
@@ -19,15 +19,15 @@ export const ZEVAN_GLYPH_PATHS = {
 } as const;
 
 export interface ZevanGlyphProps {
-  // 图标附加类名
+  // Extra icon class name
   className?: string;
-  // 图标宽高尺寸
+  // Icon width and height in pixels
   size?: number | string;
-  // 填充模式：monochrome 单色，gloss 暗瓷微光，adaptive 随深浅主题切换
+  // Fill mode: monochrome, dark-porcelain gloss, or adaptive across light/dark themes
   variant?: ZevanGlyphVariant;
 }
 
-/** 渲染折光菱镜品牌图形 */
+/** Render refractive prism brand glyph */
 export function ZevanGlyph({ className, size, variant = 'monochrome' }: ZevanGlyphProps) {
   const mainFill = variant === 'monochrome' ? 'currentColor' : '#ffffff';
   const accentFill = variant === 'monochrome' ? 'currentColor' : '#d4d6dc';

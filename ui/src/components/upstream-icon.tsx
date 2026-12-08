@@ -40,12 +40,16 @@ import type {
   IconPickerDialogProps,
   IconPickerPopoverProps,
 } from '@/components/upstream-icon-picker';
+import { useI18n } from '@/lib/i18n';
+import type { ResolvedLanguage } from '@/lib/locale-core';
+import { translate, translateForLocale } from '@/lib/locale-store';
 import {
   DEFAULT_UPSTREAM_ICON_ID,
   normalizeUpstreamIconValue,
   validateUpstreamIconSlug,
 } from '@/lib/upstream-json';
 import { cn } from '@/lib/utils';
+import type { MessageKey } from '@/locales/types';
 
 export { DEFAULT_UPSTREAM_ICON_ID, normalizeUpstreamIconValue, validateUpstreamIconSlug };
 
@@ -54,318 +58,257 @@ export type UpstreamIconCategory = 'ai' | 'dev' | 'media' | 'work';
 export type UpstreamIconSize = 'xs' | 'sm' | 'md' | 'lg';
 
 export interface UpstreamIconCategoryMeta {
-  // 分类标识
   id: UpstreamIconCategory;
-  // 分类名称
-  label: string;
+  labelKey: MessageKey;
+  readonly label: string;
 }
 
 export interface UpstreamIconMeta {
-  // 图标唯一标识
   id: string;
-  // 图标中文名称
-  name: string;
-  // 所属分类标识
+  enName: string;
+  nameKey: MessageKey;
   category: UpstreamIconCategory;
-  // 所属分类名称
-  categoryLabel: string;
-  // 中英文检索词列表
+  categoryLabelKey: MessageKey;
+  keywordsKey: MessageKey;
+  readonly name: string;
+  readonly categoryLabel: string;
   keywords: readonly string[];
-  // Phosphor 矢量组件，默认协议桥接为空
   phosphor?: PhosphorIcon;
 }
 
+const CATEGORY_LABEL_KEYS: Record<UpstreamIconCategory, MessageKey> = {
+  ai: 'icons.category.ai',
+  dev: 'icons.category.dev',
+  media: 'icons.category.media',
+  work: 'icons.category.work',
+};
+
+function makeCategoryMeta(id: UpstreamIconCategory): UpstreamIconCategoryMeta {
+  const labelKey = CATEGORY_LABEL_KEYS[id];
+  return {
+    id,
+    labelKey,
+    get label() {
+      return translate(labelKey);
+    },
+  };
+}
+
+function makeIconMeta(
+  id: string,
+  enName: string,
+  category: UpstreamIconCategory,
+  keywords: readonly string[],
+  phosphor?: PhosphorIcon,
+): UpstreamIconMeta {
+  const nameKey = `icons.item.${id}.name` as MessageKey;
+  const keywordsKey = `icons.item.${id}.keywords` as MessageKey;
+  const categoryLabelKey = CATEGORY_LABEL_KEYS[category];
+  return {
+    id,
+    enName,
+    nameKey,
+    category,
+    categoryLabelKey,
+    keywordsKey,
+    get name() {
+      return translate(nameKey);
+    },
+    get categoryLabel() {
+      return translate(categoryLabelKey);
+    },
+    keywords,
+    phosphor,
+  };
+}
+
 export const UPSTREAM_ICON_CATEGORIES: readonly UpstreamIconCategoryMeta[] = [
-  { id: 'ai', label: '基础与 AI' },
-  { id: 'dev', label: '开发运维' },
-  { id: 'media', label: '内容媒体' },
-  { id: 'work', label: '办公协作' },
-] as const;
+  makeCategoryMeta('ai'),
+  makeCategoryMeta('dev'),
+  makeCategoryMeta('media'),
+  makeCategoryMeta('work'),
+];
 
 export const UPSTREAM_ICON_CATALOG: readonly UpstreamIconMeta[] = [
-  // 基础与 AI
-  {
-    id: 'bridge',
-    name: '协议桥接',
-    category: 'ai',
-    categoryLabel: '基础与 AI',
-    keywords: [
-      'bridge',
-      'protocol-bridge',
-      'mcp',
-      'protocol',
-      'default',
-      'connect',
-      'link',
-      '默认',
-      '协议',
-      '桥接',
-      '连接',
-      '网关',
-    ],
-  },
-  {
-    id: 'spark',
-    name: '智能火花',
-    category: 'ai',
-    categoryLabel: '基础与 AI',
-    keywords: ['spark', 'sparkle', 'ai', 'llm', 'agent', '智能', '火花', '助手'],
-    phosphor: Sparkle,
-  },
-  {
-    id: 'cpu',
-    name: '模型引擎',
-    category: 'ai',
-    categoryLabel: '基础与 AI',
-    keywords: ['cpu', 'chip', 'model', 'engine', 'compute', '模型', '引擎', '算力', '芯片'],
-    phosphor: Cpu,
-  },
-  {
-    id: 'search',
-    name: '语义检索',
-    category: 'ai',
-    categoryLabel: '基础与 AI',
-    keywords: ['search', 'rag', 'query', 'vector', 'find', '搜索', '语义', '检索', '查询'],
-    phosphor: MagnifyingGlass,
-  },
-  {
-    id: 'globe',
-    name: '网络抓取',
-    category: 'ai',
-    categoryLabel: '基础与 AI',
-    keywords: ['globe', 'web', 'fetch', 'http', 'crawl', 'scrape', '网络', '网页', '抓取', '联网'],
-    phosphor: Globe,
-  },
-  {
-    id: 'bookmark',
-    name: '知识记忆',
-    category: 'ai',
-    categoryLabel: '基础与 AI',
-    keywords: ['bookmark', 'memory', 'knowledge', 'context', 'viking', '知识', '记忆', '书签'],
-    phosphor: BookmarkSimple,
-  },
-  {
-    id: 'key',
-    name: '密钥鉴权',
-    category: 'ai',
-    categoryLabel: '基础与 AI',
-    keywords: ['key', 'auth', 'token', 'secret', 'oauth', '密钥', '鉴权', '令牌', '安全'],
-    phosphor: Key,
-  },
-  {
-    id: 'bolt',
-    name: '触发自动化',
-    category: 'ai',
-    categoryLabel: '基础与 AI',
-    keywords: ['bolt', 'lightning', 'trigger', 'automation', 'webhook', '触发', '闪电', '自动化'],
-    phosphor: Lightning,
-  },
-  // 开发运维
-  {
-    id: 'db',
-    name: '数据库',
-    category: 'dev',
-    categoryLabel: '开发运维',
-    keywords: ['db', 'database', 'sql', 'postgres', 'mysql', 'sqlite', 'redis', '数据库', '存储'],
-    phosphor: Database,
-  },
-  {
-    id: 'code',
-    name: '代码仓库',
-    category: 'dev',
-    categoryLabel: '开发运维',
-    keywords: ['code', 'repo', 'github', 'gitlab', 'source', '代码', '仓库', '编程', '源码'],
-    phosphor: Code,
-  },
-  {
-    id: 'terminal',
-    name: '终端命令',
-    category: 'dev',
-    categoryLabel: '开发运维',
-    keywords: ['terminal', 'shell', 'cli', 'bash', 'cmd', 'stdio', '终端', '命令', '脚本'],
-    phosphor: TerminalWindow,
-  },
-  {
-    id: 'git',
-    name: 'Git 分支',
-    category: 'dev',
-    categoryLabel: '开发运维',
-    keywords: ['git', 'branch', 'commit', 'pr', 'merge', '分支', '版本'],
-    phosphor: GitBranch,
-  },
-  {
-    id: 'box',
-    name: '容器服务',
-    category: 'dev',
-    categoryLabel: '开发运维',
-    keywords: ['box', 'cube', 'docker', 'container', 'package', 'sandbox', '容器', '沙箱', '服务'],
-    phosphor: Cube,
-  },
-  {
-    id: 'cloud',
-    name: '云端接口',
-    category: 'dev',
-    categoryLabel: '开发运维',
-    keywords: [
-      'cloud',
-      'api',
-      'serverless',
-      'cloudflare',
-      'aws',
-      'remote',
-      '云端',
-      '云服务',
-      '接口',
-    ],
-    phosphor: Cloud,
-  },
-  {
-    id: 'bug',
-    name: '测试排障',
-    category: 'dev',
-    categoryLabel: '开发运维',
-    keywords: ['bug', 'debug', 'test', 'qa', 'error', 'sentry', '测试', '排障', '调试'],
-    phosphor: Bug,
-  },
-  {
-    id: 'wrench',
-    name: '运维工具',
-    category: 'dev',
-    categoryLabel: '开发运维',
-    keywords: ['wrench', 'ops', 'devops', 'tool', 'config', 'build', '运维', '工具', '构建'],
-    phosphor: Wrench,
-  },
-  // 内容媒体
-  {
-    id: 'image',
-    name: '图像处理',
-    category: 'media',
-    categoryLabel: '内容媒体',
-    keywords: ['image', 'photo', 'picture', 'svg', 'png', '图像', '图片', '画图'],
-    phosphor: Image,
-  },
-  {
-    id: 'camera',
-    name: '截屏视觉',
-    category: 'media',
-    categoryLabel: '内容媒体',
-    keywords: ['camera', 'screenshot', 'capture', 'vision', 'ocr', '截屏', '截图', '视觉'],
-    phosphor: Camera,
-  },
-  {
-    id: 'video',
-    name: '视频创作',
-    category: 'media',
-    categoryLabel: '内容媒体',
-    keywords: ['video', 'movie', 'media', 'stream', 'clip', '视频', '影视', '创作'],
-    phosphor: VideoCamera,
-  },
-  {
-    id: 'mic',
-    name: '语音听记',
-    category: 'media',
-    categoryLabel: '内容媒体',
-    keywords: ['mic', 'audio', 'voice', 'speech', 'minutes', '语音', '听记', '音频'],
-    phosphor: Microphone,
-  },
-  {
-    id: 'design',
-    name: '设计画板',
-    category: 'media',
-    categoryLabel: '内容媒体',
-    keywords: ['design', 'figma', 'canva', 'ui', 'canvas', 'whiteboard', '设计', '画板', '原型'],
-    phosphor: Shapes,
-  },
-  {
-    id: 'doc',
-    name: '文档编辑',
-    category: 'media',
-    categoryLabel: '内容媒体',
-    keywords: ['doc', 'document', 'markdown', 'pdf', 'wiki', '文档', '编辑', '笔记'],
-    phosphor: FileText,
-  },
-  {
-    id: 'book',
-    name: '技术手册',
-    category: 'media',
-    categoryLabel: '内容媒体',
-    keywords: ['book', 'docs', 'manual', 'reference', 'context7', '手册', '参考', '教程'],
-    phosphor: BookOpen,
-  },
-  {
-    id: 'browser',
-    name: '浏览器',
-    category: 'media',
-    categoryLabel: '内容媒体',
-    keywords: ['browser', 'playwright', 'puppeteer', 'chrome', 'dom', '浏览器', '页面'],
-    phosphor: Browser,
-  },
-  // 办公协作
-  {
-    id: 'calendar',
-    name: '日程日历',
-    category: 'work',
-    categoryLabel: '办公协作',
-    keywords: ['calendar', 'schedule', 'meeting', 'event', '日程', '日历', '会议'],
-    phosphor: CalendarBlank,
-  },
-  {
-    id: 'chat',
-    name: '群聊消息',
-    category: 'work',
-    categoryLabel: '办公协作',
-    keywords: ['chat', 'message', 'im', 'slack', 'lark', 'dingtalk', '群聊', '消息', '聊天'],
-    phosphor: ChatText,
-  },
-  {
-    id: 'mail',
-    name: '邮箱收发',
-    category: 'work',
-    categoryLabel: '办公协作',
-    keywords: ['mail', 'email', 'inbox', 'smtp', '邮箱', '邮件', '收发'],
-    phosphor: EnvelopeSimple,
-  },
-  {
-    id: 'todo',
-    name: '待办任务',
-    category: 'work',
-    categoryLabel: '办公协作',
-    keywords: ['todo', 'task', 'linear', 'jira', 'issue', '待办', '任务', '工单'],
-    phosphor: CheckSquare,
-  },
-  {
-    id: 'table',
-    name: '多维表格',
-    category: 'work',
-    categoryLabel: '办公协作',
-    keywords: ['table', 'sheet', 'base', 'bitable', 'csv', 'excel', '多维表', '表格'],
-    phosphor: Table,
-  },
-  {
-    id: 'folder',
-    name: '云盘目录',
-    category: 'work',
-    categoryLabel: '办公协作',
-    keywords: ['folder', 'drive', 'fs', 'filesystem', 'storage', '云盘', '目录', '文件夹'],
-    phosphor: FolderSimple,
-  },
-  {
-    id: 'users',
-    name: '通讯录',
-    category: 'work',
-    categoryLabel: '办公协作',
-    keywords: ['users', 'team', 'contact', 'org', 'member', '通讯录', '成员', '团队'],
-    phosphor: Users,
-  },
-  {
-    id: 'chart',
-    name: '统计看板',
-    category: 'work',
-    categoryLabel: '办公协作',
-    keywords: ['chart', 'analytics', 'metrics', 'dashboard', 'stats', '统计', '看板', '图表'],
-    phosphor: ChartBar,
-  },
-] as const;
+  makeIconMeta('bridge', 'Protocol Bridge', 'ai', [
+    'bridge',
+    'protocol-bridge',
+    'mcp',
+    'protocol',
+    'default',
+    'connect',
+    'link',
+  ]),
+  makeIconMeta('spark', 'AI Spark', 'ai', ['spark', 'sparkle', 'ai', 'llm', 'agent'], Sparkle),
+  makeIconMeta('cpu', 'Model Engine', 'ai', ['cpu', 'chip', 'model', 'engine', 'compute'], Cpu),
+  makeIconMeta(
+    'search',
+    'Semantic Search',
+    'ai',
+    ['search', 'rag', 'query', 'vector', 'find'],
+    MagnifyingGlass,
+  ),
+  makeIconMeta(
+    'globe',
+    'Web Fetch',
+    'ai',
+    ['globe', 'web', 'fetch', 'http', 'crawl', 'scrape'],
+    Globe,
+  ),
+  makeIconMeta(
+    'bookmark',
+    'Knowledge Memory',
+    'ai',
+    ['bookmark', 'memory', 'knowledge', 'context'],
+    BookmarkSimple,
+  ),
+  makeIconMeta('key', 'Auth & Keys', 'ai', ['key', 'auth', 'token', 'secret', 'oauth'], Key),
+  makeIconMeta(
+    'bolt',
+    'Automation',
+    'ai',
+    ['bolt', 'lightning', 'trigger', 'automation', 'webhook'],
+    Lightning,
+  ),
+  makeIconMeta(
+    'db',
+    'Database',
+    'dev',
+    ['db', 'database', 'sql', 'postgres', 'mysql', 'sqlite', 'redis'],
+    Database,
+  ),
+  makeIconMeta('code', 'Code Repo', 'dev', ['code', 'repo', 'github', 'gitlab', 'source'], Code),
+  makeIconMeta(
+    'terminal',
+    'Terminal CLI',
+    'dev',
+    ['terminal', 'shell', 'cli', 'bash', 'cmd', 'stdio'],
+    TerminalWindow,
+  ),
+  makeIconMeta('git', 'Git Branch', 'dev', ['git', 'branch', 'commit', 'pr', 'merge'], GitBranch),
+  makeIconMeta(
+    'box',
+    'Containers',
+    'dev',
+    ['box', 'cube', 'docker', 'container', 'package', 'sandbox'],
+    Cube,
+  ),
+  makeIconMeta(
+    'cloud',
+    'Cloud API',
+    'dev',
+    ['cloud', 'api', 'serverless', 'cloudflare', 'aws', 'remote'],
+    Cloud,
+  ),
+  makeIconMeta('bug', 'Debugging', 'dev', ['bug', 'debug', 'test', 'qa', 'error', 'sentry'], Bug),
+  makeIconMeta(
+    'wrench',
+    'Ops Tools',
+    'dev',
+    ['wrench', 'ops', 'devops', 'tool', 'config', 'build'],
+    Wrench,
+  ),
+  makeIconMeta(
+    'image',
+    'Image Processing',
+    'media',
+    ['image', 'photo', 'picture', 'svg', 'png'],
+    Image,
+  ),
+  makeIconMeta(
+    'camera',
+    'Screen Vision',
+    'media',
+    ['camera', 'screenshot', 'capture', 'vision', 'ocr'],
+    Camera,
+  ),
+  makeIconMeta(
+    'video',
+    'Video Studio',
+    'media',
+    ['video', 'movie', 'media', 'stream', 'clip'],
+    VideoCamera,
+  ),
+  makeIconMeta(
+    'mic',
+    'Voice & Audio',
+    'media',
+    ['mic', 'audio', 'voice', 'speech', 'minutes'],
+    Microphone,
+  ),
+  makeIconMeta(
+    'design',
+    'Design Board',
+    'media',
+    ['design', 'figma', 'canva', 'ui', 'canvas', 'whiteboard'],
+    Shapes,
+  ),
+  makeIconMeta(
+    'doc',
+    'Documents',
+    'media',
+    ['doc', 'document', 'markdown', 'pdf', 'wiki'],
+    FileText,
+  ),
+  makeIconMeta(
+    'book',
+    'Tech Manual',
+    'media',
+    ['book', 'docs', 'manual', 'reference', 'context7'],
+    BookOpen,
+  ),
+  makeIconMeta(
+    'browser',
+    'Browser',
+    'media',
+    ['browser', 'playwright', 'puppeteer', 'chrome', 'dom'],
+    Browser,
+  ),
+  makeIconMeta(
+    'calendar',
+    'Calendar',
+    'work',
+    ['calendar', 'schedule', 'meeting', 'event'],
+    CalendarBlank,
+  ),
+  makeIconMeta(
+    'chat',
+    'Team Chat',
+    'work',
+    ['chat', 'message', 'im', 'slack', 'lark', 'dingtalk'],
+    ChatText,
+  ),
+  makeIconMeta('mail', 'Email', 'work', ['mail', 'email', 'inbox', 'smtp'], EnvelopeSimple),
+  makeIconMeta(
+    'todo',
+    'Tasks & To-Do',
+    'work',
+    ['todo', 'task', 'linear', 'jira', 'issue'],
+    CheckSquare,
+  ),
+  makeIconMeta(
+    'table',
+    'Data Table',
+    'work',
+    ['table', 'sheet', 'base', 'bitable', 'csv', 'excel'],
+    Table,
+  ),
+  makeIconMeta(
+    'folder',
+    'Cloud Drive',
+    'work',
+    ['folder', 'drive', 'fs', 'filesystem', 'storage'],
+    FolderSimple,
+  ),
+  makeIconMeta('users', 'Contacts', 'work', ['users', 'team', 'contact', 'org', 'member'], Users),
+  makeIconMeta(
+    'chart',
+    'Analytics',
+    'work',
+    ['chart', 'analytics', 'metrics', 'dashboard', 'stats'],
+    ChartBar,
+  ),
+];
 
 const ICON_BY_ID = new Map<string, UpstreamIconMeta>(
   UPSTREAM_ICON_CATALOG.map((item) => [item.id, item]),
@@ -388,31 +331,41 @@ const GLYPH_SIZES: Record<UpstreamIconSize, string> = {
 const STYLE_A_SURFACE =
   'border border-border-strong bg-[#f3f4f6] text-ink-2 dark:bg-[#20232b] dark:text-foreground/90';
 
-/** 解析服务图标元数据，未知或空值回退协议桥接 */
+/** Resolve service icon metadata, falling back to protocol bridge for unknown or empty values */
 export function resolveUpstreamIconMeta(icon?: string | null): UpstreamIconMeta {
   const normalized = normalizeUpstreamIconValue(icon);
   return (normalized && ICON_BY_ID.get(normalized)) || UPSTREAM_ICON_CATALOG[0];
 }
 
-/** 按分类与中英文关键词筛选语义图标清单 */
+/** Filters the icon catalog by category, slug, English name, localized name, and keywords. */
 export function filterUpstreamIconCatalog(
   category: UpstreamIconCategory | 'all',
   query: string,
+  locale?: ResolvedLanguage,
 ): UpstreamIconMeta[] {
   const q = query.trim().toLowerCase();
   return UPSTREAM_ICON_CATALOG.filter((item) => {
     if (category !== 'all' && item.category !== category) return false;
     if (!q) return true;
+    const localizedName = translateForLocale(item.nameKey, undefined, locale).toLowerCase();
+    const localizedCategory = translateForLocale(
+      item.categoryLabelKey,
+      undefined,
+      locale,
+    ).toLowerCase();
+    const localizedKeywords = translateForLocale(item.keywordsKey, undefined, locale).toLowerCase();
     return (
       item.id.includes(q) ||
-      item.name.toLowerCase().includes(q) ||
-      item.categoryLabel.toLowerCase().includes(q) ||
+      item.enName.toLowerCase().includes(q) ||
+      localizedName.includes(q) ||
+      localizedCategory.includes(q) ||
+      localizedKeywords.includes(q) ||
       item.keywords.some((kw) => kw.toLowerCase().includes(q))
     );
   });
 }
 
-/** 渲染单色语义矢量图形 */
+/** Render monochrome semantic vector glyph */
 export function UpstreamIconGlyph({
   icon,
   className,
@@ -449,15 +402,15 @@ export function UpstreamIconGlyph({
 }
 
 export interface UpstreamIconProps {
-  // 自定义图标标识
+  // Custom icon identifier
   icon?: string | null;
-  // 容器尺寸档位
+  // Container size preset
   size?: UpstreamIconSize;
-  // 附加类名
+  // Extra class name
   className?: string;
 }
 
-/** 渲染风格 A 单色服务图标容器 */
+/** Render style-A monochrome service icon container */
 export function UpstreamIcon({ icon, size = 'sm', className }: UpstreamIconProps) {
   const meta = resolveUpstreamIconMeta(icon);
   return (
@@ -477,68 +430,69 @@ export function UpstreamIcon({ icon, size = 'sm', className }: UpstreamIconProps
 }
 
 export interface UpstreamIconButtonProps {
-  // 当前图标标识
+  // Current icon identifier
   icon?: string | null;
-  // 按钮尺寸档位
+  // Button size preset
   size?: UpstreamIconSize;
-  // 未选图标时展示虚线加号占位槽
+  // Show dashed plus placeholder slot when no icon is selected
   placeholderWhenEmpty?: boolean;
-  // 已选态右下角展示极小编辑角标
+  // Show subtle bottom-right edit badge when an icon is selected
   showEditBadge?: boolean;
-  // 禁用交互标记
+  // Disable interaction flag
   disabled?: boolean;
-  // 隐藏悬停提示标记
+  // Hide hover tooltip flag
   tooltipDisabled?: boolean;
-  // 悬停提示方向
+  // Hover tooltip placement side
   tooltipSide?: 'top' | 'bottom' | 'left' | 'right';
-  // 浮层展开激活态标记
+  // Popover expanded active state flag
   active?: boolean;
-  // 无障碍展开状态
+  // Accessible expanded state
   ariaExpanded?: boolean;
-  // 无障碍浮层类型
+  // Accessible popup type
   ariaHaspopup?: 'dialog' | 'listbox' | 'menu' | 'true' | boolean;
-  // 无障碍标签
+  // Accessible label
   ariaLabel?: string;
-  // 点击换标回调
+  // Click handler to change icon
   onClick: () => void;
-  // 附加类名
+  // Extra class name
   className?: string;
 }
 
 export interface UpstreamIconButtonState {
-  // 按钮展示形态
+  // Button display variant
   mode: 'placeholder' | 'selected';
-  // 悬停提示文案
+  // Hover tooltip text
   tooltip: string;
-  // 默认无障碍标签
+  // Default accessible label
   ariaLabel: string;
-  // 已解析图标标识
+  // Resolved icon identifier
   resolvedIconId?: string;
 }
 
-/** 解析图标选择按钮的占位引导态或已选实线态 */
+/** Resolves placeholder vs selected display state for the icon button. */
 export function resolveUpstreamIconButtonState(
   icon: string | null | undefined,
   placeholderWhenEmpty = false,
+  locale?: ResolvedLanguage,
 ): UpstreamIconButtonState {
   const hasSelection = Boolean(icon?.trim());
   if (placeholderWhenEmpty && !hasSelection) {
     return {
       mode: 'placeholder',
-      tooltip: '选择图标（未选将使用默认图标）',
-      ariaLabel: '选择服务图标',
+      tooltip: translateForLocale('icons.button.placeholderTooltip', undefined, locale),
+      ariaLabel: translateForLocale('icons.button.placeholderAria', undefined, locale),
     };
   }
   const meta = resolveUpstreamIconMeta(icon);
   return {
     mode: 'selected',
-    tooltip: '更换图标',
-    ariaLabel: '更换服务图标',
+    tooltip: translateForLocale('icons.button.selectedTooltip', undefined, locale),
+    ariaLabel: translateForLocale('icons.button.selectedAria', undefined, locale),
     resolvedIconId: meta.id,
   };
 }
 
-/** 渲染可换标服务图标按钮或未选态虚线加号引导槽 */
+/** Render editable service icon trigger button or unselected dashed-plus slot */
 export const UpstreamIconButton = forwardRef<HTMLButtonElement, UpstreamIconButtonProps>(
   function UpstreamIconButton(
     {
@@ -558,7 +512,8 @@ export const UpstreamIconButton = forwardRef<HTMLButtonElement, UpstreamIconButt
     },
     ref,
   ) {
-    const state = resolveUpstreamIconButtonState(icon, placeholderWhenEmpty);
+    const { locale } = useI18n();
+    const state = resolveUpstreamIconButtonState(icon, placeholderWhenEmpty, locale);
     const isPlaceholder = state.mode === 'placeholder';
     const effectiveSide = tooltipSide ?? (placeholderWhenEmpty ? 'bottom' : 'top');
     return (
@@ -631,7 +586,7 @@ const LazyIconPickerDialog = lazy(() =>
   import('@/components/upstream-icon-picker').then((m) => ({ default: m.IconPickerDialog })),
 );
 
-/** 按需加载并渲染锚定于触发按钮的轻量图标选择浮层 */
+/** Lazily load and render lightweight icon picker popover anchored to trigger */
 export function IconPickerPopover(props: IconPickerPopoverProps) {
   if (!props.open) return null;
   return (
@@ -641,7 +596,7 @@ export function IconPickerPopover(props: IconPickerPopoverProps) {
   );
 }
 
-/** 按需加载并渲染 32 枚 4 分类单色语义图标选择弹窗 */
+/** Lazily load and render 32-icon, 4-category monochrome semantic icon picker dialog */
 export function IconPickerDialog(props: IconPickerDialogProps) {
   const [hasOpened, setHasOpened] = useState(props.open);
   useEffect(() => {

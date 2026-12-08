@@ -7,26 +7,26 @@ import type { ToolFilterRules } from "./ToolFilterRules";
 import type { TransportKind } from "./TransportKind";
 
 /**
- * 单个上游定义
+ * Single upstream service definition.
  */
 export type UpstreamDef = { title?: string | null, 
 /**
- * 上游服务用途说明，索引中优先覆盖目录摘要
+ * Service purpose description that overrides catalog summary in the index.
  */
 description?: string | null, 
 /**
- * 纯界面展示图标标识，不计入目录与运行期指纹
+ * UI-only display icon identifier; excluded from catalog and runtime fingerprints.
  */
 icon?: string | null, transport: TransportKind, command?: string | null, args?: Array<string>, env?: { [key in string]: string }, cwd?: string | null, url?: string | null, headers?: { [key in string]: string }, share?: ShareScope | null, tools?: ToolFilterRules, agents?: AgentVisibilityRules, startupTimeoutSec?: number | null, enabled?: boolean, 
 /**
- * 统一休眠策略
+ * Unified sleep policy.
  */
 sleepPolicy?: SleepPolicy, 
 /**
- * 空闲自动休眠秒数，0 表示不自动休眠
+ * Idle auto-sleep timeout in seconds (`0` disables auto-sleep).
  */
 idleSleepSec?: number, 
 /**
- * HTTP/SSE 托管启动配置
+ * Lifecycle management config for HTTP/SSE upstreams.
  */
 managed?: ManagedUpstreamConfig | null, };

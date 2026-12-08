@@ -1,5 +1,5 @@
-# Lefthook Git 钩子配置，跨平台支持 Windows / Linux / macOS
-# 安装命令：pnpm --dir ui run hooks:install
+# Lefthook Git hook configuration for Windows, Linux, and macOS
+# Install with: pnpm --dir ui run hooks:install
 lefthook: node ui/node_modules/lefthook/bin/index.js
 glob_matcher: doublestar
 
@@ -25,7 +25,7 @@ pre-commit:
     - name: ts-bindings-hint
       glob: "{crates/zevan-core/src/**/*.rs,crates/zevan-import/src/**/*.rs}"
       run: >-
-        node -e "const fs = require('node:fs'); const { execSync } = require('node:child_process'); const staged = execSync('git diff --cached --name-only', { encoding: 'utf8' }).split(/\r?\n/).filter(Boolean); const touchesRustDto = staged.some((f) => /^crates\/zevan-(core|import)\/src\/.*\.rs$/.test(f)); const touchesGen = staged.some((f) => f.startsWith('ui/src/lib/generated/')); if (touchesRustDto && !touchesGen) { console.log('[lefthook] 提示：检测到 Rust DTO/API 改动，如涉及前后端契约请运行 cargo test -p zevan-core --lib export_ts_bindings 同步 ui/src/lib/generated/'); } const dirtyGen = execSync('git status --porcelain ui/src/lib/generated', { encoding: 'utf8' }).trim(); if (dirtyGen && fs.existsSync('ui/src/lib/generated/index.ts')) { console.log('[lefthook] 提示：ui/src/lib/generated/ 存在未暂存变更，提交前请核对是否遗漏契约文件'); }"
+        node -e "const fs = require('node:fs'); const { execSync } = require('node:child_process'); const staged = execSync('git diff --cached --name-only', { encoding: 'utf8' }).split(/\r?\n/).filter(Boolean); const touchesRustDto = staged.some((f) => /^crates\/zevan-(core|import)\/src\/.*\.rs$/.test(f)); const touchesGen = staged.some((f) => f.startsWith('ui/src/lib/generated/')); if (touchesRustDto && !touchesGen) { console.log('[lefthook] Hint: Rust DTO/API changes detected. If frontend/backend contracts changed, run cargo test -p zevan-core --lib export_ts_bindings to sync ui/src/lib/generated/'); } const dirtyGen = execSync('git status --porcelain ui/src/lib/generated', { encoding: 'utf8' }).trim(); if (dirtyGen && fs.existsSync('ui/src/lib/generated/index.ts')) { console.log('[lefthook] Hint: ui/src/lib/generated/ has unstaged changes; verify no contract files are missed before committing'); }"
 
 commit-msg:
   jobs:
@@ -46,4 +46,4 @@ pre-push:
     - name: ts-bindings-drift
       glob: "{crates/zevan-core/src/**/*.rs,crates/zevan-import/src/**/*.rs,ui/src/lib/generated/**}"
       run: >-
-        node -e "const { execSync } = require('node:child_process'); const dirty = execSync('git status --porcelain ui/src/lib/generated', { encoding: 'utf8' }).trim(); if (dirty) { console.error('[lefthook] ui/src/lib/generated/ 存在未提交漂移，请运行 cargo test -p zevan-core --lib export_ts_bindings 并检查变更：\\n' + dirty); process.exit(1); }"
+        node -e "const { execSync } = require('node:child_process'); const dirty = execSync('git status --porcelain ui/src/lib/generated', { encoding: 'utf8' }).trim(); if (dirty) { console.error('[lefthook] Uncommitted drift in ui/src/lib/generated/; run cargo test -p zevan-core --lib export_ts_bindings and review changes:\\n' + dirty); process.exit(1); }"

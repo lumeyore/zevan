@@ -1,4 +1,4 @@
-//! 配置快照读写、管理面静态聚合缓存与配置文件监听，不依赖同级状态子模块
+//! Config snapshot management, admin static aggregation cache, and config file watcher without sibling state dependencies.
 
 use std::{
     collections::HashMap,
@@ -13,7 +13,7 @@ use std::{
 use indexmap::IndexMap;
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use parking_lot::RwLock;
-use tokio::sync::mpsc;
+use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -29,21 +29,21 @@ use crate::{
     upstream::{SharedUpstreamPool, resolve_upstream_status},
 };
 
-/// 管理面静态聚合缓存键
+/// Cache key for admin static aggregations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AdminAggCacheKey {
-    /// 主配置修订号
+    /// Main config revision hash.
     config_rev: String,
-    /// 全局清单修订号
+    /// Global manifest revision hash.
     global_rev: String,
-    /// 项目清单修订号列表
+    /// Project manifest revision hashes.
     projects_rev: Vec<(String, String)>,
-    /// 目录缓存递增版本号
+    /// Monotonic tool catalog revision counter.
     catalog_rev: u64,
 }
 
 impl AdminAggCacheKey {
-    /// 从当前配置快照与目录版本号构造缓存键
+    /// Builds an aggregation cache key from a config snapshot and catalog revision.
     fn from_snapshot(snap: &ConfigSnapshot, catalog_rev: u64) -> Self {
         let projects_rev = snap
             .projects
@@ -59,63 +59,65 @@ impl AdminAggCacheKey {
     }
 }
 
-/// 单个项目的静态工具统计聚合
+/// Precomputed static tool counts for a single project.
 #[derive(Debug, Clone)]
 pub(crate) struct ProjectStaticAgg {
-    /// 生效上游服务数
+    /// Count of effective upstream services.
     pub upstream_count: usize,
-    /// 项目可见工具数
+    /// Count of default visible tools in the project.
     pub tool_count: usize,
-    /// 各客户端可见工具数
+    /// Visible tool counts per client ID.
     pub tools_by_agent: IndexMap<String, usize>,
 }
 
-/// 单个服务的默认上下文目录与 Token 聚合
+/// Precomputed default-context catalog and token counts for a single service.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct ServiceStaticAgg {
-    /// 目录是否已缓存
+    /// Whether a cached tool catalog exists.
     pub has_catalog: bool,
-    /// 目录工具总数
+    /// Total number of tools in the catalog.
     pub total_tools: usize,
-    /// 生效与原始 Token 汇总
+    /// Aggregated effective and original token estimates.
     pub token_totals: ServiceTokenTotals,
 }
 
-/// 管理面按配置修订与目录版本索引的静态聚合缓存
+/// Admin static aggregation cache indexed by config and catalog revisions.
 #[derive(Debug, Clone)]
 pub(crate) struct AdminStaticAgg {
-    /// 全局默认可见工具数
+    /// Count of default visible global tools.
     pub global_default_tool_count: usize,
-    /// 全局按客户端可见工具数
+    /// Visible global tool counts per client ID.
     pub global_tools_by_agent: IndexMap<String, usize>,
-    /// 各项目静态工具聚合
+    /// Static tool aggregations per project.
     pub projects: IndexMap<String, ProjectStaticAgg>,
-    /// 各服务目录与 Token 聚合
+    /// Static catalog and token aggregations per service.
     pub services: HashMap<(String, String), ServiceStaticAgg>,
 }
 
 type AdminAggCacheSlot = RwLock<Option<(AdminAggCacheKey, Arc<AdminStaticAgg>)>>;
 
-/// 配置快照与静态聚合协调器，单次方法最多持有一把同步锁
+/// Coordinator for config snapshots and static aggregations, holding at most one sync lock per method.
 pub(crate) struct ConfigCoord {
-    /// 当前生效配置快照
+    /// Active configuration snapshot.
     snapshot: RwLock<Arc<ConfigSnapshot>>,
-    /// 管理面静态聚合缓存槽
+    /// Cached admin static aggregation slot.
     admin_agg_cache: AdminAggCacheSlot,
-    /// 实际绑定的监听端口
+    pub(crate) reload_lock: Mutex<()>,
+    /// Actual bound listener port.
     bound_port: AtomicU16,
-    /// 调用空闲超时覆写毫秒数
+    /// Optional call idle timeout override in milliseconds.
     call_idle_timeout_override_ms: AtomicU64,
     #[cfg(test)]
     admin_agg_compute_count: AtomicU64,
 }
 
 impl ConfigCoord {
-    /// 使用初始配置快照构造配置协调器
+    /// Creates a config coordinator initialized with the given snapshot.
     pub(crate) fn new(initial_snapshot: ConfigSnapshot) -> Self {
         Self {
             snapshot: RwLock::new(Arc::new(initial_snapshot)),
             admin_agg_cache: RwLock::new(None),
+            reload_lock: Mutex::new(()),
             bound_port: AtomicU16::new(0),
             call_idle_timeout_override_ms: AtomicU64::new(0),
             #[cfg(test)]
@@ -123,19 +125,19 @@ impl ConfigCoord {
         }
     }
 
-    /// 记录实际监听端口
+    /// Records the actual bound listening port.
     pub(crate) fn set_bound_port(&self, port: u16) {
         self.bound_port.store(port, Ordering::Relaxed);
     }
 
-    /// 设置或清除单次调用空闲超时覆写
+    /// Sets or clears the per-call idle timeout override.
     pub(crate) fn set_call_idle_timeout_override(&self, timeout: Option<Duration>) {
         let ms = timeout.map(|d| d.as_millis().clamp(1, u128::from(u64::MAX)) as u64);
         self.call_idle_timeout_override_ms
             .store(ms.unwrap_or(0), Ordering::Relaxed);
     }
 
-    /// 计算当前生效的单次调用空闲超时
+    /// Returns the active per-call idle timeout duration.
     pub(crate) fn effective_call_idle_timeout(&self, snap: &ConfigSnapshot) -> Duration {
         let override_ms = self.call_idle_timeout_override_ms.load(Ordering::Relaxed);
         if override_ms != 0 {
@@ -145,7 +147,7 @@ impl ConfigCoord {
         }
     }
 
-    /// 返回当前实际监听端口，未绑定时回退配置端口
+    /// Returns the actual bound listening port, falling back to the configured port.
     pub(crate) fn effective_listen_port(&self, snap: &ConfigSnapshot) -> u16 {
         let bound = self.bound_port.load(Ordering::Relaxed);
         if bound != 0 {
@@ -155,7 +157,7 @@ impl ConfigCoord {
         }
     }
 
-    /// 构造当前生效的网关基础入口 URL
+    /// Builds the active base MCP gateway entry URL.
     pub(crate) fn effective_mcp_base_url(&self, snap: &ConfigSnapshot) -> String {
         let port = self.effective_listen_port(snap);
         if port != 0 {
@@ -165,12 +167,12 @@ impl ConfigCoord {
         }
     }
 
-    /// 克隆返回当前生效配置快照
+    /// Returns a cloned handle to the current configuration snapshot.
     pub(crate) fn current_snapshot(&self) -> Arc<ConfigSnapshot> {
         self.snapshot.read().clone()
     }
 
-    /// 严格从磁盘加载配置，失败时记录重载错误并保留旧快照
+    /// Loads configuration strictly from disk, recording reload errors while preserving the previous snapshot on failure.
     pub(crate) fn load_strict_or_record(&self, paths: &DataPaths) -> ZevanResult<ConfigSnapshot> {
         match ConfigSnapshot::load_strict(paths) {
             Ok(fresh) => Ok(fresh),
@@ -181,7 +183,7 @@ impl ConfigCoord {
         }
     }
 
-    /// 判断新加载快照是否与当前内存快照修订完全一致
+    /// Returns whether a freshly loaded snapshot has identical revisions to the current snapshot.
     pub(crate) fn is_unchanged(&self, fresh: &ConfigSnapshot) -> bool {
         let current = self.snapshot.read();
         current.reload_errors.is_empty()
@@ -196,16 +198,14 @@ impl ConfigCoord {
             })
     }
 
-    /// 替换当前快照并失效管理面静态聚合缓存
-    pub(crate) fn replace_snapshot(&self, fresh: Arc<ConfigSnapshot>) {
-        {
-            let mut guard = self.snapshot.write();
-            *guard = fresh;
-        }
+    /// Atomically replaces the active snapshot, invalidates the aggregation cache, and returns the previous snapshot.
+    pub(crate) fn replace_snapshot(&self, fresh: Arc<ConfigSnapshot>) -> Arc<ConfigSnapshot> {
+        let prev = std::mem::replace(&mut *self.snapshot.write(), fresh);
         self.admin_agg_cache.write().take();
+        prev
     }
 
-    /// 记录配置重载失败信息，保留上次有效内存快照
+    /// Records a config reload error message while keeping the last valid in-memory snapshot.
     pub(crate) fn record_reload_error(&self, err_msg: String) {
         let mut guard = self.snapshot.write();
         let mut cloned = (**guard).clone();
@@ -213,7 +213,7 @@ impl ConfigCoord {
         *guard = Arc::new(cloned);
     }
 
-    /// 读取或按修订键重建管理面静态聚合缓存
+    /// Returns or rebuilds the admin static aggregation cache for the current revision key.
     pub(crate) fn admin_static_agg(
         &self,
         snap: &ConfigSnapshot,
@@ -301,7 +301,7 @@ impl ConfigCoord {
         self.admin_agg_compute_count.load(Ordering::Relaxed)
     }
 
-    /// 构造网关销毁后的默认空配置快照
+    /// Builds an empty fallback config snapshot used after gateway teardown.
     pub(crate) fn empty_fallback_snapshot() -> Arc<ConfigSnapshot> {
         Arc::new(ConfigSnapshot {
             config: VersionedDoc {
@@ -318,7 +318,7 @@ impl ConfigCoord {
         })
     }
 
-    /// 计算单个上游当前展示状态
+    /// Computes the current display status for a single upstream service.
     pub(crate) fn compute_upstream_status(
         &self,
         store: &ZevanStore,
@@ -345,7 +345,7 @@ impl ConfigCoord {
         resolve_upstream_status(enabled, running_count, liveness.as_ref(), has_catalog)
     }
 
-    /// 汇总全局与各项目已启用上游的就绪数量
+    /// Summarizes readiness counts across enabled global and project upstreams.
     pub(crate) fn upstream_readiness_summary(
         &self,
         store: &ZevanStore,
@@ -378,7 +378,7 @@ impl ConfigCoord {
     }
 }
 
-/// 按新快照构建有效运行与目录指纹表
+/// Builds the valid runtime and catalog fingerprint table from a fresh config snapshot.
 pub(crate) fn build_valid_fingerprints(
     fresh: &ConfigSnapshot,
 ) -> HashMap<(String, String), (String, String)> {
@@ -419,7 +419,7 @@ pub(crate) fn build_valid_fingerprints(
     valid_fps
 }
 
-/// 监听配置目录 `.json` 变更并以 350ms 防抖回调通知重载
+/// Watches `.json` changes in the config directory and invokes the reload callback with 350ms debouncing.
 pub(crate) fn spawn_config_watcher<F, Fut>(
     watch_root: PathBuf,
     shutdown_ct: CancellationToken,
@@ -449,7 +449,7 @@ pub(crate) fn spawn_config_watcher<F, Fut>(
             });
 
         let Ok(mut watcher) = watcher_res else {
-            tracing::warn!("初始化配置文件监听器失败");
+            tracing::warn!("failed to initialize config file watcher");
             return;
         };
         let _ = watcher.watch(&watch_root, RecursiveMode::Recursive);
@@ -470,7 +470,7 @@ pub(crate) fn spawn_config_watcher<F, Fut>(
     });
 }
 
-/// 启动调用审计异步批落盘与被拒请求定时刷盘后台任务
+/// Spawns background tasks for batched call-audit persistence and periodic rejected-request flushing.
 pub(crate) fn spawn_store_flush_tasks(store: Arc<ZevanStore>, shutdown_ct: CancellationToken) {
     tokio::spawn(async move {
         let notify = store.call_audit_notifier();
@@ -488,17 +488,17 @@ pub(crate) fn spawn_store_flush_tasks(store: Arc<ZevanStore>, shutdown_ct: Cance
                     if let Ok(Err(err)) =
                         tokio::task::spawn_blocking(move || s.flush_call_audit()).await
                     {
-                        tracing::warn!("异步刷写调用审计队列失败: {err}");
+                        tracing::warn!("failed to flush call audit queue asynchronously: {err}");
                     }
                 }
                 _ = tick.tick() => {
                     let s = store.clone();
                     let _ = tokio::task::spawn_blocking(move || {
                         if let Err(err) = s.flush_call_audit() {
-                            tracing::warn!("定时刷写调用审计队列失败: {err}");
+                            tracing::warn!("failed to flush call audit queue on timer: {err}");
                         }
                         if let Err(err) = s.flush_rejected() {
-                            tracing::warn!("定时刷写被拒请求聚合记录失败: {err}");
+                            tracing::warn!("failed to flush rejected request counters on timer: {err}");
                         }
                     })
                     .await;
@@ -539,7 +539,8 @@ mod tests {
         assert_eq!(coord.current_snapshot().reload_errors, vec!["broken json"]);
         assert!(!coord.is_unchanged(&dummy_snapshot("c1", "g1")));
 
-        coord.replace_snapshot(Arc::new(dummy_snapshot("c2", "g2")));
+        let prev = coord.replace_snapshot(Arc::new(dummy_snapshot("c2", "g2")));
+        assert_eq!(prev.config.revision, "c1");
         assert!(coord.current_snapshot().reload_errors.is_empty());
         assert_eq!(coord.current_snapshot().config.revision, "c2");
     }

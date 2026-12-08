@@ -1,4 +1,4 @@
-//! 配置快照加载、派生索引缓存与标识符校验
+//! Configuration snapshot loading, derived index caching, and identifier validation.
 
 use std::{borrow::Cow, collections::HashMap, fs, sync::OnceLock};
 
@@ -12,7 +12,7 @@ use super::{
 };
 use crate::error::{ZevanError, ZevanResult};
 
-/// 带修订号的内存配置快照
+/// In-memory configuration document paired with its revision hash.
 #[derive(Debug, Clone)]
 pub struct VersionedDoc<T> {
     pub data: T,
@@ -22,14 +22,14 @@ pub struct VersionedDoc<T> {
 type FingerprintTable = HashMap<String, HashMap<String, (String, String)>>;
 type ToolOverrideTable = HashMap<String, HashMap<String, HashMap<String, Vec<usize>>>>;
 
-/// 配置快照派生只读索引
+/// Read-only derived index computed from a configuration snapshot.
 #[derive(Debug)]
 struct ConfigDerivedIndex {
     fingerprints: FingerprintTable,
     tool_overrides: ToolOverrideTable,
 }
 
-/// 可克隆的配置派生索引缓存槽
+/// Cloneable lazy cache slot for derived snapshot indexes.
 #[derive(Default)]
 pub(crate) struct ConfigSnapshotCache(OnceLock<ConfigDerivedIndex>);
 
@@ -50,7 +50,7 @@ pub struct ConfigSnapshot {
     pub config: VersionedDoc<AppConfig>,
     pub global: VersionedDoc<GlobalManifest>,
     pub projects: IndexMap<String, VersionedDoc<ProjectManifest>>,
-    /// 最近一次文件热加载的语法或校验错误列表
+    /// Syntax or validation errors collected during the most recent hot reload.
     pub reload_errors: Vec<String>,
     pub(crate) derived_cache: ConfigSnapshotCache,
 }
@@ -136,7 +136,7 @@ impl ConfigSnapshot {
         })
     }
 
-    /// 懒构建快照派生指纹与工具覆写索引
+    /// Lazily builds derived upstream fingerprints and tool override indexes.
     fn derived_index(&self) -> &ConfigDerivedIndex {
         self.derived_cache.0.get_or_init(|| {
             let collect = |ups: &IndexMap<String, UpstreamDef>, root: Option<&str>| {
@@ -187,7 +187,7 @@ impl ConfigSnapshot {
             .and_then(|m| m.get(name))
     }
 
-    /// 读取预计算的上游目录指纹
+    /// Looks up the precomputed catalog fingerprint for an upstream.
     pub(crate) fn catalog_fingerprint_for<'a>(
         &'a self,
         scope: &str,
@@ -201,7 +201,7 @@ impl ConfigSnapshot {
         )
     }
 
-    /// 读取预计算的上游运行指纹
+    /// Looks up the precomputed runtime fingerprint for an upstream.
     pub(crate) fn runtime_fingerprint_for<'a>(
         &'a self,
         scope: &str,
@@ -215,7 +215,7 @@ impl ConfigSnapshot {
         )
     }
 
-    /// 按作用域、服务名与原始工具名查询覆写记录下标
+    /// Looks up override record indices for a service and original tool name.
     pub(crate) fn tool_override_indices(
         &self,
         scope: &str,
@@ -234,7 +234,7 @@ impl ConfigSnapshot {
             .unwrap_or(&[])
     }
 
-    /// 按作用域查找上游定义与根目录
+    /// Looks up an upstream definition and optional project root by scope and name.
     pub(crate) fn find_upstream(
         &self,
         scope: &str,
@@ -252,7 +252,7 @@ impl ConfigSnapshot {
         }
     }
 
-    /// 校验目录缓存键与当前快照中的上游指纹是否仍匹配
+    /// Returns whether a cached catalog entry still matches the current snapshot fingerprint.
     pub(crate) fn is_catalog_entry_valid(&self, upstream: &str, cat_scope: &str, fp: &str) -> bool {
         let scope = if cat_scope.is_empty() {
             "global"
@@ -265,7 +265,7 @@ impl ConfigSnapshot {
             })
     }
 
-    /// 按大小写不敏感查找项目
+    /// Looks up a project manifest case-insensitively by ID.
     pub(crate) fn find_project_case_insensitive(
         &self,
         raw_id: &str,
@@ -283,25 +283,25 @@ impl ConfigSnapshot {
             .map(|(k, doc)| (k.as_str(), doc))
     }
 
-    /// 收集高于当前程序支持版本的配置只读保护提示
+    /// Collects read-only guard notices for config files newer than this binary supports.
     pub fn newer_schema_notices(&self) -> Vec<String> {
         let mut notices = Vec::new();
         if self.config.data.schema_version > CURRENT_CONFIG_SCHEMA_VERSION {
             notices.push(format!(
-                "config.json 版本 v{} 高于当前程序支持版本 v{}，已进入只读保护模式",
+                "config.json version v{} is newer than supported v{}; running in read-only mode",
                 self.config.data.schema_version, CURRENT_CONFIG_SCHEMA_VERSION
             ));
         }
         if self.global.data.schema_version > CURRENT_GLOBAL_SCHEMA_VERSION {
             notices.push(format!(
-                "global.json 版本 v{} 高于当前程序支持版本 v{}，已进入只读保护模式",
+                "global.json version v{} is newer than supported v{}; running in read-only mode",
                 self.global.data.schema_version, CURRENT_GLOBAL_SCHEMA_VERSION
             ));
         }
         for (pid, pdoc) in &self.projects {
             if pdoc.data.schema_version > CURRENT_PROJECT_SCHEMA_VERSION {
                 notices.push(format!(
-                    "projects/{pid}.json 版本 v{} 高于当前程序支持版本 v{}，已进入只读保护模式",
+                    "projects/{pid}.json version v{} is newer than supported v{}; running in read-only mode",
                     pdoc.data.schema_version, CURRENT_PROJECT_SCHEMA_VERSION
                 ));
             }
@@ -309,7 +309,7 @@ impl ConfigSnapshot {
         notices
     }
 
-    /// 校验当前配置快照是否允许写入，存在更高版本文件时返回 CONFIG_NEWER_VERSION
+    /// Ensures the snapshot is writable, returning `CONFIG_NEWER_VERSION` if any file has a newer schema.
     pub fn ensure_writable(&self) -> ZevanResult<()> {
         if let Some(notice) = self.newer_schema_notices().into_iter().next() {
             return Err(ZevanError::ConfigNewerVersion(notice));
@@ -325,14 +325,14 @@ pub(crate) fn validate_project_manifest(
     validate_project_id(project_id)?;
     if manifest.root.trim().is_empty() {
         return Err(ZevanError::Validation(format!(
-            "项目 `{project_id}` 的根目录 root 不能为空"
+            "project `{project_id}` root directory cannot be empty"
         )));
     }
     if let Some(ref raw_color) = manifest.color
         && normalize_token_color(raw_color).is_none()
     {
         return Err(ZevanError::Validation(format!(
-            "项目 `{project_id}` 的色标 `{raw_color}` 非法，仅支持 #RRGGBB"
+            "project `{project_id}` color `{raw_color}` is invalid; expected #RRGGBB"
         )));
     }
     for (name, def) in &manifest.upstreams {
@@ -341,11 +341,11 @@ pub(crate) fn validate_project_manifest(
     Ok(())
 }
 
-/// 校验项目或预设作用域标识，限 `1..=64` 位字母数字 `-` `_` 并禁用保留名
+/// Validates a project or preset scope ID (`1..=64` ASCII alphanumerics, `-`, `_`, excluding reserved names).
 fn validate_scoped_identifier(value: &str, label: &str) -> ZevanResult<()> {
     if value.is_empty() || value.len() > 64 {
         return Err(ZevanError::Validation(format!(
-            "{label}长度必须在 1 到 64 个字符之间"
+            "{label} length must be between 1 and 64 characters"
         )));
     }
     if !value
@@ -353,34 +353,33 @@ fn validate_scoped_identifier(value: &str, label: &str) -> ZevanResult<()> {
         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
         return Err(ZevanError::Validation(format!(
-            "{label}仅支持英文字母（不限大小写）、数字、- 和 _，不可包含中文或特殊字符"
+            "{label} only allows ASCII letters, digits, `-`, and `_`"
         )));
     }
     if value.eq_ignore_ascii_case("global") || value.eq_ignore_ascii_case("__global__") {
         return Err(ZevanError::Validation(format!(
-            "{label}不能使用保留名称 `{value}`"
+            "{label} cannot use reserved name `{value}`"
         )));
     }
     Ok(())
 }
 
-/// 校验项目 ID，限 `1..=64` 位字母数字 `-` `_`
-/// 禁用保留名 `global` 与 `__global__`
+/// Validates a project ID (1..=64 ASCII alphanumeric/`-`/`_`, excluding reserved names).
 pub(crate) fn validate_project_id(value: &str) -> ZevanResult<()> {
-    validate_scoped_identifier(value, "项目 ID ")
+    validate_scoped_identifier(value, "project ID")
 }
 
-/// 校验工具后缀别名，匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`
+/// Validates a tool alias suffix (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`).
 pub(crate) fn validate_tool_alias_suffix(value: &str) -> ZevanResult<()> {
     let bytes = value.as_bytes();
     if bytes.is_empty() || bytes.len() > 64 {
         return Err(ZevanError::Validation(
-            "工具别名后缀长度必须在 1 到 64 个字符之间".into(),
+            "tool alias suffix length must be between 1 and 64 characters".into(),
         ));
     }
     if !bytes[0].is_ascii_alphanumeric() {
         return Err(ZevanError::Validation(format!(
-            "工具别名后缀 `{value}` 必须以英文字母或数字开头"
+            "tool alias suffix `{value}` must start with an ASCII letter or digit"
         )));
     }
     if !bytes
@@ -388,13 +387,13 @@ pub(crate) fn validate_tool_alias_suffix(value: &str) -> ZevanResult<()> {
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
     {
         return Err(ZevanError::Validation(format!(
-            "工具别名后缀 `{value}` 仅允许英文字母、数字、.、_ 和 -"
+            "tool alias suffix `{value}` only allows ASCII letters, digits, `.`, `_`, and `-`"
         )));
     }
     Ok(())
 }
 
-/// 生成规范服务标识，全局取服务名，项目取 `<scope>/<name>`
+/// Builds the canonical service ID (`<name>` for global, `<scope>/<name>` for project).
 pub(crate) fn canonical_service_id(scope: &str, name: &str) -> String {
     if scope == "global" {
         name.to_string()
@@ -403,7 +402,7 @@ pub(crate) fn canonical_service_id(scope: &str, name: &str) -> String {
     }
 }
 
-/// 判断覆写记录的 `serviceId` 是否匹配目标 `(scope, name)`
+/// Returns whether an override record's `serviceId` matches `(scope, name)`.
 pub(crate) fn matches_service_id(record_service_id: &str, scope: &str, name: &str) -> bool {
     let trimmed = record_service_id.trim();
     if scope == "global" {
@@ -418,16 +417,16 @@ pub(crate) fn matches_service_id(record_service_id: &str, scope: &str, name: &st
     }
 }
 
-/// 校验 `[a-z0-9-]` 标识符与长度上限
+/// Validates a `[a-z0-9-]` slug identifier and length limit.
 pub(crate) fn validate_slug(value: &str, max_len: usize, label: &str) -> ZevanResult<()> {
     if value.is_empty() || value.len() > max_len {
         return Err(ZevanError::Validation(format!(
-            "{label} `{value}` 长度必须在 1..={max_len} 之间"
+            "{label} `{value}` length must be between 1 and {max_len}"
         )));
     }
     if value.starts_with('-') || value.ends_with('-') {
         return Err(ZevanError::Validation(format!(
-            "{label} `{value}` 不能以连字符开头或结尾"
+            "{label} `{value}` cannot start or end with `-`"
         )));
     }
     if !value
@@ -435,7 +434,7 @@ pub(crate) fn validate_slug(value: &str, max_len: usize, label: &str) -> ZevanRe
         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
     {
         return Err(ZevanError::Validation(format!(
-            "{label} `{value}` 只能包含小写字母、数字和连字符"
+            "{label} `{value}` only allows lowercase ASCII letters, digits, and `-`"
         )));
     }
     Ok(())
@@ -452,7 +451,7 @@ mod tests {
         config_io::apply_schema_migrations,
     };
 
-    /// 校验项目 ID 合法字符集及中文、空格、保留名拒绝
+    /// Verifies project ID ASCII charset rules and rejection of CJK, spaces, and reserved names.
     #[test]
     fn project_id_validation_enforces_ascii_charset() {
         for valid in [
@@ -487,7 +486,7 @@ mod tests {
         }
     }
 
-    /// 校验项目文件正常改名、仅改大小写及冲突拒绝
+    /// Verifies normal project file rename, case-only rename, and conflict rejection.
     #[test]
     fn rename_project_file_handles_case_only_and_conflict() {
         let dir = tempfile::tempdir().unwrap();
@@ -508,7 +507,7 @@ mod tests {
         )
         .unwrap();
 
-        // 仅改大小写重命名校验
+        // Verify case-only rename
         let rev2 = rename_and_save_project_json(
             &paths.project_file("nova"),
             &paths.project_file("NOVA"),
@@ -526,7 +525,7 @@ mod tests {
             .collect();
         assert_eq!(file_names, vec!["NOVA.json".to_string()]);
 
-        // 跨名重命名校验
+        // Verify rename to a different project ID
         let _rev3 = rename_and_save_project_json(
             &paths.project_file("NOVA"),
             &paths.project_file("Core_App"),
@@ -544,7 +543,7 @@ mod tests {
             .collect();
         assert_eq!(file_names_after, vec!["Core_App.json".to_string()]);
 
-        // 与已有其他项目重名时返回 Conflict
+        // Colliding with another existing project returns Conflict
         let _ = save_versioned_json(
             &paths.project_file("other"),
             &paths.backups_dir,
@@ -565,13 +564,13 @@ mod tests {
         assert!(matches!(conflict_err, Err(ZevanError::Conflict(_))));
     }
 
-    /// 校验原子写入异常清理与权限保留
+    /// Verifies atomic write temp cleanup, symlink preservation, and Unix permission inheritance.
     #[test]
     fn atomic_write_handles_rename_failure_cleanup_symlinks_and_unix_permissions() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
 
-        // 验证改名失败时清理临时文件
+        // Verify temporary file cleanup on rename failure
         let dir_target = dir.join("occupied-dir");
         fs::create_dir_all(&dir_target).unwrap();
         assert!(atomic_write(&dir_target, b"secret-token-body").is_err());
@@ -585,7 +584,7 @@ mod tests {
             "temp files must be cleaned on rename failure: {leftovers:?}"
         );
 
-        // 验证符号链接写入保留原链接
+        // Verify writing through a symlink updates the target while preserving the symlink
         let real_file = dir.join("dotfiles-real.json");
         fs::write(&real_file, b"before").unwrap();
         let link_file = dir.join("client-link.json");
@@ -605,7 +604,7 @@ mod tests {
             assert_eq!(fs::read(&real_file).unwrap(), b"after-symlink-write");
         }
 
-        // 校验新建权限与原权限继承
+        // Verify newly created permissions and existing permission inheritance
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -624,14 +623,14 @@ mod tests {
         }
     }
 
-    /// 校验 T-06：缺失 schemaVersion 按 v1 加载，低版本走迁移，高版本只读拒绝写回且原文件字节不变
+    /// Verifies T-06: missing schemaVersion defaults to v1, older versions migrate, newer versions stay read-only.
     #[test]
     fn t06_config_schema_version_defaults_migrates_and_guards_newer_version() {
         let dir = tempfile::tempdir().unwrap();
         let paths = DataPaths::from_root(dir.path().to_path_buf());
         paths.ensure_dirs().unwrap();
 
-        // 构造缺失 schemaVersion 的既有配置 fixture
+        // Build a legacy config fixture omitting schemaVersion
         let mut legacy_cfg_val = serde_json::to_value(AppConfig::generate_default()).unwrap();
         legacy_cfg_val
             .as_object_mut()
@@ -649,7 +648,7 @@ mod tests {
         assert_eq!(snap.global.data.schema_version, 1);
         assert!(snap.ensure_writable().is_ok());
 
-        // 校验低版本配置按迁移表顺序升级并更新 schemaVersion
+        // Verify older config upgrades sequentially through migrations and updates schemaVersion
         let mut raw_mig = serde_json::json!({ "schemaVersion": 1, "listen": "127.0.0.1:18765" });
         let steps: &[SchemaMigrationFn] = &[|v| {
             if let Some(obj) = v.as_object_mut() {
@@ -660,7 +659,7 @@ mod tests {
         assert_eq!(raw_mig["schemaVersion"], serde_json::json!(2));
         assert_eq!(raw_mig["migratedToV2"], serde_json::json!(true));
 
-        // 构造高于当前支持版本的 config.json fixture（附未知新字段）
+        // Build a config.json fixture newer than supported version (with unknown fields)
         let mut newer_cfg_val = serde_json::to_value(&snap.config.data).unwrap();
         let obj = newer_cfg_val.as_object_mut().unwrap();
         obj.insert("schemaVersion".into(), serde_json::json!(99));
@@ -675,7 +674,7 @@ mod tests {
             Err(ZevanError::ConfigNewerVersion(_))
         ));
 
-        // 尝试保存高版本 config.json 必须返回 ConfigNewerVersion 且磁盘字节原样保留
+        // Attempting to save newer config.json returns ConfigNewerVersion without altering disk bytes
         let mut modified = newer_snap.config.data.clone();
         modified.close_to_tray = !modified.close_to_tray;
         let save_err = save_versioned_json(
@@ -696,7 +695,7 @@ mod tests {
         let paths = DataPaths::from_root(dir.path().to_path_buf());
         ConfigSnapshot::load_or_init(&paths).unwrap();
 
-        // 缺省 schemaVersion 的旧项目清单按 v1 读入，写回时持久化 schemaVersion=1
+        // Legacy project manifest omitting schemaVersion loads as v1 and writes schemaVersion=1
         let proj_path = paths.project_file("demo");
         let legacy_proj = serde_json::json!({
             "name": "Demo Project",
@@ -722,7 +721,7 @@ mod tests {
             serde_json::from_slice(&fs::read(&proj_path).unwrap()).unwrap();
         assert_eq!(saved_val["schemaVersion"], serde_json::json!(1));
 
-        // 高版本项目清单只读打开，拒绝覆盖、改名与删除且磁盘字节保持原样
+        // Newer project manifest opens read-only and rejects overwrite, rename, and delete without altering disk bytes
         let newer_proj = serde_json::json!({
             "schemaVersion": 99,
             "name": "Future Project",

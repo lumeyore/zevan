@@ -113,7 +113,7 @@ function writeRecent(key: string, ids: string[]) {
   }
 }
 
-// 高频快捷键唤起面板：压缩至百毫秒内即时响应
+// High-frequency shortcut palette: keep transition under 100ms for instant feel
 const PANEL_IN = { duration: 0.09, ease: EASE_OUT } as const;
 const PANEL_OUT = { duration: 0.07, ease: EASE_OUT } as const;
 const DROP_PX = 4;

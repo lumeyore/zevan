@@ -1,11 +1,13 @@
 'use client';
 // beui.dev/components/motion/select/default
 
+import { autoUpdate, computePosition, flip, offset, shift, size } from '@floating-ui/dom';
 import { CaretDown, Check } from '@phosphor-icons/react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   createContext,
   type ReactNode,
+  type RefObject,
   useCallback,
   useContext,
   useId,
@@ -14,7 +16,9 @@ import {
   useRef,
   useState,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { MENU_ITEM_CLASS, MenuItemHighlight } from '@/components/motion/menu/menu-item-highlight';
+import { DialogPortalContainerContext } from '@/components/ui/overlays';
 import { EASE_OUT } from '@/lib/ease';
 import { type DismissReason, useDismiss } from '@/lib/hooks/use-dismiss';
 import { type ListboxRow, useListbox } from '@/lib/hooks/use-listbox';
@@ -46,6 +50,8 @@ interface SelectContextValue {
   reduce: boolean;
   triggerId: string;
   listId: string;
+  triggerRef: RefObject<HTMLButtonElement | null>;
+  contentRef: RefObject<HTMLDivElement | null>;
   disabled: boolean;
   placement: Placement;
   setPlacement: (p: Placement) => void;
@@ -104,6 +110,8 @@ export function Select({
   const reduce = useReducedMotion() ?? false;
   const baseId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const [internalOpen, setInternalOpen] = useState(defaultOpen);
   const [internal, setInternal] = useState(defaultValue);
   const [labels, setLabels] = useState<Map<string, { label: string; disabled: boolean }>>(
@@ -130,9 +138,11 @@ export function Select({
 
   const close = useCallback(
     (now = false) => {
-      const trigger = document.getElementById(`${baseId}-trigger`);
-      if (rootRef.current?.contains(document.activeElement) && document.activeElement !== trigger)
-        trigger?.focus();
+      const trigger = triggerRef.current ?? document.getElementById(`${baseId}-trigger`);
+      const active = document.activeElement;
+      const focusInside =
+        Boolean(rootRef.current?.contains(active)) || Boolean(contentRef.current?.contains(active));
+      if (focusInside && active !== trigger) trigger?.focus();
       setOpen(false, now);
     },
     [baseId, setOpen],
@@ -167,7 +177,9 @@ export function Select({
     (reason: DismissReason) => (reason === 'escape' ? close(true) : setOpen(false)),
     [close, setOpen],
   );
-  useDismiss(open, dismiss, rootRef);
+  useDismiss(open, dismiss, rootRef, {
+    ignore: (target) => Boolean(contentRef.current?.contains(target)),
+  });
 
   const rows = useMemo(
     () =>
@@ -194,6 +206,8 @@ export function Select({
       reduce,
       triggerId: `${baseId}-trigger`,
       listId: `${baseId}-list`,
+      triggerRef,
+      contentRef,
       disabled,
       placement,
       setPlacement,
@@ -228,18 +242,26 @@ export function Select({
 export interface SelectTriggerProps {
   /** Classes merged onto the trigger button. */
   className?: string;
+  /** Accessible label for the select trigger. */
+  'aria-label'?: string;
   children: ReactNode;
 }
 
-export function SelectTrigger({ className, children }: SelectTriggerProps) {
+export function SelectTrigger({
+  className,
+  'aria-label': ariaLabel,
+  children,
+}: SelectTriggerProps) {
   const ctx = useSelectContext('SelectTrigger');
   const chevronTransition =
     ctx.instant || ctx.reduce ? INSTANT : ctx.open ? PANEL_OPEN : PANEL_CLOSE;
   return (
     <button
+      ref={ctx.triggerRef}
       type="button"
       id={ctx.triggerId}
       disabled={ctx.disabled}
+      aria-label={ariaLabel}
       aria-haspopup="listbox"
       aria-expanded={ctx.open}
       aria-controls={ctx.listId}
@@ -310,13 +332,17 @@ export function SelectValue({ placeholder, className }: SelectValueProps) {
 }
 
 export interface SelectContentProps {
+  /** Horizontal alignment relative to the trigger. Default: "start". */
+  align?: 'start' | 'end';
   /** Classes merged onto the options panel. */
   className?: string;
   children: ReactNode;
 }
 
-export function SelectContent({ className, children }: SelectContentProps) {
+export function SelectContent({ align = 'start', className, children }: SelectContentProps) {
   const ctx = useSelectContext('SelectContent');
+  const dialogPortalContainer = useContext(DialogPortalContainerContext);
+  const positionerRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const { open, instant, reduce, setPlacement } = ctx;
   const { activeId, onKeyDown, moveTo } = useListbox({
@@ -326,86 +352,166 @@ export function SelectContent({ className, children }: SelectContentProps) {
     list: panelRef,
   });
   const [glide, setGlide] = useState(true);
+  const [positioned, setPositioned] = useState(false);
   const active = useMemo<ActiveOption>(
     () => ({ activeId, glide, setActive: moveTo }),
     [activeId, glide, moveTo],
   );
 
-  // 保持选项子节点常驻以供 SelectValue 读取标签，收起动画完成后再折叠外盒占位
+  // Keep option children mounted so SelectValue can read labels, then collapse outer wrapper after close animation
   const [exiting, setExiting] = useState(false);
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);
-    if (!open && !instant && !reduce) setExiting(true);
-    else setExiting(false);
+    if (open) {
+      setExiting(false);
+      setPositioned(false);
+    } else if (!instant && !reduce) {
+      setExiting(true);
+    } else {
+      setExiting(false);
+      setPositioned(false);
+    }
   }
   const present = open || exiting;
 
   useLayoutEffect(() => {
     if (!open) return;
-    const trigger = document.getElementById(ctx.triggerId);
-    const node = panelRef.current;
-    if (!trigger || !node) return;
-    const updatePlacement = () => {
-      const rect = trigger.getBoundingClientRect();
-      const h = node.offsetHeight;
-      const below = window.innerHeight - rect.bottom;
-      const above = rect.top;
-      setPlacement(below < h + 16 && above > below ? 'top' : 'bottom');
+    const trigger = ctx.triggerRef.current ?? document.getElementById(ctx.triggerId);
+    const positioner = positionerRef.current;
+    const panel = panelRef.current;
+    if (!trigger || !positioner || !panel) return;
+
+    let disposed = false;
+    const boundary = dialogPortalContainer ?? undefined;
+    const preferredPlacement = align === 'end' ? 'bottom-end' : 'bottom-start';
+
+    const syncTriggerWidth = (width: number) => {
+      if (Number.isFinite(width) && width > 0) {
+        panel.style.setProperty('--select-trigger-width', `${Math.round(width)}px`);
+      }
     };
-    updatePlacement();
-    const observer = new ResizeObserver(updatePlacement);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [open, ctx.triggerId, setPlacement]);
+
+    syncTriggerWidth(trigger.getBoundingClientRect().width);
+
+    const updatePosition = () => {
+      positioner.style.maxHeight = '';
+      void computePosition(trigger, positioner, {
+        strategy: 'fixed',
+        placement: preferredPlacement,
+        middleware: [
+          offset(GAP),
+          flip({ padding: 12, boundary }),
+          shift({ padding: 12, boundary }),
+          size({
+            padding: 12,
+            boundary,
+            apply({ availableHeight, rects }) {
+              syncTriggerWidth(rects.reference.width);
+              if (Number.isFinite(availableHeight) && availableHeight > 0) {
+                positioner.style.maxHeight = `${Math.max(120, Math.floor(availableHeight))}px`;
+              }
+            },
+          }),
+        ],
+      })
+        .then(({ x, y, placement: nextPlacement }) => {
+          if (disposed) return;
+          if (Number.isFinite(x) && Number.isFinite(y)) {
+            positioner.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+          }
+          setPlacement(nextPlacement.startsWith('top') ? 'top' : 'bottom');
+          setPositioned(true);
+        })
+        .catch(() => {
+          if (!disposed) setPositioned(true);
+        });
+    };
+
+    updatePosition();
+    const cleanup = autoUpdate(trigger, positioner, updatePosition);
+    return () => {
+      disposed = true;
+      cleanup();
+    };
+  }, [open, align, ctx.triggerId, ctx.triggerRef, dialogPortalContainer, setPlacement]);
 
   const isTop = ctx.placement === 'top';
   const hiddenState = reduce
     ? { opacity: 0, scale: 1, y: 0 }
     : { opacity: 0, scale: 0.97, y: isTop ? 4 : -4 };
   const panelTransition = instant || reduce ? INSTANT : open ? PANEL_OPEN : PANEL_CLOSE;
+  const visible = present && (!open || positioned);
 
-  return (
-    <motion.div
-      ref={panelRef}
-      id={ctx.listId}
-      role="listbox"
-      aria-labelledby={ctx.triggerId}
-      aria-hidden={!open}
-      inert={!open}
-      initial={false}
-      animate={open ? { opacity: 1, scale: 1, y: 0 } : hiddenState}
-      transition={panelTransition}
-      onAnimationComplete={() => {
-        if (!open) setExiting(false);
-      }}
-      onKeyDown={(event) => {
-        setGlide(false);
-        if (event.key === 'Tab') ctx.close(true);
-        else onKeyDown(event);
-      }}
-      onPointerMove={(event) => {
-        if (event.pointerType !== 'touch') setGlide(true);
-      }}
-      style={{
-        visibility: present ? undefined : 'hidden',
-        maxHeight: present ? undefined : 0,
-        borderWidth: present ? undefined : 0,
-        pointerEvents: open ? 'auto' : 'none',
-        marginTop: isTop ? 0 : GAP,
-        marginBottom: isTop ? GAP : 0,
-      }}
-      className={cn(
-        'absolute left-0 z-50 min-w-[max(100%,8.5rem)] w-max max-w-[20rem] overflow-hidden rounded-[10px] border border-border-strong bg-popover text-popover-foreground shadow-[0_10px_28px_-8px_rgb(0_0_0/0.2)]',
-        isTop ? 'bottom-full origin-bottom' : 'top-full origin-top',
-        className,
-      )}
-    >
-      <ActiveOptionContext.Provider value={active}>
-        <div className="p-1">{children}</div>
-      </ActiveOptionContext.Provider>
-    </motion.div>
+  const assignPositionerRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      positionerRef.current = node;
+      ctx.contentRef.current = node;
+    },
+    [ctx.contentRef],
   );
+
+  const content = (
+    <div
+      ref={assignPositionerRef}
+      style={{
+        position: 'fixed',
+        left: 0,
+        top: 0,
+        zIndex: 100,
+        display: 'flex',
+        flexDirection: 'column',
+        visibility: visible ? 'visible' : 'hidden',
+        height: present ? undefined : 0,
+        overflow: present ? undefined : 'hidden',
+        pointerEvents: open ? 'auto' : 'none',
+      }}
+    >
+      <motion.div
+        ref={panelRef}
+        id={ctx.listId}
+        role="listbox"
+        aria-labelledby={ctx.triggerId}
+        aria-hidden={!open}
+        inert={!open}
+        initial={false}
+        animate={open && positioned ? { opacity: 1, scale: 1, y: 0 } : hiddenState}
+        transition={panelTransition}
+        onAnimationComplete={() => {
+          if (!open) {
+            setExiting(false);
+            setPositioned(false);
+          }
+        }}
+        onKeyDown={(event) => {
+          setGlide(false);
+          if (event.key === 'Tab') ctx.close(true);
+          else onKeyDown(event);
+        }}
+        onPointerMove={(event) => {
+          if (event.pointerType !== 'touch') setGlide(true);
+        }}
+        style={{
+          maxHeight: present ? undefined : 0,
+          borderWidth: present ? undefined : 0,
+          pointerEvents: open ? 'auto' : 'none',
+        }}
+        className={cn(
+          'min-h-0 min-w-[max(var(--select-trigger-width,0px),8.5rem)] w-max max-w-[min(20rem,calc(100vw-1.5rem))] max-h-[min(24rem,calc(100vh-1.5rem))] overflow-x-hidden overflow-y-auto rounded-[10px] border border-border-strong bg-popover text-popover-foreground shadow-[0_10px_28px_-8px_rgb(0_0_0/0.2)]',
+          isTop ? 'origin-bottom' : 'origin-top',
+          className,
+        )}
+      >
+        <ActiveOptionContext.Provider value={active}>
+          <div className="p-1">{children}</div>
+        </ActiveOptionContext.Provider>
+      </motion.div>
+    </div>
+  );
+
+  const portalTarget =
+    dialogPortalContainer ?? (typeof document !== 'undefined' ? document.body : null);
+  return portalTarget ? createPortal(content, portalTarget) : content;
 }
 
 export interface SelectItemProps {

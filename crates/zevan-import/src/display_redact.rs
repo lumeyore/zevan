@@ -1,4 +1,4 @@
-//! 管理面展示用导入候选脱敏副本与配置文本脱敏
+//! Redacted import candidate display copies and config text redaction for the admin UI.
 
 use std::collections::BTreeMap;
 
@@ -13,14 +13,14 @@ use crate::{
     },
 };
 
-/// 脱敏无法按标准 URL 解析的远程地址摘要
+/// Redacts a remote endpoint summary that cannot be parsed as a standard URL.
 fn redact_unparsed_url_summary(raw_url: &str) -> String {
     let without_frag = raw_url.split('#').next().unwrap_or(raw_url);
     let without_query = without_frag.split('?').next().unwrap_or(without_frag);
     redact_url_with(without_query, REDACTED_PLACEHOLDER, true, false)
 }
 
-/// 生成冲突组来源摘要用的脱敏端点文本
+/// Generates a redacted endpoint summary for conflict group sources.
 pub(crate) fn summarize_endpoint(c: &ImportCandidate) -> String {
     match c.transport {
         ImportedTransport::Stdio => {
@@ -51,10 +51,10 @@ pub(crate) fn summarize_endpoint(c: &ImportCandidate) -> String {
     }
 }
 
-/// 界面展示用凭据遮蔽占位符
+/// Display mask placeholder for redacted credentials in the UI.
 pub const REDACTED_DISPLAY_MASK: &str = "••••••••";
 
-/// 供管理面展示的导入候选脱敏副本
+/// Redacted import candidate copy for admin UI display.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -74,13 +74,13 @@ pub struct RedactedImportDisplay {
     pub endpoint_summary: String,
 }
 
-/// 脱敏单值配置展示文本并保留模板变量
+/// Redacts a single scalar display value while preserving template variables.
 fn redact_display_scalar(raw: &str) -> String {
     let step1 = redact_positional_value(raw, REDACTED_DISPLAY_MASK, true);
     redact_config_text(&step1)
 }
 
-/// 脱敏客户端配置文件文本中的连接凭据、令牌与敏感键值
+/// Redacts connection credentials, tokens, and secret key-values in client config text.
 pub fn redact_config_text(raw: &str) -> String {
     if raw.is_empty() {
         return String::new();
@@ -91,7 +91,7 @@ pub fn redact_config_text(raw: &str) -> String {
     redact_inline_key_values_with(&after_tokens, REDACTED_DISPLAY_MASK, true)
 }
 
-/// 构建导入候选的脱敏展示副本与端点摘要
+/// Builds a redacted display copy and endpoint summary for an import candidate.
 pub fn build_redacted_import_display(
     transport: ImportedTransport,
     command: Option<&str>,
@@ -135,7 +135,7 @@ pub fn build_redacted_import_display(
 mod tests {
     use super::*;
 
-    /// 校验客户端配置文本脱敏保留模板占位与非敏感地址
+    /// Verifies config text redaction preserves template placeholders and non-secret URLs.
     #[test]
     fn redact_config_text_masks_json_toml_and_urls_while_preserving_placeholders() {
         let input = [
@@ -210,7 +210,7 @@ mod tests {
         }
     }
 
-    /// 校验导入候选脱敏副本覆盖命令行标志、请求头、环境连接串并保留模板
+    /// Verifies redacted import display masks CLI flags, headers, and env DSNs while preserving templates.
     #[test]
     fn build_redacted_import_display_masks_cli_env_headers_and_endpoint() {
         let mut env = BTreeMap::new();
@@ -280,7 +280,7 @@ mod tests {
             assert!(!serialized.contains(secret), "leaked `{secret}`");
         }
 
-        // Windows 盘符命令路径不被误判为请求头且保留原样
+        // Keep Windows drive-letter command paths intact without misclassifying them as headers
         let win_display = build_redacted_import_display(
             ImportedTransport::Stdio,
             Some(r"C:\tools\mcp.exe"),

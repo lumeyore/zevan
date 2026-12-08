@@ -2,6 +2,6 @@
 import type { ManagedRuntimeKind } from "./ManagedRuntimeKind";
 
 /**
- * 托管命令装配与环境预检结果
+ * Command assembly preview and environment preflight result.
  */
 export type ManagedPreflightResult = { available: boolean, runtime: ManagedRuntimeKind, executable: string | null, resolvedExecutable: string | null, resolvedArgs: Array<string>, commandPreview: string, stopCommandPreview?: string | null, serviceDataDir: string, targetPort: number | null, portAvailable: boolean | null, dockerConnected: boolean | null, containerName: string | null, containerExists: boolean | null, warnings: Array<string>, error: string | null, };

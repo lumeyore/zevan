@@ -23,6 +23,7 @@ import {
   getUpstreamStatusMeta,
   SERVICE_TOKEN_WARN_THRESHOLD,
 } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
 import type { ProjectExclusiveServicesSummary } from '@/lib/project-helpers';
 import { resolveUpstreamHealth } from '@/lib/upstream-health';
 import { cn } from '@/lib/utils';
@@ -49,7 +50,7 @@ export interface ProjectServicesTabProps {
   onOpenUpstream?: (scope: string, name: string) => void;
 }
 
-/** 渲染项目详情「专属服务」页签内容 */
+/** Render the "Dedicated Services" tab in project detail view */
 export function ProjectServicesTab({
   projectId,
   entries,
@@ -71,16 +72,19 @@ export function ProjectServicesTab({
   onToggleUpstream,
   onOpenUpstream,
 }: ProjectServicesTabProps) {
+  const { t, plural } = useI18n();
   if (entries.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center gap-3 rounded-[11px] border border-dashed border-border bg-card-subtle/40 px-6 py-14 text-center">
-        <p className="text-[0.84375rem] font-semibold text-foreground">暂无项目专属 MCP</p>
+        <p className="text-[0.84375rem] font-semibold text-foreground">
+          {t('projects.services.emptyTitle')}
+        </p>
         <p className="max-w-[26rem] text-[0.75rem] leading-relaxed text-ink-3">
-          添加专属 MCP 后，按目录自动加载。
+          {t('projects.services.emptyDesc')}
         </p>
         <Button type="button" size="sm" onClick={onOpenAddUpstream}>
           <Plus weight="bold" className="size-3.5" />
-          添加专属服务
+          {t('projects.services.add')}
         </Button>
       </div>
     );
@@ -88,14 +92,14 @@ export function ProjectServicesTab({
 
   return (
     <div className="space-y-3">
-      {/* 轻量汇总工具行 */}
+      {/* Compact summary toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-[0.75rem] tabular-nums text-ink-2">
           <span>{exclusiveSummary.text}</span>
           <InfoTooltip
-            ariaLabel="项目专属服务说明"
+            ariaLabel={t('projects.services.summaryTipAria')}
             side="bottom"
-            content="仅命中本项目目录或使用独立入口时加载。"
+            content={t('projects.services.summaryTip')}
           />
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -113,8 +117,10 @@ export function ProjectServicesTab({
               />
               <span className="tabular-nums">
                 {batchTestingUnprobed
-                  ? '批量测试中…'
-                  : `测试待连接 (${exclusiveSummary.unprobedNames.length})`}
+                  ? t('projects.services.batchTesting')
+                  : t('projects.services.testUnprobed', {
+                      count: exclusiveSummary.unprobedNames.length,
+                    })}
               </span>
             </Button>
           )}
@@ -128,18 +134,20 @@ export function ProjectServicesTab({
             >
               <ArrowsClockwise className={cn('size-3', recheckingOffline && 'animate-spin')} />
               <span className="tabular-nums">
-                {recheckingOffline ? '重检中…' : `重检离线 (${offlineProjectRemoteCount})`}
+                {recheckingOffline
+                  ? t('projects.services.rechecking')
+                  : t('projects.services.recheckOffline', { count: offlineProjectRemoteCount })}
               </span>
             </Button>
           )}
           <Button type="button" size="xs" onClick={onOpenAddUpstream}>
             <Plus weight="bold" className="size-3" />
-            添加专属服务
+            {t('projects.services.add')}
           </Button>
         </div>
       </div>
 
-      {/* 专属服务细线列表 */}
+      {/* Hairline list of project-scoped services */}
       <div className="divide-y divide-border overflow-hidden rounded-[10px] border border-border bg-card">
         {entries.map(([uname, udef]) => {
           const endpoint = formatUpstreamEndpoint(udef);
@@ -179,14 +187,14 @@ export function ProjectServicesTab({
               size="sm"
               disabled={!isEnabled || batchTestingUnprobed}
               state={testStates[uname] || 'idle'}
-              loadingText="测试中"
-              successText="通过"
-              errorText="失败"
+              loadingText={t('projects.services.testing')}
+              successText={t('projects.services.testPassed')}
+              errorText={t('projects.services.testFailed')}
               icon={<Lightning weight="regular" className="size-3.5" />}
               onClick={() => onTestUpstream(uname, displayName)}
               className="h-7 rounded-[6px] px-2 text-[0.71875rem] text-ink-2 hover:text-foreground"
             >
-              测试
+              {t('projects.services.test')}
             </StatefulButton>
           );
 
@@ -207,7 +215,7 @@ export function ProjectServicesTab({
                 <UpstreamIconButton
                   icon={udef.icon}
                   size="sm"
-                  ariaLabel={`更换 ${displayName} 图标`}
+                  ariaLabel={t('projects.services.changeIconAria', { name: displayName })}
                   onClick={() => onPickIcon({ name: uname, icon: udef.icon })}
                 />
                 <div className="min-w-0 flex-1">
@@ -247,7 +255,12 @@ export function ProjectServicesTab({
                         />
                         <span>{statusMeta.label}</span>
                         <span>·</span>
-                        <span>{toolCount} 工具</span>
+                        <span>
+                          {plural(toolCount, {
+                            one: t('projects.services.toolCountOne'),
+                            other: t('projects.services.toolCountOther'),
+                          })}
+                        </span>
                         <span>·</span>
                         <span
                           className={cn(
@@ -285,12 +298,16 @@ export function ProjectServicesTab({
                     onClick={() => onOpenUpstream(projectId, uname)}
                     className="h-7 rounded-[6px] px-2 text-[0.71875rem] text-ink-2 hover:text-foreground"
                   >
-                    <span>管理</span>
+                    <span>{t('projects.services.manage')}</span>
                     <ArrowUpRight className="size-3" />
                   </Button>
                 )}
                 {!isEnabled ? (
-                  <Tooltip content="当前服务已停用，启用后再测试连接" side="top" sideOffset={6}>
+                  <Tooltip
+                    content={t('projects.services.disabledTestTip')}
+                    side="top"
+                    sideOffset={6}
+                  >
                     <span className="inline-flex">{testButton}</span>
                   </Tooltip>
                 ) : (
@@ -304,14 +321,14 @@ export function ProjectServicesTab({
                   className="h-7 rounded-[6px] px-2 text-[0.71875rem] text-ink-2 hover:text-foreground"
                 >
                   <PencilSimple className="size-3.5" />
-                  编辑
+                  {t('projects.services.edit')}
                 </Button>
                 <div className="pl-1">
                   <DesktopSwitch
                     checked={isEnabled}
                     disabled={isToggling}
                     onCheckedChange={(checked) => onToggleUpstream(uname, displayName, checked)}
-                    ariaLabel={`切换专属服务 ${displayName} 启用状态`}
+                    ariaLabel={t('projects.services.toggleAria', { name: displayName })}
                   />
                 </div>
               </div>

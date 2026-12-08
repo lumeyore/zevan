@@ -3,16 +3,14 @@
 @custom-variant dark (&:is(.dark *));
 
 /* ============================================================
-   精密冷感风格亮色与暗色 Token，视觉参考 Linear 与 OrbStack
-   默认基准正文 14px，换算 `--zv-root-size = 14/13*16px ≈ 17.2308px`
+   Cool precision light & dark tokens inspired by Linear and OrbStack
+   Default base body size 14px, scaled via `--zv-root-size = 14/13*16px ≈ 17.2308px`
    ============================================================ */
 :root {
   --zv-root-size: 17.2308px;
   --zv-sidebar-width: 244px;
   --zv-header-height: 2.75rem;
-  --zv-font-sans:
-    "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", -apple-system,
-    BlinkMacSystemFont, sans-serif;
+  --zv-font-sans: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
   --default-font-family: var(--zv-font-sans);
   --frame: #ebecee;
   --background: #ffffff;
@@ -58,6 +56,22 @@
   --glass-border: rgba(17, 18, 20, 0.09);
   --glass-strong-bg: rgb(255 255 255 / 0.94);
   --glass-thin-bg: rgb(255 255 255 / 0.7);
+}
+
+html[lang="zh-CN"] {
+  --zv-font-sans: "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+}
+
+html[lang="zh-TW"] {
+  --zv-font-sans: "Microsoft JhengHei UI", "PingFang TC", "Noto Sans CJK TC", sans-serif;
+}
+
+html[lang="ja"] {
+  --zv-font-sans: "Yu Gothic UI", "Hiragino Sans", "Noto Sans CJK JP", sans-serif;
+}
+
+html[lang="ko"] {
+  --zv-font-sans: "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans CJK KR", sans-serif;
 }
 
 .dark {
@@ -152,9 +166,7 @@
   --radius-md: 6px;
   --radius-lg: 8px;
   --font-sans: var(--zv-font-sans);
-  --font-mono:
-    "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Consolas, "Microsoft YaHei UI",
-    "PingFang SC", monospace;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
@@ -164,7 +176,7 @@
   * {
     border-color: var(--border);
   }
-  /* 根字号仅由 `--zv-root-size` 驱动，不在 html 覆写 rem */
+  /* Root font size is driven solely by `--zv-root-size`; do not override rem on html */
   html {
     height: 100%;
     overflow: hidden;
@@ -195,16 +207,16 @@
   }
 }
 
-/* 主题切换瞬间冻结全站单元素 CSS 过渡 */
+/* Freeze per-element CSS transitions during theme switch */
 html.theme-switching,
 html.theme-switching *,
 html.theme-switching *::before,
 html.theme-switching *::after {
-  /* biome-ignore lint/complexity/noImportantStyles: 主题切换瞬间强制冻结全站过渡，防止表单控件慢半拍 */
+  /* biome-ignore lint/complexity/noImportantStyles: freeze global transitions during theme switch so form controls stay in sync */
   transition: none !important;
 }
 
-/* View Transitions API 圆形扩散主题切换层配置 */
+/* View Transitions API circular reveal layer config for theme switching */
 ::view-transition-old(root),
 ::view-transition-new(root) {
   animation: none;
@@ -217,7 +229,7 @@ html.theme-switching *::after {
   z-index: 9999;
 }
 
-/* 桌面端细滚动条 */
+/* Slim desktop scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -356,7 +368,7 @@ html.theme-switching *::after {
   }
 }
 
-/* 自定义 2D 悬浮色盘样式适配 */
+/* Custom 2D popover color picker styling */
 .zv-color-popover .react-colorful {
   width: 100%;
   height: auto;
@@ -389,7 +401,7 @@ html.theme-switching *::after {
   height: 14px;
 }
 
-/* 暗色模式下收低开启态开关轨道亮度，降低刺眼对比 */
+/* Tone down active switch track brightness in dark mode to reduce glare */
 .dark button[role="switch"][data-state="checked"] {
   background-color: #a1a1aa;
 }

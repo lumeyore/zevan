@@ -1,3 +1,5 @@
+import { translate } from '@/lib/locale-store';
+
 export const GLOBAL_PROJECT_SENTINEL = '__global__';
 
 export interface CallListQuery {
@@ -13,21 +15,23 @@ export interface CallListQuery {
   pageSize?: number;
 }
 
-/** 归一化项目筛选值为后端契约标识 */
+/** Normalize a project filter value to the backend sentinel when targeting global scope. */
 export function normalizeCallProjectQueryValue(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
+  const lower = trimmed.toLowerCase();
   if (
     trimmed === GLOBAL_PROJECT_SENTINEL ||
+    lower === 'global' ||
     trimmed === '全局' ||
-    trimmed.toLowerCase() === 'global'
+    lower === translate('common.global').toLowerCase()
   ) {
     return GLOBAL_PROJECT_SENTINEL;
   }
   return trimmed;
 }
 
-/** 追加去重后的单值或多值查询参数 */
+/** Append deduplicated single or multi-value query parameters */
 function appendMultiQueryParam(
   qs: URLSearchParams,
   key: string,
@@ -47,7 +51,7 @@ function appendMultiQueryParam(
   }
 }
 
-/** 构建调用日志列表查询参数 */
+/** Build query parameters for call log listing */
 export function buildCallListSearchParams(query: CallListQuery = {}): URLSearchParams {
   const qs = new URLSearchParams();
   appendMultiQueryParam(qs, 'project', query.project, normalizeCallProjectQueryValue);

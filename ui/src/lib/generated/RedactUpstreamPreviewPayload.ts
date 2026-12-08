@@ -2,6 +2,6 @@
 import type { UpstreamDef } from "./UpstreamDef";
 
 /**
- * 上游配置草稿脱敏预览请求体
+ * Request body for previewing a redacted upstream config draft.
  */
 export type RedactUpstreamPreviewPayload = { definition: UpstreamDef, };

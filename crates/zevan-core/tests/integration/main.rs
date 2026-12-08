@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-//! Zevan 集成测试单二进制入口，按业务领域组织端到端验证
+//! Single-binary integration test entrypoint organized by domain.
 
 mod auto_routing;
 mod cache_protection;

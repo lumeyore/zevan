@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { ImportCandidate, UpstreamSummary } from '@/lib/api';
 import { validateProjectId } from '@/lib/format';
+import { zhCNImport } from '@/locales/zh-CN/import';
 import {
   buildImportCardGroups,
   buildImportNormalizeTooltip,
@@ -28,6 +29,8 @@ function makeCandidate(overrides: Partial<ImportCandidate>): ImportCandidate {
     suggestedName: 'postgres-dev',
     suggestedScope: 'acme-api',
     sourceLabel: 'Claude Code (.mcp.json)',
+    clientName: 'Claude Code',
+    scopeKind: 'project',
     sourcePath: '/workspace/acme-api/.mcp.json',
     transport: 'stdio',
     command: 'npx',
@@ -501,7 +504,7 @@ describe('import-page deduplication, mtime preselection, diff redaction and coll
     expect(canSelectImportRow(baseRow, existing, projects)).toBe(true);
     expect(isImportRowEffectivelySelected(baseRow, existing, projects)).toBe(true);
 
-    // 改名命中已托管服务（含大小写差异）立即归零 selected
+    // Renaming to collide with a managed service (case-insensitively) clears selected immediately
     const collidedByName = patchImportRowTarget(
       baseRow,
       { name: 'OpenViking' },
@@ -512,7 +515,7 @@ describe('import-page deduplication, mtime preselection, diff redaction and coll
     expect(canSelectImportRow(collidedByName, existing, projects)).toBe(false);
     expect(isImportRowEffectivelySelected(collidedByName, existing, projects)).toBe(false);
 
-    // 改作用域命中已托管项目服务同样立即归零 selected
+    // Changing scope to collide with a managed project service also clears selected immediately
     const collidedByScope = patchImportRowTarget(
       { ...baseRow, name: 'postgres-dev', selected: true },
       { scope: 'ACME-API' },
@@ -521,7 +524,7 @@ describe('import-page deduplication, mtime preselection, diff redaction and coll
     );
     expect(collidedByScope.selected).toBe(false);
 
-    // 改回不冲突名称后重新允许勾选，且不会恢复幽灵勾选
+    // Renaming back to a non-conflicting name re-enables selection without restoring a ghost check
     const renamedBack = patchImportRowTarget(
       collidedByName,
       { name: 'openviking-v2' },
@@ -531,7 +534,7 @@ describe('import-page deduplication, mtime preselection, diff redaction and coll
     expect(renamedBack.selected).toBe(false);
     expect(canSelectImportRow(renamedBack, existing, projects)).toBe(true);
 
-    // 即使存在历史脏 selected: true，统一判定与重复检测也将其排除
+    // Even with stale dirty selected: true, unified checks and duplicate detection exclude it
     const ghostRow: EditableImportCardState = { ...collidedByName, selected: true };
     expect(isImportRowEffectivelySelected(ghostRow, existing, projects)).toBe(false);
     const groups = buildImportCardGroups([
@@ -546,9 +549,13 @@ describe('import-page deduplication, mtime preselection, diff redaction and coll
     );
     expect(dupes.size).toBe(0);
 
-    // 对比卡片徽章文案与已托管禁用勾选交互保持一致
-    const src = fs.readFileSync(path.resolve(process.cwd(), 'src/pages/import-page.tsx'), 'utf8');
-    expect(src).not.toContain('勾选导入后将覆盖');
-    expect(src).toContain('改名或改作用域后可导入');
+    // Keep managed diff badge aligned with disabled selection semantics
+    const diffSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/import-diff-panel.tsx'),
+      'utf8',
+    );
+    expect(diffSrc).toContain("t('import.diff.renameToImport')");
+    expect(zhCNImport['import.diff.renameToImport']).not.toContain('勾选导入后将覆盖');
+    expect(zhCNImport['import.diff.renameToImport']).toContain('改名或改作用域后可导入');
   });
 });

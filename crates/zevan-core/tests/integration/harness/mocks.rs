@@ -1,4 +1,4 @@
-//! 集成测试模拟上游服务与 Node 测试脚本生成器
+//! Mock MCP upstream servers and Node test script generators for integration tests.
 
 use std::{
     fs,
@@ -34,7 +34,7 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use super::bind_ephemeral_listener;
 
-/// 构造带默认查询参数的测试工具定义
+/// Builds a mock MCP tool with a default query argument schema.
 pub(crate) fn make_tool(name: &str, desc: &str) -> Tool {
     let schema = Arc::new(
         json!({
@@ -50,7 +50,7 @@ pub(crate) fn make_tool(name: &str, desc: &str) -> Tool {
     Tool::new(name.to_string(), desc.to_string(), schema)
 }
 
-/// 模拟固定双工具的 Streamable HTTP 上游
+/// Mock Streamable HTTP upstream exposing two fixed tools.
 #[derive(Clone)]
 pub(crate) struct MockHttpUpstream;
 
@@ -89,7 +89,7 @@ impl ServerHandler for MockHttpUpstream {
     }
 }
 
-/// 启动固定工具集的模拟 Streamable HTTP 上游
+/// Starts a mock Streamable HTTP upstream with a fixed tool set.
 pub(crate) async fn start_mock_http_upstream() -> SocketAddr {
     let (listener, addr) = bind_ephemeral_listener().await;
     let cfg = StreamableHttpServerConfig::default().disable_allowed_hosts();
@@ -105,7 +105,7 @@ pub(crate) async fn start_mock_http_upstream() -> SocketAddr {
     addr
 }
 
-/// 模拟自定义工具列表的 Streamable HTTP 上游
+/// Mock Streamable HTTP upstream serving a caller-supplied tool list.
 #[derive(Clone)]
 struct DynamicMockHttpUpstream {
     tools: Vec<Tool>,
@@ -138,7 +138,7 @@ impl ServerHandler for DynamicMockHttpUpstream {
     }
 }
 
-/// 启动自定义工具集的模拟 Streamable HTTP 上游
+/// Starts a mock Streamable HTTP upstream with a custom tool set.
 pub(crate) async fn start_dynamic_http_upstream(tools: Vec<Tool>) -> SocketAddr {
     let (listener, addr) = bind_ephemeral_listener().await;
     let cfg = StreamableHttpServerConfig::default().disable_allowed_hosts();
@@ -167,7 +167,7 @@ struct MockSseState {
     tx: Arc<tokio::sync::Mutex<Option<MockSseSender>>>,
 }
 
-/// 启动模拟旧版 HTTP+SSE 上游
+/// Starts a mock legacy HTTP+SSE upstream server.
 pub(crate) async fn start_mock_legacy_sse_upstream() -> SocketAddr {
     let (listener, addr) = bind_ephemeral_listener().await;
     let state = MockSseState {
@@ -251,7 +251,7 @@ pub(crate) async fn start_mock_legacy_sse_upstream() -> SocketAddr {
     addr
 }
 
-/// 检查给定 PID 进程是否仍存活
+/// Checks whether a process with the given PID is still alive.
 pub(crate) fn is_pid_alive(pid: u32) -> bool {
     #[cfg(windows)]
     {
@@ -272,7 +272,7 @@ pub(crate) fn is_pid_alive(pid: u32) -> bool {
     }
 }
 
-/// 计数模拟 Streamable HTTP 上游，用于探测与离线复检统计
+/// Hit-counting mock Streamable HTTP upstream for probe and offline recheck tests.
 #[derive(Clone)]
 pub(crate) struct CountingHttpUpstream {
     pub server_name: &'static str,
@@ -316,7 +316,7 @@ impl ServerHandler for CountingHttpUpstream {
     }
 }
 
-/// 启动支持优雅关闭的计数模拟 HTTP 上游
+/// Spawns a hit-counting mock HTTP upstream supporting graceful shutdown.
 pub(crate) async fn spawn_counting_http_server(
     listener: TcpListener,
     server_name: &'static str,
@@ -346,7 +346,7 @@ pub(crate) async fn spawn_counting_http_server(
     })
 }
 
-/// 启动可优雅关闭的计数 HTTP 上游并返回地址、命中计数、取消令牌与任务句柄
+/// Starts a cancellable hit-counting HTTP upstream and returns its addr, hit counter, cancel token, and handle.
 pub(crate) async fn start_cancellable_counting_http(
     server_name: &'static str,
     tool_name: &'static str,
@@ -365,7 +365,7 @@ pub(crate) async fn start_cancellable_counting_http(
     (addr, hits, ct, handle)
 }
 
-/// 启动计数远程模拟 HTTP 上游并返回地址与命中计数
+/// Starts a hit-counting mock HTTP upstream and returns its addr and hit counter.
 pub(crate) async fn start_counting_http_upstream(
     tool_name: &'static str,
 ) -> (SocketAddr, Arc<AtomicUsize>) {
@@ -391,7 +391,7 @@ pub(crate) async fn start_counting_http_upstream(
     (addr, hits)
 }
 
-/// 写入参数化本地托管 Node HTTP MCP 服务脚本
+/// Writes a parameterized local managed Node HTTP MCP server script.
 fn write_managed_http_script(
     path: &Path,
     server_name: &str,
@@ -467,7 +467,7 @@ server.listen(port, '127.0.0.1');
     fs::write(path, script).unwrap();
 }
 
-/// 写入带双通道启动日志的托管 Node HTTP MCP 脚本
+/// Writes a managed Node HTTP MCP script emitting both stdout and stderr startup logs.
 pub(crate) fn write_managed_http_node_script(path: &Path) {
     write_managed_http_script(
         path,
@@ -479,7 +479,7 @@ pub(crate) fn write_managed_http_node_script(path: &Path) {
     );
 }
 
-/// 写入静默版托管 Node HTTP MCP 脚本
+/// Writes a quiet managed Node HTTP MCP script.
 pub(crate) fn write_managed_node_http_script(path: &Path) {
     write_managed_http_script(
         path,
@@ -491,7 +491,7 @@ pub(crate) fn write_managed_node_http_script(path: &Path) {
     );
 }
 
-/// 写入参数化 Node STDIO MCP 脚本
+/// Writes a parameterized Node STDIO MCP server script.
 pub(crate) fn write_stdio_mcp_script(
     path: &Path,
     preamble: &str,
@@ -536,7 +536,7 @@ rl.on('line', (line) => {{
     fs::write(path, script).unwrap();
 }
 
-/// 写入启动即落盘哨兵文件的 STDIO 脚本，用于校验冷启与探测不误拉起 STDIO
+/// Writes a STDIO sentinel script that creates a flag file on start to verify probes never spawn STDIO.
 pub(crate) fn write_stdio_sentinel_script(path: &Path, flag_path: &Path) {
     let flag_json = serde_json::to_string(&flag_path.to_string_lossy().to_string()).unwrap();
     write_stdio_mcp_script(

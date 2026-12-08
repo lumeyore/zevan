@@ -2,6 +2,6 @@
 import type { TransportKind } from "./TransportKind";
 
 /**
- * 异常上游实例摘要项
+ * Summary of a failed upstream instance.
  */
 export type FailedInstanceItem = { scope: string, name: string, transport: TransportKind, kind: string, ts: number, message: string, };

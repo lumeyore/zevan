@@ -1,23 +1,23 @@
-# 约束 zevan-import 纯只读、不起子进程与网络
+# Enforce zevan-import as read-only with no subprocesses or networking
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 disallowed-methods = [
-    { path = "std::fs::write", reason = "zevan-import 必须保持纯只读，禁止写盘" },
-    { path = "std::fs::File::create", reason = "zevan-import 必须保持纯只读，禁止创建文件" },
-    { path = "std::fs::File::create_new", reason = "zevan-import 必须保持纯只读，禁止创建文件" },
-    { path = "std::fs::OpenOptions::open", reason = "zevan-import 必须保持纯只读，仅允许 fs::read* 或 File::open" },
-    { path = "std::fs::create_dir", reason = "zevan-import 必须保持纯只读，禁止创建目录" },
-    { path = "std::fs::create_dir_all", reason = "zevan-import 必须保持纯只读，禁止创建目录" },
-    { path = "std::fs::remove_file", reason = "zevan-import 必须保持纯只读，禁止删除文件" },
-    { path = "std::fs::remove_dir", reason = "zevan-import 必须保持纯只读，禁止删除目录" },
-    { path = "std::fs::remove_dir_all", reason = "zevan-import 必须保持纯只读，禁止删除目录" },
-    { path = "std::fs::rename", reason = "zevan-import 必须保持纯只读，禁止重命名文件" },
-    { path = "std::fs::copy", reason = "zevan-import 必须保持纯只读，禁止复制文件" },
-    { path = "std::fs::hard_link", reason = "zevan-import 必须保持纯只读，禁止创建硬链接" },
-    { path = "std::fs::set_permissions", reason = "zevan-import 必须保持纯只读，禁止修改文件权限" },
-    { path = "std::process::Command::new", reason = "zevan-import 禁止拉起子进程" },
-    { path = "std::net::TcpStream::connect", reason = "zevan-import 禁止发起网络连接" },
-    { path = "std::net::TcpListener::bind", reason = "zevan-import 禁止监听网络端口" },
-    { path = "std::net::UdpSocket::bind", reason = "zevan-import 禁止发起网络连接" },
+    { path = "std::fs::write", reason = "zevan-import must remain read-only; disk writes are disallowed" },
+    { path = "std::fs::File::create", reason = "zevan-import must remain read-only; creating files is disallowed" },
+    { path = "std::fs::File::create_new", reason = "zevan-import must remain read-only; creating files is disallowed" },
+    { path = "std::fs::OpenOptions::open", reason = "zevan-import must remain read-only; only fs::read* or File::open is allowed" },
+    { path = "std::fs::create_dir", reason = "zevan-import must remain read-only; creating directories is disallowed" },
+    { path = "std::fs::create_dir_all", reason = "zevan-import must remain read-only; creating directories is disallowed" },
+    { path = "std::fs::remove_file", reason = "zevan-import must remain read-only; removing files is disallowed" },
+    { path = "std::fs::remove_dir", reason = "zevan-import must remain read-only; removing directories is disallowed" },
+    { path = "std::fs::remove_dir_all", reason = "zevan-import must remain read-only; removing directories is disallowed" },
+    { path = "std::fs::rename", reason = "zevan-import must remain read-only; renaming files is disallowed" },
+    { path = "std::fs::copy", reason = "zevan-import must remain read-only; copying files is disallowed" },
+    { path = "std::fs::hard_link", reason = "zevan-import must remain read-only; creating hard links is disallowed" },
+    { path = "std::fs::set_permissions", reason = "zevan-import must remain read-only; modifying file permissions is disallowed" },
+    { path = "std::process::Command::new", reason = "zevan-import must not spawn subprocesses" },
+    { path = "std::net::TcpStream::connect", reason = "zevan-import must not open network connections" },
+    { path = "std::net::TcpListener::bind", reason = "zevan-import must not bind network ports" },
+    { path = "std::net::UdpSocket::bind", reason = "zevan-import must not open network connections" },
 ]

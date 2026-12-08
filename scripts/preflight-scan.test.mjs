@@ -29,7 +29,7 @@ const ip = (...parts) => parts.join('.');
 const scan = (relPath, text, changedLines = 'all') => scanText(relPath, text, { changedLines });
 const hasRule = (findings, ruleId) => findings.some((f) => f.ruleId === ruleId);
 
-test('本机路径：命中个人目录，放行公共目录与占位符', () => {
+test('local-path: matches personal home directories and allows public dirs and placeholders', () => {
   const cases = [
     [String.raw`const p = "C:\Users\alice\work";`, true],
     ['const p = "/Users/alice/work";', true],
@@ -47,7 +47,7 @@ test('本机路径：命中个人目录，放行公共目录与占位符', () =>
   }
 });
 
-test('内网地址：命中私有网段，放行回环与公网地址', () => {
+test('private-ip: matches private ranges and allows loopback and public addresses', () => {
   const cases = [
     ['const h = "192.168.1.10";', true],
     ['const h = "10.0.0.5";', true],
@@ -65,7 +65,7 @@ test('内网地址：命中私有网段，放行回环与公网地址', () => {
   }
 });
 
-test('密钥前缀：命中真实密钥形态，放行占位值，输出摘录已打码', () => {
+test('secret-prefix: matches real secret shapes, allows placeholders, and masks excerpts', () => {
   const cases = [
     ['const k = "sk-live-abcd1234";', true],
     ['const k = "sk_live_abcd1234";', true],
@@ -86,7 +86,7 @@ test('密钥前缀：命中真实密钥形态，放行占位值，输出摘录�
   assert.ok(!finding.message.includes('abcdefghijklmnop1234'));
 });
 
-test('行规则级别：改动行报 BLOCKER，旧行报 WARN，全量模式全部 BLOCKER', () => {
+test('line rule severity: BLOCKER on modified lines, WARN on old lines, all BLOCKER in --all mode', () => {
   const src = ['let old = "10.0.0.5";', 'let added = "192.168.1.10";'].join('\n');
 
   const partial = scan(RS, src, new Set([2]));
@@ -114,7 +114,7 @@ const MULTI_LINE_MACRO = [
   '}',
 ].join('\n');
 
-test('日志脱敏：单行与多行宏中的令牌明文均被检出', () => {
+test('log-token: detects plaintext tokens in single-line and multi-line macros', () => {
   const positives = [
     'tracing::info!(token = %entry_token, "gateway started");',
     'tracing::error!(url = %admin_ui_url, "ready");',
@@ -134,7 +134,7 @@ test('日志脱敏：单行与多行宏中的令牌明文均被检出', () => {
   assert.deepEqual(hit, { ident: 'entry_token', line: 4, startLine: 2, endLine: 6 });
 });
 
-test('日志脱敏：不误判尾号、名称、字符串与非宏调用代码', () => {
+test('log-token: ignores suffixes, names, strings, and non-macro code', () => {
   const negatives = [
     'tracing::info!(token = %token_name, token_suffix = %suffix, "ok");',
     'tracing::info!(entry_token_suffix = %suffix, "ok");',
@@ -156,7 +156,7 @@ test('日志脱敏：不误判尾号、名称、字符串与非宏调用代码',
   assert.ok(!hasRule(scan('ui/src/lib/demo.ts', text), 'log-token'));
 });
 
-test('日志脱敏：多行宏任一行被改动即报 BLOCKER，未触及则报 WARN', () => {
+test('log-token: reports BLOCKER if any line of a multi-line macro changed, otherwise WARN', () => {
   const levelOf = (changedLines) => scan(RS, MULTI_LINE_MACRO, changedLines)[0].level;
 
   assert.equal(levelOf(new Set([4])), 'BLOCKER');
@@ -171,7 +171,7 @@ test('日志脱敏：多行宏任一行被改动即报 BLOCKER，未触及则报
   assert.equal(finding.location, `${RS}:4`);
 });
 
-test('splitRustText：保持长度，分离代码与字符串，保留生命周期标记', () => {
+test('splitRustText: preserves length, separates code and strings, and keeps lifetimes', () => {
   const src = [
     'let a = "x(y)"; // tail ) here',
     "let c = ')'; /* ( */ let r = r#\"a\"b\"#;",
@@ -187,7 +187,7 @@ test('splitRustText：保持长度，分离代码与字符串，保留生命周�
   assert.ok(strings.includes('x(y)') && strings.includes('a"b') && strings.includes('q'));
 });
 
-test('分层边界：zevan-import 禁止引用 tokio 与 reqwest，其余交给 clippy', () => {
+test('layering: zevan-import forbids tokio and reqwest while delegating other rules to clippy', () => {
   const importRs = 'crates/zevan-import/src/scan.rs';
   assert.ok(hasRule(scan(importRs, 'use tokio::fs;'), 'import-runtime-dep'));
   assert.ok(hasRule(scan(importRs, 'let r = reqwest::get(url);'), 'import-runtime-dep'));
@@ -204,7 +204,7 @@ test('分层边界：zevan-import 禁止引用 tokio 与 reqwest，其余交给 
   }
 });
 
-test('分层边界：zevan-import 清单禁止声明 tokio 与 reqwest 依赖', () => {
+test('layering: zevan-import manifest forbids tokio and reqwest dependencies', () => {
   const manifest = 'crates/zevan-import/Cargo.toml';
   const positives = [
     'tokio = "1"',
@@ -224,7 +224,7 @@ test('分层边界：zevan-import 清单禁止声明 tokio 与 reqwest 依赖', 
   assert.deepEqual(scan('crates/zevan-core/Cargo.toml', 'tokio = "1"'), []);
 });
 
-test('前端分层：子组件禁止反向 import @/App', () => {
+test('frontend layering: child components must not import @/App', () => {
   const positives = ["import { App } from '@/App';", 'import { App } from "@/App";'];
   for (const text of positives) {
     assert.ok(hasRule(scan('ui/src/pages/home.tsx', text), 'ui-import-app'), text);
@@ -235,7 +235,7 @@ test('前端分层：子组件禁止反向 import @/App', () => {
   assert.deepEqual(scan('crates/zevan-core/src/demo.rs', "from '@/App'"), []);
 });
 
-test('规则委托：fetch 与 EventSource 由 Biome 拦截，写盘与子进程由 clippy 拦截', () => {
+test('rule delegation: Biome blocks fetch/EventSource and clippy blocks disk writes/subprocesses', () => {
   assert.deepEqual(scan('ui/src/pages/home.tsx', "fetch('/api/v1/x');\nnew EventSource('/events');"), []);
   assert.deepEqual(
     scan('ui/src/pages/home.tsx', "window.fetch('/x');\nnew globalThis.EventSource('/e');"),
@@ -273,7 +273,7 @@ test('规则委托：fetch 与 EventSource 由 Biome 拦截，写盘与子进程
   }
 });
 
-test('夹具白名单：按文件、规则与命中文本精确放行', () => {
+test('fixture allowlist: allows exact file, ruleId, and matched text entries only', () => {
   const allowed = [
     String.raw`const p = "C:\Users\alice\work";`,
     'const p = "/Users/alice/work";',
@@ -304,7 +304,7 @@ test('夹具白名单：按文件、规则与命中文本精确放行', () => {
   assert.ok(FIXTURE_ALLOWLIST.every((e) => e.file === FIXTURE_REL && e.text.length > 0));
 });
 
-test('自扫描：技能目录与脚本目录下的全部文件不再被整体跳过且扫描结果为空', () => {
+test('self-scan: skills and scripts directories are scanned cleanly with zero findings', () => {
   const collected = [];
   const walk = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -325,7 +325,7 @@ test('自扫描：技能目录与脚本目录下的全部文件不再被整体�
   }
 });
 
-test('评审提示：识别评审时会被执行或读取的改动文件', () => {
+test('review notice: detects modified files executed or read as instructions during review', () => {
   const files = [
     '.agents/skills/zevan-code-review/SKILL.md',
     'AGENTS.md',
@@ -345,14 +345,14 @@ test('评审提示：识别评审时会被执行或读取的改动文件', () =>
   assert.deepEqual(findReviewSensitivePaths(['README.md']), []);
 });
 
-test('生成产物：图标有改动但生成脚本未改时提示', () => {
+test('generated assets: warns when icons change without modifying the generator script', () => {
   const icon = 'apps/zevan-desktop/icons/icon.png';
   assert.equal(checkGeneratedIcons([icon])?.level, 'WARN');
   assert.equal(checkGeneratedIcons([icon, 'ui/scripts/gen-icons.mjs']), null);
   assert.equal(checkGeneratedIcons(['README.md']), null);
 });
 
-test('parseUnifiedDiffChangedLines：解析多块、单行块与新文件', () => {
+test('parseUnifiedDiffChangedLines: parses multi-hunk, single-line hunk, and new files', () => {
   const diff = [
     'diff --git a/crates/zevan-core/src/a.rs b/crates/zevan-core/src/a.rs',
     '--- a/crates/zevan-core/src/a.rs',
@@ -380,7 +380,7 @@ test('parseUnifiedDiffChangedLines：解析多块、单行块与新文件', () =
   assert.deepEqual(Array.from(map.get('docs/new.md')), [1, 2, 3]);
 });
 
-test('parseUnifiedDiffChangedLines：删除文件、纯重命名与内容行不影响解析', () => {
+test('parseUnifiedDiffChangedLines: handles deleted files, pure renames, and tricky content lines', () => {
   const diff = [
     'diff --git a/gone.rs b/gone.rs',
     '--- a/gone.rs',
@@ -410,17 +410,17 @@ test('parseUnifiedDiffChangedLines：删除文件、纯重命名与内容行不�
   assert.deepEqual(Array.from(map.get('tricky.txt')), [4, 5, 10]);
 });
 
-test('parseArgs：默认相对 master，三种模式互斥', () => {
+test('parseArgs: defaults to master and enforces mutual exclusion among modes', () => {
   assert.deepEqual(parseArgs([]), { mode: 'base', baseRef: 'master' });
   assert.deepEqual(parseArgs(['--base', 'develop']), { mode: 'base', baseRef: 'develop' });
   assert.deepEqual(parseArgs(['--staged']), { mode: 'staged', baseRef: 'master' });
   assert.deepEqual(parseArgs(['--all']), { mode: 'all', baseRef: 'master' });
 
-  assert.throws(() => parseArgs(['--staged', '--all']), /只能选择其一/);
-  assert.throws(() => parseArgs(['--base', 'dev', '--staged']), /只能选择其一/);
-  assert.throws(() => parseArgs(['--base']), /--base 需要/);
-  assert.throws(() => parseArgs(['--base', '--staged']), /--base 需要/);
-  assert.throws(() => parseArgs(['--unknown']), /未知参数/);
+  assert.throws(() => parseArgs(['--staged', '--all']), /mutually exclusive/);
+  assert.throws(() => parseArgs(['--base', 'dev', '--staged']), /mutually exclusive/);
+  assert.throws(() => parseArgs(['--base']), /--base requires/);
+  assert.throws(() => parseArgs(['--base', '--staged']), /--base requires/);
+  assert.throws(() => parseArgs(['--unknown']), /Unknown argument/);
 });
 
 const GIT_ENV = {
@@ -483,20 +483,20 @@ function runCli(repo, ...args) {
   return { code: result.status, out: result.stdout, err: result.stderr, findings };
 }
 
-test('--base：master 工作区干净时不扫描任何文件，不回退全仓', () => {
+test('--base: scans nothing on a clean master worktree without falling back to full scan', () => {
   const repo = makeRepo();
   const run = runCli(repo);
   assert.equal(run.code, 0);
   assert.deepEqual(run.findings, []);
-  assert.match(run.out, /没有需要扫描的改动/);
-  assert.match(run.out, /相对 master/);
+  assert.match(run.out, /No changes to scan/);
+  assert.match(run.out, /against master/);
 
   const all = runCli(repo, '--all');
   assert.equal(all.code, 1);
   assert.deepEqual(all.findings, ['crates/zevan-core/src/old.rs:1 BLOCKER']);
 });
 
-test('--base：合并分支提交、工作区改动与未跟踪文件，只对改动行报 BLOCKER', () => {
+test('--base: combines branch commits, worktree edits, and untracked files; BLOCKER only on changed lines', () => {
   const repo = makeRepo();
   git(repo, 'checkout', '-q', '-b', 'feature');
   writeFile(
@@ -530,19 +530,19 @@ test('--base：合并分支提交、工作区改动与未跟踪文件，只对�
   assert.ok(all.findings.includes('crates/zevan-core/src/old.rs:1 BLOCKER'));
 });
 
-test('--base：基准分支不存在时报错退出', () => {
+test('--base: exits with error when base ref does not exist', () => {
   const repo = makeRepo();
   const run = runCli(repo, '--base', 'no-such-branch');
   assert.equal(run.code, 2);
-  assert.match(run.err, /无法解析基准分支 no-such-branch/);
-  assert.throws(() => resolveBase(repo, 'no-such-branch'), /无法解析基准分支/);
+  assert.match(run.err, /Unable to resolve base ref no-such-branch/);
+  assert.throws(() => resolveBase(repo, 'no-such-branch'), /Unable to resolve base ref/);
 
   const resolved = resolveBase(repo, 'master');
   assert.equal(resolved.ref, 'master');
   assert.equal(resolved.mergeBase, git(repo, 'rev-parse', 'HEAD').trim());
 });
 
-test('--base：基准分支前进后以 merge-base 为准，不把 master 的新提交当作改动', () => {
+test('--base: uses merge-base after base advances without flagging new master commits', () => {
   const repo = makeRepo();
   git(repo, 'checkout', '-q', '-b', 'feature');
   writeFile(repo, 'crates/zevan-core/src/mine.rs', 'fn mine() {}\n');
@@ -557,7 +557,7 @@ test('--base：基准分支前进后以 merge-base 为准，不把 master 的新
   assert.deepEqual(runCli(repo).findings, []);
 });
 
-test('--base：纯重命名的文件按旧行处理，只报 WARN', () => {
+test('--base: treats pure renames as untouched lines and reports WARN only', () => {
   const repo = makeRepo();
   git(repo, 'checkout', '-q', '-b', 'feature');
   git(repo, 'mv', 'crates/zevan-core/src/old.rs', 'crates/zevan-core/src/moved.rs');
@@ -568,7 +568,7 @@ test('--base：纯重命名的文件按旧行处理，只报 WARN', () => {
   assert.deepEqual(run.findings, ['crates/zevan-core/src/moved.rs:1 WARN']);
 });
 
-test('--staged：只扫描暂存区内容与暂存的改动行', () => {
+test('--staged: scans only staged content and staged modified lines', () => {
   const repo = makeRepo();
   writeFile(repo, 'crates/zevan-core/src/clean.rs', 'fn clean() {}\nlet staged = "192.168.1.10";\n');
   git(repo, 'add', 'crates/zevan-core/src/clean.rs');
@@ -580,9 +580,9 @@ test('--staged：只扫描暂存区内容与暂存的改动行', () => {
   assert.deepEqual(run.findings, ['crates/zevan-core/src/clean.rs:2 BLOCKER']);
 });
 
-test('评审提示：改动含技能、脚本或钩子配置时输出提示，全量模式不输出', () => {
+test('review notice: prints notice for skills, scripts, or hook changes and omits it in --all mode', () => {
   const repo = makeRepo();
-  assert.doesNotMatch(runCli(repo).out, /评审提示/);
+  assert.doesNotMatch(runCli(repo).out, /Review Notice/);
 
   writeFile(repo, 'scripts/helper.mjs', 'export const x = 1;\n');
   writeFile(repo, 'AGENTS.md', '# demo\n');
@@ -590,17 +590,17 @@ test('评审提示：改动含技能、脚本或钩子配置时输出提示，�
   writeFile(repo, 'ui/package.json', '{}\n');
   const run = runCli(repo);
   assert.equal(run.code, 0);
-  assert.match(run.out, /\[评审提示\]/);
+  assert.match(run.out, /\[Review Notice\]/);
   assert.match(run.out, /- AGENTS\.md/);
   assert.match(run.out, /- scripts\/helper\.mjs/);
   assert.match(run.out, /- ui\/scripts\/gen\.mjs/);
   assert.match(run.out, /- ui\/package\.json/);
-  assert.match(run.out, /使用 master 上的 AGENTS\.md、技能和脚本/);
+  assert.match(run.out, /use AGENTS\.md, skills, and scripts from master/);
 
-  assert.doesNotMatch(runCli(repo, '--all').out, /评审提示/);
+  assert.doesNotMatch(runCli(repo, '--all').out, /Review Notice/);
 });
 
-test('构建守卫：缺少 ui/dist/.gitkeep 时报 BLOCKER', () => {
+test('build guard: reports BLOCKER when ui/dist/.gitkeep is missing', () => {
   const repo = makeRepo();
   fs.rmSync(path.join(repo, 'ui/dist/.gitkeep'));
   const run = runCli(repo);
@@ -608,11 +608,11 @@ test('构建守卫：缺少 ui/dist/.gitkeep 时报 BLOCKER', () => {
   assert.deepEqual(run.findings, ['ui/dist/.gitkeep BLOCKER']);
 });
 
-test('核心热点提示：触及 crates/zevan-core/src/state/ 下模块时输出提示', () => {
+test('core hotspot notice: prints hint when crates/zevan-core/src/state/ modules change', () => {
   const repo = makeRepo();
   writeFile(repo, 'crates/zevan-core/src/state/config_coord.rs', 'pub fn ok() {}\n');
   const run = runCli(repo);
   assert.equal(run.code, 0);
-  assert.match(run.out, /\[触及核心热点提示\]/);
+  assert.match(run.out, /\[Core Hotspot Notice\]/);
   assert.match(run.out, /crates\/zevan-core\/src\/state\//);
 });

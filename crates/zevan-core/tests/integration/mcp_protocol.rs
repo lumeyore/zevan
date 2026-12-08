@@ -1,4 +1,4 @@
-//! MCP 协议版本兼容、客户端身份优先级、并发进度路由与空闲超时取消集成测试
+//! Integration tests for MCP protocol version compatibility, client identity priority, progress routing, and idle-timeout cancellation.
 
 use std::{
     net::SocketAddr,
@@ -110,7 +110,7 @@ async fn protocol_result_type_and_client_identity_verification() {
     .await;
     h.assert_probe_ok("global", "legacy-ov").await;
 
-    // 场景 A：2026-07-28 内联客户端配合命名令牌 antigravity，补齐 resultType=complete
+    // Case A: 2026-07-28 inline client with named token antigravity fills resultType=complete
     let inline_meta = json!({
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
         "io.modelcontextprotocol/clientInfo": { "name": "antigravity-agent", "version": "1.0.0" },
@@ -140,7 +140,7 @@ async fn protocol_result_type_and_client_identity_verification() {
         "legacy-ok:find"
     );
 
-    // 场景 B & C：2025-03-26 客户端响应不带 resultType，身份按 clientInfo 与令牌名回退
+    // Cases B & C: 2025-03-26 client omits resultType and falls back across clientInfo and token name
     for (client_name, version, req_id, check_strip) in [
         ("MyCustomIDE", "2.1.0", 202, true),
         ("", "0.0.1", 302, false),
@@ -171,7 +171,7 @@ async fn protocol_result_type_and_client_identity_verification() {
         assert_eq!(call_json["result"]["content"][0]["text"], "legacy-ok:find");
     }
 
-    // 核查调用日志按客户端筛选与归属
+    // Verify call audit logs filter and attribute accurately per client
     for expected_client in ["antigravity", "MyCustomIDE", "default"] {
         let calls = h
             .admin_get(&format!("/calls?agent={expected_client}"))
@@ -185,7 +185,7 @@ async fn protocol_result_type_and_client_identity_verification() {
         assert_eq!(arr[0]["agent"], expected_client);
     }
 
-    // 校验 `DELETE /api/v1/calls` 令牌隔离、删除数与总览归零
+    // Verify DELETE /api/v1/calls token isolation, deleted count, and overview reset
     let clear_unauth = h
         .http
         .delete(format!("{}/api/v1/calls", h.base_url))
@@ -211,7 +211,7 @@ async fn protocol_result_type_and_client_identity_verification() {
     h.shutdown().await;
 }
 
-/// D1 回归测试：并发相同 progressToken 的两个客户端各自仅收到自身进度且 token 还原一致
+/// Verifies concurrent clients sharing a `progressToken` each receive only their own progress with restored tokens.
 #[tokio::test]
 async fn d1_progress_routing_isolates_concurrent_clients_with_same_token() {
     #[derive(Clone)]
@@ -355,7 +355,7 @@ async fn d1_progress_routing_isolates_concurrent_clients_with_same_token() {
     h.shutdown().await;
 }
 
-/// D5 回归测试：慢上游空闲超时取消、持续进度重置计时与下游主动取消清理进度路由
+/// Verifies idle-timeout cancellation on stalled upstreams, progress timer resets, and downstream cancel cleanup.
 #[tokio::test]
 async fn d5_idle_timeout_cancels_stalled_upstream_resets_on_progress_and_cleans_on_cancel() {
     #[derive(Clone)]
@@ -465,7 +465,7 @@ async fn d5_idle_timeout_cancels_stalled_upstream_resets_on_progress_and_cleans_
     let stall_tool = find_tool("stall");
     let steady_tool = find_tool("steady_progress");
 
-    // 场景 1：无进度慢上游触发空闲超时并通知上游取消
+    // Case 1: stalled upstream without progress triggers idle timeout and sends upstream cancel
     let timeout_err = cli
         .peer()
         .call_tool(CallToolRequestParams::new(stall_tool.clone()))
@@ -477,7 +477,7 @@ async fn d5_idle_timeout_cancels_stalled_upstream_resets_on_progress_and_cleans_
     assert_eq!(h.gw.state.upstream_pool.active_progress_route_count(), 0);
     assert!(entered_stall_rx.try_recv().is_ok());
 
-    // 场景 2：持续进度重置计时器使总耗时超单次超时仍成功
+    // Case 2: steady progress notifications reset the idle timer so total duration can exceed a single timeout
     let steady_res = cli
         .peer()
         .call_tool(CallToolRequestParams::new(steady_tool))
@@ -487,7 +487,7 @@ async fn d5_idle_timeout_cancels_stalled_upstream_resets_on_progress_and_cleans_
     assert!(rec.progress_events.lock().len() >= 5);
     assert_eq!(h.gw.state.upstream_pool.active_progress_route_count(), 0);
 
-    // 场景 3：下游主动取消向上游传播并清理进度路由
+    // Case 3: downstream cancellation propagates upstream and cleans up progress routes
     h.gw.state
         .set_call_idle_timeout_override(Some(Duration::from_secs(10)));
     let req = ClientRequest::CallToolRequest(CallToolRequest::new(CallToolRequestParams::new(

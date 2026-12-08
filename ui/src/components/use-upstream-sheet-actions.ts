@@ -17,6 +17,7 @@ import {
   updateUpstream,
 } from '@/lib/api';
 import { formatConnectionError, formatDuration, getErrorMessage } from '@/lib/format';
+import { formatPlural, translate } from '@/lib/locale-store';
 import { appToast } from '@/lib/toast';
 import { validateUpstreamSlug } from '@/lib/upstream-json';
 
@@ -42,7 +43,7 @@ export interface UpstreamSheetActionsOptions {
   onSaved: (saved?: UpstreamSavedContext) => void;
 }
 
-/** 管理上游配置抽屉的托管预检、连接测试、保存与删除异步动作 */
+/** Manage managed-runtime preflight, connectivity testing, save, and delete async actions for upstream drawer */
 export function useUpstreamSheetActions({
   open,
   isEdit,
@@ -153,16 +154,19 @@ export function useUpstreamSheetActions({
       if (!mountedRef.current || seq !== preflightSeqRef.current) return;
       setPreflightResult(res);
       if (res.available) {
-        appToast.success('托管环境预检通过');
+        appToast.success(translate('upstreamsForm.actions.preflightPassedToast'));
       } else {
-        appToast.error('托管环境预检未通过', res.error || '请检查启动命令与端口状态');
+        appToast.error(
+          translate('upstreamsForm.actions.preflightFailedToast'),
+          res.error || translate('upstreamsForm.actions.preflightCheckHint'),
+        );
       }
     } catch (err: unknown) {
       if (!mountedRef.current || seq !== preflightSeqRef.current) return;
       const msg = getErrorMessage(err);
       setPreflightError(msg);
       setPreflightResult(null);
-      appToast.error('预检请求失败', msg);
+      appToast.error(translate('upstreamsForm.actions.preflightReqFailed'), msg);
     } finally {
       if (mountedRef.current && seq === preflightSeqRef.current) {
         setPreflightLoading(false);
@@ -193,17 +197,27 @@ export function useUpstreamSheetActions({
       if (res.ok) {
         setTestBtnState('success');
         appToast.success(
-          `握手成功 (${formatDuration(res.durationMs)})`,
-          `已探测 ${res.tools.length} 项工具`,
+          translate('upstreamsForm.actions.handshakePassed', {
+            duration: formatDuration(res.durationMs),
+          }),
+          formatPlural(res.tools.length, {
+            one: translate('upstreamsForm.actions.detectedToolsOne', { count: res.tools.length }),
+            other: translate('upstreamsForm.actions.detectedToolsOther', {
+              count: res.tools.length,
+            }),
+          }),
         );
       } else {
         setTestBtnState('error');
-        appToast.error('连接测试失败', formatConnectionError(res.error).summary);
+        appToast.error(
+          translate('upstreamsForm.actions.testFailed'),
+          formatConnectionError(res.error).summary,
+        );
       }
     } catch (err: unknown) {
       if (!mountedRef.current || seq !== testSeqRef.current) return;
       setTestBtnState('error');
-      appToast.error('测试请求异常', getErrorMessage(err));
+      appToast.error(translate('upstreamsForm.actions.testReqError'), getErrorMessage(err));
     } finally {
       if (mountedRef.current && seq === testSeqRef.current) {
         testTimerRef.current = setTimeout(() => {
@@ -245,9 +259,9 @@ export function useUpstreamSheetActions({
       const autoProbing = res.autoProbing;
       setSaveBtnState('success');
       if (autoProbing) {
-        appToast.toolMutationSuccess('已保存，正在后台探测工具目录…');
+        appToast.toolMutationSuccess(translate('upstreamsForm.actions.savedProbing'));
       } else {
-        appToast.toolMutationSuccess('配置已保存');
+        appToast.toolMutationSuccess(translate('upstreamsForm.actions.savedToast'));
       }
       saveTimerRef.current = setTimeout(() => {
         saveTimerRef.current = null;
@@ -260,7 +274,7 @@ export function useUpstreamSheetActions({
       if (!mountedRef.current || seq !== saveSeqRef.current) return;
       savingRef.current = false;
       setSaveBtnState('error');
-      appToast.error('保存失败', getErrorMessage(err));
+      appToast.error(translate('upstreamsForm.actions.saveFailedToast'), getErrorMessage(err));
       saveTimerRef.current = setTimeout(() => {
         saveTimerRef.current = null;
         if (!mountedRef.current || seq !== saveSeqRef.current) return;
@@ -275,13 +289,15 @@ export function useUpstreamSheetActions({
     try {
       await deleteUpstream(detail.scope, detail.name, detail.revision);
       if (!mountedRef.current) return;
-      appToast.toolMutationSuccess(`已删除服务 ${detail.name}`);
+      appToast.toolMutationSuccess(
+        translate('upstreamsForm.actions.deletedToast', { name: detail.name }),
+      );
       setConfirmDeleteOpen(false);
       onOpenChange(false);
       onSaved();
     } catch (err: unknown) {
       if (!mountedRef.current) return;
-      appToast.error('删除失败', getErrorMessage(err));
+      appToast.error(translate('upstreamsForm.actions.deleteFailedToast'), getErrorMessage(err));
     } finally {
       if (mountedRef.current) setDeleting(false);
     }

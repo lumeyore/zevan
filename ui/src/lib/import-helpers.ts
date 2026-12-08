@@ -1,13 +1,17 @@
 import type {
   ImportCandidate,
+  ImportScopeKind,
+  ResolvedLanguage,
   ScanResult,
   ShareScope,
   TransportKind,
   UpstreamSummary,
 } from '@/lib/api';
 import { validateProjectId } from '@/lib/format';
+import { selectPluralTemplate } from '@/lib/locale-core';
+import { getActiveLocale, translateForLocale } from '@/lib/locale-store';
 
-/** 可对比的配置脱敏字段集合 */
+/** Comparable redacted configuration fields */
 export interface ComparableImportConfigInput {
   transport: TransportKind;
   command?: string | null;
@@ -18,14 +22,16 @@ export interface ComparableImportConfigInput {
   headers?: Record<string, string>;
 }
 
-/** 导入候选变体的单个来源信息 */
+/** Single source record attached to a grouped import variant. */
 export interface ImportVariantSource {
   sourceLabel: string;
+  clientName?: string;
+  scopeKind?: ImportScopeKind;
   sourcePath: string;
   sourceModifiedAt?: number | null;
 }
 
-/** 按内容指纹聚合的导入候选变体 */
+/** Import candidate variant grouped by content fingerprint */
 export interface ImportCandidateVariant {
   fingerprint: string;
   representative: ImportCandidate;
@@ -35,7 +41,7 @@ export interface ImportCandidateVariant {
 
 export type ImportCardKind = 'single' | 'merged' | 'conflict';
 
-/** 按作用域与服务名归并后的导入分组 */
+/** Import group merged by scope and service name */
 export interface ImportCardGroup {
   id: string;
   kind: ImportCardKind;
@@ -47,7 +53,7 @@ export interface ImportCardGroup {
   initialManagedUpstream: UpstreamSummary | null;
 }
 
-/** 导入列表行的可编辑状态 */
+/** Editable state for an import list row */
 export interface EditableImportCardState {
   selected: boolean;
   scope: string;
@@ -61,20 +67,20 @@ export interface EditableImportCardState {
   testOutcome?: { ok: boolean; msg: string };
 }
 
-/** 并排配置对比中的单行键值 */
+/** Single key-value row in side-by-side config comparison */
 export interface AlignedConfigFieldRow {
   key: string;
   values: Array<string | null>;
   differs: boolean;
 }
 
-/** 配置导入来源客户端筛选摘要 */
+/** Client filter summary for config import sources */
 export interface ImportClientFilterSummary {
   hitClients: Array<{ client: string; count: number }>;
   unhitClients: Array<{ client: string; paths: string[] }>;
 }
 
-/** 将导入候选转换为后端脱敏后的可对比展示配置 */
+/** Convert an import candidate into comparable redacted config from backend */
 export function toRedactedComparableConfig(c: ImportCandidate): ComparableImportConfigInput {
   return {
     transport: c.transport,
@@ -87,12 +93,12 @@ export function toRedactedComparableConfig(c: ImportCandidate): ComparableImport
   };
 }
 
-/** 读取后端产出的导入候选项脱敏端点摘要 */
+/** Read backend-generated redacted endpoint summary for an import candidate */
 export function formatRedactedImportEndpoint(candidate: Pick<ImportCandidate, 'redacted'>): string {
   return candidate.redacted.endpointSummary;
 }
 
-/** 提取单份已脱敏配置的结构化字段映射 */
+/** Extract structured field map from a single redacted configuration */
 function extractComparableConfigMap(cfg: ComparableImportConfigInput): {
   baseFields: Partial<Record<'transport' | 'command' | 'args' | 'cwd' | 'url', string>>;
   envFields: Map<string, string>;
@@ -125,7 +131,7 @@ function extractComparableConfigMap(cfg: ComparableImportConfigInput): {
   return { baseFields, envFields, headerFields };
 }
 
-/** 构建多份配置严格对齐的脱敏键值对比行 */
+/** Build aligned redacted key-value comparison rows across multiple configs */
 export function buildSideBySideConfigComparison(
   configs: readonly ComparableImportConfigInput[],
 ): AlignedConfigFieldRow[] {
@@ -165,7 +171,7 @@ export function buildSideBySideConfigComparison(
   return rows;
 }
 
-/** 归一化导入作用域用于大小写无关匹配 */
+/** Normalize import scope for case-insensitive matching */
 export function normalizeImportScopeKey(
   rawScope: string,
   projects?: ReadonlyArray<{ id: string }>,
@@ -181,7 +187,7 @@ export function normalizeImportScopeKey(
   return lower;
 }
 
-/** 解析提交给后端接口的目标作用域值 */
+/** Resolve target scope value submitted to backend APIs */
 export function resolveTargetScopeValue(
   rawScope: string,
   projects?: ReadonlyArray<{ id: string }>,
@@ -195,7 +201,7 @@ export function resolveTargetScopeValue(
   return trimmed;
 }
 
-/** 生成作用域与服务名的去重主键 */
+/** Build deduplication key from scope and service name */
 export function buildImportIdentityKey(
   scope: string,
   name: string,
@@ -204,16 +210,39 @@ export function buildImportIdentityKey(
   return `${normalizeImportScopeKey(scope, projects)}::${name.trim().toLowerCase()}`;
 }
 
-/** 提取来源标签中的客户端名称 */
-export function extractImportClientName(sourceLabelOrKind: string): string {
-  const trimmed = sourceLabelOrKind.trim();
-  if (!trimmed) return '未知来源';
+/** Extract client name from structured metadata first, falling back to legacy labels. */
+export function extractImportClientName(
+  source: string | Pick<ImportVariantSource, 'clientName' | 'sourceLabel'>,
+  locale?: ResolvedLanguage,
+): string {
+  if (typeof source !== 'string') {
+    const structured = source.clientName?.trim();
+    if (structured) return structured;
+    return extractImportClientName(source.sourceLabel, locale);
+  }
+  const trimmed = source.trim();
+  if (!trimmed) return translateForLocale('common.unknownSource', undefined, locale);
   const idx = trimmed.indexOf('(');
   const head = idx > 0 ? trimmed.slice(0, idx).trim() : trimmed;
   return head || trimmed;
 }
 
-/** 将绝对路径中的用户主目录缩写为波浪号短路径 */
+/** Build a localized client + scope display label from structured import fields. */
+export function formatImportSourceLabel(
+  source: Pick<ImportVariantSource, 'clientName' | 'scopeKind' | 'sourceLabel'>,
+  locale?: ResolvedLanguage,
+): string {
+  const client = source.clientName?.trim();
+  if (client && source.scopeKind) {
+    const scopeKey = source.scopeKind === 'project' ? 'import.scope.project' : 'import.scope.user';
+    const scope = translateForLocale(scopeKey, undefined, locale);
+    return translateForLocale('import.sourceWithScope', { client, scope }, locale);
+  }
+  if (client) return client;
+  return source.sourceLabel.trim() || translateForLocale('common.unknownSource', undefined, locale);
+}
+
+/** Shorten absolute paths by replacing user home prefix with tilde */
 export function shortenImportPath(rawPath: string): string {
   const normalized = rawPath.trim().replace(/\\/g, '/');
   if (!normalized) return '';
@@ -224,21 +253,53 @@ export function shortenImportPath(rawPath: string): string {
   return normalized;
 }
 
-/** 格式化来源配置文件的相对修改时间 */
-export function formatImportSourceMtime(tsMs?: number | null, nowMs = Date.now()): string | null {
+/** Format the relative modification time of a scanned source file in the active locale. */
+export function formatImportSourceMtime(
+  tsMs?: number | null,
+  nowMs = Date.now(),
+  locale?: ResolvedLanguage,
+): string | null {
   if (tsMs == null || !Number.isFinite(tsMs) || tsMs <= 0) return null;
+  const resolvedLocale = locale ?? getActiveLocale();
   const diffSec = Math.max(0, Math.floor((nowMs - tsMs) / 1000));
-  if (diffSec < 60) return '刚刚';
+  if (diffSec < 60) return translateForLocale('time.justNow', undefined, resolvedLocale);
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin} 分钟前`;
+  if (diffMin < 60) {
+    return selectPluralTemplate(
+      diffMin,
+      {
+        one: translateForLocale('time.minutesAgoOne', { count: diffMin }, resolvedLocale),
+        other: translateForLocale('time.minutesAgoOther', { count: diffMin }, resolvedLocale),
+      },
+      resolvedLocale,
+    );
+  }
   const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `${diffHour} 小时前`;
+  if (diffHour < 24) {
+    return selectPluralTemplate(
+      diffHour,
+      {
+        one: translateForLocale('time.hoursAgoOne', { count: diffHour }, resolvedLocale),
+        other: translateForLocale('time.hoursAgoOther', { count: diffHour }, resolvedLocale),
+      },
+      resolvedLocale,
+    );
+  }
   const diffDay = Math.floor(diffHour / 24);
-  if (diffDay < 30) return `${diffDay} 天前`;
-  return new Date(tsMs).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' });
+  if (diffDay < 30) {
+    return selectPluralTemplate(
+      diffDay,
+      {
+        one: translateForLocale('time.daysAgoOne', { count: diffDay }, resolvedLocale),
+        other: translateForLocale('time.daysAgoOther', { count: diffDay }, resolvedLocale),
+      },
+      resolvedLocale,
+    );
+  }
+  return new Date(tsMs).toLocaleDateString(resolvedLocale, { month: '2-digit', day: '2-digit' });
 }
 
-/** 查找与指定作用域和服务名匹配的现有托管服务 */
+/** Find an existing managed service matching the given scope and name */
 export function findManagedUpstream(
   scope: string,
   name: string,
@@ -257,7 +318,7 @@ export function findManagedUpstream(
   );
 }
 
-/** 按作用域、名称与内容指纹聚合扫描候选并预选最近修改变体 */
+/** Group scan candidates by scope, name, and content fingerprint, preselecting the newest variant */
 export function buildImportCardGroups(
   candidates: readonly ImportCandidate[],
   existingUpstreams: readonly UpstreamSummary[] = [],
@@ -327,6 +388,8 @@ export function buildImportCardGroups(
       ) {
         vBucket.sources.push({
           sourceLabel: cand.sourceLabel,
+          clientName: cand.clientName,
+          scopeKind: cand.scopeKind,
           sourcePath: cand.sourcePath,
           sourceModifiedAt: candMtime,
         });
@@ -371,7 +434,7 @@ export function buildImportCardGroups(
   });
 }
 
-/** 判定导入行是否允许勾选与导入 */
+/** Determine whether an import row can be selected and imported */
 export function canSelectImportRow(
   row: Pick<EditableImportCardState, 'scope' | 'name'> | undefined,
   existingUpstreams: readonly UpstreamSummary[],
@@ -381,7 +444,7 @@ export function canSelectImportRow(
   return findManagedUpstream(row.scope, row.name, existingUpstreams, projects) === null;
 }
 
-/** 判定导入行当前是否处于有效勾选状态 */
+/** Determine whether an import row is currently actively selected */
 export function isImportRowEffectivelySelected(
   row: Pick<EditableImportCardState, 'selected' | 'scope' | 'name'> | undefined,
   existingUpstreams: readonly UpstreamSummary[],
@@ -390,7 +453,7 @@ export function isImportRowEffectivelySelected(
   return Boolean(row?.selected) && canSelectImportRow(row, existingUpstreams, projects);
 }
 
-/** 更新导入行目标作用域或名称，命中已托管冲突时立即归零勾选 */
+/** Update row target scope or name, clearing selection immediately on managed conflict */
 export function patchImportRowTarget(
   row: EditableImportCardState,
   patch: Partial<Pick<EditableImportCardState, 'scope' | 'name'>>,
@@ -403,7 +466,7 @@ export function patchImportRowTarget(
     : { ...next, selected: false };
 }
 
-/** 检测当前勾选项中重名的分组 ID 集合 */
+/** Detect group IDs with duplicate names among currently selected rows */
 export function detectDuplicateSelectedKeys(
   groups: readonly ImportCardGroup[],
   rows: Record<string, EditableImportCardState>,
@@ -429,55 +492,72 @@ export function detectDuplicateSelectedKeys(
   return colliding;
 }
 
-/** 校验导入行作用域 */
+/** Validate import row target scope. */
 export function validateImportScope(raw: string): string | null {
   const value = raw.trim();
-  if (!value) return '请填写作用域';
+  if (!value) return translateForLocale('import.helper.scopeRequired');
   if (value.toLowerCase() === 'global') return null;
   return validateProjectId(value);
 }
 
-/** 展开格式化来源客户端清单，超 3 端时保留前 3 端并附总数 */
-export function formatVariantClientsLabel(sources: readonly ImportVariantSource[]): {
+/** Format source client summary and localized tooltip for a candidate variant. */
+export function formatVariantClientsLabel(
+  sources: readonly ImportVariantSource[],
+  locale?: ResolvedLanguage,
+): {
   label: string;
   title: string;
   clientNames: string[];
 } {
-  if (sources.length === 0) return { label: '未知来源', title: '', clientNames: [] };
+  if (sources.length === 0) {
+    return {
+      label: translateForLocale('common.unknownSource', undefined, locale),
+      title: '',
+      clientNames: [],
+    };
+  }
   const clientNames: string[] = [];
   for (const s of sources) {
-    const name = extractImportClientName(s.sourceLabel);
+    const name = extractImportClientName(s, locale);
     if (!clientNames.includes(name)) clientNames.push(name);
   }
   const label =
     clientNames.length <= 3
       ? clientNames.join(' / ')
-      : `${clientNames.slice(0, 3).join(' / ')} 等 ${clientNames.length} 端`;
+      : translateForLocale(
+          'import.helper.clientsOverflow',
+          { clients: clientNames.slice(0, 3).join(' / '), count: clientNames.length },
+          locale,
+        );
   const title = sources
     .map((s) => {
-      const mtime = formatImportSourceMtime(s.sourceModifiedAt);
+      const displaySource = formatImportSourceLabel(s, locale);
+      const mtime = formatImportSourceMtime(s.sourceModifiedAt, Date.now(), locale);
       const shortPath = shortenImportPath(s.sourcePath);
       return mtime
-        ? `${s.sourceLabel} · ${shortPath} (${mtime})`
-        : `${s.sourceLabel} · ${shortPath}`;
+        ? `${displaySource} · ${shortPath} (${mtime})`
+        : `${displaySource} · ${shortPath}`;
     })
     .join('\n');
   return { label, title, clientNames };
 }
 
-/** 格式化单版本对应的配置文件短路径摘要 */
+/** Format compact config file path summary for a candidate variant. */
 export function formatVariantPathSummary(sources: readonly ImportVariantSource[]): {
   label: string;
   title: string;
 } {
   if (sources.length === 0) return { label: '—', title: '' };
   const primary = shortenImportPath(sources[0].sourcePath);
-  const label = sources.length > 1 ? `${primary} 等 ${sources.length} 处相同` : primary;
+  const label =
+    sources.length > 1
+      ? translateForLocale('import.helper.pathsSame', { path: primary, count: sources.length })
+      : primary;
   const title = sources.map((s) => shortenImportPath(s.sourcePath)).join('\n');
   return { label, title };
 }
 
-/** 计算导入卡片唯一主状态或聚合徽章 */
+/** Resolve primary status or aggregation badge for an import candidate card. */
 export function resolveImportCardPrimaryBadge(opts: {
   isConflict: boolean;
   variantCount: number;
@@ -486,23 +566,33 @@ export function resolveImportCardPrimaryBadge(opts: {
   rawCount: number;
 }): { label: string; variant: 'warning' | 'secondary' } | null {
   if (opts.isConflict && opts.variantCount > 1) {
-    return { label: `${opts.variantCount} 端差异`, variant: 'warning' };
+    return {
+      label: translateForLocale('import.helper.conflictBadge', { count: opts.variantCount }),
+      variant: 'warning',
+    };
   }
-  if (opts.managedUpstream) return { label: '已托管', variant: 'secondary' };
+  if (opts.managedUpstream) {
+    return { label: translateForLocale('import.row.managedBadge'), variant: 'secondary' };
+  }
   if (opts.kind === 'merged' && opts.rawCount > 1) {
-    return { label: `合并 ${opts.rawCount} 端定义`, variant: 'secondary' };
+    return {
+      label: translateForLocale('import.helper.mergedBadge', { count: opts.rawCount }),
+      variant: 'secondary',
+    };
   }
   return null;
 }
 
-/** 构造上游名规整与扫描警告的悬浮提示文本 */
+/** Build tooltip describing slug normalization and scan warnings. */
 export function buildImportNormalizeTooltip(
   candidate: Pick<ImportCandidate, 'rawName' | 'suggestedName' | 'warnings'>,
 ): string | null {
   const parts: string[] = [];
   const raw = candidate.rawName.trim();
   const suggested = candidate.suggestedName.trim();
-  if (raw && suggested && raw !== suggested) parts.push(`名称已规整：${raw} → ${suggested}`);
+  if (raw && suggested && raw !== suggested) {
+    parts.push(translateForLocale('import.helper.normalizedTip', { raw, suggested }));
+  }
   for (const w of candidate.warnings || []) {
     const clean = w.trim();
     if (clean && !parts.includes(clean)) parts.push(clean);
@@ -510,26 +600,38 @@ export function buildImportNormalizeTooltip(
   return parts.length > 0 ? parts.join('\n') : null;
 }
 
-/** 从扫描来源文本提取客户端简名 */
-export function extractClientLabel(source: string): string {
+/** Fallback client label extractor for legacy raw source strings. */
+export function extractClientLabel(source: string, locale?: ResolvedLanguage): string {
   const clean = source.trim();
-  if (!clean) return '未知客户端';
-  const parenIdx = clean.indexOf('(');
-  const fullParenIdx = clean.indexOf('（');
-  const cut =
-    parenIdx >= 0 && fullParenIdx >= 0
-      ? Math.min(parenIdx, fullParenIdx)
-      : parenIdx >= 0
-        ? parenIdx
-        : fullParenIdx;
+  if (!clean) return translateForLocale('common.unknownClient', undefined, locale);
+  const cut = clean.search(/[(\uFF08]/);
   return (cut > 0 ? clean.slice(0, cut) : clean).trim() || clean;
 }
 
-/** 统计命中与未命中的客户端来源 */
+/** Build a map from candidate group ID to deduplicated client names for the active locale. */
+export function buildImportGroupClientMap(
+  groups: readonly Pick<ImportCardGroup, 'id' | 'variants'>[],
+  locale?: ResolvedLanguage,
+): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  for (const grp of groups) {
+    const names = Array.from(
+      new Set(
+        grp.variants.flatMap((v) => v.sources.map((s) => extractImportClientName(s, locale))),
+      ),
+    );
+    map.set(grp.id, names);
+  }
+  return map;
+}
+
+/** Summarize hit and unhit scanned clients using structured clientName metadata. */
 export function summarizeImportScanClients(
   files: readonly ScanResult['files'][number][],
   groupClientNames: ReadonlyArray<readonly string[]>,
+  locale?: ResolvedLanguage,
 ): ImportClientFilterSummary {
+  const activeLocale = locale ?? getActiveLocale();
   const hitCountMap = new Map<string, number>();
   for (const clients of groupClientNames) {
     for (const c of new Set(clients)) {
@@ -538,7 +640,7 @@ export function summarizeImportScanClients(
   }
   const fileClients = new Map<string, { hasHit: boolean; paths: string[] }>();
   for (const f of files) {
-    const client = extractClientLabel(f.sourceKind);
+    const client = f.clientName?.trim() || extractClientLabel(f.sourceKind, activeLocale);
     const cur = fileClients.get(client) ?? { hasHit: false, paths: [] };
     if (f.exists && f.entryCount > 0) cur.hasHit = true;
     if (f.path && !cur.paths.includes(f.path)) cur.paths.push(f.path);
@@ -546,17 +648,17 @@ export function summarizeImportScanClients(
   }
   const hitClients = Array.from(hitCountMap.entries())
     .filter(([, count]) => count > 0)
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], activeLocale))
     .map(([client, count]) => ({ client, count }));
   const hitSet = new Set(hitClients.map((item) => item.client));
   const unhitClients = Array.from(fileClients.entries())
     .filter(([client, info]) => !hitSet.has(client) && !info.hasHit)
     .map(([client, info]) => ({ client, paths: info.paths }))
-    .sort((a, b) => a.client.localeCompare(b.client));
+    .sort((a, b) => a.client.localeCompare(b.client, activeLocale));
   return { hitClients, unhitClients };
 }
 
-/** 判断候选项是否属于安全可一键勾选的新服务 */
+/** Check whether a candidate group is safe for bulk selection. */
 export function isSafeImportGroup(opts: {
   isConflict: boolean;
   managedUpstream: UpstreamSummary | null;
@@ -569,7 +671,7 @@ export function isSafeImportGroup(opts: {
   return !opts.warnings?.some((w) => w.trim().length > 0);
 }
 
-/** 提取单行克制告警原因说明 */
+/** Extract single-line inline warning reason for a candidate. */
 export function formatImportInlineWarning(
   candidate: Pick<ImportCandidate, 'command' | 'args' | 'warnings'>,
 ): string | null {
@@ -577,7 +679,7 @@ export function formatImportInlineWarning(
   if (firstWarn) return firstWarn;
   const joined = [candidate.command || '', ...(candidate.args || [])].join(' ');
   if (/app-\d+\.\d+|versions?[/\\]\d+\.\d+/i.test(joined)) {
-    return '路径随应用版本变动，导入前建议先测试';
+    return translateForLocale('import.helper.versionedPathWarn');
   }
   return null;
 }

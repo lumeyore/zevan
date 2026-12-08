@@ -4,9 +4,14 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TooltipProvider } from '@/components/motion/tooltip';
 import { ProjectDetailSection } from '@/components/project-detail-section';
+import { ProjectIsolatedAccessDialog } from '@/components/project-isolated-access-dialog';
 import { ProjectToolsTab } from '@/components/project-tools-tab';
+import { useProjectDetailController } from '@/components/use-project-detail-controller';
 import type { PreviewToolItem, ProjectDetail, ViewPreview } from '@/lib/api';
 import * as api from '@/lib/api';
+import { LocaleProvider, useI18n } from '@/lib/i18n';
+import { enBundle } from '@/locales/en';
+import zhCnBundle from '@/locales/zh-CN';
 import { makeEmptyOverview, makeUpstreamSummary } from '@/test-utils/fixtures';
 import { installMiniDom } from '@/test-utils/mini-dom';
 
@@ -27,6 +32,10 @@ vi.mock('@/components/ui/overlays', async (importOriginal) => {
     DialogFooter: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
   };
 });
+
+vi.mock('@/components/motion/copy-button', () => ({
+  CopyButton: () => null,
+}));
 
 vi.mock('@/components/desktop-switch', () => ({
   DesktopSwitch: ({
@@ -51,6 +60,30 @@ vi.mock('@/components/desktop-switch', () => ({
 }));
 
 const Provider = TooltipProvider as ComponentType<{ delay?: number; children?: ReactNode }>;
+
+function ProjectLocaleReactivityProbe({
+  onSnapshot,
+}: {
+  onSnapshot: (i18n: ReturnType<typeof useI18n>, summaryText: string) => void;
+}) {
+  const i18n = useI18n();
+  const ctrl = useProjectDetailController({
+    projectId: 'alpha',
+    refreshTrigger: 0,
+    onSubscribeGatewayEvent: () => () => {},
+  });
+  onSnapshot(i18n, ctrl.exclusiveSummary.text);
+  return (
+    <ProjectIsolatedAccessDialog
+      open
+      onOpenChange={() => {}}
+      projectId="alpha"
+      projectName="Alpha"
+      entryUrl="http://127.0.0.1:18765/gateway?project=alpha"
+      entryTokens={[]}
+    />
+  );
+}
 
 const SAMPLE_PREVIEW_TOOLS: PreviewToolItem[] = [
   {
@@ -326,7 +359,7 @@ describe('ProjectToolsTab override, playground and schema parity', () => {
       await Promise.resolve();
     });
 
-    // 停用服务的测试按钮保持禁用
+    // Test button stays disabled for disabled services
     const testButtons = host.findAll(
       (el) => el.tagName === 'BUTTON' && el.textContent.trim() === '测试',
     );
@@ -334,7 +367,7 @@ describe('ProjectToolsTab override, playground and schema parity', () => {
     expect(testButtons[0].disabled).toBe(false);
     expect(testButtons[1].disabled).toBe(true);
 
-    // 点击自定义按钮打开 ToolOverrideDialog 并拉取对应 scope/upstream 覆写配置
+    // Clicking customize opens ToolOverrideDialog and fetches matching scope/upstream overrides
     const overrideBtn = host.findFirst(
       (el) => el.tagName === 'BUTTON' && el.textContent.trim() === '自定义',
     );
@@ -347,7 +380,7 @@ describe('ProjectToolsTab override, playground and schema parity', () => {
     expect(host.textContent).toContain('自定义工具');
     expect(host.textContent).toContain('docs__write_page');
 
-    // 点击测试按钮在右下角打开非阻塞 ToolPlaygroundCard，并自动填充必填入参模板
+    // Clicking test opens non-blocking ToolPlaygroundCard bottom-right with required args prefilled
     await act(async () => {
       testButtons[0].click();
       await Promise.resolve();
@@ -358,7 +391,7 @@ describe('ProjectToolsTab override, playground and schema parity', () => {
     );
     expect(playgroundInput?.value).toContain('"path"');
 
-    // 切离暴露工具页签时自动清理试运行与自定义弹窗状态
+    // Leaving exposed tools tab clears playground and override dialog state automatically
     const servicesTab = host.findFirst(
       (el) => el.getAttribute('role') === 'tab' && el.textContent.includes('专属服务'),
     );
@@ -371,5 +404,106 @@ describe('ProjectToolsTab override, playground and schema parity', () => {
     await act(async () => {
       root.unmount();
     });
+  });
+
+  it('re-translates exclusiveSummary and isolated access snippet immediately on locale switch', async () => {
+    const detail: ProjectDetail = {
+      id: 'alpha',
+      revision: 'rev-1',
+      entryUrl: 'http://127.0.0.1:18765/gateway?project=alpha',
+      rootExists: true,
+      manifest: {
+        name: 'Alpha',
+        root: '/tmp/zevan-alpha',
+        description: null,
+        note: null,
+        color: null,
+        upstreams: {
+          docs: { transport: 'http', url: 'http://127.0.0.1:8080/mcp', enabled: true },
+        },
+        disabledTools: [],
+      },
+      onlineSessions: [],
+      recentCall: null,
+      callStats7d: [],
+      knownAgents: [],
+    };
+    vi.spyOn(api, 'fetchProjectDetail').mockResolvedValue(detail);
+    vi.spyOn(api, 'previewProjectTools').mockResolvedValue({
+      project: 'alpha',
+      agent: 'all',
+      tools: [],
+      totalTools: 0,
+      estimatedTokens: 0,
+      instructions: null,
+    });
+    vi.spyOn(api, 'listUpstreams').mockResolvedValue({
+      globalRevision: 'g1',
+      items: [
+        makeUpstreamSummary({
+          scope: 'alpha',
+          name: 'docs',
+          status: 'ready',
+          health: 'ready',
+          exposedTools: 2,
+        }),
+      ],
+    });
+    vi.spyOn(api, 'fetchTokens').mockResolvedValue({
+      revision: '',
+      listen: '127.0.0.1:18765',
+      mcpBaseUrl: 'http://127.0.0.1:18765/gateway',
+      adminToken: 'zv_adm_test',
+      entryTokens: [],
+    });
+    vi.spyOn(api, 'fetchOverview').mockResolvedValue(makeEmptyOverview());
+
+    const dom = installMiniDom({ rafMode: 'noop', matchMediaDefault: true, canvasContext: false });
+    cleanupDom = dom.cleanup;
+    const host = dom.doc.createElement('div');
+    dom.doc.body.appendChild(host);
+    const root = createRoot(host as unknown as Element);
+
+    let i18nApi!: ReturnType<typeof useI18n>;
+    let summaryText = '';
+
+    try {
+      await act(async () => {
+        root.render(
+          <LocaleProvider initialLocale="en" initialPreference="en" persist={false}>
+            <ProjectLocaleReactivityProbe
+              onSnapshot={(nextI18n, nextText) => {
+                i18nApi = nextI18n;
+                summaryText = nextText;
+              }}
+            />
+          </LocaleProvider>,
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(summaryText).toContain(
+        enBundle.messages['projects.services.summaryReadyOne'].replace('{count}', '1'),
+      );
+      expect(host.textContent).toContain(
+        enBundle.messages['tokens.snippets.clientTitle'].replace('{client}', 'Claude Code'),
+      );
+
+      await act(async () => {
+        await i18nApi.setLanguage('zh-CN');
+      });
+
+      expect(summaryText).toContain(
+        zhCnBundle.messages['projects.services.summaryReadyOther'].replace('{count}', '1'),
+      );
+      expect(host.textContent).toContain(
+        zhCnBundle.messages['tokens.snippets.clientTitle'].replace('{client}', 'Claude Code'),
+      );
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+    }
   });
 });

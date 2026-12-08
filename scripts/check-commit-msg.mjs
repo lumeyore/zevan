@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
- * Git commit-msg 校验脚本，与 docs/CONTRIBUTING.md 提交信息规范对齐
+ * Git commit-msg validator aligned with the commit guidelines in docs/CONTRIBUTING.md
  *
- * 规则说明
- * - 自动放行 Git 自动生成的 Merge / Revert / fixup! / squash! / amend! 提交
- * - 强制要求 Conventional Commits 格式 `<type>: <subject>`，`<scope>` 与 `!` 可选
- * - `<type>` 限于 feat / fix / refactor / docs / test / chore / perf / build / ci
- * - `<subject>` 简要说明改动，不限制语言，4–100 字符且末尾无标点
+ * Rules
+ * - Allow Git-generated Merge / Revert / fixup! / squash! / amend! commits automatically
+ * - Require Conventional Commits format `<type>: <subject>` with optional `<scope>` and `!`
+ * - Restrict `<type>` to feat / fix / refactor / docs / test / chore / perf / build / ci
+ * - `<subject>` summarizes the change in any language, 4-100 chars, without trailing punctuation
  */
 
 import fs from 'node:fs';
@@ -35,27 +35,27 @@ const HEADER_PATTERN = new RegExp(
 
 function fail(reason, header) {
   console.error('');
-  console.error('✖ 提交信息未通过规范校验（见 docs/CONTRIBUTING.md「提交信息规范」）');
-  console.error(`  原因：${reason}`);
+  console.error('✖ Commit message failed validation (see commit guidelines in docs/CONTRIBUTING.md)');
+  console.error(`  Reason: ${reason}`);
   if (header) {
-    console.error(`  当前标题：${header}`);
+    console.error(`  Header: ${header}`);
   }
   console.error('');
-  console.error('  期望格式：<type>: <改动说明>，<scope> 可选，如 <type>(<scope>): <改动说明>');
-  console.error(`  允许 type：${ALLOWED_TYPES.join(' | ')}`);
-  console.error('  推荐 scope：core | import | desktop | ui | docs | ci，跨模块改动直接省略');
+  console.error('  Expected format: <type>: <subject>, optional <scope> as <type>(<scope>): <subject>');
+  console.error(`  Allowed types: ${ALLOWED_TYPES.join(' | ')}`);
+  console.error('  Suggested scopes: core | import | desktop | ui | docs | ci (omit for cross-module changes)');
   console.error('');
-  console.error('  合规示例：');
-  console.error('    feat(core): 支持调用日志按项目与状态组合分页查询');
+  console.error('  Valid examples:');
+  console.error('    feat(core): support paginated call log queries by project and status');
   console.error('    fix(ui): restore dist/.gitkeep after build to keep the worktree clean');
-  console.error('    ci: 新增 Windows 与 Linux 跨平台 GitHub Actions 校验');
+  console.error('    ci: add cross-platform Windows and Linux GitHub Actions checks');
   console.error('');
   process.exit(1);
 }
 
 const msgFile = process.argv[2];
 if (!msgFile) {
-  fail('未提供提交信息文件路径参数', '');
+  fail('Commit message file path argument is missing', '');
 }
 
 let rawContent = '';
@@ -63,10 +63,10 @@ try {
   rawContent = fs.readFileSync(msgFile, 'utf8');
 } catch (err) {
   const detail = err instanceof Error ? err.message : String(err);
-  fail(`无法读取提交信息文件（${detail}）`, '');
+  fail(`Unable to read commit message file (${detail})`, '');
 }
 
-// 去除 BOM 并提取首条非注释、非空白的提交标题行
+// Strip BOM and extract the first non-comment, non-empty commit header line
 const lines = rawContent
   .replace(/^\uFEFF/, '')
   .split(/\r?\n/)
@@ -74,7 +74,7 @@ const lines = rawContent
   .filter((line) => line.length > 0 && !line.startsWith('#'));
 
 if (lines.length === 0) {
-  fail('提交信息不能为空', '');
+  fail('Commit message cannot be empty', '');
 }
 
 const header = lines[0];
@@ -86,7 +86,7 @@ if (AUTO_BYPASS_PATTERNS.some((pattern) => pattern.test(header))) {
 const match = HEADER_PATTERN.exec(header);
 if (!match) {
   fail(
-    '标题不符合 Conventional Commits 格式，需为 `<type>: <subject>`，可选 `<scope>`，英文冒号后保留单个空格，type/scope 须为小写',
+    'Header must follow Conventional Commits (`<type>: <subject>`, optional `<scope>`, lowercase type/scope, single space after colon)',
     header,
   );
 }
@@ -95,11 +95,11 @@ const subject = match[4].trim();
 
 const subjectLen = Array.from(subject).length;
 if (subjectLen < 4 || subjectLen > 100) {
-  fail(`\`<subject>\` 长度需在 4–100 个字符之间（当前 ${subjectLen} 个字符）`, header);
+  fail(`\`<subject>\` length must be 4-100 characters (got ${subjectLen})`, header);
 }
 
 if (/[。.!！]$/.test(subject)) {
-  fail('`<subject>` 末尾不要添加句号或感叹号', header);
+  fail('`<subject>` must not end with a period or exclamation mark', header);
 }
 
 process.exit(0);

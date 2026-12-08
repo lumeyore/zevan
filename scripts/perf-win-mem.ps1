@@ -1,11 +1,11 @@
 ﻿<#
 .SYNOPSIS
-采集 Windows 下 Zevan 完整进程树内存占用（主进程 + WebView2 + 托管子进程）。
+Sample memory usage of the full Zevan process tree on Windows (main process + WebView2 + managed children).
 
 .DESCRIPTION
-同时采集 PrivateWorkingSet（进程独占工作集）、WorkingSet（工作集）与 PrivateBytes/Commit（提交私有字节），
-用于区分真实内存释放与 EmptyWorkingSet 造成的 WorkingSet 虚降，避免假瘦身误判。
-仅采样目标进程及其本机子进程树，避免跨命名空间误计入无关 Docker/WSL 进程。
+Collects PrivateWorkingSet, WorkingSet, and PrivateBytes (Commit) simultaneously to distinguish
+real memory reclamation from transient WorkingSet drops caused by EmptyWorkingSet.
+Restricts sampling to the target process and its local child tree so unrelated Docker/WSL processes are excluded.
 
 .EXAMPLE
 pwsh -File scripts/perf-win-mem.ps1
@@ -97,11 +97,11 @@ function Collect-ProcessTreeSample {
                 workingSetMiB = 0.0
                 privateBytesMiB = 0.0
             }
-            note = '未发现匹配运行进程；请确认桌面端已启动或显式传入 -RootPid'
+            note = 'No matching running process found; verify the desktop app is running or pass -RootPid explicitly'
         }
     }
 
-    # 按父子关系广度遍历，仅收集目标进程树内的后代进程
+    # Traverse parent-child links breadth-first to collect only descendants in the target process tree
     $visited = [System.Collections.Generic.HashSet[int]]::new()
     $queue = [System.Collections.Generic.Queue[int]]::new()
     foreach ($rpid in $rootPids) {
@@ -130,7 +130,7 @@ function Collect-ProcessTreeSample {
             }
         }
     } catch {
-        # 性能计数器受限时回退为空表，PrivateWorkingSet 以 null 标记
+        # Fall back to an empty map when perf counters are restricted; PrivateWorkingSet stays null
     }
 
     $rows = [System.Collections.Generic.List[object]]::new()
@@ -218,7 +218,7 @@ function Collect-ProcessTreeSample {
             workingSetMiB = Convert-ToMiB $sumWs
             privateBytesMiB = Convert-ToMiB $sumPrivateBytes
         }
-        note = '判读提示：EmptyWorkingSet 仅暂时压低 WorkingSet，必须结合 PrivateWorkingSet 与 PrivateBytes(Commit) 评估真实常驻内存'
+        note = 'Note: EmptyWorkingSet only lowers WorkingSet temporarily; use PrivateWorkingSet and PrivateBytes(Commit) to measure real resident memory'
     }
 }
 
@@ -238,16 +238,16 @@ if ($Json) {
 
 for ($idx = 0; $idx -lt $results.Count; $idx += 1) {
     $sample = $results[$idx]
-    Write-Output ("=== 采样 #{0} ({1}) ===" -f ($idx + 1), $sample.timestamp)
+    Write-Output ("=== Sample #{0} ({1}) ===" -f ($idx + 1), $sample.timestamp)
     if (-not $sample.found) {
         Write-Output $sample.note
         continue
     }
-    Write-Output ("根 PID: {0} | 进程树总数: {1}" -f ($sample.rootPids -join ', '), $sample.processCount)
+    Write-Output ("Root PID: {0} | Process tree count: {1}" -f ($sample.rootPids -join ', '), $sample.processCount)
     $sample.processes | ForEach-Object {
         $pwsText = if ($null -ne $_.privateWorkingSetMiB) { "{0,8:N2}" -f $_.privateWorkingSetMiB } else { '     n/a' }
         Write-Output ("  PID {0,-6} [{1,-13}] {2,-24} PrivWS={3} MiB | WS={4,8:N2} MiB | Commit={5,8:N2} MiB" -f $_.pid, $_.role, $_.name, $pwsText, $_.workingSetMiB, $_.privateBytesMiB)
     }
-    Write-Output ("合计: PrivateWorkingSet={0:N2} MiB | WorkingSet={1:N2} MiB | PrivateBytes(Commit)={2:N2} MiB" -f $sample.totals.privateWorkingSetMiB, $sample.totals.workingSetMiB, $sample.totals.privateBytesMiB)
+    Write-Output ("Total: PrivateWorkingSet={0:N2} MiB | WorkingSet={1:N2} MiB | PrivateBytes(Commit)={2:N2} MiB" -f $sample.totals.privateWorkingSetMiB, $sample.totals.workingSetMiB, $sample.totals.privateBytesMiB)
     Write-Output $sample.note
 }

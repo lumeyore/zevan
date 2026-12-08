@@ -137,7 +137,7 @@ describe('desktop UI micro-interactions regressions', () => {
     tabs[2].offsetLeft = 200;
     tabs[2].offsetWidth = 64;
 
-    // 首次挂载不启用位移动画，仅渲染唯一局部指示条
+    // Initial mount skips translation animation and renders only one local indicator bar
     const indicators = host.findAll((el) => el.hasAttribute('data-tabs-indicator'));
     expect(indicators).toHaveLength(1);
     expect(indicators[0].style.transition).toBe('none');
@@ -145,7 +145,7 @@ describe('desktop UI micro-interactions regressions', () => {
       'zv-tab-enter',
     );
 
-    // 方向键切换后，指示条使用本地 offsetLeft/offsetWidth 更新并开启 150ms 平滑过渡
+    // After arrow key navigation, indicator updates via local offsetLeft/offsetWidth with 150ms smooth transition
     await act(async () => {
       tabs[0].dispatchEvent({ type: 'keydown', key: 'ArrowRight' } as unknown as {
         type: string;
@@ -158,7 +158,7 @@ describe('desktop UI micro-interactions regressions', () => {
     expect(afterRight?.style.transform).toBe('translate3d(88px, 0, 0) scaleX(96)');
     expect(String(afterRight?.style.transition)).toContain('150ms');
 
-    // End 键直达末项，Home 键返回首项
+    // End key jumps to last item; Home key returns to first item
     await act(async () => {
       tabs[1].dispatchEvent({ type: 'keydown', key: 'End' } as unknown as { type: string });
       await Promise.resolve();

@@ -1,4 +1,4 @@
-//! 配置与目录变更后的会话重算防抖批合并调度器，不依赖同级状态子模块
+//! Debounced batch scheduler for session view reconciliation after config or catalog changes.
 
 use std::{
     future::Future,
@@ -12,24 +12,24 @@ use std::{
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-/// 生产环境默认配置与目录变更防抖合并时长
+/// Default production debounce window for batching config and catalog changes.
 pub const DEFAULT_RECONCILE_DEBOUNCE: Duration = Duration::from_secs(3);
 
-/// 防抖调度器内部控制指令
+/// Internal control command for the debounce scheduler.
 enum DebounceCmd {
     Schedule,
     Cancel,
     Flush(oneshot::Sender<()>),
 }
 
-/// 将高频配置与目录变更合并为尾部单次会话视图重算的异步调度器
+/// Async debouncer that coalesces rapid config/catalog changes into a trailing session reconciliation.
 pub(crate) struct ReconcileDebouncer {
     delay_ms: Arc<AtomicU64>,
     tx: mpsc::UnboundedSender<DebounceCmd>,
 }
 
 impl ReconcileDebouncer {
-    /// 启动防抖后台任务并同时接入外部变更事件通道与关闭令牌
+    /// Spawns the background debounce task wired to an external event stream and shutdown token.
     pub(crate) fn new_with_source<E, F, Fut>(
         shutdown_ct: CancellationToken,
         initial_delay: Duration,
@@ -110,28 +110,28 @@ impl ReconcileDebouncer {
         Self { delay_ms, tx }
     }
 
-    /// 读取当前生效的防抖毫秒数
+    /// Returns the current debounce delay in milliseconds.
     pub(crate) fn delay_ms(&self) -> u64 {
         self.delay_ms.load(Ordering::Relaxed)
     }
 
-    /// 调整防抖等待时长，设为零时直接走同步通道
+    /// Updates the debounce delay; zero bypasses debouncing and runs inline.
     pub(crate) fn set_delay(&self, delay: Duration) {
         self.delay_ms
             .store(duration_to_ms(delay), Ordering::Relaxed);
     }
 
-    /// 重置防抖窗口并标记待执行重算
+    /// Resets the debounce timer and marks a reconciliation pending.
     pub(crate) fn schedule(&self) {
         let _ = self.tx.send(DebounceCmd::Schedule);
     }
 
-    /// 取消当前挂起的防抖定时任务
+    /// Cancels any currently pending debounced reconciliation.
     pub(crate) fn cancel(&self) {
         let _ = self.tx.send(DebounceCmd::Cancel);
     }
 
-    /// 立即刷出挂起的防抖任务并等待本次重算完成
+    /// Immediately flushes any pending reconciliation and waits for completion.
     pub(crate) async fn flush(&self) {
         let (done_tx, done_rx) = oneshot::channel();
         if self.tx.send(DebounceCmd::Flush(done_tx)).is_ok() {
@@ -140,7 +140,7 @@ impl ReconcileDebouncer {
     }
 }
 
-/// 将时长饱和转换为毫秒整数
+/// Saturating conversion from `Duration` to milliseconds.
 fn duration_to_ms(delay: Duration) -> u64 {
     delay.as_millis().min(u128::from(u64::MAX)) as u64
 }
@@ -170,7 +170,7 @@ mod tests {
             },
         );
 
-        // 连续多次触发合并为停手后单次回调
+        // Rapid consecutive triggers coalesce into a single trailing callback
         debouncer.schedule();
         tokio::time::sleep(Duration::from_millis(20)).await;
         debouncer.schedule();
@@ -181,13 +181,13 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-        // 长窗口下调用 flush 零等待立即完成
+        // Calling flush under a long delay completes immediately without waiting
         debouncer.set_delay(Duration::from_secs(30));
         debouncer.schedule();
         debouncer.flush().await;
         assert_eq!(calls.load(Ordering::SeqCst), 2);
 
-        // 取消挂起任务后不会再触发
+        // Cancelled pending schedules do not fire
         debouncer.set_delay(Duration::from_millis(30));
         debouncer.schedule();
         debouncer.cancel();

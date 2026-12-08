@@ -1,4 +1,4 @@
-//! 活跃会话数据结构、登记切项生命周期与在线统计，不依赖同级状态子模块
+//! Active session structs, lifecycle transitions, project switching, and online counts.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -19,13 +19,13 @@ use super::{
     build_inline_session_id, canonical_client_identity, view::make_inline_session,
 };
 
-/// 登记持久会话结果
+/// Result of inserting a persistent session.
 pub(crate) struct InsertPersistentOutcome {
     pub superseded_inline_id: Option<String>,
     pub connected_event: Option<GatewayEvent>,
 }
 
-/// 登记或续期内联会话结果
+/// Result of touching or registering an inline session.
 #[derive(Default)]
 pub(crate) struct InlineTouchOutcome {
     pub created_id: Option<String>,
@@ -33,20 +33,20 @@ pub(crate) struct InlineTouchOutcome {
     pub view: Option<Arc<SessionView>>,
 }
 
-/// 终结会话结果
+/// Result of finalizing and removing a session.
 pub(crate) struct FinalizeSessionOutcome {
     pub had_project: bool,
     pub had_pending: bool,
     pub disconnected: Option<GatewayEvent>,
 }
 
-/// 流断连后等待重连宽限时长
+/// Grace window before expiring a session after its stream disconnects.
 const STREAM_DISCONNECT_GRACE: Duration = Duration::from_secs(15);
 
-/// 无状态内联会话默认空闲超时上限
+/// Default idle timeout for stateless inline sessions.
 const INLINE_SESSION_IDLE: Duration = Duration::from_secs(5 * 60);
 
-/// 活跃 MCP 会话状态记录
+/// Runtime state record for an active MCP session.
 pub(crate) struct ActiveSession {
     pub id: String,
     pub project: Option<String>,
@@ -72,7 +72,7 @@ pub(crate) struct ActiveSession {
 }
 
 impl ActiveSession {
-    /// 更新会话最近活跃时间戳与单调偏移
+    /// Updates the session's last-active timestamp and monotonic offset.
     pub(crate) fn touch_at(&self, now_ts: i64, now_inst: Instant) {
         self.last_active_ts.store(now_ts, Ordering::Relaxed);
         let offset_ms = now_inst
@@ -83,39 +83,39 @@ impl ActiveSession {
             .store(offset_ms, Ordering::Relaxed);
     }
 
-    /// 按当前时钟刷新会话最近活跃时间
+    /// Refreshes the session's last-active timestamp using the current clock.
     pub(crate) fn touch(&self) {
         self.touch_at(Utc::now().timestamp(), Instant::now());
     }
 
-    /// 读取最近活跃秒级时间戳
+    /// Returns the last-active Unix timestamp in seconds.
     pub(crate) fn last_active_ts(&self) -> i64 {
         self.last_active_ts.load(Ordering::Relaxed)
     }
 
-    /// 计算距最近活跃时刻的空闲时长
+    /// Computes elapsed idle duration since the last activity.
     pub(crate) fn idle_elapsed(&self) -> Duration {
         let now_offset = Instant::now().saturating_duration_since(self.started_instant);
         let last_offset = Duration::from_millis(self.last_active_offset_ms.load(Ordering::Relaxed));
         now_offset.saturating_sub(last_offset)
     }
 
-    /// 获取客户端规范名称
+    /// Returns the canonical client display name.
     pub(crate) fn canonical_name(&self) -> &str {
         canonical_client_identity(self.token_name.as_deref(), &self.agent)
     }
 
-    /// 生成客户端稳定标识
+    /// Builds the project-scoped stable client identifier.
     pub(crate) fn client_id(&self) -> String {
         build_client_id(self.canonical_name(), self.project.as_deref())
     }
 
-    /// 生成不含项目后缀的基础客户端标识
+    /// Builds the base client identifier without a project suffix.
     pub(crate) fn base_client_id(&self) -> String {
         build_client_id(self.canonical_name(), None)
     }
 
-    /// 构造对外展示的活跃会话视图对象
+    /// Projects this active session into an admin API DTO.
     fn to_dto(&self, instances: &[InstanceInfoDto]) -> ActiveSessionDto {
         let owned = instances
             .iter()
@@ -142,7 +142,7 @@ impl ActiveSession {
     }
 }
 
-/// 移除对应的内联占位会话
+/// Removes a matching inline placeholder session while holding the sessions write lock.
 fn remove_inline_session_locked(
     sessions: &mut HashMap<String, ActiveSession>,
     client_id: &str,
@@ -155,7 +155,7 @@ fn remove_inline_session_locked(
         .flatten()
 }
 
-/// 补全会话缺失的客户端展示元数据
+/// Fills missing client metadata fields on an existing session.
 fn fill_client_meta(
     sess: &mut ActiveSession,
     client_kind: Option<&str>,
@@ -175,7 +175,7 @@ fn fill_client_meta(
     }
 }
 
-/// 收集当前全部已开流会话覆盖的客户端标识集合
+/// Collects the set of client IDs covered by active stream-backed sessions.
 fn covered_stream_clients_from_sessions(
     sessions: &HashMap<String, ActiveSession>,
 ) -> HashSet<String> {
@@ -191,7 +191,7 @@ fn covered_stream_clients_from_sessions(
     covered
 }
 
-/// 判断会话是否已过期
+/// Returns whether a session has exceeded its applicable idle or disconnect grace timeout.
 fn is_session_expired(sess: &ActiveSession, session_idle: Duration, inline_idle: Duration) -> bool {
     if sess.has_opened_stream {
         sess.active_streams == 0
@@ -210,7 +210,7 @@ fn is_session_expired(sess: &ActiveSession, session_idle: Duration, inline_idle:
 }
 
 impl SessionRegistry {
-    /// 长流升级时移除同作用域内联会话并提取 auto 模式继承项目
+    /// Removes a matching inline session during stream upgrade and extracts any inherited auto-mode project.
     pub(super) fn take_superseded_inline_for_stream(
         &self,
         canonical_name: &str,
@@ -251,7 +251,7 @@ impl SessionRegistry {
         (removed.map(|s| s.id), inherited)
     }
 
-    /// 查找客户端活跃自动路由会话，持久优先于内联
+    /// Finds an active auto-routing session for a client, preferring persistent over inline.
     pub(crate) fn find_active_auto_session(
         &self,
         canonical_name: &str,
@@ -275,7 +275,7 @@ impl SessionRegistry {
             })
     }
 
-    /// 构造持久会话对象并写入注册表
+    /// Constructs a persistent session record and inserts it into the registry.
     pub(crate) fn register_persistent(
         &self,
         reg: SessionRegistration,
@@ -309,7 +309,7 @@ impl SessionRegistry {
         })
     }
 
-    /// 写入持久会话并升级同作用域内联会话
+    /// Inserts a persistent session and upgrades any matching inline session.
     pub(crate) fn insert_persistent_session(
         &self,
         session: ActiveSession,
@@ -361,7 +361,7 @@ impl SessionRegistry {
         }
     }
 
-    /// 登记或续期内联连接，已有同上下文会话时在锁外惰性跳过视图构建
+    /// Registers or renews an inline session, skipping lazy view construction when unchanged.
     pub(crate) fn touch_or_register_inline_session<F>(
         &self,
         reg: SessionRegistration,
@@ -534,7 +534,7 @@ impl SessionRegistry {
         }
     }
 
-    /// 绑定活跃会话的下游 Peer 句柄
+    /// Attaches a downstream MCP peer handle to an active session.
     pub(crate) fn attach_session_peer(&self, id: &str, peer: Peer<RoleServer>) {
         if let Some(sess) = self.sessions.write().get_mut(id) {
             sess.peer = Some(peer);
@@ -542,14 +542,14 @@ impl SessionRegistry {
         }
     }
 
-    /// 刷新指定会话最近活跃时间
+    /// Refreshes the last-active timestamp for a session by ID.
     pub(crate) fn touch_session(&self, id: &str) {
         if let Some(sess) = self.sessions.read().get(id) {
             sess.touch();
         }
     }
 
-    /// 记录会话开启长流
+    /// Marks that a session has opened a streaming connection.
     pub(crate) fn on_stream_opened(&self, id: &str) {
         if let Some(sess) = self.sessions.write().get_mut(id) {
             sess.has_opened_stream = true;
@@ -559,7 +559,7 @@ impl SessionRegistry {
         }
     }
 
-    /// 记录会话关闭长流
+    /// Marks that a session's streaming connection has closed.
     pub(crate) fn on_stream_closed(&self, id: &str) {
         if let Some(sess) = self.sessions.write().get_mut(id) {
             sess.active_streams = sess.active_streams.saturating_sub(1);
@@ -569,7 +569,7 @@ impl SessionRegistry {
         }
     }
 
-    /// 移除指定会话并整理活跃记录与断线事件载荷
+    /// Removes a session and prepares recent activity and disconnect event payloads.
     pub(crate) fn remove_session(&self, id: &str, reason: &str) -> Option<FinalizeSessionOutcome> {
         let sess = self.sessions.write().remove(id)?;
         let canonical_name = sess.canonical_name().to_string();
@@ -608,7 +608,7 @@ impl SessionRegistry {
         })
     }
 
-    /// 列出全部活跃会话 DTO
+    /// Lists DTOs for all active sessions.
     pub(crate) fn list_active_sessions(
         &self,
         instances: &[InstanceInfoDto],
@@ -620,7 +620,7 @@ impl SessionRegistry {
         out
     }
 
-    /// 统计活跃会话数量、分项目计数及已开流覆盖客户端集合
+    /// Counts total and per-project active sessions plus the set of stream-covered clients.
     pub(super) fn count_sessions_online_summary(
         &self,
     ) -> (usize, HashMap<String, usize>, HashSet<String>) {
@@ -636,7 +636,7 @@ impl SessionRegistry {
         (total, by_project, covered)
     }
 
-    /// 收集指定项目下的活跃会话列表及已开流覆盖客户端集合
+    /// Collects active session DTOs for a project along with stream-covered clients.
     pub(super) fn collect_project_sessions_with_covered(
         &self,
         project_id: &str,
@@ -652,7 +652,7 @@ impl SessionRegistry {
         (list, covered)
     }
 
-    /// 收集未过期活跃会话绑定的项目 ID 集合
+    /// Collects project IDs bound to unexpired active sessions.
     pub(super) fn active_session_project_ids(&self, session_idle_minutes: u64) -> HashSet<String> {
         let session_idle = Duration::from_secs(session_idle_minutes.max(1).saturating_mul(60));
         let inline_idle = session_idle.min(INLINE_SESSION_IDLE);
@@ -671,7 +671,7 @@ impl SessionRegistry {
         active
     }
 
-    /// 扫描会话表，分离过期会话并统计未过期会话计数
+    /// Scans sessions to partition expired ones and count remaining active connections.
     pub(super) fn scan_sessions_for_maintenance(
         &self,
         session_idle_minutes: u64,

@@ -1,4 +1,4 @@
-//! 上游服务定义、校验、指纹计算与模板变量展开
+//! Upstream service definitions, validation, fingerprinting, and template expansion.
 
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -19,21 +19,21 @@ use crate::{
     secret::sha256_hex,
 };
 
-/// 单个上游定义
+/// Single upstream service definition.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct UpstreamDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// 上游服务用途说明，索引中优先覆盖目录摘要
+    /// Service purpose description that overrides catalog summary in the index.
     #[serde(
         default,
         deserialize_with = "deserialize_optional_trimmed",
         skip_serializing_if = "Option::is_none"
     )]
     pub description: Option<String>,
-    /// 纯界面展示图标标识，不计入目录与运行期指纹
+    /// UI-only display icon identifier; excluded from catalog and runtime fingerprints.
     #[serde(
         default,
         deserialize_with = "deserialize_optional_trimmed",
@@ -64,15 +64,15 @@ pub struct UpstreamDef {
     #[serde(default = "default_enabled")]
     #[cfg_attr(test, ts(as = "Option<bool>", optional))]
     pub enabled: bool,
-    /// 统一休眠策略
+    /// Unified sleep policy.
     #[serde(default)]
     #[cfg_attr(test, ts(as = "Option<SleepPolicy>", optional))]
     pub sleep_policy: SleepPolicy,
-    /// 空闲自动休眠秒数，0 表示不自动休眠
+    /// Idle auto-sleep timeout in seconds (`0` disables auto-sleep).
     #[serde(default = "default_idle_sleep_sec")]
     #[cfg_attr(test, ts(as = "Option<u64>", optional))]
     pub idle_sleep_sec: u64,
-    /// HTTP/SSE 托管启动配置
+    /// Lifecycle management config for HTTP/SSE upstreams.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managed: Option<ManagedUpstreamConfig>,
 }
@@ -118,34 +118,34 @@ fn is_http_or_template_url(raw: &str) -> bool {
     raw.starts_with("http://") || raw.starts_with("https://") || raw.starts_with("${")
 }
 
-/// 校验 Compose 项目名或子服务名字符集
+/// Validates Compose project or service identifier characters.
 pub(crate) fn validate_compose_identifier(raw: &str, label: &str) -> Result<(), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(format!("{label}不能为空"));
+        return Err(format!("{label} cannot be empty"));
     }
     if trimmed.starts_with('-') {
-        return Err(format!("{label} `{trimmed}` 不能以 `-` 开头"));
+        return Err(format!("{label} `{trimmed}` cannot start with `-`"));
     }
     if !trimmed
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     {
         return Err(format!(
-            "{label} `{trimmed}` 仅允许 ASCII 字母、数字、`-`、`_` 与 `.`"
+            "{label} `{trimmed}` only allows ASCII letters, digits, `-`, `_`, and `.`"
         ));
     }
     Ok(())
 }
 
-/// 校验 Compose 文件或环境文件路径不含控制字符与前导连字符
+/// Validates a Compose file or env file path token against control chars and leading dashes.
 pub(crate) fn validate_compose_path_token(raw: &str, label: &str) -> Result<(), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(format!("{label}不能为空"));
+        return Err(format!("{label} cannot be empty"));
     }
     if trimmed.starts_with('-') || trimmed.chars().any(|c| matches!(c, '\0' | '\r' | '\n')) {
-        return Err(format!("{label} `{trimmed}` 格式非法"));
+        return Err(format!("{label} `{trimmed}` is invalid"));
     }
     Ok(())
 }
@@ -154,7 +154,7 @@ const DEFAULT_STARTUP_TIMEOUT_SEC: u64 = 3000;
 const MAX_STARTUP_TIMEOUT_SEC: u64 = 86_400;
 
 impl UpstreamDef {
-    /// 解析默认复用范围，stdio 默认 `session`，HTTP/SSE 默认 `global`
+    /// Resolves the effective share scope (`session` for STDIO, `global` for HTTP/SSE by default).
     pub fn effective_share(&self) -> ShareScope {
         self.share.unwrap_or(match self.transport {
             TransportKind::Stdio => ShareScope::Session,
@@ -168,12 +168,12 @@ impl UpstreamDef {
             .clamp(1, MAX_STARTUP_TIMEOUT_SEC)
     }
 
-    /// 判断是否启用 HTTP/SSE 托管生命周期
+    /// Returns whether HTTP/SSE lifecycle management is enabled.
     pub fn is_managed(&self) -> bool {
         self.transport.is_remote() && self.managed.as_ref().is_some_and(|m| m.enabled)
     }
 
-    /// 返回托管配置引用
+    /// Returns the managed runtime config reference if transport is remote.
     pub fn managed_config(&self) -> Option<&ManagedUpstreamConfig> {
         if self.transport.is_remote() {
             self.managed.as_ref().filter(|m| m.enabled)
@@ -182,8 +182,8 @@ impl UpstreamDef {
         }
     }
 
-    /// 计算上游连接特征指纹
-    /// 仅改过滤或可见性字段不使目录失效
+    /// Computes the catalog fingerprint from upstream connection characteristics.
+    /// Filter and visibility changes alone do not invalidate cached tool catalogs.
     pub fn catalog_fingerprint(&self, project_root: Option<&str>) -> String {
         let managed_core = self.managed_config().map(|m| {
             serde_json::json!({
@@ -210,7 +210,7 @@ impl UpstreamDef {
         sha256_hex(&bytes)[..16].to_string()
     }
 
-    /// 计算上游运行期规格指纹（不含启停开关与休眠周期）
+    /// Computes the runtime spec fingerprint excluding enabled flag and sleep timers.
     pub fn runtime_fingerprint(&self, project_root: Option<&str>) -> String {
         let payload = serde_json::json!({
             "transport": self.transport,
@@ -229,27 +229,27 @@ impl UpstreamDef {
         sha256_hex(&bytes)[..16].to_string()
     }
 
-    /// 生成管理页列表展示用的打码副本
+    /// Returns a redacted copy suitable for admin UI display.
     pub fn redacted_clone(&self) -> Self {
         redact_upstream_def(self, UpstreamRedactMode::Display)
     }
 
-    /// 归一化上游客户端可见性规则
+    /// Normalizes client visibility rules using the application configuration.
     pub fn normalize_visibility_rules(&mut self, cfg: &AppConfig) {
         self.agents.normalize(Some(cfg));
     }
 
     pub fn validate(&self, name: &str, is_global_manifest: bool) -> ZevanResult<()> {
-        validate_slug(name, 16, "上游名称")?;
+        validate_slug(name, 16, "upstream name")?;
         if name.eq_ignore_ascii_case("zevan") {
             return Err(ZevanError::Validation(
-                "上游名称不能使用保留名称 `zevan`".into(),
+                "upstream name cannot use reserved name `zevan`".into(),
             ));
         }
         if let Some(ref raw_icon) = self.icon {
             let trimmed = raw_icon.trim();
             if !trimmed.is_empty() {
-                validate_slug(trimmed, 32, &format!("上游 `{name}` 的图标标识"))?;
+                validate_slug(trimmed, 32, &format!("upstream `{name}` icon"))?;
             }
         }
 
@@ -258,7 +258,7 @@ impl UpstreamDef {
                 let cmd = self.command.as_deref().unwrap_or("").trim();
                 if cmd.is_empty() {
                     return Err(ZevanError::Validation(format!(
-                        "上游 `{name}` 为 stdio 类型，必须填写 command"
+                        "stdio upstream `{name}` requires `command`"
                     )));
                 }
             }
@@ -266,18 +266,18 @@ impl UpstreamDef {
                 let raw_url = self.url.as_deref().unwrap_or("").trim();
                 if raw_url.is_empty() {
                     return Err(ZevanError::Validation(format!(
-                        "上游 `{name}` 必须填写 url"
+                        "upstream `{name}` requires `url`"
                     )));
                 }
                 if !is_http_or_template_url(raw_url) {
                     return Err(ZevanError::Validation(format!(
-                        "上游 `{name}` 的 url 必须以 http:// 或 https:// 开头"
+                        "upstream `{name}` url must start with http:// or https://"
                     )));
                 }
             }
         }
 
-        // 校验上下文变量与复用范围约束
+        // Validate template variables against share scope constraints.
         let share = self.effective_share();
         let all_texts = self.collect_template_strings();
         let uses_project_var = all_texts
@@ -287,7 +287,7 @@ impl UpstreamDef {
 
         if uses_project_var && share == ShareScope::Global {
             return Err(ZevanError::Validation(format!(
-                "上游 `{name}` 使用了 ${{project}} 或 ${{projectRoot}} 变量，share 不能设为 global"
+                "upstream `{name}` uses ${{project}} or ${{projectRoot}}; share cannot be global"
             )));
         }
         if uses_project_var
@@ -296,12 +296,12 @@ impl UpstreamDef {
             && share != ShareScope::Session
         {
             return Err(ZevanError::Validation(format!(
-                "全局上游 `{name}` 使用项目变量时，share 必须为 project 或 session"
+                "global upstream `{name}` uses project variables; share must be project or session"
             )));
         }
         if uses_agent_var && share != ShareScope::Session {
             return Err(ZevanError::Validation(format!(
-                "上游 `{name}` 使用了 ${{agent}} 变量，share 只能设为 session"
+                "upstream `{name}` uses ${{agent}}; share must be session"
             )));
         }
 
@@ -317,29 +317,29 @@ impl UpstreamDef {
     fn validate_managed(&self, name: &str, managed: &ManagedUpstreamConfig) -> ZevanResult<()> {
         if !self.transport.is_remote() {
             return Err(ZevanError::Validation(format!(
-                "上游 `{name}` 为 stdio 类型，不支持启用 managed 托管模式"
+                "stdio upstream `{name}` does not support managed mode"
             )));
         }
         if !(1..=600).contains(&managed.start_timeout_sec) {
             return Err(ZevanError::Validation(format!(
-                "上游 `{name}` 的 startTimeoutSec 必须在 1 到 600 之间"
+                "upstream `{name}` startTimeoutSec must be between 1 and 600"
             )));
         }
         if !(1..=120).contains(&managed.stop_grace_sec) {
             return Err(ZevanError::Validation(format!(
-                "上游 `{name}` 的 stopGraceSec 必须在 1 到 120 之间"
+                "upstream `{name}` stopGraceSec must be between 1 and 120"
             )));
         }
         if managed.max_restarts > 20 {
             return Err(ZevanError::Validation(format!(
-                "上游 `{name}` 的 maxRestarts 不能大于 20"
+                "upstream `{name}` maxRestarts cannot exceed 20"
             )));
         }
         if let Some(ref ready_url) = managed.ready_url {
             let u = ready_url.trim();
             if !u.is_empty() && !is_http_or_template_url(u) {
                 return Err(ZevanError::Validation(format!(
-                    "上游 `{name}` 的 readyUrl 必须以 http:// 或 https:// 开头"
+                    "upstream `{name}` readyUrl must start with http:// or https://"
                 )));
             }
         }
@@ -352,14 +352,14 @@ impl UpstreamDef {
                     .is_none_or(str::is_empty)
                 {
                     return Err(ZevanError::Validation(format!(
-                        "托管上游 `{name}` 必须填写 managed.command"
+                        "managed upstream `{name}` requires managed.command"
                     )));
                 }
             }
             ManagedRuntimeKind::Docker => {
                 let Some(ref docker) = managed.docker else {
                     return Err(ZevanError::Validation(format!(
-                        "Docker 托管上游 `{name}` 必须填写 managed.docker 配置"
+                        "Docker managed upstream `{name}` requires managed.docker config"
                     )));
                 };
                 match docker.mode {
@@ -371,7 +371,7 @@ impl UpstreamDef {
                             .is_none_or(str::is_empty)
                         {
                             return Err(ZevanError::Validation(format!(
-                                "Docker attach 模式上游 `{name}` 必须填写 containerName"
+                                "Docker attach upstream `{name}` requires containerName"
                             )));
                         }
                     }
@@ -383,7 +383,7 @@ impl UpstreamDef {
                             .is_none_or(str::is_empty)
                         {
                             return Err(ZevanError::Validation(format!(
-                                "Docker managed 模式上游 `{name}` 必须填写 image"
+                                "Docker managed upstream `{name}` requires image"
                             )));
                         }
                     }
@@ -396,31 +396,31 @@ impl UpstreamDef {
                             .collect();
                         if non_empty_files.is_empty() {
                             return Err(ZevanError::Validation(format!(
-                                "Docker compose 模式上游 `{name}` 必须填写 composeFiles"
+                                "Docker compose upstream `{name}` requires composeFiles"
                             )));
                         }
                         for file in non_empty_files {
-                            validate_compose_path_token(file, "Compose 编排文件路径")
+                            validate_compose_path_token(file, "Compose file path")
                                 .map_err(ZevanError::Validation)?;
                         }
                         if let Some(ref env_file) = docker.compose_env_file {
                             let trimmed = env_file.trim();
                             if !trimmed.is_empty() {
-                                validate_compose_path_token(trimmed, "Compose 环境文件路径")
+                                validate_compose_path_token(trimmed, "Compose env file path")
                                     .map_err(ZevanError::Validation)?;
                             }
                         }
                         if let Some(ref project) = docker.compose_project {
                             let trimmed = project.trim();
                             if !trimmed.is_empty() && !trimmed.contains("${") {
-                                validate_compose_identifier(trimmed, "Compose 项目名称")
+                                validate_compose_identifier(trimmed, "Compose project name")
                                     .map_err(ZevanError::Validation)?;
                             }
                         }
                         for svc in &docker.compose_services {
                             let trimmed = svc.trim();
                             if !trimmed.is_empty() && !trimmed.contains("${") {
-                                validate_compose_identifier(trimmed, "Compose 子服务名称")
+                                validate_compose_identifier(trimmed, "Compose service name")
                                     .map_err(ZevanError::Validation)?;
                             }
                         }
@@ -503,7 +503,7 @@ impl UpstreamDef {
         out
     }
 
-    /// 判断上游配置是否引用了 `${serviceDataDir}` 模板变量
+    /// Returns whether the upstream config references the `${serviceDataDir}` template variable.
     pub fn uses_service_data_dir(&self) -> bool {
         self.collect_template_strings()
             .iter()
@@ -554,7 +554,7 @@ impl UpstreamDef {
     }
 }
 
-/// 展开运行期上下文变量
+/// Runtime context used for template variable expansion.
 #[derive(Debug, Clone, Default)]
 pub struct ExpandContext<'a> {
     pub project: Option<&'a str>,
@@ -579,7 +579,7 @@ pub(crate) fn expand_template(input: &str, ctx: &ExpandContext<'_>) -> String {
     expand_template_inner(input, ctx, true)
 }
 
-/// 预检模式展开上下文路径变量，保留环境变量占位符原样不读取宿主密钥
+/// Expands context path variables for preview while keeping env placeholders unresolved.
 pub(crate) fn expand_template_for_preview(input: &str, ctx: &ExpandContext<'_>) -> String {
     expand_template_inner(input, ctx, false)
 }
@@ -631,7 +631,7 @@ mod tests {
     use crate::redact::DISPLAY_REDACTED_MASK as REDACTED_MASK;
 
     impl UpstreamDef {
-        /// 构造测试用远程上游
+        /// Builds a minimal remote HTTP upstream for tests.
         pub(crate) fn test_http(url: &str) -> Self {
             Self {
                 transport: TransportKind::Http,
@@ -642,7 +642,7 @@ mod tests {
         }
     }
 
-    /// 校验上游变量与共用范围约束
+    /// Verifies upstream template variable and share-scope constraints.
     #[test]
     fn upstream_validate_enforces_share_scope_rules() {
         let mut def = UpstreamDef {
@@ -663,7 +663,7 @@ mod tests {
         assert!(def.validate("fs", true).is_ok());
     }
 
-    /// 校验管理面脱敏覆盖命令行标志、地址凭据与模板豁免
+    /// Verifies display redaction covers CLI flags, URL credentials, and template exemptions.
     #[test]
     fn redacted_clone_masks_args_userinfo_query_and_fragment() {
         let def = UpstreamDef {
@@ -729,7 +729,7 @@ mod tests {
             )
         );
 
-        // 校验无冒号单段令牌 userinfo 脱敏与模板豁免
+        // Verify colon-less single-token userinfo masking and template exemption
         let single_token = UpstreamDef {
             transport: TransportKind::Http,
             url: Some("https://raw_tok_secret@mcp.example.com/mcp".into()),
@@ -751,7 +751,7 @@ mod tests {
         );
     }
 
-    /// 校验位置参数数据库连接串与带用户信息地址脱敏
+    /// Verifies positional connection strings and URLs with userinfo are redacted.
     #[test]
     fn redacted_clone_masks_positional_connection_strings() {
         let def = UpstreamDef {
@@ -794,7 +794,7 @@ mod tests {
         );
     }
 
-    /// 校验上游图标字段合法性且修改图标不影响目录与运行期指纹
+    /// Verifies upstream icon validation, normalization, and fingerprint invariance.
     #[test]
     fn upstream_icon_validation_normalization_and_fingerprint_invariance() {
         let base = UpstreamDef {
@@ -835,14 +835,14 @@ mod tests {
             base_run_fp
         );
 
-        // 空白字符串反序列化归为 None，序列化省略字段
+        // Blank strings deserialize to None and omit the field on serialization
         let blank_deser: UpstreamDef =
             serde_json::from_str(r#"{"transport":"stdio","command":"npx","icon":"   "}"#).unwrap();
         assert_eq!(blank_deser.icon, None);
         let serialized_none = serde_json::to_value(&blank_deser).unwrap();
         assert!(serialized_none.get("icon").is_none());
 
-        // 非法字符与超长图标被拒绝
+        // Reject invalid characters and oversized icon slugs
         for bad_icon in [
             "Database",
             "../evil",

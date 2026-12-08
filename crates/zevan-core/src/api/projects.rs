@@ -1,4 +1,4 @@
-//! 项目清单与工具视图预览接口
+//! Project manifest management and tool-view preview endpoints.
 
 use std::sync::Arc;
 
@@ -29,29 +29,29 @@ use super::{
     find_latest_business_call,
 };
 
-/// 规范化项目十六进制色标
+/// Validates and normalizes an optional hex project color.
 fn parse_optional_project_color(raw: Option<&str>) -> ZevanResult<Option<String>> {
     match normalize_optional_text(raw) {
         Some(text) => normalize_token_color(&text).map(Some).ok_or_else(|| {
-            ZevanError::Validation(format!("非法的项目色标 `{text}`，仅支持 #RRGGBB"))
+            ZevanError::Validation(format!("invalid project color `{text}`; expected #RRGGBB"))
         }),
         None => Ok(None),
     }
 }
 
-/// 查询项目列表及在线连接数
+/// Lists registered projects with online connection counts.
 pub(super) async fn list_projects(
     State(state): State<Arc<GatewayState>>,
 ) -> ZevanResult<impl IntoResponse> {
-    // 当前配置快照
+    // Current config snapshot
     let snap = state.current_snapshot();
     let base_url = state.effective_mcp_base_url(&snap);
-    // 分项目在线连接数
+    // Online connection counts per project
     let online_by_project = state.count_online_connections_by_project();
-    // 项目列表数据
+    // Collected project list items
     let mut items = Vec::new();
 
-    // 组装项目摘要与在线连接数
+    // Assemble project summaries and online connection counts
     for (pid, pdoc) in &snap.projects {
         let upstream_count = resolve_effective_upstreams(&snap, Some(pid)).len();
         let online = online_by_project.get(pid).copied().unwrap_or(0);
@@ -94,7 +94,7 @@ pub(super) struct CreateProjectPayload {
     color: Option<String>,
 }
 
-/// 创建项目配置清单
+/// Creates a new project manifest.
 pub(super) async fn create_project(
     State(state): State<Arc<GatewayState>>,
     Json(payload): Json<CreateProjectPayload>,
@@ -106,12 +106,14 @@ pub(super) async fn create_project(
     snap.ensure_writable()?;
     if let Some((conflict_id, _)) = snap.find_project_case_insensitive(&pid) {
         return Err(ZevanError::Conflict(format!(
-            "项目 ID `{pid}` 与已有项目 `{conflict_id}` 冲突"
+            "project ID `{pid}` conflicts with existing project `{conflict_id}`"
         )));
     }
     let target = state.paths.project_file(&pid);
     if target.exists() {
-        return Err(ZevanError::Conflict(format!("项目 `{pid}` 已存在")));
+        return Err(ZevanError::Conflict(format!(
+            "project `{pid}` already exists"
+        )));
     }
 
     let color = parse_optional_project_color(payload.color.as_deref())?;
@@ -144,7 +146,7 @@ pub(super) async fn create_project(
     }))
 }
 
-/// 查询单个项目详情
+/// Returns detailed configuration and status for a single project.
 pub(super) async fn get_project_detail(
     State(state): State<Arc<GatewayState>>,
     Path(id): Path<String>,
@@ -153,7 +155,7 @@ pub(super) async fn get_project_detail(
     let pdoc = snap
         .projects
         .get(&id)
-        .ok_or_else(|| ZevanError::NotFound(format!("项目 `{id}` 不存在")))?;
+        .ok_or_else(|| ZevanError::NotFound(format!("project `{id}` not found")))?;
 
     let active_sessions = state.list_project_online_sessions(&id);
 
@@ -229,7 +231,7 @@ pub(super) struct UpdateProjectPayload {
     upstreams: Option<IndexMap<String, UpstreamDef>>,
 }
 
-/// 更新或重命名项目配置
+/// Updates or renames an existing project manifest.
 pub(super) async fn update_project(
     State(state): State<Arc<GatewayState>>,
     Path(id): Path<String>,
@@ -239,7 +241,7 @@ pub(super) async fn update_project(
     let existing = snap
         .projects
         .get(&id)
-        .ok_or_else(|| ZevanError::NotFound(format!("项目 `{id}` 不存在")))?;
+        .ok_or_else(|| ZevanError::NotFound(format!("project `{id}` not found")))?;
 
     let target_id = payload
         .new_id
@@ -258,13 +260,13 @@ pub(super) async fn update_project(
             .find(|other| other.as_str() != id.as_str() && other.eq_ignore_ascii_case(&target_id))
         {
             return Err(ZevanError::Conflict(format!(
-                "项目 ID `{target_id}` 与已有项目 `{conflict_id}` 冲突"
+                "project ID `{target_id}` conflicts with existing project `{conflict_id}`"
             )));
         }
         let case_only = target_id.eq_ignore_ascii_case(&id);
         if !case_only && state.paths.project_file(&target_id).exists() {
             return Err(ZevanError::Conflict(format!(
-                "项目 ID `{target_id}` 已存在"
+                "project ID `{target_id}` already exists"
             )));
         }
     }
@@ -345,7 +347,7 @@ pub(super) async fn update_project(
     state.reload_from_disk().await?;
     config_update_res?;
 
-    // 取消被移除或停用的服务探测并对新增及变更的启用远程服务触发异步探测
+    // Cancel probes for removed/disabled upstreams and probe newly added or modified enabled remote upstreams
     if !is_renamed {
         for old_name in old_upstreams.keys() {
             if !manifest.upstreams.contains_key(old_name) {
@@ -384,7 +386,7 @@ pub(super) async fn update_project(
     }))
 }
 
-/// 删除项目配置文件
+/// Deletes a project manifest file.
 pub(super) async fn delete_project(
     State(state): State<Arc<GatewayState>>,
     Path(id): Path<String>,
@@ -413,7 +415,7 @@ pub(super) struct PreviewQuery {
     agent: Option<String>,
 }
 
-/// 预览项目暴露工具列表
+/// Previews the exposed tool list for a project.
 pub(super) async fn preview_project_tools(
     State(state): State<Arc<GatewayState>>,
     Path(id): Path<String>,
@@ -421,14 +423,14 @@ pub(super) async fn preview_project_tools(
 ) -> ZevanResult<impl IntoResponse> {
     let snap = state.current_snapshot();
     if !snap.projects.contains_key(&id) {
-        return Err(ZevanError::NotFound(format!("项目 `{id}` 不存在")));
+        return Err(ZevanError::NotFound(format!("project `{id}` not found")));
     }
     let agent = q.agent.as_deref().unwrap_or("all");
     let preview = build_view_preview(&snap, &state.store, Some(&id), agent);
     Ok(Json(preview))
 }
 
-/// 预览全局暴露工具列表
+/// Previews the exposed tool list for the global scope.
 pub(super) async fn preview_global_tools(
     State(state): State<Arc<GatewayState>>,
     Query(q): Query<PreviewQuery>,
@@ -444,7 +446,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// 校验项目更新 `note` 三态：省略保留、空值清空、非空 trim
+    /// Verifies three-state `note` patching on project updates: omit keeps, null clears, non-empty trims.
     #[test]
     fn update_project_payload_note_supports_three_state_patch() {
         let omitted: UpdateProjectPayload = serde_json::from_value(json!({
@@ -482,7 +484,7 @@ mod tests {
         assert_eq!(omitted.color, None);
     }
 
-    /// 校验项目 `color` 创建、查询、更新、清空与非法值拦截
+    /// Verifies project `color` creation, query, update, clearing, and invalid value rejection.
     #[tokio::test]
     async fn project_color_api_create_update_and_overview_roundtrip() {
         use axum::{
@@ -523,7 +525,7 @@ mod tests {
         let state = GatewayState::initialize_with_executable(paths, None).unwrap();
         let app = admin_api_routes().with_state(state);
 
-        // 创建项目并写入自动归一化后的色标
+        // Create project and persist normalized hex color
         let (st, created) = send_req(
             &app,
             Method::POST,
@@ -539,7 +541,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let rev1 = created["revision"].as_str().unwrap().to_string();
 
-        // 校验列表、详情与总览返回归一化色标
+        // Verify list, detail, and overview return the normalized color
         let (st, list_res) = send_req(&app, Method::GET, "/projects", None).await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(list_res["items"][0]["color"], "#2ead94");
@@ -552,7 +554,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         assert_eq!(ov_res["projects"][0]["color"], "#2ead94");
 
-        // 更新时省略 color 保持原色标
+        // Omitting color during update keeps the existing value
         let (st, upd1) = send_req(
             &app,
             Method::PUT,
@@ -569,7 +571,7 @@ mod tests {
         let (_, detail_after_omit) = send_req(&app, Method::GET, "/projects/demo", None).await;
         assert_eq!(detail_after_omit["manifest"]["color"], "#2ead94");
 
-        // 更新为新色标
+        // Update to a new color
         let (st, upd2) = send_req(
             &app,
             Method::PUT,
@@ -587,7 +589,7 @@ mod tests {
         let (_, detail_after_rose) = send_req(&app, Method::GET, "/projects/demo", None).await;
         assert_eq!(detail_after_rose["manifest"]["color"], "#c01b6e");
 
-        // 旧命名色标与非法色标返回 400
+        // Legacy named colors and invalid values return 400
         for bad_color in ["teal", "not-a-color"] {
             let (st, _) = send_req(
                 &app,
@@ -604,7 +606,7 @@ mod tests {
             assert_eq!(st, StatusCode::BAD_REQUEST);
         }
 
-        // 显式传 null 清空色标
+        // Explicit null clears the color
         let (st, _) = send_req(
             &app,
             Method::PUT,
@@ -621,13 +623,13 @@ mod tests {
         let (_, detail_cleared) = send_req(&app, Method::GET, "/projects/demo", None).await;
         assert!(detail_cleared["manifest"]["color"].is_null());
 
-        // 非法项目 ID 删除返回 400 且不删除配置文件
+        // Deleting an invalid project ID returns 400 without removing any config file
         let (st, _) = send_req(&app, Method::DELETE, "/projects/..%2Fconfig", None).await;
         assert_eq!(st, StatusCode::BAD_REQUEST);
         assert!(dir.path().join("config.json").exists());
     }
 
-    /// 校验空名称回退与预览客户端过滤
+    /// Verifies empty-name fallback preserves ID case and tool preview filters by client.
     #[tokio::test]
     async fn empty_project_name_preserves_id_case_and_preview_filters_by_agent() {
         use axum::{
@@ -675,7 +677,7 @@ mod tests {
             }
         };
 
-        // 创建混合大小写空名称项目
+        // Create a mixed-case project with an empty display name
         let (st, created) = send(
             Method::POST,
             "/projects",
@@ -689,7 +691,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let rev = created["revision"].as_str().unwrap().to_string();
 
-        // 写入客户端可见性上游与目录缓存
+        // Write an upstream with client visibility rules and seed its tool catalog cache
         let cursor_only = UpstreamDef {
             transport: TransportKind::Http,
             url: Some("http://127.0.0.1:19801/mcp".into()),
@@ -758,14 +760,14 @@ mod tests {
             })
             .unwrap();
 
-        // 校验原始大小写回退与项目工具数
+        // Verify original-case ID fallback and project tool count
         let (_, list_json) = send(Method::GET, "/projects", None).await;
         assert_eq!(list_json["items"][0]["name"], "MyMixed_Proj-01");
         let (_, ov_json) = send(Method::GET, "/overview", None).await;
         assert_eq!(ov_json["projects"][0]["name"], "MyMixed_Proj-01");
         assert_eq!(ov_json["projects"][0]["toolCount"], 2);
 
-        // 校验不限客户端与指定客户端预览
+        // Verify unrestricted and client-specific tool previews
         let (_, pv_default) = send(Method::GET, "/projects/MyMixed_Proj-01/preview", None).await;
         assert_eq!(pv_default["agent"], "all");
         assert_eq!(pv_default["totalTools"], 2);
@@ -807,7 +809,7 @@ mod tests {
         assert_eq!(pv_cursor["tools"][0]["originalName"], "cursor_ping");
         assert_eq!(pv_cursor["tools"][0]["inputSchema"], json!({}));
 
-        // 校验按命名入口令牌绑定客户端预览
+        // Verify tool preview scoped to a named entry token's bound client
         let (_, tok_created) = send(
             Method::POST,
             "/tokens/entry",
@@ -829,7 +831,7 @@ mod tests {
         assert_eq!(pv_token["tools"][0]["originalName"], "cursor_ping");
     }
 
-    /// 校验修改监听配置未重启前总览、令牌与项目接口统一返回运行期监听地址
+    /// Verifies overview, tokens, and project endpoints report the active listen URL before restart.
     #[tokio::test]
     async fn effective_mcp_base_url_stays_consistent_across_endpoints_before_restart() {
         use axum::{
@@ -886,7 +888,7 @@ mod tests {
         .await;
         assert_eq!(st_proj, StatusCode::OK);
 
-        // 修改磁盘 listen 为尚未重启的新端口
+        // Update disk listen config to a new port not yet active before restart
         let (_, settings_get) = send(Method::GET, "/settings", None).await;
         let rev = settings_get["revision"].as_str().unwrap();
         let mut next_cfg = settings_get["config"].clone();
@@ -929,7 +931,7 @@ mod tests {
         state.shutdown_ct.cancel();
     }
 
-    /// 校验项目更新自动触发新增远程服务探测且删除项目取消在途探测
+    /// Verifies project updates trigger probes for new remote upstreams and project deletion cancels in-flight probes.
     #[tokio::test]
     async fn update_project_triggers_auto_probe_and_delete_project_cancels_inflight_probes() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1016,7 +1018,7 @@ mod tests {
         .await;
         let rev = created["revision"].as_str().unwrap().to_string();
 
-        // 通过 PUT /projects/:id 新增远程服务应自动触发异步探测
+        // Adding a remote upstream via PUT /projects/:id triggers an async probe
         let mut up_map = IndexMap::new();
         up_map.insert(
             "slow-http".to_string(),
@@ -1057,7 +1059,7 @@ mod tests {
             "cloud"
         );
 
-        // 删除项目时立即取消在途探测且不污染验活与目录缓存
+        // Deleting the project cancels in-flight probes without polluting probe or catalog caches
         let (st_del, _) = send(
             Method::DELETE,
             &format!("/projects/probe-proj?revision={next_rev}"),
@@ -1078,7 +1080,7 @@ mod tests {
         let _ = srv_handle.await;
     }
 
-    /// 校验项目详情返回最近有效调用并合并纯长流在线会话
+    /// Verifies project detail returns the latest valid call and merges stream-only online sessions.
     #[tokio::test]
     async fn project_detail_returns_recent_call_and_merges_gateway_streams() {
         use axum::{
@@ -1136,7 +1138,7 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::OK);
 
-        // 写入其他项目、本项目有效调用以及应被过滤的内置与拦截记录
+        // Insert calls for another project, valid calls for this project, and built-in/blocked calls to filter out
         state
             .store
             .record_call(&NewCallRecord {
@@ -1214,7 +1216,7 @@ mod tests {
             })
             .unwrap();
 
-        // 注册仅建立网关长流的在线连接
+        // Register an online connection backed only by a gateway stream
         state.register_gateway_stream(
             "stream-demo-1".into(),
             Some("demo-stream".into()),
@@ -1228,14 +1230,14 @@ mod tests {
         let (st, detail) = send(Method::GET, "/projects/demo-stream", None).await;
         assert_eq!(st, StatusCode::OK);
 
-        // 校验过滤掉 zevan 与 blocked 后命中最近有效调用
+        // Verify zevan and blocked records are excluded so recentCall picks the latest valid call
         assert_eq!(detail["recentCall"]["serverId"], "jenkins-mcp");
         assert_eq!(detail["recentCall"]["toolName"], "trigger_build");
         assert_eq!(detail["recentCall"]["durationMs"], 135);
         assert_eq!(detail["recentCall"]["ok"], true);
         assert_eq!(detail["recentCall"]["projectId"], "demo-stream");
 
-        // 校验纯长流被合并进 onlineSessions
+        // Verify stream-only connection is merged into onlineSessions
         let sessions = detail["onlineSessions"].as_array().unwrap();
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0]["id"], "stream-demo-1");
@@ -1244,7 +1246,7 @@ mod tests {
         assert_eq!(sessions[0]["hasOpenedStream"], true);
     }
 
-    /// 校验项目重命名后已启用远程服务自动重新探测恢复验活状态
+    /// Verifies renaming a project re-probes enabled remote upstreams to restore liveness state.
     #[tokio::test]
     async fn rename_project_reprobes_enabled_remote_upstreams() {
         use axum::{
@@ -1265,7 +1267,7 @@ mod tests {
         let paths = DataPaths::from_root(dir.path().to_path_buf());
         let state = GatewayState::initialize_with_executable(paths.clone(), None).unwrap();
 
-        // 绑定瞬断端口以快速产生新作用域探活结果
+        // Bind an ephemeral port that immediately drops to produce a fast probe result under the new scope
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
@@ -1295,7 +1297,7 @@ mod tests {
         .unwrap();
         state.reload_from_disk().await.unwrap();
 
-        // 先为旧作用域写入一次探测记录，随后重命名会清空旧验活并触发新作用域重探
+        // Seed a probe record under the old scope; renaming clears it and triggers a re-probe under the new scope
         let _ = state
             .upstream_pool
             .probe_connection(
@@ -1342,7 +1344,7 @@ mod tests {
             serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
         assert_eq!(parsed["id"], "new-proj");
 
-        // 等待异步重探写入新作用域验活结果，确认未停留在无记录 standby 态
+        // Wait for async re-probe under the new scope so status does not remain in unprobed standby
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(4);
         while state
             .upstream_pool

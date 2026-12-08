@@ -5,7 +5,7 @@ import { animate, motion, useReducedMotion } from 'motion/react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { cn } from '@/lib/utils';
 
-// 水平滑动临界偏快阻尼弹簧参数
+// Snappy critically-damped horizontal slide spring parameters
 const THUMB_SPRING = { type: 'spring', stiffness: 760, damping: 48, mass: 0.85 } as const;
 
 export interface SwitchProps {

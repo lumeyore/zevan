@@ -2,6 +2,6 @@
 import type { ProjectSummary } from "./ProjectSummary";
 
 /**
- * 项目列表响应
+ * Response for listing projects.
  */
 export type ProjectsListResponse = { items: Array<ProjectSummary>, };

@@ -1,10 +1,11 @@
-//! 客户端 MCP 配置只读解析、归一化与冲突检测
+//! Read-only parsing, normalization, and conflict detection for client MCP configs.
 //!
-//! 仅产出候选定义，不启动进程也不发起网络请求
+//! Produces candidate definitions only without spawning processes or making network requests.
 
 mod display_redact;
 mod file_io;
 pub mod redact;
+mod sources;
 mod toml_scan;
 
 pub use display_redact::{
@@ -12,6 +13,11 @@ pub use display_redact::{
 };
 use file_io::{MAX_CONFIG_FILE_BYTES, read_file_bounded};
 pub use file_io::{parse_jsonc, strip_jsonc};
+pub use sources::{
+    ClientConfigFormat, ImportScopeKind, SUPPORTED_CLIENT_SPECS, SupportedClientConfigSpec,
+    UserConfigBase, find_supported_client_spec, resolve_user_client_targets,
+};
+use sources::{PROJECT_JSON_SOURCES, extract_source_client_name};
 
 use std::{
     collections::BTreeMap,
@@ -24,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 
-/// 归一化的传输协议类型
+/// Normalized transport protocol type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
@@ -34,20 +40,20 @@ pub enum ImportedTransport {
     Sse,
 }
 
-/// 扫描请求参数
+/// Scan request parameters.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanRequest {
-    /// 是否扫描用户目录全局配置
+    /// Whether to scan user-level global config files.
     #[serde(default = "default_true")]
     pub include_user_files: bool,
-    /// 测试覆盖用的用户主目录
+    /// Optional user home directory override for tests.
     #[serde(default)]
     pub user_home: Option<PathBuf>,
-    /// 测试覆盖用的系统应用数据目录
+    /// Optional system app data directory override for tests.
     #[serde(default)]
     pub app_data_dir: Option<PathBuf>,
-    /// 待扫描的项目根目录列表
+    /// Project root directories to scan.
     #[serde(default)]
     pub project_roots: Vec<PathBuf>,
 }
@@ -56,12 +62,16 @@ fn default_true() -> bool {
     true
 }
 
-/// 单个被扫描文件的摘要状态
+/// Summary status of a single scanned configuration file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ScannedFileReport {
     pub source_kind: String,
+    #[serde(default)]
+    pub client_name: String,
+    #[serde(default)]
+    pub scope_kind: ImportScopeKind,
     pub scope_hint: String,
     pub path: String,
     pub exists: bool,
@@ -70,28 +80,24 @@ pub struct ScannedFileReport {
     pub error: Option<String>,
 }
 
-/// 归一化后的候选服务定义
+/// Normalized candidate MCP server definition.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ImportCandidate {
-    /// 原始配置键名
     pub raw_name: String,
-    /// 符合 16 位以内 `[a-z0-9-]` 约束的建议上游名
     pub suggested_name: String,
-    /// 名称规整前的原始标题
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// 建议归属范围，取 `"global"` 或项目标识
     pub suggested_scope: String,
-    /// 来源项目根目录
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_root: Option<String>,
-    /// 配置来源标签
     pub source_label: String,
-    /// 来源文件完整路径
+    #[serde(default)]
+    pub client_name: String,
+    #[serde(default)]
+    pub scope_kind: ImportScopeKind,
     pub source_path: String,
-    /// 来源文件最后修改毫秒时间戳
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_modified_at: Option<u64>,
     pub transport: ImportedTransport,
@@ -112,23 +118,20 @@ pub struct ImportCandidate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup_timeout_sec: Option<u64>,
     pub enabled: bool,
-    /// 定义内容指纹
     pub fingerprint: String,
     #[serde(default)]
     pub warnings: Vec<String>,
-    /// 供管理面直接展示的脱敏副本
     #[serde(default)]
     pub redacted: RedactedImportDisplay,
 }
 
-/// 同名多来源汇总组
+/// Conflict group across multiple sources with the same scope and upstream name.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ConflictGroup {
     pub suggested_scope: String,
     pub suggested_name: String,
-    /// 多份候选指纹是否存在差异
     pub has_difference: bool,
     pub sources: Vec<ConflictSourceItem>,
 }
@@ -138,6 +141,10 @@ pub struct ConflictGroup {
 #[serde(rename_all = "camelCase")]
 pub struct ConflictSourceItem {
     pub source_label: String,
+    #[serde(default)]
+    pub client_name: String,
+    #[serde(default)]
+    pub scope_kind: ImportScopeKind,
     pub source_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_modified_at: Option<u64>,
@@ -145,7 +152,7 @@ pub struct ConflictSourceItem {
     pub endpoint_summary: String,
 }
 
-/// 完整扫描结果
+/// Complete scan output.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -155,214 +162,14 @@ pub struct ScanResult {
     pub conflicts: Vec<ConflictGroup>,
 }
 
-/// 用户级客户端配置基准目录类型
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UserConfigBase {
-    Home,
-    AppData,
-}
-
-/// 客户端配置文件格式
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClientConfigFormat {
-    Json,
-    CodexToml,
-}
-
-/// 受支持客户端的用户级配置路径与容器规格
-#[derive(Debug, Clone, Copy)]
-pub struct SupportedClientConfigSpec {
-    /// 规范客户端标识
-    pub id: &'static str,
-    /// 扫描展示标签
-    pub scan_label: &'static str,
-    /// 文件格式类型
-    pub format: ClientConfigFormat,
-    /// 基准目录类型
-    pub base: UserConfigBase,
-    /// 相对路径段列表
-    pub rel_path: &'static [&'static str],
-    /// 配置容器路径段
-    pub container_path: &'static [&'static str],
-}
-
-/// 受支持客户端的用户级配置共享规格表
-pub const SUPPORTED_CLIENT_SPECS: &[SupportedClientConfigSpec] = &[
-    SupportedClientConfigSpec {
-        id: "claude-code",
-        scan_label: "Claude Code (用户级)",
-        format: ClientConfigFormat::Json,
-        base: UserConfigBase::Home,
-        rel_path: &[".claude.json"],
-        container_path: &["mcpServers"],
-    },
-    SupportedClientConfigSpec {
-        id: "codex",
-        scan_label: "Codex (用户级)",
-        format: ClientConfigFormat::CodexToml,
-        base: UserConfigBase::Home,
-        rel_path: &[".codex", "config.toml"],
-        container_path: &["mcp_servers"],
-    },
-    SupportedClientConfigSpec {
-        id: "cursor",
-        scan_label: "Cursor (用户级)",
-        format: ClientConfigFormat::Json,
-        base: UserConfigBase::Home,
-        rel_path: &[".cursor", "mcp.json"],
-        container_path: &["mcpServers"],
-    },
-    SupportedClientConfigSpec {
-        id: "antigravity",
-        scan_label: "Antigravity (用户级)",
-        format: ClientConfigFormat::Json,
-        base: UserConfigBase::Home,
-        rel_path: &[".gemini", "config", "mcp_config.json"],
-        container_path: &["mcpServers"],
-    },
-    SupportedClientConfigSpec {
-        id: "zcode",
-        scan_label: "ZCode (用户级)",
-        format: ClientConfigFormat::Json,
-        base: UserConfigBase::Home,
-        rel_path: &[".zcode", "cli", "config.json"],
-        container_path: &["mcp", "servers"],
-    },
-    SupportedClientConfigSpec {
-        id: "qoder",
-        scan_label: "Qoder (用户级)",
-        format: ClientConfigFormat::Json,
-        base: UserConfigBase::Home,
-        rel_path: &[".qoder", "settings.json"],
-        container_path: &["mcpServers"],
-    },
-    SupportedClientConfigSpec {
-        id: "gemini-cli",
-        scan_label: "Gemini CLI (用户级)",
-        format: ClientConfigFormat::Json,
-        base: UserConfigBase::Home,
-        rel_path: &[".gemini", "settings.json"],
-        container_path: &["mcpServers"],
-    },
-    SupportedClientConfigSpec {
-        id: "windsurf",
-        scan_label: "Windsurf (用户级)",
-        format: ClientConfigFormat::Json,
-        base: UserConfigBase::Home,
-        rel_path: &[".codeium", "windsurf", "mcp_config.json"],
-        container_path: &["mcpServers"],
-    },
-    SupportedClientConfigSpec {
-        id: "opencode",
-        scan_label: "OpenCode (用户级)",
-        format: ClientConfigFormat::Json,
-        base: UserConfigBase::Home,
-        rel_path: &[".config", "opencode", "opencode.json"],
-        container_path: &["mcp"],
-    },
-    SupportedClientConfigSpec {
-        id: "workbuddy",
-        scan_label: "WorkBuddy (用户级)",
-        format: ClientConfigFormat::Json,
-        base: UserConfigBase::Home,
-        rel_path: &[".workbuddy", "mcp.json"],
-        container_path: &["mcpServers"],
-    },
-    SupportedClientConfigSpec {
-        id: "kimi",
-        scan_label: "Kimi (用户级)",
-        format: ClientConfigFormat::Json,
-        base: UserConfigBase::Home,
-        rel_path: &[".kimi-code", "mcp.json"],
-        container_path: &["mcpServers"],
-    },
-    SupportedClientConfigSpec {
-        id: "pi",
-        scan_label: "pi (用户级)",
-        format: ClientConfigFormat::Json,
-        base: UserConfigBase::Home,
-        rel_path: &[".pi", "agent", "mcp.json"],
-        container_path: &["mcpServers"],
-    },
-    SupportedClientConfigSpec {
-        id: "codebuddy",
-        scan_label: "CodeBuddy (用户级)",
-        format: ClientConfigFormat::Json,
-        base: UserConfigBase::Home,
-        rel_path: &[".codebuddy", "mcp.json"],
-        container_path: &["mcpServers"],
-    },
-    SupportedClientConfigSpec {
-        id: "kiro-cli",
-        scan_label: "Kiro CLI (用户级)",
-        format: ClientConfigFormat::Json,
-        base: UserConfigBase::Home,
-        rel_path: &[".kiro", "settings", "mcp.json"],
-        container_path: &["mcpServers"],
-    },
-    SupportedClientConfigSpec {
-        id: "trae",
-        scan_label: "Trae (用户级)",
-        format: ClientConfigFormat::Json,
-        base: UserConfigBase::AppData,
-        rel_path: &["Trae", "User", "mcp.json"],
-        container_path: &["mcpServers"],
-    },
-    SupportedClientConfigSpec {
-        id: "vscode",
-        scan_label: "VS Code (用户级)",
-        format: ClientConfigFormat::Json,
-        base: UserConfigBase::AppData,
-        rel_path: &["Code", "User", "mcp.json"],
-        container_path: &["servers"],
-    },
-];
-
-/// 按规范客户端标识查找用户级配置规格
-pub fn find_supported_client_spec(client_id: &str) -> Option<&'static SupportedClientConfigSpec> {
-    SUPPORTED_CLIENT_SPECS
-        .iter()
-        .find(|spec| spec.id == client_id)
-}
-
-/// 解析客户端用户级候选路径与对应扫描标签
-pub fn resolve_user_client_targets(
-    client_id: &str,
-    home_dir: &Path,
-    app_data_dir: Option<&Path>,
-) -> Vec<(&'static str, PathBuf)> {
-    let Some(spec) = find_supported_client_spec(client_id) else {
-        return Vec::new();
-    };
-    let Some(base_dir) = (match spec.base {
-        UserConfigBase::Home => Some(home_dir),
-        UserConfigBase::AppData => app_data_dir,
-    }) else {
-        return Vec::new();
-    };
-    let mut primary = base_dir.to_path_buf();
-    for seg in spec.rel_path {
-        primary.push(seg);
-    }
-    let mut out = vec![(spec.scan_label, primary)];
-    if spec.id == "trae" {
-        let cn_dir = base_dir.join("Trae CN");
-        let cn = cn_dir.join("User").join("mcp.json");
-        if cfg!(windows) || cn.exists() || cn_dir.exists() {
-            out.push(("Trae CN (用户级)", cn));
-        }
-    }
-    out
-}
-
-/// 读取文件最后修改时间的毫秒级 Unix 时间戳
+/// Reads a file's last-modified Unix timestamp in milliseconds.
 fn file_modified_ms(path: &Path) -> Option<u64> {
     let modified = fs::metadata(path).ok()?.modified().ok()?;
     let dur = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
     u64::try_from(dur.as_millis()).ok()
 }
 
-/// 执行扫描并归一化全部候选配置
+/// Scans and normalizes all discovered client MCP configuration files.
 pub fn scan_configs(req: &ScanRequest) -> ScanResult {
     let mut files = Vec::new();
     let mut candidates = Vec::new();
@@ -382,14 +189,26 @@ pub fn scan_configs(req: &ScanRequest) -> ScanResult {
         for spec in SUPPORTED_CLIENT_SPECS {
             let targets = resolve_user_client_targets(spec.id, home_dir, app_data.as_deref());
             for (label, path) in targets {
+                let client_name = extract_source_client_name(label);
                 if spec.id == "claude-code" {
                     scan_claude_user_file(&path, &req.project_roots, &mut files, &mut candidates);
                 } else if spec.format == ClientConfigFormat::CodexToml {
-                    scan_toml_file(&path, label, "global", None, &mut files, &mut candidates);
+                    scan_toml_file(
+                        &path,
+                        label,
+                        &client_name,
+                        ImportScopeKind::User,
+                        "global",
+                        None,
+                        &mut files,
+                        &mut candidates,
+                    );
                 } else {
                     scan_json_table_file(
                         &path,
                         label,
+                        &client_name,
+                        ImportScopeKind::User,
                         "global",
                         None,
                         spec.container_path,
@@ -405,101 +224,35 @@ pub fn scan_configs(req: &ScanRequest) -> ScanResult {
         let project_slug = suggest_project_id(root);
         let root_str = normalize_slashes(root);
 
-        // 项目级 JSON/JSONC 配置表
-        let json_sources: &[(&str, &str, &[&str])] = &[
-            ("Claude Code (.mcp.json)", ".mcp.json", &["mcpServers"]),
-            ("OpenCode (opencode.json)", "opencode.json", &["mcp"]),
-            (
-                "pi (.pi/mcp-adapter.json)",
-                ".pi/mcp-adapter.json",
-                &["mcpServers"],
-            ),
-            ("pi (.pi/mcp.json)", ".pi/mcp.json", &["mcpServers"]),
-            (
-                "ZCode (.zcode/config.json)",
-                ".zcode/config.json",
-                &["mcp", "servers"],
-            ),
-            (
-                "Qoder (.qoder/settings.local.json)",
-                ".qoder/settings.local.json",
-                &["mcpServers"],
-            ),
-            (
-                "Qoder (.qoder/mcp.json)",
-                ".qoder/mcp.json",
-                &["mcpServers"],
-            ),
-            (
-                "Agents (.agents/mcp.json)",
-                ".agents/mcp.json",
-                &["mcpServers"],
-            ),
-            (
-                "Cursor (.cursor/mcp.json)",
-                ".cursor/mcp.json",
-                &["mcpServers"],
-            ),
-            (
-                "VS Code (.vscode/mcp.json)",
-                ".vscode/mcp.json",
-                &["servers"],
-            ),
-            (
-                "Gemini CLI (.gemini/settings.json)",
-                ".gemini/settings.json",
-                &["mcpServers"],
-            ),
-            (
-                "Windsurf (.windsurf/mcp.json)",
-                ".windsurf/mcp.json",
-                &["mcpServers"],
-            ),
-            (
-                "WorkBuddy (.workbuddy/mcp.json)",
-                ".workbuddy/mcp.json",
-                &["mcpServers"],
-            ),
-            ("Kimi (.kimi/mcp.json)", ".kimi/mcp.json", &["mcpServers"]),
-            (
-                "CodeBuddy (.codebuddy/mcp.json)",
-                ".codebuddy/mcp.json",
-                &["mcpServers"],
-            ),
-            (
-                "Kiro CLI (.kiro/settings/mcp.json)",
-                ".kiro/settings/mcp.json",
-                &["mcpServers"],
-            ),
-            ("Trae (.trae/mcp.json)", ".trae/mcp.json", &["mcpServers"]),
-            ("DSH (.dsh/mcp.json)", ".dsh/mcp.json", &["mcpServers"]),
-        ];
-
-        for (label, rel_path, table_path) in json_sources {
-            let full_path = root.join(rel_path);
+        for src in PROJECT_JSON_SOURCES {
+            let full_path = root.join(src.rel_path);
             scan_json_table_file(
                 &full_path,
-                label,
+                src.label,
+                src.client_name,
+                ImportScopeKind::Project,
                 &project_slug,
                 Some(&root_str),
-                table_path,
+                src.table_path,
                 &mut files,
                 &mut candidates,
             );
         }
 
-        // Codex 项目级 .codex/config.toml
+        // Project-level Codex `.codex/config.toml`
         let codex_proj = root.join(".codex").join("config.toml");
         scan_toml_file(
             &codex_proj,
             "Codex (.codex/config.toml)",
+            "Codex",
+            ImportScopeKind::Project,
             &project_slug,
             Some(&root_str),
             &mut files,
             &mut candidates,
         );
 
-        // 扫描单文件服务目录 .agents/servers/*.json
+        // Per-server directory `.agents/servers/*.json`
         let agents_servers_dir = root.join(".agents").join("servers");
         scan_agents_servers_dir(
             &agents_servers_dir,
@@ -519,7 +272,7 @@ pub fn scan_configs(req: &ScanRequest) -> ScanResult {
     }
 }
 
-/// 判断外部服务条目是否指向 Zevan 自身网关入口
+/// Checks whether an external server entry points to Zevan's own gateway endpoint.
 pub fn is_zevan_entry(key: &str, url: Option<&str>) -> bool {
     let clean = key.trim();
     if clean.eq_ignore_ascii_case("zevan") || clean.eq_ignore_ascii_case("zevan-gateway") {
@@ -548,12 +301,12 @@ pub fn is_zevan_entry(key: &str, url: Option<&str>) -> bool {
     false
 }
 
-/// 判断候选服务是否指向 Zevan 自身入口以防循环导入
+/// Checks whether an import candidate points to Zevan's own endpoint to prevent circular imports.
 fn is_self_gateway_entry(cand: &ImportCandidate) -> bool {
     is_zevan_entry(&cand.raw_name, cand.url.as_deref())
 }
 
-/// 仅对有效且非自身网关的候选条目入队并累加计数
+/// Appends a valid non-self candidate and increments the source server count.
 fn push_candidate_if_external(
     cand: Option<ImportCandidate>,
     candidates: &mut Vec<ImportCandidate>,
@@ -577,6 +330,8 @@ fn scan_claude_user_file(
     if !path.exists() {
         files.push(ScannedFileReport {
             source_kind: "Claude Code (~/.claude.json)".into(),
+            client_name: "Claude Code".into(),
+            scope_kind: ImportScopeKind::User,
             scope_hint: "global".into(),
             path: path_str,
             exists: false,
@@ -591,6 +346,8 @@ fn scan_claude_user_file(
         Err(e) => {
             files.push(ScannedFileReport {
                 source_kind: "Claude Code (~/.claude.json)".into(),
+                client_name: "Claude Code".into(),
+                scope_kind: ImportScopeKind::User,
                 scope_hint: "global".into(),
                 path: path_str,
                 exists: true,
@@ -606,6 +363,8 @@ fn scan_claude_user_file(
         Err(e) => {
             files.push(ScannedFileReport {
                 source_kind: "Claude Code (~/.claude.json)".into(),
+                client_name: "Claude Code".into(),
+                scope_kind: ImportScopeKind::User,
                 scope_hint: "global".into(),
                 path: path_str,
                 exists: true,
@@ -623,7 +382,7 @@ fn scan_claude_user_file(
             let cand = convert_json_entry(
                 name,
                 def,
-                "Claude Code (用户级)",
+                SourceMeta::new("Claude Code (User)", "Claude Code", ImportScopeKind::User),
                 &path_str,
                 mtime,
                 "global",
@@ -633,7 +392,7 @@ fn scan_claude_user_file(
         }
     }
 
-    // 解析 `~/.claude.json` 下的项目级 local scope 配置
+    // Parse project-level local scope entries inside `~/.claude.json`.
     if let Some(projects_obj) = doc.get("projects").and_then(JsonValue::as_object) {
         for (proj_key, proj_val) in projects_obj {
             let Some(servers) = proj_val.get("mcpServers").and_then(JsonValue::as_object) else {
@@ -642,7 +401,6 @@ fn scan_claude_user_file(
             if servers.is_empty() {
                 continue;
             }
-            // 指定项目列表时仅保留匹配项目
             let matched_root = find_matching_project_root(proj_key, project_roots);
             if !project_roots.is_empty() && matched_root.is_none() {
                 continue;
@@ -654,7 +412,11 @@ fn scan_claude_user_file(
                 let cand = convert_json_entry(
                     name,
                     def,
-                    "Claude Code (local scope)",
+                    SourceMeta::new(
+                        "Claude Code (local scope)",
+                        "Claude Code",
+                        ImportScopeKind::Project,
+                    ),
                     &path_str,
                     mtime,
                     &scope,
@@ -667,12 +429,31 @@ fn scan_claude_user_file(
 
     files.push(ScannedFileReport {
         source_kind: "Claude Code (~/.claude.json)".into(),
+        client_name: "Claude Code".into(),
+        scope_kind: ImportScopeKind::User,
         scope_hint: "global".into(),
         path: path_str,
         exists: true,
         entry_count: count,
         error: None,
     });
+}
+
+#[derive(Clone, Copy)]
+struct SourceMeta<'a> {
+    label: &'a str,
+    client_name: &'a str,
+    scope_kind: ImportScopeKind,
+}
+
+impl<'a> SourceMeta<'a> {
+    const fn new(label: &'a str, client_name: &'a str, scope_kind: ImportScopeKind) -> Self {
+        Self {
+            label,
+            client_name,
+            scope_kind,
+        }
+    }
 }
 
 fn find_matching_project_root(key: &str, roots: &[PathBuf]) -> Option<PathBuf> {
@@ -688,9 +469,12 @@ fn find_matching_project_root(key: &str, roots: &[PathBuf]) -> Option<PathBuf> {
     None
 }
 
+#[expect(clippy::too_many_arguments)]
 fn scan_json_table_file(
     path: &Path,
     label: &str,
+    client_name: &str,
+    scope_kind: ImportScopeKind,
     scope: &str,
     project_root: Option<&str>,
     table_path: &[&str],
@@ -701,6 +485,8 @@ fn scan_json_table_file(
     if !path.exists() {
         files.push(ScannedFileReport {
             source_kind: label.into(),
+            client_name: client_name.into(),
+            scope_kind,
             scope_hint: scope.into(),
             path: path_str,
             exists: false,
@@ -715,6 +501,8 @@ fn scan_json_table_file(
         Err(e) => {
             files.push(ScannedFileReport {
                 source_kind: label.into(),
+                client_name: client_name.into(),
+                scope_kind,
                 scope_hint: scope.into(),
                 path: path_str,
                 exists: true,
@@ -730,6 +518,8 @@ fn scan_json_table_file(
         Err(e) => {
             files.push(ScannedFileReport {
                 source_kind: label.into(),
+                client_name: client_name.into(),
+                scope_kind,
                 scope_hint: scope.into(),
                 path: path_str,
                 exists: true,
@@ -743,6 +533,8 @@ fn scan_json_table_file(
     let Some(servers) = table_at(&doc, table_path) else {
         files.push(ScannedFileReport {
             source_kind: label.into(),
+            client_name: client_name.into(),
+            scope_kind,
             scope_hint: scope.into(),
             path: path_str,
             exists: true,
@@ -754,13 +546,16 @@ fn scan_json_table_file(
 
     let mtime = file_modified_ms(path);
     let mut count = 0usize;
+    let source = SourceMeta::new(label, client_name, scope_kind);
     for (name, def) in servers {
-        let cand = convert_json_entry(name, def, label, &path_str, mtime, scope, project_root);
+        let cand = convert_json_entry(name, def, source, &path_str, mtime, scope, project_root);
         push_candidate_if_external(cand, candidates, &mut count);
     }
 
     files.push(ScannedFileReport {
         source_kind: label.into(),
+        client_name: client_name.into(),
+        scope_kind,
         scope_hint: scope.into(),
         path: path_str,
         exists: true,
@@ -779,7 +574,9 @@ fn scan_agents_servers_dir(
     let dir_str = normalize_slashes(dir);
     if !dir.is_dir() {
         files.push(ScannedFileReport {
-            source_kind: "通用 (.agents/servers/*.json)".into(),
+            source_kind: "Generic (.agents/servers/*.json)".into(),
+            client_name: "Generic".into(),
+            scope_kind: ImportScopeKind::Project,
             scope_hint: scope.into(),
             path: dir_str,
             exists: false,
@@ -793,7 +590,9 @@ fn scan_agents_servers_dir(
         Ok(rd) => rd,
         Err(e) => {
             files.push(ScannedFileReport {
-                source_kind: "通用 (.agents/servers/*.json)".into(),
+                source_kind: "Generic (.agents/servers/*.json)".into(),
+                client_name: "Generic".into(),
+                scope_kind: ImportScopeKind::Project,
                 scope_hint: scope.into(),
                 path: dir_str,
                 exists: true,
@@ -806,6 +605,11 @@ fn scan_agents_servers_dir(
 
     let mut count = 0usize;
     let mut child_errors = Vec::new();
+    let dir_source = SourceMeta::new(
+        "Generic (.agents/servers)",
+        "Generic",
+        ImportScopeKind::Project,
+    );
     for entry in entries.flatten() {
         let p = entry.path();
         if p.extension().and_then(|s| s.to_str()) != Some("json") || p.is_dir() {
@@ -836,13 +640,12 @@ fn scan_agents_servers_dir(
                 continue;
             }
         };
-        // 支持单文件直接写服务对象，或内嵌单条 mcpServers
         if let Some(servers) = table_at(&doc, &["mcpServers"]) {
             for (name, def) in servers {
                 let cand = convert_json_entry(
                     name,
                     def,
-                    "通用 (.agents/servers)",
+                    dir_source,
                     &p_str,
                     mtime,
                     scope,
@@ -858,7 +661,7 @@ fn scan_agents_servers_dir(
             let cand = convert_json_entry(
                 name,
                 &doc,
-                "通用 (.agents/servers)",
+                dir_source,
                 &p_str,
                 mtime,
                 scope,
@@ -870,7 +673,9 @@ fn scan_agents_servers_dir(
 
     child_errors.sort();
     files.push(ScannedFileReport {
-        source_kind: "通用 (.agents/servers/*.json)".into(),
+        source_kind: "Generic (.agents/servers/*.json)".into(),
+        client_name: "Generic".into(),
+        scope_kind: ImportScopeKind::Project,
         scope_hint: scope.into(),
         path: dir_str,
         exists: true,
@@ -879,9 +684,12 @@ fn scan_agents_servers_dir(
     });
 }
 
+#[expect(clippy::too_many_arguments)]
 fn scan_toml_file(
     path: &Path,
     label: &str,
+    client_name: &str,
+    scope_kind: ImportScopeKind,
     scope: &str,
     project_root: Option<&str>,
     files: &mut Vec<ScannedFileReport>,
@@ -891,6 +699,8 @@ fn scan_toml_file(
     if !path.exists() {
         files.push(ScannedFileReport {
             source_kind: label.into(),
+            client_name: client_name.into(),
+            scope_kind,
             scope_hint: scope.into(),
             path: path_str,
             exists: false,
@@ -905,6 +715,8 @@ fn scan_toml_file(
         Err(e) => {
             files.push(ScannedFileReport {
                 source_kind: label.into(),
+                client_name: client_name.into(),
+                scope_kind,
                 scope_hint: scope.into(),
                 path: path_str,
                 exists: true,
@@ -920,6 +732,8 @@ fn scan_toml_file(
         Err(e) => {
             files.push(ScannedFileReport {
                 source_kind: label.into(),
+                client_name: client_name.into(),
+                scope_kind,
                 scope_hint: scope.into(),
                 path: path_str,
                 exists: true,
@@ -932,11 +746,12 @@ fn scan_toml_file(
 
     let mtime = file_modified_ms(path);
     let mut count = 0usize;
+    let source = SourceMeta::new(label, client_name, scope_kind);
     for (name, json_val) in servers {
         let cand = convert_codex_entry(
             &name,
             &json_val,
-            label,
+            source,
             &path_str,
             mtime,
             scope,
@@ -947,6 +762,8 @@ fn scan_toml_file(
 
     files.push(ScannedFileReport {
         source_kind: label.into(),
+        client_name: client_name.into(),
+        scope_kind,
         scope_hint: scope.into(),
         path: path_str,
         exists: true,
@@ -958,7 +775,7 @@ fn scan_toml_file(
 fn convert_codex_entry(
     raw_name: &str,
     def: &JsonValue,
-    source_label: &str,
+    source: SourceMeta<'_>,
     source_path: &str,
     source_modified_at: Option<u64>,
     scope: &str,
@@ -967,7 +784,7 @@ fn convert_codex_entry(
     let obj = def.as_object()?;
     let mut merged = obj.clone();
 
-    // 合并 Codex 特有的 http_headers / env_http_headers / bearer_token_env_var
+    // Merge Codex-specific http_headers, env_http_headers, and bearer_token_env_var
     let mut headers = serde_json::Map::new();
     if let Some(h) = obj.get("headers").and_then(JsonValue::as_object) {
         headers.extend(h.clone());
@@ -1004,7 +821,7 @@ fn convert_codex_entry(
         merged.remove(key);
     }
 
-    // 将 Codex `env_vars` 中的父进程变量引用转为 `${env:VAR}`
+    // Convert Codex `env_vars` parent environment references into `${env:VAR}`
     let mut env_map = serde_json::Map::new();
     if let Some(e) = obj.get("env").and_then(JsonValue::as_object) {
         env_map.extend(e.clone());
@@ -1032,7 +849,7 @@ fn convert_codex_entry(
     convert_json_entry(
         raw_name,
         &JsonValue::Object(merged),
-        source_label,
+        source,
         source_path,
         source_modified_at,
         scope,
@@ -1043,7 +860,7 @@ fn convert_codex_entry(
 fn convert_json_entry(
     raw_name: &str,
     def: &JsonValue,
-    source_label: &str,
+    source: SourceMeta<'_>,
     source_path: &str,
     source_modified_at: Option<u64>,
     scope: &str,
@@ -1065,7 +882,7 @@ fn convert_json_entry(
         })
         .map(str::to_ascii_lowercase);
 
-    // 兼容标准字符串 command 与 OpenCode 数组格式 `command: ["npx", "-y", ...]`
+    // Support standard string commands and OpenCode array format `command: ["npx", "-y", ...]`
     let (command, mut cmd_inline_args) = match obj.get("command") {
         Some(JsonValue::String(s)) => (
             Some(s.trim()).filter(|v| !v.is_empty()).map(String::from),
@@ -1107,7 +924,7 @@ fn convert_json_entry(
         (_, true, _) => ImportedTransport::Stdio,
         (_, false, Some(u)) => {
             if is_sse_url(u) {
-                warnings.push("未显式声明 type，根据 /sse 路径推断为 sse 传输".into());
+                warnings.push("No explicit transport type; inferred sse from /sse path".into());
                 ImportedTransport::Sse
             } else {
                 ImportedTransport::Http
@@ -1117,7 +934,7 @@ fn convert_json_entry(
     };
 
     if obj.get("oauth").is_some() {
-        warnings.push("包含 OAuth 字段，MVP 阶段暂不支持 OAuth 上游".into());
+        warnings.push("Contains OAuth fields; OAuth upstreams are not yet supported".into());
     }
 
     let mut args = std::mem::take(&mut cmd_inline_args);
@@ -1163,7 +980,7 @@ fn convert_json_entry(
     let mut url = url.map(|u| normalize_var_syntax(&u));
     let mut command = command.map(|c| normalize_var_syntax(&c));
 
-    // 按已确定的传输协议清理无关传输字段
+    // Strip transport fields unrelated to the resolved transport type
     match transport {
         ImportedTransport::Stdio => {
             url = None;
@@ -1203,7 +1020,9 @@ fn convert_json_entry(
         title,
         suggested_scope: scope.to_string(),
         project_root: project_root.map(String::from),
-        source_label: source_label.to_string(),
+        source_label: source.label.to_string(),
+        client_name: source.client_name.to_string(),
+        scope_kind: source.scope_kind,
         source_path: source_path.to_string(),
         source_modified_at,
         transport,
@@ -1222,7 +1041,7 @@ fn convert_json_entry(
     })
 }
 
-/// 判断网址路径是否指向 SSE 端点
+/// Checks whether a URL path points to an SSE endpoint.
 fn is_sse_url(raw_url: &str) -> bool {
     if let Ok(parsed) = url::Url::parse(raw_url) {
         let trimmed = parsed.path().trim_end_matches('/').to_ascii_lowercase();
@@ -1255,14 +1074,14 @@ fn extract_string_map(val: Option<&JsonValue>) -> BTreeMap<String, String> {
     out
 }
 
-/// 转换外部工作区变量语法为 zevan 语法
+/// Converts external workspace variable syntax into Zevan syntax.
 fn normalize_var_syntax(input: &str) -> String {
     input
         .replace("${workspaceFolder}", "${projectRoot}")
         .replace("${workspaceRoot}", "${projectRoot}")
 }
 
-/// 将外部配置键名规整为最多 16 位的短横线小写标识
+/// Normalizes an external config key into a lowercase kebab-case slug up to 16 chars.
 pub fn sanitize_slug_key(raw: &str) -> String {
     let mut out = String::new();
     let mut prev_dash = false;
@@ -1282,7 +1101,7 @@ pub fn sanitize_slug_key(raw: &str) -> String {
     out.trim_end_matches('-').to_string()
 }
 
-/// 规整原名为符合 `^[a-z0-9-]{1,16}$` 的上游名
+/// Normalizes a raw name into an upstream name matching `^[a-z0-9-]{1,16}$`.
 pub fn sanitize_upstream_name(raw: &str, warnings: &mut Vec<String>) -> (String, Option<String>) {
     let mut slug = String::new();
     let mut prev_dash = false;
@@ -1312,9 +1131,11 @@ pub fn sanitize_upstream_name(raw: &str, warnings: &mut Vec<String>) -> (String,
         while slug.ends_with('-') {
             slug.pop();
         }
-        warnings.push(format!("上游名超过 16 个字符，已缩短为 `{slug}`"));
+        warnings.push(format!(
+            "Upstream name exceeded 16 characters and was shortened to `{slug}`"
+        ));
     } else if slug != raw {
-        warnings.push(format!("上游名已规整为 `{slug}`"));
+        warnings.push(format!("Upstream name normalized to `{slug}`"));
     }
     (slug, title)
 }
@@ -1378,6 +1199,8 @@ fn build_conflict_groups(candidates: &[ImportCandidate]) -> Vec<ConflictGroup> {
             .into_iter()
             .map(|item| ConflictSourceItem {
                 source_label: item.source_label.clone(),
+                client_name: item.client_name.clone(),
+                scope_kind: item.scope_kind,
                 source_path: item.source_path.clone(),
                 source_modified_at: item.source_modified_at,
                 fingerprint: item.fingerprint.clone(),
@@ -1408,7 +1231,7 @@ fn table_at<'a>(
     cur.as_object()
 }
 
-/// 按优先级读取对象中首个非空字符串字段
+/// Reads the first non-empty string field from an object by key priority.
 fn first_non_empty_str<'a>(
     obj: &'a serde_json::Map<String, JsonValue>,
     keys: &[&str],
@@ -1421,7 +1244,7 @@ fn first_non_empty_str<'a>(
     })
 }
 
-/// 按优先级读取对象中首个无符号整数字段
+/// Reads the first unsigned integer field from an object by key priority.
 fn first_u64(obj: &serde_json::Map<String, JsonValue>, keys: &[&str]) -> Option<u64> {
     keys.iter()
         .find_map(|k| obj.get(*k).and_then(JsonValue::as_u64))
@@ -1481,13 +1304,15 @@ mod tests {
         let cand = convert_json_entry(
             "windsurf-sse",
             &remote_val,
-            "Windsurf",
+            SourceMeta::new("Windsurf", "Windsurf", ImportScopeKind::User),
             "/tmp/mcp.json",
             Some(1_700_000_000_000),
             "global",
             None,
         )
         .expect("remote candidate");
+        assert_eq!(cand.client_name, "Windsurf");
+        assert_eq!(cand.scope_kind, ImportScopeKind::User);
         assert_eq!(cand.source_modified_at, Some(1_700_000_000_000));
         assert_eq!(cand.transport, ImportedTransport::Sse);
         assert_eq!(
@@ -1519,13 +1344,19 @@ mod tests {
         let stdio_cand = convert_json_entry(
             "demo-cli",
             &stdio_val,
-            "Claude",
+            SourceMeta::new(
+                "Claude Code (Project)",
+                "Claude Code",
+                ImportScopeKind::Project,
+            ),
             "/tmp/mcp.json",
             None,
             "demo",
             Some("/tmp/demo"),
         )
         .expect("stdio candidate");
+        assert_eq!(stdio_cand.client_name, "Claude Code");
+        assert_eq!(stdio_cand.scope_kind, ImportScopeKind::Project);
         assert_eq!(stdio_cand.transport, ImportedTransport::Stdio);
         assert_eq!(stdio_cand.env.get("PORT").map(String::as_str), Some("8080"));
         assert_eq!(
@@ -1538,6 +1369,7 @@ mod tests {
 
     #[test]
     fn summarize_endpoint_redacts_stdio_secrets_and_unparsed_urls() {
+        let test_src = SourceMeta::new("Test", "Test", ImportScopeKind::User);
         let stdio = convert_json_entry(
             "cli-secret",
             &serde_json::json!({
@@ -1555,7 +1387,7 @@ mod tests {
                     "9000"
                 ]
             }),
-            "Test",
+            test_src,
             "/tmp/a.json",
             None,
             "global",
@@ -1577,7 +1409,7 @@ mod tests {
                 "type": "http",
                 "url": "https://alice:raw_pw@${env:MCP_HOST}/mcp?token=raw_q#sig=raw_f"
             }),
-            "Test",
+            test_src,
             "/tmp/a.json",
             None,
             "global",
@@ -1590,7 +1422,7 @@ mod tests {
             assert!(!url_summary.contains(leaked));
         }
 
-        // 校验带 `=` 的涉密网址标志、DSN 与位置裸令牌均正确脱敏且保留模板变量
+        // Verify `=` secret URL flags, DSNs, and positional bare tokens redact while preserving templates
         let mixed = convert_json_entry(
             "mixed-cli",
             &serde_json::json!({
@@ -1608,7 +1440,7 @@ mod tests {
                     "sk-proj-rawimportsecret99"
                 ]
             }),
-            "Test",
+            test_src,
             "/tmp/a.json",
             None,
             "global",
@@ -1642,7 +1474,8 @@ mod tests {
 
     #[test]
     fn self_gateway_filter_sse_detection_and_reserved_global_project_id() {
-        // 自身入口识别（含别名与 loopback /gateway 地址）
+        let test_src = SourceMeta::new("Test", "Test", ImportScopeKind::User);
+        // Detect self-gateway entries by alias and loopback /gateway URLs
         for url in [
             "http://127.0.0.1:18765/gateway",
             "http://localhost:18765/gateway?project=demo",
@@ -1651,7 +1484,7 @@ mod tests {
             let cand = convert_json_entry(
                 "custom-alias",
                 &serde_json::json!({ "url": url }),
-                "Test",
+                test_src,
                 "/tmp/a.json",
                 None,
                 "global",
@@ -1664,7 +1497,7 @@ mod tests {
         let external = convert_json_entry(
             "external-mcp",
             &serde_json::json!({ "url": "https://mcp.example.com/gateway" }),
-            "Test",
+            test_src,
             "/tmp/a.json",
             None,
             "global",
@@ -1673,14 +1506,14 @@ mod tests {
         .unwrap();
         assert!(!is_self_gateway_entry(&external));
 
-        // 计数仅在有效且非自身条目时递增
+        // Increment count only for valid non-self entries
         let mut cands = Vec::new();
         let mut count = 0usize;
         push_candidate_if_external(None, &mut cands, &mut count);
         let self_cand = convert_json_entry(
             "my-local-gw",
             &serde_json::json!({ "url": "http://127.0.0.1:18765/gateway" }),
-            "Test",
+            test_src,
             "/tmp/a.json",
             None,
             "global",
@@ -1691,23 +1524,23 @@ mod tests {
         assert_eq!(count, 1);
         assert_eq!(cands.len(), 1);
 
-        // /sse 路径识别兼容 query 与 fragment
+        // Recognize /sse paths with query strings and fragments
         assert!(is_sse_url("https://mcp.example.com/sse?token=abc#x"));
         assert!(is_sse_url("https://mcp.example.com/v2/SSE/?a=1"));
         assert!(!is_sse_url("https://mcp.example.com/mcp?mode=sse"));
 
-        // suggest_project_id 规避保留名 global
+        // Avoid reserved name global in suggest_project_id
         assert_eq!(suggest_project_id(Path::new("/work/global")), "global-proj");
         assert_eq!(suggest_project_id(Path::new("/work/Global")), "global-proj");
         assert_eq!(suggest_project_id(Path::new("/work/demo-app")), "demo-app");
 
-        // 校验共享工具函数语义
+        // Verify shared helper function behavior
         assert_eq!(sanitize_slug_key("My_Server.Name!"), "my-server-name");
         assert_eq!(sanitize_slug_key("纯中文名称"), "");
         assert!(is_zevan_entry("zevan-gateway", None));
     }
 
-    /// 校验 OpenCode 数组命令与嵌套 transport 方言解析
+    /// Verifies OpenCode array command and nested transport dialect parsing.
     #[test]
     fn convert_json_entry_parses_opencode_array_command_and_nested_transport() {
         let opencode_local = serde_json::json!({
@@ -1718,10 +1551,11 @@ mod tests {
             },
             "enabled": false
         });
+        let opencode_src = SourceMeta::new("OpenCode (User)", "OpenCode", ImportScopeKind::User);
         let oc = convert_json_entry(
             "oc-local",
             &opencode_local,
-            "OpenCode (用户级)",
+            opencode_src,
             "/tmp/opencode.json",
             Some(1_710_000_000_000),
             "global",
@@ -1737,7 +1571,7 @@ mod tests {
         );
         assert!(!oc.enabled);
 
-        // 校验 OpenCode 数组命令仅 trim 首项并保留空串与空白位置参数
+        // Verify OpenCode array commands trim only the first element and preserve empty or whitespace args
         let opencode_preserve = serde_json::json!({
             "type": "local",
             "command": ["  tool  ", "--prefix", "", "--sep", " ", "  keep  ", "${workspaceRoot}"]
@@ -1745,7 +1579,7 @@ mod tests {
         let oc_keep = convert_json_entry(
             "oc-preserve",
             &opencode_preserve,
-            "OpenCode (用户级)",
+            opencode_src,
             "/tmp/opencode.json",
             None,
             "global",
@@ -1766,7 +1600,7 @@ mod tests {
             convert_json_entry(
                 "oc-empty-cmd",
                 &opencode_empty_cmd,
-                "OpenCode (用户级)",
+                opencode_src,
                 "/tmp/opencode.json",
                 None,
                 "global",
@@ -1787,7 +1621,7 @@ mod tests {
         let nr = convert_json_entry(
             "nested-http",
             &nested_remote,
-            "Kimi (用户级)",
+            SourceMeta::new("Kimi (User)", "Kimi", ImportScopeKind::User),
             "/tmp/kimi.json",
             None,
             "global",
@@ -1820,7 +1654,7 @@ mod tests {
         let cand = convert_codex_entry(
             "codex-remote",
             &codex_val,
-            "Codex",
+            SourceMeta::new("Codex", "Codex", ImportScopeKind::User),
             "/tmp/config.toml",
             None,
             "global",
@@ -1860,11 +1694,12 @@ mod tests {
                 None,
             ),
         ];
+        let test_src = SourceMeta::new("Test", "Test", ImportScopeKind::User);
         for (idx, (val, expected_url, expected_timeout)) in cases.into_iter().enumerate() {
             let cand = convert_json_entry(
                 &format!("svc-{idx}"),
                 &val,
-                "Test",
+                test_src,
                 "/tmp/mcp.json",
                 None,
                 "global",
@@ -1877,7 +1712,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::disallowed_methods, reason = "测试夹具写入临时目录")]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture writes temporary files"
+    )]
     fn bounded_read_and_agents_servers_dir_handle_oversize_subdirs_and_malformed_json() {
         let unique = format!(
             "zevan-import-test-{}-{}",
@@ -1890,7 +1728,10 @@ mod tests {
         let root = std::env::temp_dir().join(unique);
         struct CleanupGuard(PathBuf);
         impl Drop for CleanupGuard {
-            #[expect(clippy::disallowed_methods, reason = "测试结束后清理临时目录")]
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "clean up temporary directory after test"
+            )]
             fn drop(&mut self) {
                 let _ = fs::remove_dir_all(&self.0);
             }
@@ -1909,7 +1750,7 @@ mod tests {
         let big_file = root.join("oversized.json");
         fs::write(&big_file, "x".repeat(64)).unwrap();
         let err = read_file_bounded(&big_file, 32).expect_err("oversized file must fail");
-        assert!(err.contains("上限"), "unexpected error: {err}");
+        assert!(err.contains("exceeds limit"), "unexpected error: {err}");
         assert!(read_file_bounded(&servers_dir, 1024).is_err());
 
         let mut files = Vec::new();
@@ -1923,7 +1764,11 @@ mod tests {
         );
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].raw_name, "ok-svc");
+        assert_eq!(candidates[0].client_name, "Generic");
+        assert_eq!(candidates[0].scope_kind, ImportScopeKind::Project);
         let report = files.last().expect("dir report");
+        assert_eq!(report.client_name, "Generic");
+        assert_eq!(report.scope_kind, ImportScopeKind::Project);
         assert_eq!(report.entry_count, 1);
         let err_msg = report.error.as_deref().expect("child parse error recorded");
         assert!(
@@ -1934,5 +1779,52 @@ mod tests {
             !err_msg.contains("nested.json"),
             "subdir must be skipped: {err_msg}"
         );
+    }
+
+    #[test]
+    fn structured_client_name_and_scope_kind_flow_into_conflicts_and_deserialize_defaults() {
+        let user_cand = convert_json_entry(
+            "shared-svc",
+            &serde_json::json!({ "url": "https://a.example.com/mcp" }),
+            SourceMeta::new("Cursor (User)", "Cursor", ImportScopeKind::User),
+            "/tmp/user-cursor.json",
+            None,
+            "global",
+            None,
+        )
+        .expect("user candidate");
+        let project_cand = convert_json_entry(
+            "shared-svc",
+            &serde_json::json!({ "url": "https://b.example.com/mcp" }),
+            SourceMeta::new(
+                "VS Code (.vscode/mcp.json)",
+                "VS Code",
+                ImportScopeKind::Project,
+            ),
+            "/tmp/demo/.vscode/mcp.json",
+            None,
+            "global",
+            Some("/tmp/demo"),
+        )
+        .expect("project candidate");
+
+        let conflicts = build_conflict_groups(&[user_cand, project_cand]);
+        assert_eq!(conflicts.len(), 1);
+        assert!(conflicts[0].has_difference);
+        assert_eq!(conflicts[0].sources[0].client_name, "Cursor");
+        assert_eq!(conflicts[0].sources[0].scope_kind, ImportScopeKind::User);
+        assert_eq!(conflicts[0].sources[1].client_name, "VS Code");
+        assert_eq!(conflicts[0].sources[1].scope_kind, ImportScopeKind::Project);
+
+        let legacy_report: ScannedFileReport = serde_json::from_value(serde_json::json!({
+            "sourceKind": "Cursor",
+            "scopeHint": "global",
+            "path": "/tmp/mcp.json",
+            "exists": true,
+            "entryCount": 1
+        }))
+        .expect("legacy report deserializes with defaults");
+        assert_eq!(legacy_report.client_name, "");
+        assert_eq!(legacy_report.scope_kind, ImportScopeKind::User);
     }
 }

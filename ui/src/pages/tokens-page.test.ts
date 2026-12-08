@@ -80,7 +80,7 @@ describe('tokens-page client one-click apply dialog flow', () => {
     });
     expect(isClientApplySubmitDisabled(controller.getState().applyState)).toBe(true);
 
-    // 提交中再次触发不会发起重复请求
+    // Re-triggering while submitting does not issue duplicate requests
     await controller.submit({ execute, onSuccess, onError, onAutoClose });
     expect(execute).toHaveBeenCalledTimes(1);
 
@@ -97,7 +97,7 @@ describe('tokens-page client one-click apply dialog flow', () => {
     expect(onError).not.toHaveBeenCalled();
     expect(onAutoClose).not.toHaveBeenCalled();
 
-    // 成功态停留期间再次触发不会重复提交
+    // Re-triggering during success dwell window does not resubmit
     await controller.submit({ execute, onSuccess, onError, onAutoClose });
     expect(execute).toHaveBeenCalledTimes(1);
 
@@ -147,7 +147,7 @@ describe('tokens-page client one-click apply dialog flow', () => {
     expect(onSuccess).toHaveBeenCalledTimes(1);
     expect(onError).not.toHaveBeenCalled();
 
-    // 停留远超 600ms 仍保持打开且不触发自动关闭
+    // Remains open without auto-closing even well past 600ms
     vi.advanceTimersByTime(CLIENT_APPLY_SUCCESS_CLOSE_DELAY_MS * 5);
     expect(onAutoClose).not.toHaveBeenCalled();
     expect(controller.getState()).toEqual({
@@ -156,11 +156,11 @@ describe('tokens-page client one-click apply dialog flow', () => {
       lastResultUnchanged: true,
     });
 
-    // 已是最新态下再次点击不会重复发请求
+    // Clicking again in already-synced state does not reissue request
     await controller.submit({ execute, onSuccess, onError, onAutoClose });
     expect(execute).toHaveBeenCalledTimes(1);
 
-    // 切换配置路径或手动关闭触发 cancel 后恢复初始可提交态
+    // Changing config path or closing triggers cancel and restores submittable state
     controller.cancel();
     expect(controller.getState()).toEqual(INITIAL_CLIENT_APPLY_FLOW_STATE);
     expect(isClientApplySubmitDisabled('idle', 'idle')).toBe(false);
@@ -206,12 +206,12 @@ describe('tokens-page client one-click apply dialog flow', () => {
       lastResultUnchanged: false,
     });
 
-    // 用户在 600ms 窗口内手动关闭弹窗
+    // User manually closes dialog within the 600ms window
     vi.advanceTimersByTime(250);
     controller.cancel();
     expect(controller.getState()).toEqual(INITIAL_CLIENT_APPLY_FLOW_STATE);
 
-    // 即使随后超过原定 600ms，迟到定时器也已清理且不会误关新弹窗
+    // Even past the original 600ms mark, the cleared timer will not close a reopened dialog
     vi.advanceTimersByTime(CLIENT_APPLY_SUCCESS_CLOSE_DELAY_MS * 2);
     expect(onAutoClose).not.toHaveBeenCalled();
     expect(controller.getState()).toEqual(INITIAL_CLIENT_APPLY_FLOW_STATE);
@@ -240,7 +240,7 @@ describe('tokens-page client one-click apply dialog flow', () => {
     expect(onAutoClose).not.toHaveBeenCalled();
     expect(onStateChange).toHaveBeenCalledTimes(changeCountBeforeDispose);
 
-    // 验证提交中卸载时迟到的接口响应被丢弃
+    // Verify late response is discarded if unmounted mid-submit
     const onStateChange2 = vi.fn();
     const controller2 = createClientApplyFlowController(onStateChange2);
     const pending = createDeferred<{ unchanged: boolean }>();
@@ -288,7 +288,7 @@ describe('tokens-page client one-click apply dialog flow', () => {
     vi.advanceTimersByTime(CLIENT_APPLY_SUCCESS_CLOSE_DELAY_MS * 3);
     expect(onAutoClose).not.toHaveBeenCalled();
 
-    // 失败恢复后支持直接重试并走完成功关闭流程
+    // After error recovery, supports direct retry through the full success-close flow
     await controller.submit({
       execute: async () => ({ unchanged: false }),
       onSuccess,
@@ -333,7 +333,7 @@ describe('tokens-page client one-click apply dialog flow', () => {
     expect(prepared.initialFlowState).toEqual(UNCHANGED_CLIENT_APPLY_FLOW_STATE);
     expect(prepared.initialFlowState.applyPhase).toBe('unchanged');
 
-    // 以首帧确定态初始化控制器后全程不经过 idle 态
+    // Initializing controller with a settled frame-1 state never passes through idle
     const states: ClientApplyFlowState[] = [];
     const controller = createClientApplyFlowController(
       (next) => states.push(next),
@@ -401,7 +401,7 @@ describe('tokens-page client one-click apply dialog flow', () => {
       ),
     ).toBe(false);
 
-    // 预检报错时安全降级为可写入初始态且通知错误
+    // Degrades safely to writable initial state and reports error when preflight fails
     const onError = vi.fn();
     const fallback = await prepareClientApplyDialogState({
       clientId: 'claude-code',
@@ -496,7 +496,7 @@ describe('tokens-page client one-click apply dialog flow', () => {
       },
     );
 
-    // 较新的重检先返回未最新，切换为可写入状态
+    // Newer recheck resolves first as out-of-date and switches to writable state
     secondReq.resolve({
       ok: true,
       client: 'trae',
@@ -509,7 +509,7 @@ describe('tokens-page client one-click apply dialog flow', () => {
     expect(await secondTask).toBe(true);
     expect(flow.getState().applyPhase).toBe('idle');
 
-    // 过期的旧重检晚到且返回已是最新，必须被丢弃
+    // Stale earlier recheck arriving late as up-to-date must be discarded
     firstReq.resolve({
       ok: true,
       client: 'trae',
@@ -523,7 +523,7 @@ describe('tokens-page client one-click apply dialog flow', () => {
     expect(appliedResults).toEqual([false]);
     expect(flow.getState().applyPhase).toBe('idle');
 
-    // 过期重检异常同样不得污染最新预检结果
+    // Errors from stale rechecks must not pollute the latest preflight state
     const staleErrReq = createDeferred<PreviewClientResult>();
     const freshOkReq = createDeferred<PreviewClientResult>();
     const onStaleError = vi.fn();
@@ -556,7 +556,7 @@ describe('tokens-page client one-click apply dialog flow', () => {
     expect(flow.getState().applyPhase).toBe('unchanged');
     expect(phases).toEqual(['idle', 'unchanged']);
 
-    // 写入进行中忽略外部状态同步
+    // Ignore external status sync while a write is in progress
     flow.syncUpToDate(false);
     const pendingWrite = createDeferred<{ unchanged: boolean }>();
     const writeTask = flow.submit({

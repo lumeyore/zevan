@@ -1,4 +1,4 @@
-//! 桌面端应用图标进程级解码缓存与托盘图标加载
+//! Process-level decoded cache for desktop app icons and tray icon loading.
 
 use std::sync::OnceLock;
 #[cfg(test)]
@@ -16,7 +16,7 @@ static CACHED_APP_ICON: OnceLock<Result<DecodedIcon, String>> = OnceLock::new();
 #[cfg(test)]
 static APP_ICON_DECODE_COUNT: AtomicUsize = AtomicUsize::new(0);
 
-/// 加载并进程级缓存桌面窗口应用图标
+/// Loads and caches the decoded desktop window app icon for the process lifetime.
 pub(crate) fn load_app_icon() -> tauri::Result<Image<'static>> {
     let cached = CACHED_APP_ICON.get_or_init(|| {
         #[cfg(test)]
@@ -35,7 +35,7 @@ pub(crate) fn load_app_icon() -> tauri::Result<Image<'static>> {
     }
 }
 
-/// 加载小尺寸高对比系统托盘图标
+/// Loads the small high-contrast system tray icon.
 pub(crate) fn load_tray_icon() -> tauri::Result<Image<'static>> {
     Image::from_bytes(include_bytes!("../icons/tray.png"))
 }

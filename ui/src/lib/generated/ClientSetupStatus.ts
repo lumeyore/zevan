@@ -2,6 +2,6 @@
 import type { ClientPathState } from "./ClientPathState";
 
 /**
- * 单个客户端接入状态
+ * Aggregated setup status for a single client.
  */
 export type ClientSetupStatus = { client: string, supported: boolean, defaultPath: string | null, candidatePaths: Array<string>, fileExists: boolean, zevanConfigured: boolean, reusableOldMcps: Array<string>, pathStates: Array<ClientPathState>, };

@@ -1,11 +1,11 @@
-//! MCP 工具目录与 JSON Schema 键序确定性规范化
+//! Deterministic canonicalization of MCP tool catalogs and JSON Schema key order.
 
 use std::{collections::BTreeMap, sync::Arc};
 
 use rmcp::model::Tool;
 use serde_json::{Map, Value};
 
-/// 递归按字典序重排 JSON 对象键，保持数组元素语义顺序不变
+/// Recursively sorts JSON object keys lexicographically while preserving array order.
 pub(crate) fn canonicalize_json_value(value: Value) -> Value {
     match value {
         Value::Object(map) => Value::Object(canonicalize_json_object(&map)),
@@ -16,7 +16,7 @@ pub(crate) fn canonicalize_json_value(value: Value) -> Value {
     }
 }
 
-/// 按字典序重排 JSON 对象各层级键序
+/// Recursively sorts keys across all levels of a JSON object map.
 pub(crate) fn canonicalize_json_object(map: &Map<String, Value>) -> Map<String, Value> {
     let mut ordered: BTreeMap<&str, &Value> = BTreeMap::new();
     for (key, val) in map {
@@ -29,7 +29,7 @@ pub(crate) fn canonicalize_json_object(map: &Map<String, Value>) -> Map<String, 
     out
 }
 
-/// 就地规范化单个工具的输入输出 Schema 键序
+/// Canonicalizes input and output schema key ordering of a single tool in place.
 pub(crate) fn canonicalize_tool_in_place(tool: &mut Tool) {
     tool.input_schema = Arc::new(canonicalize_json_object(&tool.input_schema));
     if let Some(ref output_schema) = tool.output_schema {
@@ -37,7 +37,7 @@ pub(crate) fn canonicalize_tool_in_place(tool: &mut Tool) {
     }
 }
 
-/// 规范化工具列表顺序及各工具 Schema 键序
+/// Canonicalizes tool ordering and schema key ordering across a tool slice.
 pub(crate) fn canonicalize_tools(tools: &[Tool]) -> Vec<Tool> {
     let mut normalized: Vec<Tool> = tools
         .iter()

@@ -2,6 +2,6 @@
 import type { RuntimeServiceMemoryItem } from "./RuntimeServiceMemoryItem";
 
 /**
- * 轻量运行时内存采样响应
+ * Lightweight runtime memory sampling response.
  */
 export type RuntimeMemoryResponse = { selfMemoryBytes: number | null, services: Array<RuntimeServiceMemoryItem>, };

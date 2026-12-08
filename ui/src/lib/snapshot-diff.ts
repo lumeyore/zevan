@@ -3,22 +3,22 @@ import { diffArrays } from 'diff';
 export type DiffLineKind = 'ctx' | 'add' | 'del';
 
 export interface DiffLineRow {
-  // 行变更类型
+  // Line diff change type
   type: DiffLineKind;
-  // 左侧原文件行号
+  // Original file line number on the left
   oldLine: number | null;
-  // 右侧目标文件行号
+  // Target file line number on the right
   newLine: number | null;
-  // 行文本内容
+  // Line text content
   text: string;
 }
 
 export interface LineDiffResult {
-  // 行级对比明细
+  // Line-by-line diff entries
   rows: DiffLineRow[];
-  // 新增行总数
+  // Total added line count
   added: number;
-  // 删除行总数
+  // Total removed line count
   removed: number;
 }
 
@@ -35,7 +35,7 @@ export type DiffDisplayBlock =
 
 const MAX_DIFF_EDIT_LENGTH = 2000;
 
-/** 拆分规范化后的文本行列表 */
+/** Split normalized text into lines */
 export function splitNormalizedLines(text: string): string[] {
   if (!text) return [];
   const normalized = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
@@ -46,7 +46,7 @@ export function splitNormalizedLines(text: string): string[] {
   return lines;
 }
 
-/** 计算两段文本的行级差异 */
+/** Compute line-level diff between two text inputs */
 export function computeLineDiff(oldText: string, newText: string): LineDiffResult {
   const oldLines = splitNormalizedLines(oldText);
   const newLines = splitNormalizedLines(newText);
@@ -100,7 +100,7 @@ export function computeLineDiff(oldText: string, newText: string): LineDiffResul
         }
       }
     } else {
-      // 超限变更块走线性降级输出
+      // Fall back to linear diff output for oversized change blocks
       for (let i = 0; i < midOld.length; i++) {
         rows.push({
           type: 'del',
@@ -136,7 +136,7 @@ export function computeLineDiff(oldText: string, newText: string): LineDiffResul
   return { rows, added, removed };
 }
 
-/** 折叠未变更上下文行并保留变更邻域 */
+/** Collapse unchanged context lines while keeping surrounding change neighborhoods */
 export function buildFoldedDiffBlocks(rows: DiffLineRow[], contextLines = 3): DiffDisplayBlock[] {
   if (rows.length === 0) return [];
 
@@ -147,7 +147,7 @@ export function buildFoldedDiffBlocks(rows: DiffLineRow[], contextLines = 3): Di
     }
   }
 
-  // 无变更时默认展示前若干行并折叠剩余行
+  // Show leading preview lines and collapse the remainder when unchanged
   if (changeIndices.length === 0) {
     const previewLimit = 12;
     if (rows.length <= previewLimit + 3) {

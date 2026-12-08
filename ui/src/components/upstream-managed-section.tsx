@@ -23,15 +23,10 @@ import {
 } from '@/components/upstream-sheet-fields';
 import type { UpstreamSheetController } from '@/components/use-upstream-sheet-controller';
 import type { DockerManagedMode, ManagedRuntimeKind } from '@/lib/api';
+import { useI18n } from '@/lib/i18n';
 import { isTauriDesktop, pickComposeFiles } from '@/lib/tauri';
 import { copyWithToast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-
-const DOCKER_MODE_OPTIONS: ReadonlyArray<{ value: DockerManagedMode; label: string }> = [
-  { value: 'managed', label: '镜像托管' },
-  { value: 'attach', label: '已有容器' },
-  { value: 'compose', label: 'Compose 编排' },
-];
 
 const RUNTIME_CMD_HINTS = {
   python: {
@@ -54,9 +49,14 @@ const RUNTIME_CMD_HINTS = {
   },
 } as const;
 
-/** 渲染 HTTP/SSE 托管进程与 Docker 容器配置区块 */
 export function UpstreamManagedSection({ ctrl }: { ctrl: UpstreamSheetController }) {
+  const { t } = useI18n();
   const { form, errors, isEdit, actions } = ctrl;
+  const dockerModeOptions: ReadonlyArray<{ value: DockerManagedMode; label: string }> = [
+    { value: 'managed', label: t('upstreamsForm.managed.dockerModeManaged') },
+    { value: 'attach', label: t('upstreamsForm.managed.dockerModeAttach') },
+    { value: 'compose', label: t('upstreamsForm.managed.dockerModeCompose') },
+  ];
   const isDockerAttach = form.managedRuntime === 'docker' && form.managedDockerMode === 'attach';
   const isDockerCompose = form.managedRuntime === 'docker' && form.managedDockerMode === 'compose';
   const showDesktopFilePicker = isTauriDesktop();
@@ -105,8 +105,8 @@ export function UpstreamManagedSection({ ctrl }: { ctrl: UpstreamSheetController
       <div data-testid="remote-managed-toggle" className="flex items-center justify-between gap-3">
         <div className="min-w-0">
           <FieldLabel
-            label="由 Zevan 托管进程 / 容器"
-            tip="开启后由 Zevan 自动拉起并托管本机进程或容器；远端地址或已由外部运行的服务保持关闭即可"
+            label={t('upstreamsForm.managed.toggleLabel')}
+            tip={t('upstreamsForm.managed.toggleTip')}
           />
         </div>
         <DesktopSwitch
@@ -116,7 +116,7 @@ export function UpstreamManagedSection({ ctrl }: { ctrl: UpstreamSheetController
             ctrl.patchForm({ managedEnabled: checked });
             actions.clearPreflight();
           }}
-          ariaLabel="由 Zevan 托管进程或容器"
+          ariaLabel={t('upstreamsForm.managed.toggleAria')}
         />
       </div>
 
@@ -126,10 +126,10 @@ export function UpstreamManagedSection({ ctrl }: { ctrl: UpstreamSheetController
           data-testid="remote-managed-panel"
           className="space-y-2.5 rounded-[9px] border border-border/85 bg-card-subtle/45 p-3"
         >
-          {/* 第一行：运行环境与空闲休眠两列并排 */}
+          {/* Row 1: runtime and idle sleep */}
           <div className="grid grid-cols-2 items-start gap-2.5">
             <div className="min-w-0 space-y-1.5">
-              <FieldLabel label="运行环境" />
+              <FieldLabel label={t('upstreamsForm.managed.runtimeLabel')} />
               <Select
                 value={form.managedRuntime}
                 onValueChange={(next) => {
@@ -158,8 +158,8 @@ export function UpstreamManagedSection({ ctrl }: { ctrl: UpstreamSheetController
 
             <div className="min-w-0 space-y-1.5">
               <FieldLabel
-                label="空闲休眠"
-                tip="空闲超时后自动停止进程释放资源；常驻运行将在网关启动时拉起"
+                label={t('upstreamsForm.form.idleSleepLabel')}
+                tip={t('upstreamsForm.managed.idleTip')}
               />
               <SleepPolicySelect
                 policy={form.sleepPolicy}
@@ -172,12 +172,12 @@ export function UpstreamManagedSection({ ctrl }: { ctrl: UpstreamSheetController
             </div>
           </div>
 
-          {/* 第二行：启动命令或 Docker 镜像核心输入 */}
+          {/* Row 2: startup command or Docker config */}
           {form.managedRuntime !== 'docker' ? (
             <CommandLineInput
-              label="启动命令"
+              label={t('upstreamsForm.form.commandLabel')}
               required
-              tip="支持整行输入或粘贴命令自动拆参，点击右侧可切换多行编辑"
+              tip={t('upstreamsForm.managed.commandTip')}
               command={form.managedCommand}
               args={form.managedArgs}
               error={errors.managedCommand}
@@ -212,13 +212,13 @@ export function UpstreamManagedSection({ ctrl }: { ctrl: UpstreamSheetController
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <FieldLabel
-                  label="容器接入"
-                  tip="镜像托管：按镜像自动创建单容器；已有容器：仅对单个已创建容器执行启停；Compose 编排：整组多容器栈按需 up -d / stop（保留数据卷）。"
+                  label={t('upstreamsForm.managed.dockerAccessLabel')}
+                  tip={t('upstreamsForm.managed.dockerAccessTip')}
                 />
                 <RadioDotGroup
-                  ariaLabel="Docker 容器接入模式"
+                  ariaLabel={t('upstreamsForm.managed.dockerAccessAria')}
                   value={form.managedDockerMode}
-                  options={DOCKER_MODE_OPTIONS}
+                  options={dockerModeOptions}
                   compact
                   onChange={ctrl.handleSwitchDockerMode}
                 />
@@ -228,7 +228,7 @@ export function UpstreamManagedSection({ ctrl }: { ctrl: UpstreamSheetController
                 <>
                   <div className="grid grid-cols-2 items-start gap-2.5">
                     <div className="min-w-0 space-y-1.5">
-                      <FieldLabel label="Docker 镜像" required />
+                      <FieldLabel label={t('upstreamsForm.managed.dockerImageLabel')} required />
                       <Input
                         value={form.managedDockerImage}
                         error={Boolean(errors.managedDockerImage)}
@@ -242,20 +242,26 @@ export function UpstreamManagedSection({ ctrl }: { ctrl: UpstreamSheetController
                       <FieldError message={errors.managedDockerImage} />
                     </div>
                     <div className="min-w-0 space-y-1.5">
-                      <FieldLabel label="容器名称" tip="留空自动按服务名生成固定容器名" />
+                      <FieldLabel
+                        label={t('upstreamsForm.managed.dockerContainerNameLabel')}
+                        tip={t('upstreamsForm.managed.dockerContainerNameTip')}
+                      />
                       <Input
                         value={form.managedDockerContainerName}
                         onChange={(e) =>
                           ctrl.patchForm({ managedDockerContainerName: e.target.value })
                         }
-                        placeholder="可选，留空自动命名"
+                        placeholder={t('upstreamsForm.managed.dockerContainerNamePlaceholder')}
                         className="bg-card font-mono"
                       />
                     </div>
                   </div>
                   <div className="grid grid-cols-2 gap-2.5">
                     <div className="min-w-0 space-y-1.5">
-                      <FieldLabel label="端口映射" tip="每行一条，建议绑定 127.0.0.1" />
+                      <FieldLabel
+                        label={t('upstreamsForm.managed.dockerPortsLabel')}
+                        tip={t('upstreamsForm.managed.dockerPortsTip')}
+                      />
                       <Textarea
                         rows={2}
                         value={form.managedDockerPortsText}
@@ -266,8 +272,8 @@ export function UpstreamManagedSection({ ctrl }: { ctrl: UpstreamSheetController
                     </div>
                     <div className="min-w-0 space-y-1.5">
                       <FieldLabel
-                        label="数据卷挂载"
-                        tip="支持 ${serviceDataDir}:/data 与 ${projectRoot}:/workspace"
+                        label={t('upstreamsForm.managed.dockerVolumesLabel')}
+                        tip={t('upstreamsForm.managed.dockerVolumesTip')}
                       />
                       <Textarea
                         rows={2}
@@ -283,7 +289,7 @@ export function UpstreamManagedSection({ ctrl }: { ctrl: UpstreamSheetController
                 </>
               ) : form.managedDockerMode === 'attach' ? (
                 <div className="space-y-1.5">
-                  <FieldLabel label="已有容器名称或 ID" required />
+                  <FieldLabel label={t('upstreamsForm.managed.attachContainerLabel')} required />
                   <Input
                     value={form.managedDockerContainerName}
                     error={Boolean(errors.managedDockerContainer)}
@@ -301,9 +307,9 @@ export function UpstreamManagedSection({ ctrl }: { ctrl: UpstreamSheetController
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <FieldLabel
-                        label="Compose 文件"
+                        label={t('upstreamsForm.managed.composeFilesLabel')}
                         required
-                        tip="每行一个 compose.yml 路径，支持多文件按顺序叠加覆盖"
+                        tip={t('upstreamsForm.managed.composeFilesTip')}
                       />
                       {showDesktopFilePicker && (
                         <button
@@ -313,7 +319,7 @@ export function UpstreamManagedSection({ ctrl }: { ctrl: UpstreamSheetController
                           className={cn(SHEET_GHOST_ACTION, 'h-5.5 gap-0.5')}
                         >
                           <Plus className="size-3" />
-                          <span>选择文件</span>
+                          <span>{t('upstreamsForm.managed.pickFilesBtn')}</span>
                         </button>
                       )}
                     </div>
@@ -333,29 +339,29 @@ export function UpstreamManagedSection({ ctrl }: { ctrl: UpstreamSheetController
                   <div className="grid grid-cols-2 items-start gap-2.5">
                     <div className="min-w-0 space-y-1.5">
                       <FieldLabel
-                        label="项目名称"
-                        tip="对应 docker compose -p；留空时使用文件内 name 或所在目录名"
+                        label={t('upstreamsForm.managed.composeProjectLabel')}
+                        tip={t('upstreamsForm.managed.composeProjectTip')}
                       />
                       <Input
                         value={form.managedDockerComposeProject}
                         onChange={(e) =>
                           ctrl.patchForm({ managedDockerComposeProject: e.target.value })
                         }
-                        placeholder="留空自动识别"
+                        placeholder={t('upstreamsForm.managed.composeProjectPlaceholder')}
                         className="bg-card font-mono"
                       />
                     </div>
                     <div className="min-w-0 space-y-1.5">
                       <FieldLabel
-                        label="环境文件 (.env)"
-                        tip="对应 --env-file；留空默认读取 compose 同目录的 .env"
+                        label={t('upstreamsForm.managed.composeEnvFileLabel')}
+                        tip={t('upstreamsForm.managed.composeEnvFileTip')}
                       />
                       <Input
                         value={form.managedDockerComposeEnvFile}
                         onChange={(e) =>
                           ctrl.patchForm({ managedDockerComposeEnvFile: e.target.value })
                         }
-                        placeholder="可选，留空用默认 .env"
+                        placeholder={t('upstreamsForm.managed.composeEnvFilePlaceholder')}
                         className="bg-card font-mono"
                       />
                     </div>
@@ -365,20 +371,20 @@ export function UpstreamManagedSection({ ctrl }: { ctrl: UpstreamSheetController
             </div>
           )}
 
-          {/* 托管环境变量 */}
+          {/* Managed environment variables */}
           {isDockerAttach ? (
             <p className="text-[0.6875rem] text-ink-3">
-              绑定已有容器仅执行 start / stop，环境变量由容器自身管理
+              {t('upstreamsForm.managed.attachEnvNote')}
             </p>
           ) : isDockerCompose ? (
             <p className="text-[0.6875rem] text-ink-3">
-              休眠仅执行 compose stop，不删除容器与数据卷；环境变量由编排文件与 .env 管理
+              {t('upstreamsForm.managed.composeEnvNote')}
             </p>
           ) : (
             <KeyValueRowsField
-              label="托管环境变量"
-              tip="注入托管进程或容器的环境变量，支持粘贴 .env 或 JSON，可用 ${serviceDataDir} 与 ${env:变量}"
-              addButtonLabel="添加环境变量"
+              label={t('upstreamsForm.managed.envLabel')}
+              tip={t('upstreamsForm.managed.envTip')}
+              addButtonLabel={t('upstreamsForm.form.addEnvBtn')}
               keyPlaceholder="DATA_DIR"
               valuePlaceholder="${serviceDataDir}"
               rows={form.managedEnvRows}
@@ -392,11 +398,11 @@ export function UpstreamManagedSection({ ctrl }: { ctrl: UpstreamSheetController
             />
           )}
 
-          {/* 环境预检与命令预览 */}
+          {/* Preflight check and command preview */}
           <div className="space-y-2 border-t border-border/75 pt-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[0.71875rem] font-medium text-ink-2">
-                环境预检与启动命令预览
+                {t('upstreamsForm.managed.preflightHeader')}
               </span>
               <Button
                 type="button"
@@ -407,7 +413,9 @@ export function UpstreamManagedSection({ ctrl }: { ctrl: UpstreamSheetController
                 className="h-6.5 rounded-[6px] px-2 text-[0.6875rem]"
               >
                 <ShieldCheck className="size-3.5" />
-                {actions.preflightLoading ? '预检中…' : '环境预检'}
+                {actions.preflightLoading
+                  ? t('upstreamsForm.managed.preflightChecking')
+                  : t('upstreamsForm.managed.preflightBtn')}
               </Button>
             </div>
 
@@ -438,32 +446,40 @@ export function UpstreamManagedSection({ ctrl }: { ctrl: UpstreamSheetController
                       )}
                     />
                     {actions.preflightResult.available
-                      ? '环境与启动参数可用'
-                      : actions.preflightResult.error || '环境预检未通过'}
+                      ? t('upstreamsForm.managed.preflightOk')
+                      : actions.preflightResult.error ||
+                        t('upstreamsForm.managed.preflightFailedDefault')}
                   </span>
                   {actions.preflightResult.targetPort != null && (
                     <span className="rounded-[5px] border border-border bg-card px-1.5 py-[1px] font-mono text-[0.65625rem] tabular-nums text-ink-2">
-                      端口 {actions.preflightResult.targetPort}{' '}
-                      {actions.preflightResult.portAvailable === false ? '已被占用' : '空闲'}
+                      {actions.preflightResult.portAvailable === false
+                        ? t('upstreamsForm.managed.portBusy', {
+                            port: actions.preflightResult.targetPort,
+                          })
+                        : t('upstreamsForm.managed.portFree', {
+                            port: actions.preflightResult.targetPort,
+                          })}
                     </span>
                   )}
                 </div>
                 {actions.preflightResult.commandPreview && (
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[0.65625rem] text-ink-3">启动命令</span>
+                      <span className="text-[0.65625rem] text-ink-3">
+                        {t('upstreamsForm.managed.launchCommandLabel')}
+                      </span>
                       <button
                         type="button"
                         onClick={() =>
                           void copyWithToast(
                             actions.preflightResult?.commandPreview || '',
-                            '已复制预检启动命令',
+                            t('upstreamsForm.managed.copiedCommandToast'),
                           )
                         }
                         className="inline-flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[0.65625rem] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground cursor-pointer"
                       >
                         <Copy className="size-3" />
-                        复制
+                        {t('common.copy')}
                       </button>
                     </div>
                     <pre className="max-h-24 overflow-auto rounded-[6px] border border-border bg-card px-2 py-1.5 font-mono text-[0.6875rem] leading-relaxed text-foreground whitespace-pre-wrap break-all">
@@ -473,12 +489,16 @@ export function UpstreamManagedSection({ ctrl }: { ctrl: UpstreamSheetController
                 )}
                 {actions.preflightResult.stopCommandPreview && (
                   <div className="truncate font-mono text-[0.65625rem] text-ink-3">
-                    休眠行为：{actions.preflightResult.stopCommandPreview}
+                    {t('upstreamsForm.managed.sleepBehavior', {
+                      command: actions.preflightResult.stopCommandPreview,
+                    })}
                   </div>
                 )}
                 {actions.preflightResult.serviceDataDir && (
                   <div className="truncate font-mono text-[0.65625rem] text-ink-3">
-                    数据目录：{actions.preflightResult.serviceDataDir}
+                    {t('upstreamsForm.managed.dataDir', {
+                      dir: actions.preflightResult.serviceDataDir,
+                    })}
                   </div>
                 )}
                 {actions.preflightResult.warnings.length > 0 && (

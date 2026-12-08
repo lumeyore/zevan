@@ -1,12 +1,12 @@
 const MAX_PAGE_CACHE_ENTRIES = 64;
 const pageCache = new Map<string, unknown>();
 
-/** 读取页面内存快照 */
+/** Read an in-memory page snapshot */
 export function readPageCache<T>(key: string): T | undefined {
   return pageCache.get(key) as T | undefined;
 }
 
-/** 写入页面内存快照 */
+/** Write an in-memory page snapshot */
 export function writePageCache<T>(key: string, value: T): void {
   if (pageCache.has(key)) {
     pageCache.delete(key);
@@ -17,7 +17,7 @@ export function writePageCache<T>(key: string, value: T): void {
   pageCache.set(key, value);
 }
 
-/** 清空全部或指定前缀的页面内存快照 */
+/** Clear all in-memory page snapshots or those matching a prefix */
 export function clearPageCache(prefix?: string): void {
   if (!prefix) {
     pageCache.clear();

@@ -3,6 +3,7 @@ import { type ClipboardEvent, type ReactNode, useEffect, useRef, useState } from
 import { Tooltip } from '@/components/motion/tooltip';
 import { FieldError, Input, Textarea } from '@/components/ui/input';
 import { FieldLabel, SHEET_GHOST_ACTION } from '@/components/upstream-sheet-fields';
+import { useI18n } from '@/lib/i18n';
 import {
   formatCommandChipDisplay,
   formatCommandLine,
@@ -26,12 +27,12 @@ export interface CommandLineInputProps {
   onChange: (nextCommand: string, nextArgs: string[]) => void;
 }
 
-/** 序列化命令与参数状态用于识别外部同步更新 */
+/** Serialize command and argument state to detect external sync updates */
 function serializeCommandKey(command: string, args: readonly string[]): string {
   return JSON.stringify([command, args]);
 }
 
-/** 渲染单行自动拆参命令输入框与按需切换的多行参数编辑器 */
+/** Render single-line auto-splitting command input with on-demand multiline argument editor */
 export function CommandLineInput({
   label,
   tip,
@@ -46,6 +47,7 @@ export function CommandLineInput({
   onPasteJson,
   onChange,
 }: CommandLineInputProps) {
+  const { t } = useI18n();
   const lockedMultiline = hasMultilineCommandArgs(command, args);
   const [multiline, setMultiline] = useState(lockedMultiline);
   const effectiveMultiline = multiline || lockedMultiline;
@@ -114,12 +116,12 @@ export function CommandLineInput({
       {effectiveMultiline ? (
         <>
           <TerminalWindow className="size-3" />
-          <span>单行编辑</span>
+          <span>{t('upstreamsForm.cmd.singleLine')}</span>
         </>
       ) : (
         <>
           <ListBullets className="size-3" />
-          <span>多行编辑</span>
+          <span>{t('upstreamsForm.cmd.multiLine')}</span>
         </>
       )}
     </button>
@@ -132,7 +134,7 @@ export function CommandLineInput({
         <div className="flex shrink-0 items-center gap-1.5">
           {extraHeaderActions}
           {lockedMultiline ? (
-            <Tooltip content="当前参数包含换行符，已锁定多行编辑以保留原配置" side="top">
+            <Tooltip content={t('upstreamsForm.cmd.lockedMultilineTip')} side="top">
               {modeToggleBtn}
             </Tooltip>
           ) : (
@@ -159,7 +161,7 @@ export function CommandLineInput({
               <button
                 type="button"
                 data-command-chip="cmd"
-                title={`命令：${command}（点击切换多行编辑）`}
+                title={t('upstreamsForm.cmd.chipCmdTip', { command })}
                 onClick={enterMultiline}
                 className="inline-flex min-h-[22px] max-w-full min-w-0 items-center rounded-[5px] border border-border-strong bg-secondary/85 px-1.5 py-[2px] text-left font-mono text-[0.6875rem] font-medium text-foreground transition-colors hover:border-ring/35 hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer"
               >
@@ -179,7 +181,7 @@ export function CommandLineInput({
                     >
                       <button
                         type="button"
-                        title={`${arg === '' ? '""' : arg}（点击切换多行编辑）`}
+                        title={t('upstreamsForm.cmd.chipArgTip', { arg: arg === '' ? '""' : arg })}
                         onClick={enterMultiline}
                         className="min-w-0 truncate rounded-[3px] text-left transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer"
                       >
@@ -187,7 +189,9 @@ export function CommandLineInput({
                       </button>
                       <button
                         type="button"
-                        aria-label={`移除参数 ${arg || '空字符串'}`}
+                        aria-label={t('upstreamsForm.cmd.removeArgAria', {
+                          arg: arg || t('upstreamsForm.cmd.emptyStringLabel'),
+                        })}
                         onClick={() => handleRemoveArg(idx)}
                         className="grid size-4 shrink-0 place-items-center rounded-[4px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground cursor-pointer"
                       >
@@ -203,7 +207,9 @@ export function CommandLineInput({
       ) : (
         <div className="space-y-2 rounded-[8px] border border-border bg-card-subtle/45 p-2.5">
           <div className="space-y-1">
-            <span className="block text-[0.6875rem] font-medium text-ink-3">可执行命令</span>
+            <span className="block text-[0.6875rem] font-medium text-ink-3">
+              {t('upstreamsForm.cmd.executableLabel')}
+            </span>
             <Input
               value={command}
               error={Boolean(error)}
@@ -218,7 +224,9 @@ export function CommandLineInput({
             />
           </div>
           <div className="space-y-1">
-            <span className="block text-[0.6875rem] font-medium text-ink-3">参数（每行一项）</span>
+            <span className="block text-[0.6875rem] font-medium text-ink-3">
+              {t('upstreamsForm.cmd.argsPerLineLabel')}
+            </span>
             <Textarea
               rows={3}
               value={draftArgsText}

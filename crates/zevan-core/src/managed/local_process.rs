@@ -1,4 +1,4 @@
-//! 本地托管子进程启动、安全命令构造、日志管道采集与就绪探活
+//! Local managed subprocess spawning, safe command construction, log piping, and readiness probing.
 
 #[cfg(windows)]
 use std::path::PathBuf;
@@ -37,7 +37,7 @@ use crate::process_memory::ProcessTreeHandle;
 use crate::redact::redact_error_text;
 
 impl ManagedRuntimeManager {
-    /// 启动本地托管子进程（Windows JobObject / Unix 进程组）并等待就绪
+    /// Spawns a local managed subprocess (Windows JobObject / Unix process group) and waits for readiness.
     pub(super) async fn start_local_process_locked(
         self: &Arc<Self>,
         ctx: LaunchContext<'_>,
@@ -57,15 +57,15 @@ impl ManagedRuntimeManager {
         } = ctx;
 
         if start_cancel.is_cancelled() {
-            return Err("已取消等待托管服务就绪".into());
+            return Err("cancelled while waiting for managed service readiness".into());
         }
 
-        // 启动前执行本地端口冲突预检，绝不强杀外部进程
+        // Precheck local loopback port availability before spawning; never kill external processes
         if let Some(port) = plan.target_port
             && !check_local_port_available(port).await
         {
             let msg = format!(
-                "端口 {port} 已被外部进程占用，无法启动托管服务 `{name}`（不会强杀外部进程）"
+                "port {port} is occupied by an external process; cannot start managed service `{name}` (external processes are never killed)"
             );
             self.mark_failed(scope, name, &msg);
             return Err(msg);
@@ -73,7 +73,7 @@ impl ManagedRuntimeManager {
 
         let resolved_bin = plan.resolved_executable.clone().ok_or_else(|| {
             let msg = format!(
-                "未找到托管可执行命令 `{}`",
+                "managed executable `{}` not found",
                 plan.executable.as_deref().unwrap_or("")
             );
             self.mark_failed(scope, name, &msg);
@@ -113,7 +113,7 @@ impl ManagedRuntimeManager {
         wrap.wrap(KillOnDrop);
 
         let mut child: Box<dyn ChildWrapper> = wrap.spawn().map_err(|e| {
-            let msg = redact_error_text(&format!("启动托管进程 `{name}` 失败: {e}"));
+            let msg = redact_error_text(&format!("failed to start managed process `{name}`: {e}"));
             self.mark_failed(scope, name, &msg);
             msg
         })?;
@@ -174,7 +174,7 @@ impl ManagedRuntimeManager {
             });
         }
 
-        // 启动进程监视与自动重启任务
+        // Spawn exit watcher and auto-restart task
         let mgr = Arc::clone(self);
         let watch_scope = scope.to_string();
         let watch_name = name.to_string();
@@ -195,13 +195,13 @@ impl ManagedRuntimeManager {
                     project_root,
                     generation,
                     expected_fp: watch_fp,
-                    detail: "托管子进程异常退出".to_string(),
+                    detail: "managed child process exited unexpectedly".to_string(),
                 })
                 .await;
             }
         });
 
-        // 等待就绪探活，可由单服务 start_cancel 或全局 shutdown_ct 立即打断
+        // Wait for readiness probe, interruptible by per-service start_cancel or global shutdown_ct
         let start_timeout = Duration::from_secs(managed.start_timeout_sec.clamp(1, 600));
         if let Err(err_msg) = wait_for_service_ready(
             &plan.upstream_url,
@@ -225,7 +225,7 @@ impl ManagedRuntimeManager {
             if let Some(handle) = self.take_generation_stop_handle(&key, generation) {
                 execute_stop_handle(handle).await;
             }
-            return Err("已取消等待托管服务就绪".into());
+            return Err("cancelled while waiting for managed service readiness".into());
         }
 
         self.mark_running_if_current(&key, generation);
@@ -234,7 +234,7 @@ impl ManagedRuntimeManager {
     }
 }
 
-/// 尝试将 Windows `npx.cmd`/`npm.cmd` 解析为直接执行 `node.exe <cli.js>`
+/// Resolves Windows `npx.cmd`/`npm.cmd` shims to direct `node.exe <cli.js>` invocation when possible.
 #[cfg(windows)]
 fn resolve_node_cmd_shim(resolved_bin: &Path) -> Option<(PathBuf, PathBuf)> {
     let stem = resolved_bin
@@ -260,19 +260,19 @@ fn resolve_node_cmd_shim(resolved_bin: &Path) -> Option<(PathBuf, PathBuf)> {
     Some((node_exe, cli_js))
 }
 
-/// 校验 Windows 批处理命令与参数不含 Shell 注入元字符
+/// Validates that Windows batch command tokens contain no shell injection metacharacters.
 #[cfg(any(windows, test))]
 pub(crate) fn validate_windows_batch_token(token: &str, label: &str) -> Result<(), String> {
     const FORBIDDEN: &[char] = &['\r', '\n', '\0', '&', '|', '<', '>', '^', '%', '!'];
     if let Some(bad) = token.chars().find(|ch| FORBIDDEN.contains(ch)) {
         return Err(format!(
-            "安全限制：Windows 批处理{label}包含非法元字符 `{bad}`，已拒绝执行"
+            "security policy: Windows batch {label} contains illegal metacharacter `{bad}`; execution rejected"
         ));
     }
     Ok(())
 }
 
-/// 构造跨平台可执行命令对象，避免 Windows `.cmd`/`.bat` 经 `cmd.exe /c` 触发引号剥离与元字符注入
+/// Builds a cross-platform command avoiding `cmd.exe /c` quote stripping and metacharacter injection on Windows `.cmd`/`.bat`.
 pub(crate) fn build_platform_tokio_command(
     resolved_bin: &Path,
     args: &[String],
@@ -291,9 +291,9 @@ pub(crate) fn build_platform_tokio_command(
             c.args(args);
             return Ok(c);
         }
-        validate_windows_batch_token(&resolved_bin.to_string_lossy(), "命令路径")?;
+        validate_windows_batch_token(&resolved_bin.to_string_lossy(), "command path")?;
         for arg in args {
-            validate_windows_batch_token(arg, "参数")?;
+            validate_windows_batch_token(arg, "argument")?;
         }
         let mut c = tokio::process::Command::new(resolved_bin);
         c.args(args);
@@ -308,7 +308,7 @@ pub(crate) fn build_platform_tokio_command(
     Ok(c)
 }
 
-/// 异步读取子进程有界输出管道并写入脱敏环形日志缓冲
+/// Spawns an async bounded reader that pipes subprocess output into the redacted ring log buffer.
 fn spawn_ring_log_reader<R>(
     reader_src: R,
     logs: Arc<ServiceLogStore>,
@@ -336,7 +336,7 @@ fn spawn_ring_log_reader<R>(
     });
 }
 
-/// 监视本地托管子进程退出并处理优雅停止与进程树强杀
+/// Watches a local managed subprocess for exit and handles graceful stop or tree kill.
 async fn run_local_process_watcher(
     mut child: Box<dyn ChildWrapper>,
     mut stop_rx: oneshot::Receiver<(u64, oneshot::Sender<()>)>,
@@ -357,12 +357,12 @@ async fn run_local_process_watcher(
     }
 }
 
-/// 优雅停止子进程并在宽限超时后强杀整个进程树
+/// Gracefully stops a subprocess and kills its entire process tree after the grace timeout.
 async fn graceful_stop_child_tree(child: &mut Box<dyn ChildWrapper>, grace: Duration) {
     if child.try_wait().ok().flatten().is_some() {
         return;
     }
-    // 关闭标准输入触发温和退出
+    // Close stdin to signal graceful shutdown
     let _ = child.stdin().take();
     #[cfg(unix)]
     {
@@ -374,7 +374,7 @@ async fn graceful_stop_child_tree(child: &mut Box<dyn ChildWrapper>, grace: Dura
     }
     #[cfg(windows)]
     {
-        // Windows 短暂等待进程响应 EOF，超时后经 JobObject 强杀整棵进程树
+        // Wait briefly for EOF exit on Windows, then terminate the process tree via JobObject
         let brief_wait = grace.min(Duration::from_millis(300));
         if tokio::time::timeout(brief_wait, child.wait()).await.is_ok() {
             return;
@@ -383,7 +383,7 @@ async fn graceful_stop_child_tree(child: &mut Box<dyn ChildWrapper>, grace: Dura
     let _ = Pin::from(child.kill()).await;
 }
 
-/// 执行托管句柄停止动作
+/// Executes the stop action for a managed stop handle.
 pub(super) async fn execute_stop_handle(handle: ManagedStopHandle) {
     match handle {
         ManagedStopHandle::LocalProcess {
@@ -404,7 +404,9 @@ pub(super) async fn execute_stop_handle(handle: ManagedStopHandle) {
         } => {
             monitor_ct.cancel();
             if let Err(err) = client.stop_container(&container_name, stop_grace_sec).await {
-                tracing::warn!("停止 Docker 容器 `{container_name}` 失败或超时: {err}");
+                tracing::warn!(
+                    "failed or timed out stopping Docker container `{container_name}`: {err}"
+                );
             }
         }
         ManagedStopHandle::DockerCompose {
@@ -421,7 +423,7 @@ pub(super) async fn execute_stop_handle(handle: ManagedStopHandle) {
     }
 }
 
-/// 轮询探活等待托管服务就绪
+/// Polls the target endpoint until the managed service becomes ready.
 pub(super) async fn wait_for_service_ready(
     upstream_url: &str,
     ready_url: Option<&str>,
@@ -444,10 +446,12 @@ pub(super) async fn wait_for_service_ready(
 
     while Instant::now() < deadline {
         if shutdown_ct.is_cancelled() {
-            return Err("网关正在停机，已取消等待托管服务就绪".into());
+            return Err(
+                "gateway is shutting down; cancelled waiting for managed service readiness".into(),
+            );
         }
         if exited_flag.load(Ordering::Acquire) {
-            return Err("托管服务在就绪前提前退出，请查看服务运行日志".into());
+            return Err("managed service exited before becoming ready; check service logs".into());
         }
 
         if let Some(ref health_url) = probe_target {
@@ -475,13 +479,13 @@ pub(super) async fn wait_for_service_ready(
         }
 
         tokio::select! {
-            _ = shutdown_ct.cancelled() => return Err("网关正在停机，已取消等待托管服务就绪".into()),
+            _ = shutdown_ct.cancelled() => return Err("gateway is shutting down; cancelled waiting for managed service readiness".into()),
             _ = tokio::time::sleep(Duration::from_millis(120)) => {}
         }
     }
 
     Err(format!(
-        "托管服务启动就绪探活超时（>{}s）",
+        "managed service readiness probe timed out (>{}s)",
         timeout.as_secs().max(1)
     ))
 }
@@ -530,14 +534,16 @@ mod tests {
             mgr.current_state("global", "busy-svc"),
             Some(LifecycleState::Failed)
         );
-        // 外部监听套接字仍存活
+        // External listening socket remains alive
         assert!(TcpStream::connect(("127.0.0.1", port)).await.is_ok());
         drop(occupied);
     }
 
     #[tokio::test]
     async fn windows_batch_token_guard_and_cmd_space_path_execution() {
-        assert!(validate_windows_batch_token(r"C:\Program Files\Demo\run.cmd", "命令路径").is_ok());
+        assert!(
+            validate_windows_batch_token(r"C:\Program Files\Demo\run.cmd", "command path").is_ok()
+        );
         for bad in [
             "a&echo pwn",
             "a|whoami",
@@ -550,7 +556,7 @@ mod tests {
             "line1\rline2",
         ] {
             assert!(
-                validate_windows_batch_token(bad, "参数").is_err(),
+                validate_windows_batch_token(bad, "argument").is_err(),
                 "expected rejection for token: {bad}"
             );
         }
@@ -566,7 +572,7 @@ mod tests {
             let cmd_path = spaced_dir.join("echo args.cmd");
             std::fs::write(&cmd_path, "@echo off\r\necho %~1>\"%~2\"\r\n").unwrap();
 
-            // 含空格可执行路径与含空格数据目录参数正常执行
+            // Executable paths and data directory arguments containing spaces execute cleanly
             let args = vec![
                 data_dir.to_string_lossy().into_owned(),
                 marker.to_string_lossy().into_owned(),
@@ -577,13 +583,13 @@ mod tests {
             let written = std::fs::read_to_string(&marker).unwrap();
             assert_eq!(written.trim(), data_dir.to_string_lossy().as_ref());
 
-            // 含 Shell 元字符参数在 spawn 前直接拒绝
+            // Arguments containing shell metacharacters are rejected prior to spawn
             let injected = vec!["ok & echo pwned".to_string()];
             assert!(build_platform_tokio_command(&cmd_path, &injected).is_err());
             let env_expand = vec!["%COMSPEC%".to_string()];
             assert!(build_platform_tokio_command(&cmd_path, &env_expand).is_err());
 
-            // 校验 npx.cmd 拆包为 node.exe + npx-cli.js
+            // Verify npx.cmd unpacks to direct node.exe + npx-cli.js invocation
             let shim_root = dir.path().join("node shim dir");
             let cli_dir = shim_root.join("node_modules/npm/bin");
             std::fs::create_dir_all(&cli_dir).unwrap();
@@ -656,7 +662,7 @@ mod tests {
                 token in mixed_token_strategy(),
             ) {
                 let has_forbidden = token.chars().any(|ch| FORBIDDEN_METACHARS.contains(&ch));
-                let res = validate_windows_batch_token(&token, "参数");
+                let res = validate_windows_batch_token(&token, "argument");
                 if has_forbidden {
                     prop_assert!(res.is_err(), "must reject forbidden token: {:?}", token);
                     #[cfg(windows)]
@@ -686,7 +692,7 @@ mod tests {
                 bad_arg in injected_token_strategy(),
                 safe_args in prop::collection::vec(safe_token_strategy(), 1..=5),
             ) {
-                prop_assert!(validate_windows_batch_token(&bad_arg, "参数").is_err());
+                prop_assert!(validate_windows_batch_token(&bad_arg, "argument").is_err());
 
                 #[cfg(windows)]
                 {

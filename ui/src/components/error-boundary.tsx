@@ -2,38 +2,41 @@ import { ArrowsClockwise, WarningCircle } from '@phosphor-icons/react';
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { CopyStateIcon } from '@/components/copy-state-icon';
 import { Button } from '@/components/ui/button';
+import { subscribeLocaleStore, translate } from '@/lib/locale-store';
 
 export interface AppErrorBoundaryProps {
-  // 应用根节点子元素
+  // Application root children
   children: ReactNode;
 }
 
 interface AppErrorBoundaryState {
-  // 捕获到的渲染异常
+  // Captured rendering error
   error: Error | null;
-  // 组件调用栈文本
+  // Component stack trace text
   componentStack: string | null;
-  // 复制错误详情后的短暂确认态
+  // Brief confirmation state after copying error details
   copied: boolean;
 }
 
 export interface SectionErrorBoundaryProps {
-  // 局部降级卡片标题
+  // Local fallback card title
   title?: string;
-  // 变更时自动清空异常并恢复渲染的重置键
+  // Reset key that clears the error and recovers rendering when changed
   resetKey?: string | number | null;
-  // 受保护区域子元素
+  // Protected region children
   children: ReactNode;
 }
 
 interface SectionErrorBoundaryState {
-  // 捕获到的局部渲染异常
+  // Captured local rendering error
   error: Error | null;
 }
 
-/** 组装可供复制排查的错误详情文本 */
+/** Formats error details suitable for copying and troubleshooting. */
 export function formatErrorBoundaryDetails(error: Error, componentStack?: string | null): string {
-  const parts = [`${error.name || 'Error'}: ${error.message || '未知界面异常'}`];
+  const parts = [
+    `${error.name || 'Error'}: ${error.message || translate('errorBoundary.unknownError')}`,
+  ];
   if (error.stack) {
     parts.push(error.stack.trim());
   }
@@ -43,9 +46,10 @@ export function formatErrorBoundaryDetails(error: Error, componentStack?: string
   return parts.join('\n\n');
 }
 
-/** 顶层应用错误边界，发生未捕获异常时展示克制恢复卡片 */
+/** Top-level application error boundary displaying a clean recovery card on uncaught errors */
 export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorBoundaryState> {
   private copyTimer: ReturnType<typeof setTimeout> | null = null;
+  private unsubscribeLocale: (() => void) | null = null;
 
   constructor(props: AppErrorBoundaryProps) {
     super(props);
@@ -56,12 +60,22 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
     return { error, componentStack: null, copied: false };
   }
 
+  override componentDidMount() {
+    this.unsubscribeLocale = subscribeLocaleStore(() => {
+      if (this.state.error) {
+        this.forceUpdate();
+      }
+    });
+  }
+
   override componentDidCatch(error: Error, info: ErrorInfo) {
     this.setState({ componentStack: info.componentStack ?? null });
     console.error('[Zevan] AppErrorBoundary caught error:', error, info);
   }
 
   override componentWillUnmount() {
+    this.unsubscribeLocale?.();
+    this.unsubscribeLocale = null;
     if (this.copyTimer) {
       clearTimeout(this.copyTimer);
       this.copyTimer = null;
@@ -86,7 +100,7 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
         this.setState({ copied: false });
       }, 1800);
     } catch {
-      // 忽略剪贴板不可用环境下的复制失败
+      // Ignore copy failures when clipboard access is unavailable
     }
   };
 
@@ -107,15 +121,17 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
               <WarningCircle className="size-4" />
             </span>
             <div className="min-w-0 space-y-1">
-              <h1 className="text-[0.9375rem] font-semibold text-foreground">界面遇到未预期异常</h1>
+              <h1 className="text-[0.9375rem] font-semibold text-foreground">
+                {translate('errorBoundary.appTitle')}
+              </h1>
               <p className="text-[0.78125rem] leading-relaxed text-ink-2">
-                当前界面已暂停渲染以保护状态，可尝试重新加载或复制错误信息用于排查。
+                {translate('errorBoundary.appDesc')}
               </p>
             </div>
           </div>
 
           <pre className="max-h-32 overflow-auto rounded-[8px] border border-border bg-card-subtle px-3 py-2 font-mono text-[0.71875rem] leading-relaxed text-ink-2 whitespace-pre-wrap break-all">
-            {error.message || '未知界面异常'}
+            {error.message || translate('errorBoundary.unknownError')}
           </pre>
 
           <div className="flex items-center justify-end gap-2">
@@ -126,11 +142,11 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
               onClick={() => void this.handleCopy()}
             >
               <CopyStateIcon copied={copied} className="size-3.5" />
-              {copied ? '已复制' : '复制错误信息'}
+              {copied ? translate('common.copied') : translate('errorBoundary.copyDetails')}
             </Button>
             <Button type="button" size="sm" onClick={this.handleReload}>
               <ArrowsClockwise className="size-3.5" />
-              重新加载
+              {translate('errorBoundary.reload')}
             </Button>
           </div>
         </div>
@@ -139,11 +155,13 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
   }
 }
 
-/** 局部视图错误边界，隔离单页或画布异常并支持就地重试 */
+/** Local view error boundary isolating single-page or canvas crashes with in-place retry */
 export class SectionErrorBoundary extends Component<
   SectionErrorBoundaryProps,
   SectionErrorBoundaryState
 > {
+  private unsubscribeLocale: (() => void) | null = null;
+
   constructor(props: SectionErrorBoundaryProps) {
     super(props);
     this.state = { error: null };
@@ -151,6 +169,19 @@ export class SectionErrorBoundary extends Component<
 
   static getDerivedStateFromError(error: Error): SectionErrorBoundaryState {
     return { error };
+  }
+
+  override componentDidMount() {
+    this.unsubscribeLocale = subscribeLocaleStore(() => {
+      if (this.state.error) {
+        this.forceUpdate();
+      }
+    });
+  }
+
+  override componentWillUnmount() {
+    this.unsubscribeLocale?.();
+    this.unsubscribeLocale = null;
   }
 
   override componentDidCatch(error: Error, info: ErrorInfo) {
@@ -173,7 +204,7 @@ export class SectionErrorBoundary extends Component<
       return this.props.children;
     }
 
-    const title = this.props.title || '当前视图';
+    const title = this.props.title || translate('errorBoundary.defaultSectionTitle');
     return (
       <div
         role="alert"
@@ -186,10 +217,10 @@ export class SectionErrorBoundary extends Component<
             </span>
             <div className="min-w-0 space-y-1">
               <h2 className="text-[0.84375rem] font-semibold text-foreground">
-                {title}暂时无法显示
+                {translate('errorBoundary.sectionUnavailable', { title })}
               </h2>
               <p className="text-[0.75rem] leading-relaxed text-ink-2">
-                {error.message || '渲染过程中发生未预期异常'}
+                {error.message || translate('errorBoundary.sectionUnknownError')}
               </p>
             </div>
           </div>
@@ -201,7 +232,7 @@ export class SectionErrorBoundary extends Component<
             className="shrink-0"
           >
             <ArrowsClockwise className="size-3.5" />
-            重试
+            {translate('common.retry')}
           </Button>
         </div>
       </div>

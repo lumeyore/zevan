@@ -96,7 +96,7 @@ export function ToastBody({
   const chip = (
     <span
       className={cn(
-        // 克制 6px 圆角微底，去除旧版全圆灰圈
+        // Subtle 6px rounded badge backdrop replacing the old full circular gray ring
         'relative inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-foreground/[0.05]',
         STATUS_COLOR[status],
         details && 'mt-0.5',
@@ -119,13 +119,17 @@ export function ToastBody({
       </span>
     ) : null;
 
+  const titleText = typeof toast.title === 'string' ? toast.title : undefined;
+  const descText = typeof toast.description === 'string' ? toast.description : undefined;
+
   if (compact) {
     return (
       <div className="flex h-9.5 items-center gap-2 pr-3 pl-2">
         {chip}
         <span
+          title={titleText}
           className={cn(
-            'relative max-w-[15rem] truncate text-sm font-medium text-foreground',
+            'relative max-w-[20rem] truncate text-sm font-medium text-foreground',
             classNames?.title,
           )}
         >
@@ -144,11 +148,12 @@ export function ToastBody({
       <div className={cn('relative min-w-0 flex-1', classNames?.content)}>
         {/* The count rides the title line, so the description keeps the full
             width and wraps the same whether the island is open or not. */}
-        <div className="relative flex min-w-0 items-center gap-1.5">
+        <div className="relative flex min-w-0 items-start gap-1.5">
           <Swap id={`${status}-${String(toast.title)}`} reduce={reduce}>
             <span
+              title={titleText}
               className={cn(
-                'block truncate text-sm font-medium leading-5 text-foreground',
+                'line-clamp-2 block break-words text-sm font-medium leading-5 text-foreground',
                 classNames?.title,
               )}
             >
@@ -161,8 +166,9 @@ export function ToastBody({
           <div className="relative">
             <Swap id={`${status}-${String(toast.description)}`} reduce={reduce}>
               <span
+                title={descText}
                 className={cn(
-                  'mt-0.5 line-clamp-2 block text-xs leading-4 text-muted-foreground',
+                  'mt-0.5 line-clamp-2 block break-words text-xs leading-4 text-muted-foreground',
                   classNames?.description,
                 )}
               >

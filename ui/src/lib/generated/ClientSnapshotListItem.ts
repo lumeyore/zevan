@@ -2,6 +2,6 @@
 import type { SnapshotKind } from "./SnapshotKind";
 
 /**
- * 快照列表展示项
+ * Snapshot item displayed in the snapshot list.
  */
 export type ClientSnapshotListItem = { matchesCurrent: boolean, id: string, client: string, targetPath: string, backupFile: string | null, existedBefore: boolean, sha256Before: string | null, createdAt: number, archivedUpstreams: Array<string>, serverKey: string, kind: SnapshotKind, };

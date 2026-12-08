@@ -2,6 +2,7 @@ import type {
   OverviewClientItem,
   OverviewResponse,
   ProjectDetail,
+  ResolvedLanguage,
   TokensResponse,
   TransportKind,
   UpstreamStatus,
@@ -9,88 +10,109 @@ import type {
   ViewPreview,
 } from '@/lib/api';
 import {
+  formatDuration,
   formatTokensK,
   formatVisibilityClientLabel,
   normalizeVisibilityClientId,
   resolveTokenVisibilityId,
 } from '@/lib/format';
+import { formatPlural, translate, translateForLocale } from '@/lib/locale-store';
 import { DEFAULT_ROUTE_COLOR_HEX } from '@/lib/palette';
 import {
+  getUpstreamStatusMeta,
   isTrueOfflineRemoteUpstream,
   resolveUpstreamHealth,
   type UpstreamHealthState,
 } from '@/lib/upstream-health';
 
 export interface ProjectCanvasServerItem {
-  // 上游配置名
+  // Upstream config name
   rawName: string;
-  // 展示名称
+  // Display name
   name: string;
-  // 图标标识
+  // Icon identifier
   icon?: string | null;
-  // 传输协议
+  // Transport protocol
   transport: TransportKind;
   managed?: boolean;
-  // 启用状态
+  // Enabled state
   enabled: boolean;
-  // 暴露工具数
+  // Exposed tool count
   toolCount: number;
-  // 示例工具名
+  // Sample tool name
   sampleTool: string | null;
-  // 最近调用耗时毫秒
+  // Latest call duration in ms
   lastLatencyMs: number | null;
-  // 运行状态
+  // Runtime status
   status: UpstreamStatus;
 }
 
 export type ProjectDetailTab = 'services' | 'route' | 'tools';
 
-/** 生成项目列表卡片专属服务 Chip 的简洁状态文案 */
+/** Format concise status label for a project card's dedicated service chip. */
 export function formatProjectServiceChipStatus(
   upstream: Pick<UpstreamSummary, 'enabled' | 'status' | 'health' | 'exposedTools'>,
 ): string {
   const health = resolveUpstreamHealth(upstream);
-  if (health === 'disabled') return '已停用';
-  if (health === 'unprobed') return '待连接';
-  if (health === 'offline') return '离线';
-  return `${upstream.exposedTools} 工具`;
+  if (health === 'disabled') return translate('status.disabled');
+  if (health === 'unprobed') return translate('status.unprobed');
+  if (health === 'offline') return translate('status.offline');
+  return formatPlural(upstream.exposedTools, {
+    one: translate('projects.services.toolCountOne'),
+    other: translate('projects.services.toolCountOther'),
+  });
+}
+
+/** Format single-line status label for a right-column service node on the project route canvas. */
+export function formatProjectCanvasServerStatus(srv: ProjectCanvasServerItem): string {
+  const health = resolveUpstreamHealth(srv);
+  if (health === 'disabled') return translate('status.disabled');
+  if (health === 'unprobed') return translate('status.unprobed');
+  if (health === 'offline') return translate('status.offline');
+  const statusMeta = getUpstreamStatusMeta(srv.status, srv.transport, srv.managed);
+  const toolsText = formatPlural(srv.toolCount, {
+    one: translate('projects.services.toolCountOne'),
+    other: translate('projects.services.toolCountOther'),
+  });
+  return `${toolsText} · ${srv.lastLatencyMs != null ? formatDuration(srv.lastLatencyMs) : statusMeta.label}`;
 }
 
 export interface ProjectExclusiveServiceSnapshot {
-  // 上游配置名
+  // Upstream config name
   name: string;
-  // 是否启用
+  // Whether enabled
   enabled: boolean;
-  // 五态健康状态
+  // Five-state health status
   health: UpstreamHealthState;
-  // 已暴露工具数
+  // Exposed tool count
   toolCount: number;
-  // 估算 Token 开销
+  // Estimated token overhead
   estimatedTokens: number;
 }
 
 export interface ProjectExclusiveServicesSummary {
-  // 工具行左侧汇总文案
+  // Left summary label for tool row
   text: string;
-  // 已启用且待连接服务名列表
+  // Names of enabled services awaiting connection
   unprobedNames: string[];
-  // 已启用服务总数
+  // Total enabled service count
   enabledCount: number;
-  // 已停用服务总数
+  // Total disabled service count
   disabledCount: number;
-  // 运行或就绪服务总数
+  // Total running or ready service count
   readyCount: number;
-  // 离线服务总数
+  // Total offline service count
   offlineCount: number;
-  // 已启用服务工具总数
+  // Total tools across enabled services
   totalTools: number;
-  // 已启用服务 Token 总数
+  // Total estimated tokens across enabled services
   totalTokens: number;
 }
 
-/** 汇总项目专属服务的五态计数、工具量与待连接服务列表 */
+/** Aggregate five-state counts, tool totals, and pending service names for project-scoped services */
 export function summarizeProjectExclusiveServices(
   items: readonly ProjectExclusiveServiceSnapshot[],
+  locale?: ResolvedLanguage,
 ): ProjectExclusiveServicesSummary {
   const unprobedNames: string[] = [];
   let enabledCount = 0;
@@ -127,27 +149,90 @@ export function summarizeProjectExclusiveServices(
   const activeCount = runningCount + readyCount;
   const parts: string[] = [];
   if (runningCount > 0) {
-    parts.push(`${runningCount} 项运行中`);
+    parts.push(
+      formatPlural(
+        runningCount,
+        {
+          one: translateForLocale('projects.services.summaryRunningOne', undefined, locale),
+          other: translateForLocale('projects.services.summaryRunningOther', undefined, locale),
+        },
+        undefined,
+        locale,
+      ),
+    );
   }
   if (readyCount > 0) {
-    parts.push(`${readyCount} 项已就绪`);
+    parts.push(
+      formatPlural(
+        readyCount,
+        {
+          one: translateForLocale('projects.services.summaryReadyOne', undefined, locale),
+          other: translateForLocale('projects.services.summaryReadyOther', undefined, locale),
+        },
+        undefined,
+        locale,
+      ),
+    );
   }
   if (activeCount > 0) {
-    parts.push(`${totalTools} 工具`);
+    parts.push(
+      formatPlural(
+        totalTools,
+        {
+          one: translateForLocale('projects.services.toolCountOne', undefined, locale),
+          other: translateForLocale('projects.services.toolCountOther', undefined, locale),
+        },
+        undefined,
+        locale,
+      ),
+    );
     parts.push(formatTokensK(totalTokens));
   }
   if (unprobedNames.length > 0) {
-    parts.push(`${unprobedNames.length} 项待连接`);
+    parts.push(
+      formatPlural(
+        unprobedNames.length,
+        {
+          one: translateForLocale('projects.services.summaryUnprobedOne', undefined, locale),
+          other: translateForLocale('projects.services.summaryUnprobedOther', undefined, locale),
+        },
+        undefined,
+        locale,
+      ),
+    );
   }
   if (offlineCount > 0) {
-    parts.push(`${offlineCount} 项离线`);
+    parts.push(
+      formatPlural(
+        offlineCount,
+        {
+          one: translateForLocale('projects.services.summaryOfflineOne', undefined, locale),
+          other: translateForLocale('projects.services.summaryOfflineOther', undefined, locale),
+        },
+        undefined,
+        locale,
+      ),
+    );
   }
   if (disabledCount > 0) {
-    parts.push(`${disabledCount} 项已停用`);
+    parts.push(
+      formatPlural(
+        disabledCount,
+        {
+          one: translateForLocale('projects.services.summaryDisabledOne', undefined, locale),
+          other: translateForLocale('projects.services.summaryDisabledOther', undefined, locale),
+        },
+        undefined,
+        locale,
+      ),
+    );
   }
 
   return {
-    text: parts.length > 0 ? parts.join(' · ') : '暂无专属服务',
+    text:
+      parts.length > 0
+        ? parts.join(' · ')
+        : translateForLocale('projects.services.summaryEmpty', undefined, locale),
     unprobedNames,
     enabledCount,
     disabledCount,
@@ -158,19 +243,24 @@ export function summarizeProjectExclusiveServices(
   };
 }
 
-/** 生成详情页「暴露工具」Tab 标题，避免存在待连接服务时出现突兀 0/0 */
+/** Format the exposed tools tab title for the project detail view. */
 export function formatProjectToolsTabLabel(params: {
   totalTools: number;
   enabledTools: number;
   unprobedCount: number;
 }): string {
   if (params.totalTools === 0) {
-    return params.unprobedCount > 0 ? '暴露工具 · 待连接' : '暴露工具 (0)';
+    return params.unprobedCount > 0
+      ? translate('projects.detail.tabToolsUnprobed')
+      : translate('projects.detail.tabToolsCount', { count: 0 });
   }
   if (params.enabledTools === params.totalTools) {
-    return `暴露工具 (${params.totalTools})`;
+    return translate('projects.detail.tabToolsCount', { count: params.totalTools });
   }
-  return `暴露工具 (${params.enabledTools}/${params.totalTools})`;
+  return translate('projects.detail.tabToolsRatio', {
+    enabled: params.enabledTools,
+    total: params.totalTools,
+  });
 }
 
 export interface GroupedPreviewToolSet {
@@ -183,7 +273,7 @@ export interface GroupedPreviewToolSet {
   enabledTokens: number;
 }
 
-/** 判断预览工具在项目禁用列表中是否处于启用态 */
+/** Check whether a preview tool is enabled against the project disabled list */
 export function isProjectToolEnabled(
   tool: Pick<
     ViewPreview['tools'][number],
@@ -199,7 +289,7 @@ export function isProjectToolEnabled(
   );
 }
 
-/** 构造工具预览客户端视角选项 */
+/** Build client-perspective selector options for tool preview */
 export function buildPreviewAgentOptions(
   registeredTokens: TokensResponse['entryTokens'],
   detail: ProjectDetail | null,
@@ -242,7 +332,7 @@ export function buildPreviewAgentOptions(
   return options;
 }
 
-/** 按上游分组过滤并统计项目预览工具 */
+/** Filter and summarize project preview tools grouped by upstream */
 export function groupPreviewTools(params: {
   preview: ViewPreview | null;
   previewSearch: string;
@@ -299,7 +389,7 @@ export function groupPreviewTools(params: {
   return Array.from(map.values()).filter((g) => g.tools.length > 0);
 }
 
-/** 合并总览活跃客户端与项目会话绑定关系 */
+/** Merge active overview clients with project session bindings */
 export function mergeProjectOnlineClients(
   overviewSnapshot: OverviewResponse | null,
   detail: ProjectDetail | null,
@@ -366,7 +456,7 @@ export function mergeProjectOnlineClients(
   };
 }
 
-/** 构造项目路由画布所需的上游服务项列表 */
+/** Build upstream service item list for the project route canvas */
 export function buildProjectCanvasServers(params: {
   detail: ProjectDetail | null;
   overviewSnapshot: OverviewResponse | null;
@@ -406,15 +496,16 @@ export function buildProjectCanvasServers(params: {
   });
 }
 
-/** 汇总项目专属服务状态快照 */
+/** Aggregate status snapshot for project-scoped services */
 export function buildExclusiveServicesSummary(params: {
   detail: ProjectDetail | null;
   upstreamStatusMap: Record<string, UpstreamSummary>;
   overviewSnapshot: OverviewResponse | null;
   projectId: string;
+  locale?: ResolvedLanguage;
 }): ProjectExclusiveServicesSummary {
-  const { detail, upstreamStatusMap, overviewSnapshot, projectId } = params;
-  if (!detail) return summarizeProjectExclusiveServices([]);
+  const { detail, upstreamStatusMap, overviewSnapshot, projectId, locale } = params;
+  if (!detail) return summarizeProjectExclusiveServices([], locale);
   const snapshots: ProjectExclusiveServiceSnapshot[] = Object.entries(
     detail.manifest.upstreams || {},
   ).map(([uname, udef]) => {
@@ -437,10 +528,10 @@ export function buildExclusiveServicesSummary(params: {
       estimatedTokens: summary?.estimatedTokens ?? overviewServer?.estimatedTokens ?? 0,
     };
   });
-  return summarizeProjectExclusiveServices(snapshots);
+  return summarizeProjectExclusiveServices(snapshots, locale);
 }
 
-/** 统计项目内处于离线态的非托管远程上游数量 */
+/** Count offline unmanaged remote upstreams within a project */
 export function countOfflineProjectRemotes(
   detail: ProjectDetail | null,
   upstreamStatusMap: Record<string, UpstreamSummary>,

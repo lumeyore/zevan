@@ -1,30 +1,31 @@
 import {
-  ArrowCounterClockwise,
   ArrowSquareOut,
   ArrowsClockwise,
   CheckCircle,
   DownloadSimple,
   FloppyDisk,
   GithubLogo,
-  Minus,
-  Plus,
   UploadSimple,
   WarningCircle,
 } from '@phosphor-icons/react';
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ConfirmDialog } from '@/components/confirm-dialog';
-import { FontSelector } from '@/components/font-selector';
 import { type ButtonState, StatefulButton } from '@/components/motion/button/stateful';
+import { SettingsAppearanceCard } from '@/components/settings-appearance-card';
 import {
   buildBackupFileName,
+  countBackupBucketEntries,
+  countDirtyRuntimeFields,
   formatMegabytes,
   formatReleaseDate,
   renderDiffGroup,
+  resolveSettingsAboutMeta,
   validateIntSetting,
   validateListenAddress,
 } from '@/components/settings-helpers';
 import {
+  EMPTY_RUNTIME_ERRORS,
   type RuntimeDraftValues,
   type RuntimeFieldErrors,
   type RuntimeFieldKey,
@@ -34,11 +35,9 @@ import {
   SettingsRuntimeCard,
   SettingsToggleRow,
 } from '@/components/settings-runtime-card';
-import { ThemeSegmented } from '@/components/theme-segmented';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/controls';
-import { Input } from '@/components/ui/input';
 import {
   Dialog,
   DialogContent,
@@ -59,12 +58,17 @@ import {
   type SettingsResponse,
   syncSessionTools,
   updateAutostart,
-  updateSettings,
 } from '@/lib/api';
 import { updateCacheProtectionState, useCacheProtectionState } from '@/lib/cache-protection';
 import { getErrorMessage } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
+import { translate } from '@/lib/locale-store';
+import {
+  enqueueSettingsWrite,
+  mergeSyncedLanguageSettings,
+  subscribeLanguageSettingsSynced,
+} from '@/lib/locale-sync';
 import { readPageCache, writePageCache } from '@/lib/page-cache';
-import { createSerialWriteQueue } from '@/lib/serial-queue';
 import {
   type AppUpdateCheckResult,
   checkAppUpdate,
@@ -79,8 +83,8 @@ import {
   subscribeUpdateDownloadProgress,
   type UpdateDownloadProgress,
 } from '@/lib/tauri';
-import { DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE, useTheme } from '@/lib/theme';
 import { appToast } from '@/lib/toast';
+import { formatUpdaterError } from '@/lib/updater-error';
 import { cn } from '@/lib/utils';
 import { version as PACKAGE_VERSION } from '../../package.json';
 
@@ -94,23 +98,6 @@ type UpdateStage =
   | 'download_error'
   | 'check_error';
 
-const DEFAULT_REPOSITORY_URL = 'https://github.com/lumeyore/zevan';
-
-const EMPTY_RUNTIME_ERRORS: RuntimeFieldErrors = {
-  listen: null,
-  retentionDays: null,
-};
-
-/** 统计基础运行表单草稿与已落盘配置的差异项数 */
-function countDirtyRuntimeFields(drafts: RuntimeDraftValues, cfg: AppConfig): number {
-  return (
-    Number(drafts.listen !== cfg.listen) +
-    Number(drafts.retentionDays !== String(cfg.callLogRetentionDays)) +
-    Number(drafts.recordPayloads !== cfg.recordCallPayloads) +
-    Number(drafts.freezeSessionTools !== cfg.freezeSessionTools)
-  );
-}
-
 export { validateIntSetting, validateListenAddress };
 
 export function SettingsPage({
@@ -122,8 +109,8 @@ export function SettingsPage({
   onSaved: () => void;
   onDirtyChange?: (dirtyCount: number) => void;
 }) {
-  const { customFont, setCustomFont, fontSize, setFontSize, resetTypography } = useTheme();
   const inTauri = isTauriDesktop();
+  const { t, plural } = useI18n();
 
   const [data, setData] = useState<SettingsResponse | null>(
     () => readPageCache<SettingsResponse>('settings:data') ?? null,
@@ -138,7 +125,7 @@ export function SettingsPage({
   const [savingAutoCheck, setSavingAutoCheck] = useState(false);
   const [saveState, setSaveState] = useState<ButtonState>('idle');
 
-  // 应用更新检查与下载状态
+  // Application update check and download state
   const [updateStage, setUpdateStage] = useState<UpdateStage>(() => {
     const cached = getCachedAppUpdateCheck();
     if (!cached) return 'idle';
@@ -155,7 +142,6 @@ export function SettingsPage({
   });
   const [installConfirmOpen, setInstallConfirmOpen] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
-  const [fontSizeDraft, setFontSizeDraft] = useState<string>(String(fontSize));
   const [listenDraft, setListenDraft] = useState(() => data?.config.listen ?? '');
   const [retentionDaysDraft, setRetentionDaysDraft] = useState(() =>
     data ? String(data.config.callLogRetentionDays) : '',
@@ -170,37 +156,37 @@ export function SettingsPage({
   const cacheProtection = useCacheProtectionState();
   const [runtimeErrors, setRuntimeErrors] = useState<RuntimeFieldErrors>(EMPTY_RUNTIME_ERRORS);
 
-  // 导出脱敏勾选态
+  // Redact secrets checkbox state for export
   const [redactOnExport, setRedactOnExport] = useState(true);
-  // 导出执行中状态
+  // Export in-progress flag
   const [exportingBackup, setExportingBackup] = useState(false);
-  // 导入确认弹窗开关
+  // Import confirmation dialog open state
   const [importDialogOpen, setImportDialogOpen] = useState(false);
-  // 待导入文件名
+  // Filename pending import
   const [pendingFileName, setPendingFileName] = useState('');
-  // 待导入配置包对象
+  // Parsed backup bundle pending import
   const [pendingBackup, setPendingBackup] = useState<unknown>(null);
-  // 当前导入合并模式
+  // Active import merge mode
   const [importMode, setImportMode] = useState<BackupMode>('merge');
-  // 当前差异预览结果
+  // Active import diff preview result
   const [previewResult, setPreviewResult] = useState<BackupPreviewResult | null>(null);
-  // 导入预检加载态
+  // Import preflight loading flag
   const [previewLoading, setPreviewLoading] = useState(false);
-  // 导入提交中状态
+  // Import submission pending flag
   const [importingBackup, setImportingBackup] = useState(false);
-  // 备份文件输入框引用
+  // Backup file input element ref
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  // 组件挂载态标记
+  // Component mounted flag ref
   const mountedRef = useRef(true);
-  // 设置拉取请求递增序号
+  // Monotonic sequence for settings fetch requests
   const settingsSeqRef = useRef(0);
-  // 预检请求递增序号
+  // Monotonic sequence for import preflight requests
   const previewSeqRef = useRef(0);
-  // 保存状态重置定时器引用
+  // Timer ref for resetting saved status badge
   const saveResetTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  // 最新已落盘设置快照引用
+  // Ref to latest persisted settings snapshot
   const latestDataRef = useRef<SettingsResponse | null>(data);
-  // 表单草稿实时引用
+  // Ref to current live form draft
   const runtimeDrafts: RuntimeDraftValues = {
     listen: listenDraft,
     retentionDays: retentionDaysDraft,
@@ -209,13 +195,8 @@ export function SettingsPage({
   };
   const runtimeDraftsRef = useRef(runtimeDrafts);
   runtimeDraftsRef.current = runtimeDrafts;
-  // 全量保存提交中防重入标记
+  // Re-entrancy guard during full settings save
   const savingAllRef = useRef(false);
-
-  const enqueueSettingsWrite = useMemo(
-    () => createSerialWriteQueue(() => latestDataRef.current),
-    [],
-  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -224,10 +205,6 @@ export function SettingsPage({
       clearTimeout(saveResetTimerRef.current);
     };
   }, []);
-
-  useEffect(() => {
-    setFontSizeDraft(String(fontSize));
-  }, [fontSize]);
 
   const resetRuntimeDrafts = useCallback((nextCfg: AppConfig) => {
     setListenDraft(nextCfg.listen);
@@ -268,7 +245,7 @@ export function SettingsPage({
         if (!mountedRef.current || seq !== settingsSeqRef.current) return;
         const msg = getErrorMessage(err);
         setLoadError(msg);
-        appToast.error('加载设置失败', msg);
+        appToast.error(translate('settings.loadFailed'), msg);
       }
     },
     [resetRuntimeDrafts],
@@ -279,7 +256,20 @@ export function SettingsPage({
     void loadSettings();
   }, [refreshTrigger, loadSettings]);
 
-  // 订阅桌面端更新检查与下载进度推送
+  // Keep local settings revision synchronized after background language writes to avoid 409 conflicts.
+  useEffect(
+    () =>
+      subscribeLanguageSettingsSynced((updated) => {
+        if (!mountedRef.current) return;
+        const merged = mergeSyncedLanguageSettings(latestDataRef.current, updated);
+        latestDataRef.current = merged;
+        setData(merged);
+        setCfg((cur) => (cur ? { ...cur, language: updated.config.language } : merged.config));
+      }),
+    [],
+  );
+
+  // Subscribe to desktop update check and download progress broadcasts
   useEffect(() => {
     if (!inTauri) return;
     const unsubProgress = subscribeUpdateDownloadProgress((progress) => {
@@ -302,7 +292,7 @@ export function SettingsPage({
     };
   }, [inTauri]);
 
-  // 进入设置页按配置静默检查更新
+  // Silently check for updates on entering Settings when configured
   const autoCheckConfigured = data ? data.config.autoCheckUpdates : false;
   useEffect(() => {
     if (!inTauri || !data || !autoCheckConfigured || hasAutoCheckedAppUpdate()) return;
@@ -347,14 +337,14 @@ export function SettingsPage({
     if (loadError) {
       return (
         <div className="mx-auto w-full max-w-[780px] rounded-[10px] border border-border bg-card p-6 text-center space-y-3">
-          <p className="text-[0.8125rem] font-medium text-foreground">加载设置失败</p>
+          <p className="text-[0.8125rem] font-medium text-foreground">{t('settings.loadFailed')}</p>
           <p className="text-[0.75rem] text-ink-3">{loadError}</p>
           <Button
             size="sm"
             variant="outline"
             onClick={() => void loadSettings({ forceResetDrafts: true })}
           >
-            重试
+            {t('common.retry')}
           </Button>
         </div>
       );
@@ -370,39 +360,32 @@ export function SettingsPage({
 
   const closeToTrayEnabled = cfg.closeToTray;
   const autoCheckUpdatesEnabled = cfg.autoCheckUpdates;
-  const currentVersion = (data.version || updateInfo?.currentVersion || PACKAGE_VERSION).replace(
-    /^v/i,
-    '',
+  const { currentVersion, repositoryUrl } = resolveSettingsAboutMeta(
+    data,
+    updateInfo,
+    PACKAGE_VERSION,
   );
-  const repositoryUrl = (data.repositoryUrl || DEFAULT_REPOSITORY_URL).replace(/\/+$/, '');
 
-  const persistSettingsUpdate = (buildConfig: (latest: SettingsResponse) => AppConfig) =>
-    enqueueSettingsWrite(async (latest) => {
-      const nextCfg = buildConfig(latest);
-      const res = await updateSettings({ revision: latest.revision, config: nextCfg });
-      const updated: SettingsResponse = {
-        ...latest,
-        revision: res.revision,
-        freezeSessionTools: nextCfg.freezeSessionTools,
-        frozenPendingSessions: nextCfg.freezeSessionTools ? latest.frozenPendingSessions : 0,
-        config: nextCfg,
-      };
-      latestDataRef.current = updated;
-      writePageCache('settings:data', updated);
-      updateCacheProtectionState({
-        freezeSessionTools: updated.freezeSessionTools,
-        frozenPendingSessions: updated.frozenPendingSessions,
-      });
-      if (mountedRef.current) {
-        setData(updated);
-        setCfg(nextCfg);
-      }
-      return res;
+  const persistSettingsUpdate = async (buildConfig: (latest: SettingsResponse) => AppConfig) => {
+    const { result, updated } = await enqueueSettingsWrite(
+      buildConfig,
+      () => latestDataRef.current,
+    );
+    latestDataRef.current = updated;
+    updateCacheProtectionState({
+      freezeSessionTools: updated.freezeSessionTools,
+      frozenPendingSessions: updated.frozenPendingSessions,
     });
+    if (mountedRef.current) {
+      setData(updated);
+      setCfg(updated.config);
+    }
+    return result;
+  };
 
   const handleToggleAutoCheckUpdates = async (next: boolean) => {
     if (savingAutoCheck) return;
-    // 推进请求序号防止在途旧刷新响应覆写新开关状态
+    // Advance fetch sequence so in-flight stale refreshes cannot overwrite the new toggle state
     settingsSeqRef.current += 1;
     const prev = autoCheckUpdatesEnabled;
     setSavingAutoCheck(true);
@@ -410,12 +393,16 @@ export function SettingsPage({
     try {
       await persistSettingsUpdate((latest) => ({ ...latest.config, autoCheckUpdates: next }));
       if (!mountedRef.current) return;
-      appToast.success(next ? '已开启启动时自动检查更新' : '已关闭启动时自动检查更新');
+      appToast.success(
+        next
+          ? t('settings.about.autoCheckEnabledToast')
+          : t('settings.about.autoCheckDisabledToast'),
+      );
       onSaved();
     } catch (err: unknown) {
       if (!mountedRef.current) return;
       setCfg((cur) => (cur ? { ...cur, autoCheckUpdates: prev } : cur));
-      appToast.error('更新自动检查设置失败', getErrorMessage(err));
+      appToast.error(t('settings.about.autoCheckFailed'), getErrorMessage(err));
     } finally {
       if (mountedRef.current) {
         setSavingAutoCheck(false);
@@ -434,7 +421,7 @@ export function SettingsPage({
       setUpdateStage(res.hasUpdate ? 'available' : 'up_to_date');
     } catch (err: unknown) {
       if (!mountedRef.current) return;
-      setUpdateError(getErrorMessage(err, '检查更新失败'));
+      setUpdateError(formatUpdaterError(err, t('settings.about.checkFailedTitle')).combined);
       setUpdateStage('check_error');
     }
   };
@@ -460,7 +447,7 @@ export function SettingsPage({
       setUpdateStage('downloaded');
     } catch (err: unknown) {
       if (!mountedRef.current) return;
-      setUpdateError(getErrorMessage(err, '下载更新包失败'));
+      setUpdateError(formatUpdaterError(err, t('settings.about.downloadFailedTitle')).combined);
       setUpdateStage('download_error');
     }
   };
@@ -476,7 +463,7 @@ export function SettingsPage({
       if (!mountedRef.current) return;
       setInstallingUpdate(false);
       setInstallConfirmOpen(false);
-      appToast.error('安装更新失败', getErrorMessage(err));
+      appToast.error(t('settings.about.installFailedTitle'), formatUpdaterError(err).combined);
     }
   };
 
@@ -484,7 +471,7 @@ export function SettingsPage({
     try {
       await openExternalUrl(url);
     } catch (err: unknown) {
-      appToast.error('打开外部链接失败', getErrorMessage(err));
+      appToast.error(t('settings.about.openLinkFailedTitle'), formatUpdaterError(err).combined);
     }
   };
 
@@ -495,18 +482,21 @@ export function SettingsPage({
     setSavingCloseToTray(true);
     setCfg((cur) => (cur ? { ...cur, closeToTray: next } : cur));
     try {
-      // 基于已落盘配置仅更新 closeToTray，不提交草稿项
       await persistSettingsUpdate((latest) => ({ ...latest.config, closeToTray: next }));
       if (!mountedRef.current) return;
       appToast.success(
-        next ? '已开启关闭窗口最小化到系统托盘' : '已关闭最小化到系统托盘',
-        next ? '点击窗口关闭按钮将保持后台运行' : '点击窗口关闭按钮将直接退出 Zevan',
+        next
+          ? t('settings.desktop.closeToTrayEnabledToast')
+          : t('settings.desktop.closeToTrayDisabledToast'),
+        next
+          ? t('settings.desktop.closeToTrayEnabledDesc')
+          : t('settings.desktop.closeToTrayDisabledDesc'),
       );
       onSaved();
     } catch (err: unknown) {
       if (!mountedRef.current) return;
       setCfg((cur) => (cur ? { ...cur, closeToTray: prev } : cur));
-      appToast.error('切换最小化到托盘失败', getErrorMessage(err));
+      appToast.error(t('settings.desktop.closeToTrayFailed'), getErrorMessage(err));
     } finally {
       if (mountedRef.current) {
         setSavingCloseToTray(false);
@@ -535,13 +525,15 @@ export function SettingsPage({
         writePageCache('settings:data', updated);
       }
       appToast.success(
-        res.enabled ? '已开启开机自动启动' : '已关闭开机自动启动',
-        res.enabled ? '登录系统后将静默启动并驻留系统托盘' : undefined,
+        res.enabled
+          ? t('settings.desktop.autostartEnabledToast')
+          : t('settings.desktop.autostartDisabledToast'),
+        res.enabled ? t('settings.desktop.autostartEnabledDesc') : undefined,
       );
     } catch (err: unknown) {
       if (!mountedRef.current) return;
       setAutostart(prev);
-      appToast.error('设置开机自动启动失败', getErrorMessage(err));
+      appToast.error(t('settings.desktop.autostartFailed'), getErrorMessage(err));
     } finally {
       if (mountedRef.current) {
         setSavingAutostart(false);
@@ -553,7 +545,12 @@ export function SettingsPage({
     if (savingAllRef.current || saveState === 'loading') return;
     const nextErrors: RuntimeFieldErrors = {
       listen: validateListenAddress(listenDraft),
-      retentionDays: validateIntSetting(retentionDaysDraft, 1, 3650, '日志保留'),
+      retentionDays: validateIntSetting(
+        retentionDaysDraft,
+        1,
+        3650,
+        t('settings.runtime.retentionLabel'),
+      ),
     };
     if (Object.values(nextErrors).some(Boolean)) {
       setRuntimeErrors(nextErrors);
@@ -579,8 +576,8 @@ export function SettingsPage({
       if (!mountedRef.current || !res) return;
       setSaveState('success');
       appToast.success(
-        res.restartRequired ? '配置已保存（需重启生效）' : '网关设置已保存',
-        res.restartRequired ? '监听地址已变更，请重启 Zevan' : undefined,
+        res.restartRequired ? t('settings.save.savedRestart') : t('settings.save.saved'),
+        res.restartRequired ? t('settings.save.savedRestartDesc') : undefined,
       );
       await loadSettings({ forceResetDrafts: true });
       if (mountedRef.current) {
@@ -589,7 +586,7 @@ export function SettingsPage({
     } catch (err: unknown) {
       if (!mountedRef.current) return;
       setSaveState('error');
-      appToast.error('保存配置失败', getErrorMessage(err));
+      appToast.error(t('settings.save.failed'), getErrorMessage(err));
     } finally {
       savingAllRef.current = false;
       if (mountedRef.current) {
@@ -602,29 +599,13 @@ export function SettingsPage({
     }
   };
 
-  const commitFontSizeDraft = (raw: string) => {
-    const num = Number(raw);
-    if (Number.isFinite(num) && raw.trim() !== '') {
-      const clamped = Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, Math.round(num)));
-      setFontSize(clamped);
-      setFontSizeDraft(String(clamped));
-    } else {
-      setFontSizeDraft(String(fontSize));
-    }
-  };
-
-  const isCustomTypography = customFont.trim() !== '' || fontSize !== DEFAULT_FONT_SIZE;
-
-  /** 导出并下载配置包 */
   const handleExportBackup = async () => {
     if (exportingBackup) return;
     setExportingBackup(true);
     try {
-      // 请求后端导出数据
       const bundle = await exportBackup(redactOnExport);
       const fileName = buildBackupFileName();
       const jsonText = `${JSON.stringify(bundle, null, 2)}\n`;
-      // 触发浏览器文件下载
       const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
@@ -635,40 +616,37 @@ export function SettingsPage({
       document.body.removeChild(anchor);
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       appToast.success(
-        '已导出配置包',
+        t('settings.backup.exportSuccess'),
         redactOnExport
-          ? `${fileName}（敏感字段已脱敏）`
-          : `${fileName}（包含明文凭据，请妥善保管）`,
+          ? t('settings.backup.exportDescRedacted', { file: fileName })
+          : t('settings.backup.exportDescPlain', { file: fileName }),
       );
     } catch (err: unknown) {
-      appToast.error('导出配置包失败', getErrorMessage(err));
+      appToast.error(t('settings.backup.exportFailed'), getErrorMessage(err));
     } finally {
       setExportingBackup(false);
     }
   };
 
-  /** 选择并预检备份文件 */
   const handleSelectBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
 
-    // 读取并解析文件内容
     let parsed: unknown = null;
     try {
       const rawText = await file.text();
       parsed = JSON.parse(rawText);
     } catch {
-      appToast.error('解析配置包失败', '请选择合法的 UTF-8 JSON 配置文件');
+      appToast.error(t('settings.backup.parseFailed'), t('settings.backup.invalidJsonDesc'));
       return;
     }
 
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      appToast.error('解析配置包失败', '配置包根节点必须为 JSON 对象');
+      appToast.error(t('settings.backup.parseFailed'), t('settings.backup.rootMustBeObject'));
       return;
     }
 
-    // 拉取默认合并预览
     const seq = ++previewSeqRef.current;
     setPreviewLoading(true);
     try {
@@ -681,7 +659,7 @@ export function SettingsPage({
       setImportDialogOpen(true);
     } catch (err: unknown) {
       if (mountedRef.current && seq === previewSeqRef.current) {
-        appToast.error('配置包预检未通过', getErrorMessage(err));
+        appToast.error(t('settings.backup.previewFailed'), getErrorMessage(err));
       }
     } finally {
       if (mountedRef.current && seq === previewSeqRef.current) {
@@ -690,12 +668,10 @@ export function SettingsPage({
     }
   };
 
-  /** 切换模式刷新预览 */
   const handleSwitchImportMode = async (nextMode: BackupMode) => {
     if (nextMode === importMode || !pendingBackup || importingBackup) return;
     const prevMode = importMode;
     setImportMode(nextMode);
-    // 刷新对应模式预览
     const seq = ++previewSeqRef.current;
     setPreviewLoading(true);
     try {
@@ -706,7 +682,7 @@ export function SettingsPage({
       if (mountedRef.current && seq === previewSeqRef.current) {
         setImportMode(prevMode);
         setPreviewResult((cur) => (cur?.mode === prevMode ? cur : null));
-        appToast.error('刷新差异预览失败', getErrorMessage(err));
+        appToast.error(t('settings.backup.refreshPreviewFailed'), getErrorMessage(err));
       }
     } finally {
       if (mountedRef.current && seq === previewSeqRef.current) {
@@ -715,7 +691,6 @@ export function SettingsPage({
     }
   };
 
-  /** 确认执行配置导入 */
   const handleConfirmImport = async () => {
     if (
       !pendingBackup ||
@@ -729,7 +704,6 @@ export function SettingsPage({
     settingsSeqRef.current += 1;
     setImportingBackup(true);
     try {
-      // 提交导入并刷新状态
       const res = await importBackup(pendingBackup, importMode);
       if (!mountedRef.current) return;
       setImportDialogOpen(false);
@@ -741,8 +715,12 @@ export function SettingsPage({
         res.projectUpstreams.overwritten.length;
       const changedProjects = res.projects.added.length + res.projects.overwritten.length;
       appToast.toolMutationSuccess(
-        '配置包导入完成',
-        `更新 ${changedServices} 个服务、${changedProjects} 个项目（原配置已备份至 ${res.backupDir}）`,
+        t('settings.backup.importComplete'),
+        t('settings.backup.importCompleteDesc', {
+          services: changedServices,
+          projects: changedProjects,
+          dir: res.backupDir,
+        }),
       );
       await loadSettings({ forceResetDrafts: true });
       if (mountedRef.current) {
@@ -750,7 +728,7 @@ export function SettingsPage({
       }
     } catch (err: unknown) {
       if (mountedRef.current) {
-        appToast.error('导入配置包失败', getErrorMessage(err));
+        appToast.error(t('settings.backup.importFailed'), getErrorMessage(err));
       }
     } finally {
       if (mountedRef.current) {
@@ -759,14 +737,10 @@ export function SettingsPage({
     }
   };
 
-  // 计算项目专属服务数
   const projectUpstreamTotal = previewResult
-    ? previewResult.projectUpstreams.added.length +
-      previewResult.projectUpstreams.overwritten.length +
-      previewResult.projectUpstreams.skipped.length
+    ? countBackupBucketEntries(previewResult.projectUpstreams)
     : 0;
 
-  /** 手动推送当前冻结中的在线会话工具更新 */
   const handleSyncSessionTools = async () => {
     if (syncingTools) return;
     setSyncingTools(true);
@@ -780,11 +754,16 @@ export function SettingsPage({
         writePageCache('settings:data', updated);
         setData(updated);
       }
-      appToast.success(`已同步 ${res.synced} 个进行中的对话`);
+      appToast.success(
+        plural(res.synced, {
+          one: t('settings.save.syncSuccessOne'),
+          other: t('settings.save.syncSuccess', { count: res.synced }),
+        }),
+      );
       onSaved();
     } catch (err: unknown) {
       if (mountedRef.current) {
-        appToast.error('同步工具列表失败', getErrorMessage(err));
+        appToast.error(t('settings.save.syncFailed'), getErrorMessage(err));
       }
     } finally {
       if (mountedRef.current) {
@@ -793,7 +772,7 @@ export function SettingsPage({
     }
   };
 
-  /** 更新基础运行文本字段草稿并清除对应校验错误 */
+  /** Update a runtime text field draft and clear its validation error */
   const handleRuntimeTextChange = (key: RuntimeFieldKey, value: string) => {
     if (key === 'listen') setListenDraft(value);
     else setRetentionDaysDraft(value);
@@ -819,35 +798,41 @@ export function SettingsPage({
         onSyncTools={() => void handleSyncSessionTools()}
       />
 
-      {/* 桌面常驻与启动卡片，切换即时生效 */}
+      {/* Desktop persistence & startup card */}
       <SettingsCard
-        title="桌面常驻与启动"
-        right={<span className="text-[0.6875rem] text-ink-3">即时生效</span>}
+        title={t('settings.desktop.title')}
+        right={
+          <span className="text-[0.6875rem] text-ink-3">{t('settings.desktop.instantHint')}</span>
+        }
       >
         <SettingsToggleRow
-          title="关闭窗口时最小化到系统托盘"
-          description="关窗保留后台网关，可从托盘退出"
+          title={t('settings.desktop.closeToTrayTitle')}
+          description={t('settings.desktop.closeToTrayDesc')}
           checked={closeToTrayEnabled}
           disabled={savingCloseToTray}
           onCheckedChange={(checked) => void handleToggleCloseToTray(checked)}
         />
         <SettingsToggleRow
-          title="开机自动启动（静默驻留托盘）"
-          description={`登录后后台静默启动${!autostart.supported && autostart.reason ? `（${autostart.reason}）` : ''}`}
+          title={t('settings.desktop.autostartTitle')}
+          description={
+            !autostart.supported && autostart.reason
+              ? t('settings.desktop.autostartDescWithReason', { reason: autostart.reason })
+              : t('settings.desktop.autostartDesc')
+          }
           checked={autostart.enabled}
           disabled={!autostart.supported || savingAutostart}
           onCheckedChange={(checked) => void handleToggleAutostart(checked)}
         />
       </SettingsCard>
 
-      {/* 卡片 3.5：配置备份与迁移 */}
+      {/* Config backup & migration card */}
       <SettingsCard
-        title="配置备份与迁移"
-        right={<span className="text-[0.6875rem] text-ink-3">安全迁移</span>}
+        title={t('settings.backup.title')}
+        right={<span className="text-[0.6875rem] text-ink-3">{t('settings.backup.badge')}</span>}
       >
         <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3">
           <div className="min-w-0 space-y-1.5">
-            <div className={SETTINGS_ROW_LABEL_CLS}>导出服务与项目配置（不含令牌密钥）</div>
+            <div className={SETTINGS_ROW_LABEL_CLS}>{t('settings.backup.exportTitle')}</div>
             <label
               htmlFor="zevan-backup-redact"
               className="inline-flex cursor-pointer items-center gap-2 select-none text-[0.75rem] text-ink-2 hover:text-foreground"
@@ -856,10 +841,10 @@ export function SettingsPage({
                 id="zevan-backup-redact"
                 checked={redactOnExport}
                 onCheckedChange={(checked) => setRedactOnExport(checked === true)}
-                aria-label="脱敏敏感字段（环境变量、请求头与 URL 凭据）"
+                aria-label={t('settings.backup.redactLabel')}
                 className="rounded-[6px]"
               />
-              <span>脱敏敏感字段（环境变量、请求头与 URL 凭据）</span>
+              <span>{t('settings.backup.redactLabel')}</span>
             </label>
           </div>
           <Button
@@ -871,21 +856,21 @@ export function SettingsPage({
             className="shrink-0"
           >
             <DownloadSimple className="size-3.5" />
-            {exportingBackup ? '导出中…' : '导出配置包'}
+            {exportingBackup ? t('settings.backup.exporting') : t('settings.backup.exportBtn')}
           </Button>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3">
           <div className="min-w-0">
-            <div className={SETTINGS_ROW_LABEL_CLS}>配置导入</div>
-            <div className={SETTINGS_ROW_DESC_CLS}>导入服务与项目配置，不清空现有项</div>
+            <div className={SETTINGS_ROW_LABEL_CLS}>{t('settings.backup.importTitle')}</div>
+            <div className={SETTINGS_ROW_DESC_CLS}>{t('settings.backup.importDesc')}</div>
           </div>
           <div className="shrink-0">
             <input
               ref={fileInputRef}
               type="file"
               accept=".json,application/json"
-              aria-label="选择配置备份 JSON 文件"
+              aria-label={t('settings.backup.selectFileAria')}
               className="hidden"
               onChange={(e) => void handleSelectBackupFile(e)}
             />
@@ -897,138 +882,53 @@ export function SettingsPage({
               onClick={() => fileInputRef.current?.click()}
             >
               <UploadSimple className="size-3.5" />
-              {previewLoading && !importDialogOpen ? '预检中…' : '导入配置包'}
+              {previewLoading && !importDialogOpen
+                ? t('settings.backup.previewing')
+                : t('settings.backup.importBtn')}
             </Button>
           </div>
         </div>
       </SettingsCard>
 
-      {/* 卡片 4：外观偏好 */}
+      {/* Appearance Preferences card (language, theme, font size, font picker) */}
+      <SettingsAppearanceCard />
+
+      {/* About & updates card */}
       <SettingsCard
-        title="外观偏好"
+        title={t('settings.about.title')}
         right={
-          isCustomTypography ? (
-            <Button
-              variant="ghost"
-              size="xs"
-              onClick={() => {
-                resetTypography();
-                appToast.info('已恢复默认外观');
-              }}
-            >
-              <ArrowCounterClockwise className="size-3.5" />
-              恢复默认
-            </Button>
+          !inTauri ? (
+            <span className="text-[0.6875rem] text-ink-3">{t('settings.about.browserMode')}</span>
           ) : undefined
         }
       >
-        <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5">
-          <div className={SETTINGS_ROW_LABEL_CLS}>主题</div>
-          <ThemeSegmented className="w-[14rem]" />
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5">
-          <div className="flex items-baseline gap-2">
-            <span className={SETTINGS_ROW_LABEL_CLS}>字号</span>
-            <span className="text-[0.71875rem] tabular-nums text-ink-3">
-              {MIN_FONT_SIZE}–{MAX_FONT_SIZE}px
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <Button
-              type="button"
-              variant="outline"
-              size="icon"
-              aria-label="减小字号"
-              disabled={fontSize <= MIN_FONT_SIZE}
-              onClick={() => setFontSize(fontSize - 1)}
-            >
-              <Minus className="size-3.5" weight="bold" />
-            </Button>
-            <Input
-              type="number"
-              min={MIN_FONT_SIZE}
-              max={MAX_FONT_SIZE}
-              value={fontSizeDraft}
-              onChange={(e) => {
-                const val = e.target.value;
-                setFontSizeDraft(val);
-                const n = Number(val);
-                if (Number.isFinite(n) && n >= MIN_FONT_SIZE && n <= MAX_FONT_SIZE) {
-                  setFontSize(n);
-                }
-              }}
-              onBlur={() => commitFontSizeDraft(fontSizeDraft)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') commitFontSizeDraft(fontSizeDraft);
-              }}
-              aria-label="字号像素值"
-              className="w-16 text-center tabular-nums"
-            />
-            <span className="w-5 text-[0.75rem] text-ink-2">px</span>
-            <Button
-              type="button"
-              variant="outline"
-              size="icon"
-              aria-label="增大字号"
-              disabled={fontSize >= MAX_FONT_SIZE}
-              onClick={() => setFontSize(fontSize + 1)}
-            >
-              <Plus className="size-3.5" weight="bold" />
-            </Button>
-          </div>
-        </div>
-
-        <div className="space-y-2.5 px-4 py-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className={SETTINGS_ROW_LABEL_CLS}>字体</div>
-            {customFont.trim() && (
-              <Button variant="ghost" size="xs" onClick={() => setCustomFont('')}>
-                恢复默认
-              </Button>
-            )}
-          </div>
-
-          <FontSelector value={customFont} onChange={setCustomFont} />
-        </div>
-      </SettingsCard>
-
-      {/* 卡片 5：关于与版本更新 */}
-      <SettingsCard
-        title="关于与版本更新"
-        right={
-          !inTauri ? <span className="text-[0.6875rem] text-ink-3">浏览器模式</span> : undefined
-        }
-      >
-        {/* 当前版本与检查更新操作行 */}
         <div className="space-y-3 px-4 py-3.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="flex items-center gap-2 text-[0.8125rem] font-medium text-foreground">
-                <span>当前版本</span>
+                <span>{t('settings.about.currentVersion')}</span>
                 <Badge variant="secondary" className="font-mono text-[0.6875rem] tabular-nums">
                   v{currentVersion}
                 </Badge>
               </div>
               <div className="mt-0.5 text-[0.71875rem] text-ink-3">
                 {!inTauri ? (
-                  '浏览器模式，桌面端请从 Releases 下载'
+                  t('settings.about.browserHint')
                 ) : updateStage === 'checking' ? (
-                  '正在检查新版本…'
+                  t('settings.about.checking')
                 ) : updateStage === 'up_to_date' ? (
                   <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-300">
                     <CheckCircle weight="fill" className="size-3.5 shrink-0" />
-                    <span>已是最新版本</span>
+                    <span>{t('settings.about.upToDate')}</span>
                   </span>
                 ) : updateStage === 'available' && updateInfo ? (
-                  `发现新版本 v${updateInfo.latestVersion}`
+                  t('settings.about.newVersionFound', { version: updateInfo.latestVersion })
                 ) : updateStage === 'downloading' && updateInfo ? (
-                  `正在下载 v${updateInfo.latestVersion}…`
+                  t('settings.about.downloading', { version: updateInfo.latestVersion })
                 ) : updateStage === 'downloaded' && updateInfo ? (
-                  `v${updateInfo.latestVersion} 已就绪，可安装重启`
+                  t('settings.about.downloadedReady', { version: updateInfo.latestVersion })
                 ) : (
-                  '支持应用内检查与升级'
+                  t('settings.about.inAppHint')
                 )}
               </div>
             </div>
@@ -1047,7 +947,9 @@ export function SettingsPage({
                 <ArrowsClockwise
                   className={cn('size-3.5', updateStage === 'checking' && 'animate-spin')}
                 />
-                {updateStage === 'checking' ? '检查中…' : '检查更新'}
+                {updateStage === 'checking'
+                  ? t('settings.about.checkingBtn')
+                  : t('settings.about.checkUpdateBtn')}
               </Button>
             ) : (
               <Button
@@ -1058,12 +960,11 @@ export function SettingsPage({
                 className="shrink-0"
               >
                 <ArrowSquareOut className="size-3.5" />
-                前往 GitHub Releases
+                {t('settings.about.goReleasesBtn')}
               </Button>
             )}
           </div>
 
-          {/* 状态：发现新版本 */}
           {inTauri && updateStage === 'available' && updateInfo && (
             <div className="space-y-2.5 rounded-[8px] border border-border-strong bg-card-subtle p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1072,11 +973,13 @@ export function SettingsPage({
                     v{updateInfo.latestVersion}
                   </Badge>
                   <span className="text-[0.78125rem] font-semibold text-foreground">
-                    发现可用新版本
+                    {t('settings.about.availableLabel')}
                   </span>
                   {formatReleaseDate(updateInfo.pubDate) && (
                     <span className="text-[0.6875rem] tabular-nums text-ink-3">
-                      发布于 {formatReleaseDate(updateInfo.pubDate)}
+                      {t('settings.about.publishedAt', {
+                        date: formatReleaseDate(updateInfo.pubDate) || '',
+                      })}
                     </span>
                   )}
                   {updateInfo.downloadSize && updateInfo.downloadSize > 0 && (
@@ -1095,7 +998,7 @@ export function SettingsPage({
 
               {!updateInfo.canAutoInstall && (
                 <p className="text-[0.71875rem] leading-relaxed text-ink-3">
-                  当前构建未注入签名公钥，请前往 Releases 页面下载对应安装包手动覆盖升级
+                  {t('settings.about.unsignedHint')}
                 </p>
               )}
 
@@ -1108,7 +1011,7 @@ export function SettingsPage({
                     onClick={() => void handleDownloadUpdate()}
                   >
                     <DownloadSimple className="size-3.5" />
-                    下载更新包
+                    {t('settings.about.downloadBtn')}
                   </Button>
                 ) : (
                   <Button
@@ -1118,7 +1021,7 @@ export function SettingsPage({
                     onClick={() => void handleOpenExternalLink(updateInfo.releaseUrl)}
                   >
                     <ArrowSquareOut className="size-3.5" />
-                    前往 Releases 下载
+                    {t('settings.about.downloadFromReleasesBtn')}
                   </Button>
                 )}
                 <Button
@@ -1128,18 +1031,17 @@ export function SettingsPage({
                   onClick={() => void handleOpenExternalLink(updateInfo.releaseUrl)}
                 >
                   <ArrowSquareOut className="size-3.5" />
-                  查看完整日志
+                  {t('settings.about.viewReleaseNotesBtn')}
                 </Button>
               </div>
             </div>
           )}
 
-          {/* 状态 3：下载中 */}
           {inTauri && updateStage === 'downloading' && updateInfo && (
             <div className="space-y-2 rounded-[8px] border border-border bg-card-subtle p-3">
               <div className="flex items-center justify-between gap-2 text-[0.75rem]">
                 <span className="font-medium text-foreground">
-                  正在下载 v{updateInfo.latestVersion} 更新包…
+                  {t('settings.about.downloadingPackage', { version: updateInfo.latestVersion })}
                 </span>
                 <span className="font-mono text-[0.71875rem] tabular-nums text-ink-2">
                   {formatMegabytes(downloadProgress.downloaded)}
@@ -1162,12 +1064,13 @@ export function SettingsPage({
             </div>
           )}
 
-          {/* 状态 4：下载完成 */}
           {inTauri && updateStage === 'downloaded' && updateInfo && (
             <div className="space-y-2.5 rounded-[8px] border border-emerald-500/25 bg-emerald-500/8 p-3">
               <div className="flex items-center gap-2 text-[0.78125rem] font-medium text-emerald-700 dark:text-emerald-300">
                 <CheckCircle weight="fill" className="size-4 shrink-0" />
-                <span>v{updateInfo.latestVersion} 更新包已下载并完成签名校验</span>
+                <span>
+                  {t('settings.about.verifiedReady', { version: updateInfo.latestVersion })}
+                </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <Button
@@ -1178,7 +1081,9 @@ export function SettingsPage({
                   onClick={() => setInstallConfirmOpen(true)}
                 >
                   <DownloadSimple className="size-3.5" />
-                  {installingUpdate ? '正在准备安装…' : '安装并重启'}
+                  {installingUpdate
+                    ? t('settings.about.preparingInstall')
+                    : t('settings.about.installAndRestart')}
                 </Button>
                 <Button
                   type="button"
@@ -1188,18 +1093,17 @@ export function SettingsPage({
                   onClick={() => void handleOpenExternalLink(updateInfo.releaseUrl)}
                 >
                   <ArrowSquareOut className="size-3.5" />
-                  查看完整日志
+                  {t('settings.about.viewReleaseNotesBtn')}
                 </Button>
               </div>
             </div>
           )}
 
-          {/* 状态 5：下载失败 */}
           {inTauri && updateStage === 'download_error' && (
             <div className="space-y-2 rounded-[8px] border border-destructive/30 bg-destructive/8 p-3">
               <div className="flex items-start gap-2 text-[0.75rem] text-destructive">
                 <WarningCircle weight="fill" className="mt-0.5 size-4 shrink-0" />
-                <span>{updateError || '下载更新包失败，请检查网络连接后重试'}</span>
+                <span>{updateError || t('settings.about.downloadFailedFallback')}</span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <Button
@@ -1209,7 +1113,7 @@ export function SettingsPage({
                   onClick={() => void handleDownloadUpdate()}
                 >
                   <ArrowsClockwise className="size-3.5" />
-                  重新下载
+                  {t('settings.about.redownloadBtn')}
                 </Button>
                 {updateInfo && (
                   <Button
@@ -1219,19 +1123,20 @@ export function SettingsPage({
                     onClick={() => void handleOpenExternalLink(updateInfo.releaseUrl)}
                   >
                     <ArrowSquareOut className="size-3.5" />
-                    前往 Releases 下载
+                    {t('settings.about.downloadFromReleasesBtn')}
                   </Button>
                 )}
               </div>
             </div>
           )}
 
-          {/* 手动检查失败提示 */}
           {inTauri && updateStage === 'check_error' && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-destructive/30 bg-destructive/8 px-3 py-2 text-[0.75rem] text-destructive">
               <div className="flex items-center gap-2 min-w-0">
                 <WarningCircle weight="fill" className="size-4 shrink-0" />
-                <span className="break-all">{updateError || '检查更新失败'}</span>
+                <span className="break-all">
+                  {updateError || t('settings.about.checkFailedFallback')}
+                </span>
               </div>
               <Button
                 type="button"
@@ -1240,26 +1145,24 @@ export function SettingsPage({
                 onClick={() => void handleCheckUpdate()}
                 className="shrink-0"
               >
-                重试
+                {t('common.retry')}
               </Button>
             </div>
           )}
         </div>
 
-        {/* 桌面端自动检查更新开关 */}
         {inTauri && (
           <SettingsToggleRow
-            title="启动时自动检查更新"
-            description="启动时静默检查新版本"
+            title={t('settings.about.autoCheckTitle')}
+            description={t('settings.about.autoCheckDesc')}
             checked={autoCheckUpdatesEnabled}
             disabled={savingAutoCheck}
             onCheckedChange={(checked) => void handleToggleAutoCheckUpdates(checked)}
           />
         )}
 
-        {/* 开源仓库入口 */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <span className="text-[0.75rem] text-ink-3">开源仓库</span>
+          <span className="text-[0.75rem] text-ink-3">{t('settings.about.openSourceRepo')}</span>
           <Button
             type="button"
             variant="outline"
@@ -1267,21 +1170,23 @@ export function SettingsPage({
             onClick={() => void handleOpenExternalLink(repositoryUrl)}
           >
             <GithubLogo className="size-3.5" />
-            仓库主页
+            {t('settings.about.repoHomeBtn')}
             <ArrowSquareOut className="size-3 text-ink-3" />
           </Button>
         </div>
       </SettingsCard>
 
-      {/* 脏态或保存反馈期间显示的吸底保存条 */}
       {(dirtyFieldCount > 0 || saveState !== 'idle') && (
         <div className="sticky bottom-2 z-20 flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-border-strong bg-popover px-4 py-2.5 shadow-[0_12px_32px_-8px_rgba(15,23,42,0.22)] dark:shadow-[0_14px_36px_-8px_rgba(0,0,0,0.65)]">
           <span className="text-[0.78125rem] font-medium tabular-nums text-foreground">
             {dirtyFieldCount > 0
-              ? `基础运行有 ${dirtyFieldCount} 项未保存修改`
+              ? plural(dirtyFieldCount, {
+                  one: t('shell.dirtyNav.titleOne'),
+                  other: t('shell.dirtyNav.title', { count: dirtyFieldCount }),
+                })
               : saveState === 'success'
-                ? '基础运行设置已保存'
-                : '正在同步基础运行设置'}
+                ? t('settings.save.barSaved')
+                : t('settings.save.barSyncing')}
           </span>
           <div className="flex items-center gap-2">
             <Button
@@ -1292,25 +1197,24 @@ export function SettingsPage({
               onClick={() => resetRuntimeDrafts(cfg)}
               className="h-7.5 rounded-[7px] px-3 text-[0.75rem]"
             >
-              放弃
+              {t('settings.save.discardBtn')}
             </Button>
             <StatefulButton
               size="sm"
               state={saveState}
-              loadingText="保存中"
-              successText="已保存"
-              errorText="保存失败"
+              loadingText={t('settings.save.savingBtn')}
+              successText={t('settings.save.savedBtn')}
+              errorText={t('settings.save.saveErrorBtn')}
               icon={<FloppyDisk weight="fill" className="size-3.5" />}
               onClick={() => void handleSaveAll()}
               className="h-7.5 rounded-[7px] px-3.5 text-[0.75rem]"
             >
-              保存
+              {t('common.save')}
             </StatefulButton>
           </div>
         </div>
       )}
 
-      {/* 配置包导入二次确认弹窗 */}
       <Dialog
         open={importDialogOpen}
         onOpenChange={(nextOpen) => {
@@ -1320,28 +1224,27 @@ export function SettingsPage({
       >
         <DialogContent className="max-w-[32rem]">
           <DialogHeader>
-            <DialogTitle>确认导入配置包</DialogTitle>
+            <DialogTitle>{t('settings.backup.dialogTitle')}</DialogTitle>
             <DialogDescription>
-              已解析备份文件{' '}
+              {t('settings.backup.dialogDescPrefix')}{' '}
               <span className="rounded-[6px] bg-card-subtle px-1.5 py-0.5 font-mono text-[0.71875rem] text-foreground">
                 {pendingFileName || 'backup.json'}
               </span>
-              ，导入前将自动快照备份本机现有配置。
+              {t('settings.backup.dialogDescSuffix')}
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-3">
-            {/* 导入模式分段切换 */}
             <div className="space-y-1.5">
               <div
                 role="radiogroup"
-                aria-label="导入合并模式"
+                aria-label={t('settings.backup.modeAria')}
                 className="grid grid-cols-2 gap-1 rounded-[8px] border border-border bg-card-subtle p-0.5"
               >
                 {(
                   [
-                    ['merge', '增量合并（默认）'],
-                    ['overwrite', '覆盖同名项'],
+                    ['merge', t('settings.backup.modeMerge')],
+                    ['overwrite', t('settings.backup.modeOverwrite')],
                   ] as const
                 ).map(([mode, label]) => (
                   <button
@@ -1364,12 +1267,11 @@ export function SettingsPage({
               </div>
               <div className="text-[0.71875rem] text-ink-3">
                 {importMode === 'merge'
-                  ? '仅导入本机不存在的项，保留已有同名配置。'
-                  : '覆盖同名项，不删除本机其他配置。'}
+                  ? t('settings.backup.modeMergeDesc')
+                  : t('settings.backup.modeOverwriteDesc')}
               </div>
             </div>
 
-            {/* 脱敏占位符温和提示 */}
             {previewResult && previewResult.redactedFieldCount > 0 && (
               <div className="flex items-start gap-2 rounded-[8px] border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[0.75rem] leading-relaxed text-amber-800 dark:text-amber-200">
                 <WarningCircle
@@ -1377,16 +1279,17 @@ export function SettingsPage({
                   className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-300"
                 />
                 <span>
-                  包含 {previewResult.redactedFieldCount} 处脱敏占位符（
+                  {t('settings.backup.redactedNoticePrefix', {
+                    count: previewResult.redactedFieldCount,
+                  })}
                   <code className="rounded-[6px] bg-amber-500/15 px-1 py-0.5 font-mono text-[0.6875rem]">
                     &lt;REDACTED&gt;
                   </code>
-                  ），导入后请到对应服务补填密钥
+                  {t('settings.backup.redactedNoticeSuffix')}
                 </span>
               </div>
             )}
 
-            {/* 差异预览明细区 */}
             {previewResult && (
               <div
                 className={cn(
@@ -1394,10 +1297,13 @@ export function SettingsPage({
                   previewLoading && 'opacity-55',
                 )}
               >
-                {renderDiffGroup('全局服务', previewResult.global)}
-                {renderDiffGroup('项目配置', previewResult.projects)}
+                {renderDiffGroup(t('settings.backup.groupGlobal'), previewResult.global)}
+                {renderDiffGroup(t('settings.backup.groupProjects'), previewResult.projects)}
                 {projectUpstreamTotal > 0 &&
-                  renderDiffGroup('项目专属服务', previewResult.projectUpstreams)}
+                  renderDiffGroup(
+                    t('settings.backup.groupProjectUpstreams'),
+                    previewResult.projectUpstreams,
+                  )}
               </div>
             )}
           </div>
@@ -1410,7 +1316,7 @@ export function SettingsPage({
               disabled={importingBackup}
               onClick={() => setImportDialogOpen(false)}
             >
-              取消
+              {t('common.cancel')}
             </Button>
             <Button
               type="button"
@@ -1424,21 +1330,24 @@ export function SettingsPage({
               }
               onClick={() => void handleConfirmImport()}
             >
-              {importingBackup ? '导入中…' : '确认导入'}
+              {importingBackup
+                ? t('settings.backup.importing')
+                : t('settings.backup.confirmImport')}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      {/* 安装更新并重启二次确认弹窗 */}
       <ConfirmDialog
         open={installConfirmOpen}
         onOpenChange={setInstallConfirmOpen}
         destructive={false}
-        title={`安装 Zevan v${updateInfo?.latestVersion || ''} 并重启`}
-        description="安装前将安全停止本机 MCP 网关与全部托管子进程，覆盖更新完成后自动重新启动桌面端。"
-        confirmText="安装并重启"
-        busyText="正在停止网关…"
+        title={t('settings.about.installConfirmTitle', {
+          version: updateInfo?.latestVersion || '',
+        })}
+        description={t('settings.about.installConfirmDesc')}
+        confirmText={t('settings.about.installAndRestart')}
+        busyText={t('settings.about.installStoppingGateway')}
         busy={installingUpdate}
         onConfirm={handleConfirmInstallUpdate}
       />

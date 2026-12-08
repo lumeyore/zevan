@@ -8,33 +8,30 @@ import { getPopoverMotionProps, resolvePopoverTransformOrigin } from '@/componen
 import {
   computeScrollTopForIndex,
   computeVirtualWindow,
-  DEFAULT_FONT_LABEL,
   type FontListSource,
   filterSystemFonts,
   findMatchingSystemFont,
+  findSelectedFontItemIndex,
   getCachedSystemFonts,
+  getDefaultFontLabel,
   loadAvailableSystemFonts,
+  localizeBrowserFontOptions,
   matchesDefaultFontQuery,
   resolveFontPreviewStack,
+  type SelectableFontItem,
 } from '@/lib/fonts';
 import { type DismissReason, useDismiss } from '@/lib/hooks/use-dismiss';
+import { useI18n } from '@/lib/i18n';
 import type { SystemFontOption } from '@/lib/tauri';
-import { buildFontStack, DEFAULT_FONT_STACK, sanitizeCustomFontName } from '@/lib/theme';
+import { buildFontStack, getDefaultFontStack, sanitizeCustomFontName } from '@/lib/theme';
 import { cn } from '@/lib/utils';
 
 export interface FontSelectorProps {
-  // 当前生效的自定义字体名，留空表示默认微软雅黑
+  /** Active custom font name; empty uses the locale default stack. */
   value: string;
-  // 切换字体回调
   onChange: (nextFont: string) => void;
-  // 外层容器类名
   className?: string;
 }
-
-type SelectableItem =
-  | { kind: 'default' }
-  | { kind: 'font'; option: SystemFontOption }
-  | { kind: 'custom'; family: string };
 
 const FONT_ITEM_HEIGHT = 40;
 const FONT_LIST_PADDING_Y = 6;
@@ -43,23 +40,11 @@ const FONT_LIST_MIN_HEIGHT = FONT_ITEM_HEIGHT * 3;
 const FONT_LIST_OVERSCAN = 4;
 const POPOVER_CHROME_HEIGHT = 84;
 
-/** 查找当前已选字体在候选列表中的索引 */
-function findSelectedItemIndex(items: ReadonlyArray<SelectableItem>, cleanValue: string): number {
-  if (!cleanValue) {
-    return items.findIndex((item) => item.kind === 'default');
-  }
-  const targetLower = cleanValue.toLowerCase();
-  const byFamily = items.findIndex(
-    (item) => item.kind === 'font' && item.option.family.toLowerCase() === targetLower,
-  );
-  if (byFamily !== -1) return byFamily;
-  return items.findIndex(
-    (item) => item.kind === 'font' && item.option.label.toLowerCase() === targetLower,
-  );
-}
-
-/** 可搜索系统字体下拉选择器 */
+/** Searchable system font dropdown selector */
 export function FontSelector({ value, onChange, className }: FontSelectorProps) {
+  const { locale, t } = useI18n();
+  const defaultFontLabel = getDefaultFontLabel(locale);
+  const defaultFontStack = getDefaultFontStack(locale);
   const cleanValue = sanitizeCustomFontName(value);
   const initialCache = getCachedSystemFonts();
 
@@ -89,7 +74,7 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const pendingInitialScrollRef = useRef<number | null>(null);
 
-  // 仅在用户实际展开字体选择器且尚未加载时按需读取系统字体列表
+  // Load system fonts lazily on demand only when the user opens the selector and it has not loaded yet
   useEffect(() => {
     if (!open || loaded) return;
     const cached = getCachedSystemFonts();
@@ -123,28 +108,34 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
     };
   }, [open, loaded]);
 
+  const displayFonts = useMemo(
+    () => localizeBrowserFontOptions(fonts, source, locale),
+    [fonts, source, locale],
+  );
   const activeMatched = useMemo(
-    () => findMatchingSystemFont(fonts, cleanValue),
-    [fonts, cleanValue],
+    () => findMatchingSystemFont(displayFonts, cleanValue),
+    [displayFonts, cleanValue],
   );
 
   const sanitizedQuery = sanitizeCustomFontName(query);
-  const showDefaultOption = matchesDefaultFontQuery(query);
-  const filteredFonts = useMemo(() => filterSystemFonts(fonts, query), [fonts, query]);
+  const showDefaultOption = matchesDefaultFontQuery(query, locale);
+  const filteredFonts = useMemo(
+    () => filterSystemFonts(displayFonts, query),
+    [displayFonts, query],
+  );
 
   const exactQueryMatch = useMemo(
-    () => (sanitizedQuery ? findMatchingSystemFont(fonts, sanitizedQuery) : null),
-    [fonts, sanitizedQuery],
+    () => (sanitizedQuery ? findMatchingSystemFont(displayFonts, sanitizedQuery) : null),
+    [displayFonts, sanitizedQuery],
   );
 
   const showCustomAction =
     sanitizedQuery.length > 0 &&
     !exactQueryMatch &&
-    sanitizedQuery !== DEFAULT_FONT_LABEL &&
-    sanitizedQuery !== '默认';
+    sanitizedQuery.toLowerCase() !== defaultFontLabel.toLowerCase();
 
-  const items = useMemo<SelectableItem[]>(() => {
-    const next: SelectableItem[] = [];
+  const items = useMemo<SelectableFontItem[]>(() => {
+    const next: SelectableFontItem[] = [];
     if (showDefaultOption) {
       next.push({ kind: 'default' });
     }
@@ -197,9 +188,9 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
     [applyScrollTop, items.length],
   );
 
-  // 打开下拉层时定位到当前选中字体并同步浮层坐标
+  // Locate the active font and sync popover coordinates when opening the dropdown
   const openPopover = useCallback(() => {
-    const selectedIdx = findSelectedItemIndex(items, cleanValue);
+    const selectedIdx = findSelectedFontItemIndex(items, cleanValue);
     const targetIdx = Math.max(selectedIdx, 0);
     const initialScrollTop = computeScrollTopForIndex({
       index: targetIdx,
@@ -228,14 +219,14 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
     pendingInitialScrollRef.current = null;
   }, []);
 
-  // 定位悬浮下拉层并同步触发框宽度与可视列表高度
+  // Position the floating dropdown and sync trigger width and visible list height
   useLayoutEffect(() => {
     if (!open || !triggerRef.current || !popoverRef.current) return;
     const referenceEl = triggerRef.current;
     const floatingEl = popoverRef.current;
     let disposed = false;
 
-    // 同步恢复打开时的初始滚动位置
+    // Restore initial scroll position synchronously on open
     if (pendingInitialScrollRef.current !== null && listRef.current) {
       listRef.current.scrollTop = pendingInitialScrollRef.current;
       pendingInitialScrollRef.current = null;
@@ -286,7 +277,7 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
     };
   }, [open]);
 
-  // 展开后聚焦搜索输入框
+  // Focus the search input once expanded
   useEffect(() => {
     if (!open) return;
     const raf = requestAnimationFrame(() => {
@@ -295,13 +286,13 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
     return () => cancelAnimationFrame(raf);
   }, [open]);
 
-  // 列表在加载完成后展开状态下自动定位至当前选中项
+  // Scroll to the active selection automatically once the list finishes loading while open
   const prevLoadingRef = useRef(loading);
   useEffect(() => {
     const justFinishedLoading = prevLoadingRef.current && !loading;
     prevLoadingRef.current = loading;
     if (!open || !justFinishedLoading || query.trim()) return;
-    const selectedIdx = findSelectedItemIndex(items, cleanValue);
+    const selectedIdx = findSelectedFontItemIndex(items, cleanValue);
     if (selectedIdx >= 0) {
       setHighlightedIndex(selectedIdx);
       scrollIndexIntoView(selectedIdx, 'center');
@@ -318,7 +309,7 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
     [closePopover],
   );
 
-  // 接入全局层栈以协同命令面板与弹窗的 Escape 关闭顺序
+  // Register with the global layer stack to coordinate Escape order with dialogs and command palette
   useDismiss(open, handleDismiss, popoverRef, {
     behavior: 'consume',
     ignore: (target) => Boolean(triggerRef.current?.contains(target)),
@@ -360,7 +351,7 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
     });
   };
 
-  const selectItem = (item: SelectableItem) => {
+  const selectItem = (item: SelectableFontItem) => {
     if (item.kind === 'default') {
       onChange('');
     } else if (item.kind === 'font') {
@@ -454,7 +445,7 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
   };
 
   const isMissingInstalledFont = Boolean(cleanValue) && loaded && !loading && !activeMatched;
-  const triggerLabel = cleanValue ? (activeMatched?.label ?? cleanValue) : DEFAULT_FONT_LABEL;
+  const triggerLabel = cleanValue ? (activeMatched?.label ?? cleanValue) : defaultFontLabel;
   const triggerSecondary =
     cleanValue &&
     activeMatched &&
@@ -463,12 +454,12 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
       : null;
 
   const footerText = loading
-    ? '正在读取本机系统字体…'
+    ? t('settings.font.loading')
     : source === 'desktop'
-      ? `已读取 ${fonts.length} 款本机系统字体`
+      ? t('settings.font.loadedDesktop', { count: fonts.length })
       : source === 'browser-local'
-        ? `已读取 ${fonts.length} 款本机字体`
-        : `浏览器模式 · 检测到 ${fonts.length} 款常见字体，支持输入字体名回车应用`;
+        ? t('settings.font.loadedBrowserLocal', { count: fonts.length })
+        : t('settings.font.loadedBrowserFallback', { count: fonts.length });
 
   const visibleItems =
     virtualWindow.endIndex >= virtualWindow.startIndex
@@ -483,7 +474,7 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
         role="combobox"
         aria-expanded={open}
         aria-haspopup="listbox"
-        aria-label="选择界面字体"
+        aria-label={t('settings.font.selectAria')}
         onClick={() => (open ? closePopover() : openPopover())}
         onKeyDown={(ev) => {
           if (!open && (ev.key === 'ArrowDown' || ev.key === 'ArrowUp')) {
@@ -501,13 +492,15 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
         <div className="flex min-w-0 items-center gap-2">
           <span
             className="truncate text-[0.8125rem] font-medium text-foreground"
-            style={{ fontFamily: cleanValue ? buildFontStack(cleanValue) : DEFAULT_FONT_STACK }}
+            style={{
+              fontFamily: cleanValue ? buildFontStack(cleanValue, locale) : defaultFontStack,
+            }}
           >
             {triggerLabel}
           </span>
           {!cleanValue && (
             <span className="shrink-0 rounded-[6px] bg-secondary px-1.5 py-0.5 text-[0.6875rem] font-medium text-ink-2">
-              默认
+              {t('common.defaultBadge')}
             </span>
           )}
           {triggerSecondary && (
@@ -531,8 +524,8 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
           />
           <span>
             {source === 'browser-fallback'
-              ? `未在当前已检测字体列表中找到「${cleanValue}」，若本机未安装该字体将自动回退至微软雅黑`
-              : `未在本机已安装字体中检测到「${cleanValue}」，页面将自动回退至微软雅黑`}
+              ? t('settings.font.fallbackNoticeBrowser', { font: cleanValue })
+              : t('settings.font.fallbackNoticeDesktop', { font: cleanValue })}
           </span>
         </div>
       )}
@@ -547,7 +540,7 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
                 key="font-selector-portal"
                 ref={popoverRef}
                 role="dialog"
-                aria-label="选择系统字体"
+                aria-label={t('settings.font.dialogAria')}
                 style={{
                   position: 'fixed',
                   left: 0,
@@ -561,7 +554,7 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
                   style={{ transformOrigin: resolvePopoverTransformOrigin(popoverMeta.placement) }}
                   className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[10px] border border-border-strong bg-popover text-popover-foreground shadow-[0_12px_32px_-8px_rgba(15,23,42,0.18),0_0_0_1px_rgba(15,23,42,0.04)] dark:shadow-[0_16px_38px_-8px_rgba(0,0,0,0.62)]"
                 >
-                  {/* 顶部搜索过滤栏 */}
+                  {/* Top search filter bar */}
                   <div className="shrink-0 border-b border-border p-1.5">
                     <div className="relative flex items-center">
                       <MagnifyingGlass className="pointer-events-none absolute left-2.5 size-3.5 text-ink-3" />
@@ -571,15 +564,15 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
                         value={query}
                         onChange={(e) => handleQueryChange(e.target.value)}
                         onKeyDown={handleSearchKeyDown}
-                        placeholder="搜索系统字体或输入字体名后回车…"
-                        aria-label="搜索系统字体"
+                        placeholder={t('settings.font.searchPlaceholder')}
+                        aria-label={t('settings.font.searchAria')}
                         spellCheck={false}
                         className="h-8 w-full rounded-[6px] border border-border bg-card-subtle pr-7 pl-8 text-[0.78125rem] text-foreground placeholder:text-ink-3 focus:border-border-strong focus:bg-card focus:outline-none"
                       />
                       {query && (
                         <button
                           type="button"
-                          aria-label="清空搜索"
+                          aria-label={t('settings.font.clearSearchAria')}
                           onClick={() => {
                             handleQueryChange('');
                             searchInputRef.current?.focus();
@@ -592,11 +585,11 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
                     </div>
                   </div>
 
-                  {/* 固定行高虚拟滚动字体列表 */}
+                  {/* Fixed-row-height virtualized font list */}
                   <div
                     ref={listRef}
                     role="listbox"
-                    aria-label="系统字体列表"
+                    aria-label={t('settings.font.listAria')}
                     onScroll={handleListScroll}
                     style={{
                       maxHeight: `${viewportHeight}px`,
@@ -608,24 +601,17 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
                   >
                     {loading ? (
                       <div className="px-2.5 py-6 text-center text-[0.75rem] text-ink-3">
-                        正在读取本机已安装字体…
+                        {t('settings.font.loadingInstalled')}
                       </div>
                     ) : items.length === 0 ? (
                       <div className="px-2.5 py-6 text-center text-[0.75rem] text-ink-3">
-                        未找到匹配的系统字体
+                        {t('settings.font.noMatch')}
                       </div>
                     ) : (
                       <div
-                        style={{
-                          height: `${virtualWindow.totalHeight}px`,
-                          position: 'relative',
-                        }}
+                        style={{ height: `${virtualWindow.totalHeight}px`, position: 'relative' }}
                       >
-                        <div
-                          style={{
-                            transform: `translate3d(0, ${virtualWindow.offsetY}px, 0)`,
-                          }}
-                        >
+                        <div style={{ transform: `translate3d(0, ${virtualWindow.offsetY}px, 0)` }}>
                           {visibleItems.map((item, offsetIdx) => {
                             const idx = virtualWindow.startIndex + offsetIdx;
                             const highlighted = idx === highlightedIndex;
@@ -656,20 +642,20 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
                                     <div className="flex min-w-0 items-center gap-2">
                                       <span
                                         className="truncate text-[0.8125rem] font-medium leading-none text-foreground"
-                                        style={{ fontFamily: DEFAULT_FONT_STACK }}
+                                        style={{ fontFamily: defaultFontStack }}
                                       >
-                                        {DEFAULT_FONT_LABEL}
+                                        {defaultFontLabel}
                                       </span>
                                       <span className="shrink-0 rounded-[6px] bg-secondary px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none text-ink-2">
-                                        默认
+                                        {t('common.defaultBadge')}
                                       </span>
                                     </div>
                                     <div className="flex shrink-0 items-center gap-2">
                                       <span
                                         className="text-[0.75rem] leading-none text-ink-2"
-                                        style={{ fontFamily: DEFAULT_FONT_STACK }}
+                                        style={{ fontFamily: defaultFontStack }}
                                       >
-                                        永和 Aa 123
+                                        {t('settings.font.defaultPreview')}
                                       </span>
                                       <Check
                                         weight="bold"
@@ -707,10 +693,10 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
                                     )}
                                   >
                                     <span className="min-w-0 truncate text-[0.78125rem] font-medium leading-none text-foreground">
-                                      使用自定义字体「{item.family}」
+                                      {t('settings.font.useCustom', { family: item.family })}
                                     </span>
                                     <span className="shrink-0 text-[0.6875rem] leading-none text-ink-3">
-                                      回车应用
+                                      {t('settings.font.enterToApply')}
                                     </span>
                                   </button>
                                 </div>
@@ -724,7 +710,7 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
                                 cleanValue.toLowerCase() === option.label.toLowerCase());
                             const showEnglishSub =
                               option.label.toLowerCase() !== option.family.toLowerCase();
-                            const previewStack = resolveFontPreviewStack(option.family);
+                            const previewStack = resolveFontPreviewStack(option.family, locale);
 
                             return (
                               <div
@@ -765,7 +751,7 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
                                       className="text-[0.75rem] leading-none text-ink-2"
                                       style={{ fontFamily: previewStack }}
                                     >
-                                      {option.isCjk ? '永和 Aa' : 'Aa Bb 123'}
+                                      {option.isCjk ? t('settings.font.cjkPreview') : 'Aa Bb 123'}
                                     </span>
                                     <Check
                                       weight="bold"
@@ -784,7 +770,7 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
                     )}
                   </div>
 
-                  {/* 底部状态统计栏 */}
+                  {/* Footer status summary bar */}
                   <div className="shrink-0 border-t border-border bg-card-subtle/70 px-3 py-1.5 text-[0.6875rem] text-ink-3">
                     {footerText}
                   </div>

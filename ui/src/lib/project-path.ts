@@ -1,13 +1,13 @@
 import { validateProjectId } from '@/lib/format';
 
 export interface ProjectPathDefaults {
-  // 推导的合法项目 ID
+  // Derived valid project ID
   suggestedId: string | null;
-  // 推导的项目显示名称
+  // Derived project display name
   suggestedName: string | null;
 }
 
-/** 提取目录路径的末段文件夹名称 */
+/** Extract the trailing folder name from a directory path */
 export function extractDirectoryLeafName(dirPath: string): string | null {
   const trimmed = dirPath.trim();
   if (!trimmed) return null;
@@ -24,7 +24,7 @@ export function extractDirectoryLeafName(dirPath: string): string | null {
   const withoutTrailing = unified.replace(/\/+$/, '');
   if (!withoutTrailing) return null;
 
-  // 忽略 Windows 盘符根目录
+  // Ignore Windows drive root paths
   if (/^[A-Za-z]:$/.test(withoutTrailing)) {
     return null;
   }
@@ -46,7 +46,7 @@ export function extractDirectoryLeafName(dirPath: string): string | null {
   return leaf;
 }
 
-/** 清洗目录名为合法项目 ID 候选值 */
+/** Sanitize a folder name into a valid candidate project ID */
 function sanitizeDirectoryNameToProjectId(leaf: string): string | null {
   const candidate = leaf
     .replace(/[^A-Za-z0-9_-]+/g, '-')
@@ -61,7 +61,7 @@ function sanitizeDirectoryNameToProjectId(leaf: string): string | null {
   return validateProjectId(candidate) === null ? candidate : null;
 }
 
-/** 从所选目录路径推导默认项目 ID 与显示名称 */
+/** Derive default project ID and display name from a selected directory path */
 export function deriveProjectDefaultsFromPath(dirPath: string): ProjectPathDefaults {
   const leaf = extractDirectoryLeafName(dirPath);
   if (!leaf) {

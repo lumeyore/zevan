@@ -2,17 +2,17 @@ import { Check, Copy } from '@phosphor-icons/react';
 import { cn } from '@/lib/utils';
 
 export interface CopyStateIconProps {
-  // 已复制瞬态标记
+  // Transient copied state flag
   copied: boolean;
-  // 图标容器尺寸类名
+  // Icon container size class name
   className?: string;
-  // 待复制图标附加类名
+  // Extra class name for copy icon
   copyClassName?: string;
-  // 已复制图标附加类名
+  // Extra class name for copied check icon
   checkClassName?: string;
 }
 
-/** 渲染带克制淡入缩放过渡的复制状态切换图标 */
+/** Render copy state icon toggle with subtle fade-scale transition */
 export function CopyStateIcon({
   copied,
   className = 'size-3',

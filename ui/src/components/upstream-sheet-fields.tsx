@@ -16,6 +16,8 @@ import type {
   TransportKind,
 } from '@/lib/api';
 import { formatConnectionError, formatDuration, formatDurationExactMs } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
+import { translate } from '@/lib/locale-store';
 import { cn } from '@/lib/utils';
 
 export const SERVICE_DATA_DIR_PLACEHOLDER = ['$', '{serviceDataDir}'].join('');
@@ -40,17 +42,50 @@ export type SleepSelectValue = '5m' | '10m' | '30m' | 'always_on' | 'custom' | '
 
 export const SLEEP_SELECT_OPTIONS: ReadonlyArray<{
   value: Exclude<SleepSelectValue, 'manual'>;
-  label: string;
+  readonly label: string;
 }> = [
-  { value: '5m', label: '5 分钟' },
-  { value: '10m', label: '10 分钟（默认）' },
-  { value: '30m', label: '30 分钟' },
-  { value: 'always_on', label: '常驻运行' },
-  { value: 'custom', label: '自定义…' },
+  {
+    value: '5m',
+    get label() {
+      return translate('upstreamsForm.fields.sleep5m');
+    },
+  },
+  {
+    value: '10m',
+    get label() {
+      return translate('upstreamsForm.fields.sleep10mDefault');
+    },
+  },
+  {
+    value: '30m',
+    get label() {
+      return translate('upstreamsForm.fields.sleep30m');
+    },
+  },
+  {
+    value: 'always_on',
+    get label() {
+      return translate('upstreams.runtime.alwaysOn');
+    },
+  },
+  {
+    value: 'custom',
+    get label() {
+      return translate('upstreamsForm.fields.sleepCustom');
+    },
+  },
 ];
 
-export const MANAGED_RUNTIME_OPTIONS: Array<{ value: ManagedRuntimeKind; label: string }> = [
-  { value: 'binary', label: '本地程序' },
+export const MANAGED_RUNTIME_OPTIONS: ReadonlyArray<{
+  value: ManagedRuntimeKind;
+  readonly label: string;
+}> = [
+  {
+    value: 'binary',
+    get label() {
+      return translate('upstreamsForm.fields.runtimeBinary');
+    },
+  },
   { value: 'python', label: 'Python' },
   { value: 'node', label: 'Node' },
   { value: 'docker', label: 'Docker' },
@@ -64,7 +99,7 @@ const PRESET_MINUTE_MAP: Record<string, SleepSelectValue> = {
   '30': '30m',
 };
 
-/** 解析多行文本为非空字符串列表 */
+/** Parse multiline text into a non-empty string list */
 export function parseLines(raw: string): string[] {
   return raw
     .split(/\r?\n/)
@@ -72,18 +107,18 @@ export function parseLines(raw: string): string[] {
     .filter(Boolean);
 }
 
-/** 校验空闲自动休眠分钟数输入 */
+/** Validate idle auto-sleep minutes input */
 export function validateIdleSleepMinutes(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   const mins = Number(trimmed);
   if (!Number.isFinite(mins) || !Number.isInteger(mins) || mins < 1 || mins > 1440) {
-    return '空闲休眠时长须为 1 到 1440 之间的整数，留空默认 10 分钟';
+    return translate('upstreamsForm.fields.idleMinutesError');
   }
   return null;
 }
 
-/** 解析空闲自动休眠秒数 */
+/** Parse idle auto-sleep duration in seconds */
 export function resolveIdleSleepSec(raw: string): number {
   const trimmed = raw.trim();
   if (!trimmed) return DEFAULT_IDLE_SLEEP_MINUTES * 60;
@@ -94,7 +129,7 @@ export function resolveIdleSleepSec(raw: string): number {
   return Math.min(86400, Math.round(mins * 60));
 }
 
-/** 根据后端策略与分钟数解析休眠下拉框当前选项 */
+/** Resolve current idle sleep select option from backend policy and minutes */
 export function resolveSleepSelectValue(
   policy: SleepPolicy,
   idleMinutes: string,
@@ -108,23 +143,22 @@ export function resolveSleepSelectValue(
   return PRESET_MINUTE_MAP[trimmed] ?? 'custom';
 }
 
-/** 校验远程服务地址格式 */
+/** Validate remote service URL format */
 export function validateRemoteUrl(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) {
-    return '请填写服务 URL';
+    return translate('upstreamsForm.fields.urlRequired');
   }
   if (
     !trimmed.startsWith('http://') &&
     !trimmed.startsWith('https://') &&
     !trimmed.startsWith('${')
   ) {
-    return 'URL 须以 http://、https:// 或环境变量模板开头';
+    return translate('upstreamsForm.fields.urlSchemeError');
   }
   return null;
 }
 
-/** 渲染带信息提示图标的表单字段标签 */
 export function FieldLabel({
   label,
   tip,
@@ -134,18 +168,22 @@ export function FieldLabel({
   tip?: string;
   required?: boolean;
 }) {
+  const { t } = useI18n();
   if (!tip) return <Label required={required}>{label}</Label>;
   return (
     <div className="inline-flex items-center gap-1">
       <Label required={required} className="shrink-0">
         {label}
       </Label>
-      <InfoTooltip content={tip} ariaLabel={`${label}说明`} side="top" />
+      <InfoTooltip
+        content={tip}
+        ariaLabel={t('upstreamsForm.fields.tooltipAria', { label })}
+        side="top"
+      />
     </div>
   );
 }
 
-/** 渲染单行紧凑通信协议三格分段控件 */
 export function TransportSegmented({
   value,
   onChange,
@@ -153,15 +191,14 @@ export function TransportSegmented({
   value: TransportKind;
   onChange: (next: TransportKind) => void;
 }) {
+  const { t } = useI18n();
+  const transportLabel = t('upstreamsForm.fields.transportLabel');
   return (
     <div className="space-y-1.5">
-      <FieldLabel
-        label="通信协议"
-        tip="STDIO：本机命令行进程；Streamable HTTP：本地或远端 HTTP；SSE：旧版流式连接"
-      />
+      <FieldLabel label={transportLabel} tip={t('upstreamsForm.fields.transportTip')} />
       <div
         role="radiogroup"
-        aria-label="通信协议"
+        aria-label={transportLabel}
         className="grid grid-cols-3 gap-1 rounded-[8px] border border-border bg-card-subtle p-0.5"
       >
         {TRANSPORT_OPTIONS.map((opt) => {
@@ -191,7 +228,7 @@ export function TransportSegmented({
   );
 }
 
-/** 渲染合并后的空闲休眠单一下拉框，自定义时同行右侧平滑展开分钟数输入框 */
+/** Render unified idle sleep dropdown with inline custom minutes input */
 export function SleepPolicySelect({
   policy,
   idleMinutes,
@@ -207,6 +244,7 @@ export function SleepPolicySelect({
   compactUnit?: boolean;
   onChange: (patch: { sleepPolicy: SleepPolicy; idleSleepMinutes?: string }) => void;
 }) {
+  const { t } = useI18n();
   const [forceCustom, setForceCustom] = useState(
     () => resolveSleepSelectValue(policy, idleMinutes) === 'custom',
   );
@@ -266,7 +304,9 @@ export function SleepPolicySelect({
                 {opt.label}
               </SelectItem>
             ))}
-            {policy === 'manual' && <SelectItem value="manual">手动启停</SelectItem>}
+            {policy === 'manual' && (
+              <SelectItem value="manual">{t('upstreamsForm.fields.sleepManual')}</SelectItem>
+            )}
           </SelectContent>
         </Select>
 
@@ -279,7 +319,7 @@ export function SleepPolicySelect({
               max={1440}
               value={idleMinutes}
               error={Boolean(error)}
-              aria-label="自定义空闲休眠分钟数"
+              aria-label={t('upstreamsForm.fields.customIdleMinutesAria')}
               placeholder={String(DEFAULT_IDLE_SLEEP_MINUTES)}
               onChange={(e) =>
                 onChange({ sleepPolicy: 'on_demand', idleSleepMinutes: e.target.value })
@@ -290,7 +330,9 @@ export function SleepPolicySelect({
               )}
             />
             <span className="shrink-0 whitespace-nowrap text-[0.71875rem] text-ink-3">
-              {compactUnit ? '分' : '分钟'}
+              {compactUnit
+                ? t('upstreamsForm.fields.minuteCompact')
+                : t('upstreamsForm.fields.minuteFull')}
             </span>
           </div>
         )}
@@ -300,7 +342,7 @@ export function SleepPolicySelect({
   );
 }
 
-/** 渲染轻量无框单选圆点组 */
+/** Render lightweight frameless radio dot group */
 export function RadioDotGroup<T extends string>({
   ariaLabel,
   value,
@@ -358,8 +400,8 @@ export function RadioDotGroup<T extends string>({
   );
 }
 
-/** 渲染连接测试反馈卡片 */
 export function UpstreamTestResultCard({ result }: { result: TestConnectionResult }) {
+  const { t, plural } = useI18n();
   const formattedError = !result.ok ? formatConnectionError(result.error) : null;
   return (
     <div
@@ -374,18 +416,21 @@ export function UpstreamTestResultCard({ result }: { result: TestConnectionResul
           <>
             <CheckCircle weight="fill" className="mt-0.5 size-4 shrink-0 text-emerald-500" />
             <span className="min-w-0 flex-1 break-words">
-              连接通过 ·{' '}
+              {t('upstreams.page.bannerConnected')}
               <span title={formatDurationExactMs(result.durationMs)} className="tabular-nums">
                 {formatDuration(result.durationMs)}
-              </span>{' '}
-              · {result.tools.length} 项工具
+              </span>
+              {plural(result.tools.length, {
+                one: t('upstreams.page.bannerToolsOne', { count: result.tools.length }),
+                other: t('upstreams.page.bannerToolsOther', { count: result.tools.length }),
+              })}
             </span>
           </>
         ) : (
           <>
             <WarningCircle weight="fill" className="mt-0.5 size-4 shrink-0 text-red-500" />
             <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
-              {formattedError?.summary || '连接失败'} ·{' '}
+              {formattedError?.summary || t('upstreams.page.failedBtn')} ·{' '}
               <span title={formatDurationExactMs(result.durationMs)} className="tabular-nums">
                 {formatDuration(result.durationMs)}
               </span>

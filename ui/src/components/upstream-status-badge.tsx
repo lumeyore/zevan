@@ -11,24 +11,27 @@ import {
   normalizeVisibilityClientList,
   resolveClientIconId,
 } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
+import { formatPlural, translate } from '@/lib/locale-store';
 import { buildNodeMonogram } from '@/lib/palette';
 import { cn } from '@/lib/utils';
 
 export interface UpstreamFailureInfo {
-  // 失败时间戳
+  // Failure timestamp
   ts?: number | null;
-  // 原始错误信息
+  // Raw error message
   message: string;
 }
 
-/** 渲染连接失败悬停提示内容 */
+/** Render hover tooltip content for connection failures */
 export function UpstreamFailureTooltipContent({ failure }: { failure: UpstreamFailureInfo }) {
-  const failInfo = formatConnectionError(failure.message);
+  const { locale } = useI18n();
+  const failInfo = formatConnectionError(failure.message, { locale });
   return (
     <div className="space-y-1 text-left">
       <div className="font-medium">
         {failInfo.summary}
-        {failure.ts ? ` · ${formatTime(failure.ts)}` : ''}
+        {failure.ts ? ` · ${formatTime(failure.ts, locale)}` : ''}
       </div>
       {failInfo.detail && (
         <div className="break-all font-mono text-[0.6875rem] opacity-90">{failInfo.detail}</div>
@@ -37,7 +40,7 @@ export function UpstreamFailureTooltipContent({ failure }: { failure: UpstreamFa
   );
 }
 
-/** 渲染带提示的上游状态徽章 */
+/** Render upstream status badge with tooltip */
 export function UpstreamStatusBadge({
   status,
   transport,
@@ -55,7 +58,8 @@ export function UpstreamStatusBadge({
   stopPropagation?: boolean;
   className?: string;
 }) {
-  const statusMeta = getUpstreamStatusMeta(status, transport, managed);
+  const { locale } = useI18n();
+  const statusMeta = getUpstreamStatusMeta(status, transport, managed, locale);
   const tipContent = failure ? <UpstreamFailureTooltipContent failure={failure} /> : statusMeta.tip;
 
   const badge = (
@@ -88,45 +92,45 @@ export function UpstreamStatusBadge({
 }
 
 export interface UpstreamVisibilityMeta {
-  // 规则模式
+  // Rule mode
   kind: 'all' | 'only';
-  // 已选规范客户端标识
+  // Selected canonical client IDs
   clients: string[];
-  // 已选客户端展示名称
+  // Selected client display names
   clientNames: string[];
-  // 常规微标文案
+  // Standard badge label
   label: string;
-  // 紧凑微标文案
+  // Compact badge label
   compactLabel: string;
-  // 悬停说明文案
+  // Hover tooltip description
   tooltip: string;
 }
 
 export interface VisibilityClientIconItem {
-  // 规范客户端标识
+  // Canonical client identifier
   id: string;
-  // 客户端展示名称
+  // Client display name
   label: string;
-  // 预设客户端图标标识
+  // Preset client icon identifier
   iconId: ClientIconId | null;
 }
 
 export interface VisibilityClientIconSummary {
-  // 规则模式
+  // Rule mode
   kind: 'all' | 'only';
-  // 全部可见客户端清单
+  // Full list of visible clients
   items: VisibilityClientIconItem[];
-  // 平铺展示的客户端图标项
+  // Inline client icon items displayed directly
   visible: VisibilityClientIconItem[];
-  // 折叠溢出数量
+  // Overflow count collapsed behind badge
   overflow: number;
-  // 已选客户端总数
+  // Total selected client count
   total: number;
-  // 完整名单悬停提示文案
+  // Tooltip text listing all visible clients
   tooltip: string;
 }
 
-/** 解析服务客户端可见性展示元数据 */
+/** Resolve display metadata for service client visibility */
 export function resolveUpstreamVisibilityMeta(agents?: {
   only?: string[];
 }): UpstreamVisibilityMeta {
@@ -134,27 +138,38 @@ export function resolveUpstreamVisibilityMeta(agents?: {
 
   if (only.length > 0) {
     const clientNames = only.map(formatVisibilityClientLabel);
+    const countLabel = formatPlural(
+      only.length,
+      {
+        one: translate('upstreams.visibility.onlyCountOne'),
+        other: translate('upstreams.visibility.onlyCountOther'),
+      },
+      { count: only.length },
+    );
     return {
       kind: 'only',
       clients: only,
       clientNames,
-      label: `仅 ${only.length} 端可见`,
-      compactLabel: `仅 ${only.length} 端可见`,
-      tooltip: `指定可见：${clientNames.join('、')}`,
+      label: countLabel,
+      compactLabel: countLabel,
+      tooltip: translate('upstreams.visibility.selectedTooltip', {
+        clients: clientNames.join(translate('upstreams.visibility.listSeparator')),
+      }),
     };
   }
 
+  const allClientsLabel = translate('terms.allClients');
   return {
     kind: 'all',
     clients: [],
     clientNames: [],
-    label: '全部可见',
-    compactLabel: '全部可见',
-    tooltip: '对所有已接入客户端可见',
+    label: allClientsLabel,
+    compactLabel: allClientsLabel,
+    tooltip: translate('upstreams.visibility.allTooltip'),
   };
 }
 
-/** 按上限拆分客户端可见性图标组与溢出计数 */
+/** Split visible client icons into inline items and overflow count by max limit */
 export function resolveVisibilityIconSummary(
   agents: { only?: string[] } | undefined,
   maxVisible: number,
@@ -195,7 +210,7 @@ export function resolveVisibilityIconSummary(
   };
 }
 
-/** 渲染紧凑客户端可见性图标组与溢出计数 */
+/** Render compact client visibility icon group with overflow counter */
 export function ClientVisibilityIcons({
   items,
   overflow,
@@ -251,7 +266,7 @@ export function ClientVisibilityIcons({
   );
 }
 
-/** 渲染服务客户端可见性图标微标 */
+/** Render service client visibility icon badge */
 export function UpstreamVisibilityBadge({
   agents,
   compact = false,
@@ -261,6 +276,7 @@ export function UpstreamVisibilityBadge({
   compact?: boolean;
   selected?: boolean;
 }) {
+  const { t } = useI18n();
   const summary = resolveVisibilityIconSummary(agents, compact ? 3 : 4);
 
   if (summary.kind === 'only') {
@@ -296,7 +312,7 @@ export function UpstreamVisibilityBadge({
 
   return (
     <span className="inline-flex h-6 items-center rounded-[6px] border border-border bg-card px-2 text-[0.6875rem] font-medium text-ink-3 select-none">
-      全部可见
+      {t('terms.allClients')}
     </span>
   );
 }

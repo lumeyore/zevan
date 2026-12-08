@@ -1,4 +1,4 @@
-//! 后台离线退避复检、手动重检 API 与 SSE 存活时优雅停机集成测试
+//! Integration tests for background offline backoff recheck, manual recheck API, and graceful shutdown with active SSE.
 
 use std::{
     fs,
@@ -22,7 +22,7 @@ use crate::harness::{
     start_cancellable_counting_http, stdio_upstream, wait_until, write_stdio_sentinel_script,
 };
 
-/// 后台静默退避复检：跳过 STDIO/停用/健康项，持续失败保缓存，拉起后自动恢复并推变更通知
+/// Verifies background backoff recheck skips ineligible services, preserves caches while failing, and auto-recovers.
 #[tokio::test]
 async fn background_offline_recheck_recovers_delayed_http_skips_ineligible_and_preserves_catalog() {
     let temp_dir = tempfile::tempdir().unwrap();
@@ -95,7 +95,7 @@ async fn background_offline_recheck_recovers_delayed_http_skips_ineligible_and_p
     )
     .await;
 
-    // 等待初始探测收敛
+    // Wait for initial startup probes to converge
     wait_until(
         Duration::from_secs(6),
         Duration::from_millis(50),
@@ -110,7 +110,7 @@ async fn background_offline_recheck_recovers_delayed_http_skips_ineligible_and_p
     )
     .await;
 
-    // 关闭 cached-offline 并触发探测失败，进入带缓存失败态
+    // Shut down cached-offline and probe it so it enters failed state with cached catalog
     cached_ct.cancel();
     let _ = cached_handle.await;
     assert_eq!(
@@ -130,7 +130,7 @@ async fn background_offline_recheck_recovers_delayed_http_skips_ineligible_and_p
             .expect("connect watch client");
     tokio::time::sleep(Duration::from_millis(120)).await;
 
-    // 多轮退避持续失败，不触碰 STDIO/停用/健康项并保历史缓存
+    // Repeated backoff failures never touch STDIO/disabled/healthy upstreams and preserve historical caches
     tokio::time::sleep(Duration::from_millis(320)).await;
     assert!(!stdio_flag.exists());
     assert_eq!(disabled_hits.load(Ordering::SeqCst), 0);
@@ -150,7 +150,7 @@ async fn background_offline_recheck_recovers_delayed_http_skips_ineligible_and_p
             .any(|f| f["scope"] == "global" && f["name"] == "cached-offline")
     );
 
-    // 原端口拉起 delayed-http，验证自动恢复与工具推送
+    // Bring up delayed-http on its original port and verify auto-recovery plus list_changed
     let before_recovery = notify_counter.load(Ordering::SeqCst);
     let delayed_ct = tokio_util::sync::CancellationToken::new();
     let delayed_handle = spawn_counting_http_server(
@@ -203,7 +203,7 @@ async fn background_offline_recheck_recovers_delayed_http_skips_ineligible_and_p
     h.shutdown().await;
 }
 
-/// 校验手动重检离线远程服务接口的鉴权、scope 过滤、全量统计与跳过规则
+/// Verifies manual offline recheck API auth, scope filtering, accurate counts, and skip rules.
 #[tokio::test]
 async fn manual_recheck_offline_api_reports_accurate_stats_and_respects_scope_and_filters() {
     let temp_dir = tempfile::tempdir().unwrap();
@@ -295,7 +295,7 @@ async fn manual_recheck_offline_api_reports_accurate_stats_and_respects_scope_an
     )
     .await;
 
-    // 鉴权校验与旧路径 404
+    // Verify authentication and 404 on legacy endpoint path
     assert_eq!(
         h.http
             .post(format!("{}/api/v1/upstreams/recheck-offline", h.base_url))
@@ -321,7 +321,7 @@ async fn manual_recheck_offline_api_reports_accurate_stats_and_respects_scope_an
     h.assert_probe_ok("global", "healthy-http").await;
     let baseline_healthy_hits = healthy_hits.load(Ordering::SeqCst);
 
-    // 拉起 alpha 服务并按 scope="alpha" 重检
+    // Start alpha upstream and recheck with scope="alpha"
     let proj_ct = tokio_util::sync::CancellationToken::new();
     let proj_handle = spawn_counting_http_server(
         TcpListener::bind(proj_rec_addr).await.unwrap(),
@@ -349,7 +349,7 @@ async fn manual_recheck_offline_api_reports_accurate_stats_and_respects_scope_an
         json!({ "checked": 0, "recovered": 0, "stillFailed": 0 })
     );
 
-    // 拉起全局恢复项后无请求体全量重检
+    // Start global recovery upstream and run full recheck with empty body
     let glob_rec_ct = tokio_util::sync::CancellationToken::new();
     let glob_rec_handle = spawn_counting_http_server(
         TcpListener::bind(glob_rec_addr).await.unwrap(),
@@ -368,7 +368,7 @@ async fn manual_recheck_offline_api_reports_accurate_stats_and_respects_scope_an
     assert_eq!(disabled_hits.load(Ordering::SeqCst), 0);
     assert_eq!(healthy_hits.load(Ordering::SeqCst), baseline_healthy_hits);
 
-    // 停用最后一个离线项后全量重检返回全 0
+    // After disabling the last offline upstream, full recheck returns all zeros
     let dead_detail = h.admin_get("/upstreams/global/glob-dead").await;
     let mut disabled_dead = dead_detail["definition"].clone();
     disabled_dead["enabled"] = json!(false);
@@ -395,7 +395,7 @@ async fn manual_recheck_offline_api_reports_accurate_stats_and_respects_scope_an
     h.shutdown().await;
 }
 
-/// 校验管理面 SSE 事件流存活时网关优雅停机快速返回
+/// Verifies gateway graceful shutdown returns promptly while admin SSE event streams are connected.
 #[tokio::test]
 async fn shutdown_returns_promptly_while_admin_events_sse_is_connected() {
     let h = TestGatewayHarness::start(GlobalManifest::default(), vec![]).await;

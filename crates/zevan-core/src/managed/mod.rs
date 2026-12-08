@@ -1,4 +1,4 @@
-//! 上游生命周期托管引擎、四路命令装配预检与服务运行日志环形缓冲
+//! Managed upstream lifecycle engine, four-runtime command assembly, and runtime log buffers.
 
 mod compose_runtime;
 mod docker_runtime;
@@ -53,7 +53,7 @@ use crate::{
 
 const DEFAULT_RESTART_RESET_WINDOW: Duration = Duration::from_secs(300);
 
-/// 统一服务生命周期状态机
+/// Unified service lifecycle state machine.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
@@ -68,7 +68,7 @@ pub enum LifecycleState {
 }
 
 impl LifecycleState {
-    /// 返回对外状态文本
+    /// Returns the serialized state string.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Stopped => "stopped",
@@ -81,7 +81,7 @@ impl LifecycleState {
     }
 }
 
-/// 服务级生命周期状态快照
+/// Service-level lifecycle status snapshot.
 #[derive(Debug, Clone, Default, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -111,12 +111,12 @@ pub struct ServiceLifecycleSnapshot {
     pub last_error: Option<String>,
 }
 
-/// 判断指定托管运行时是否允许直接采样宿主机 PID 内存（Docker 仅走 Engine API）
+/// Returns whether host PID memory sampling is permitted for a runtime (Docker uses Engine API only).
 pub(crate) fn can_sample_host_pid_for_runtime(runtime: ManagedRuntimeKind) -> bool {
     runtime != ManagedRuntimeKind::Docker
 }
 
-/// 按托管运行时边界采集进程树内存
+/// Samples process tree memory respecting runtime boundaries.
 fn sample_managed_runtime_memory_bytes(
     runtime: ManagedRuntimeKind,
     pid: Option<u32>,
@@ -128,7 +128,7 @@ fn sample_managed_runtime_memory_bytes(
     sample_process_tree_memory_bytes(pid, process_tree)
 }
 
-/// 计算未登记运行记录时的默认生命周期状态
+/// Computes the default lifecycle state when no runtime record exists.
 fn default_lifecycle_state(def: &UpstreamDef, has_catalog: bool) -> LifecycleState {
     if !def.enabled {
         LifecycleState::Stopped
@@ -139,13 +139,13 @@ fn default_lifecycle_state(def: &UpstreamDef, has_catalog: bool) -> LifecycleSta
     }
 }
 
-/// 托管状态变更通知回调类型
+/// Callback invoked when a managed service's lifecycle state changes.
 pub(crate) type LifecycleStatusCallback = Arc<dyn Fn(&str, &str, LifecycleState) + Send + Sync>;
 
-/// 最新配置快照读取回调类型
+/// Callback providing the latest configuration snapshot.
 pub(crate) type ConfigSnapshotProvider = Arc<dyn Fn() -> Arc<ConfigSnapshot> + Send + Sync>;
 
-/// 当前运行中的托管实例摘要（用于运行中实例页签展示）
+/// Summary of a running managed instance for the active instances view.
 #[derive(Debug, Clone)]
 pub struct ManagedRunningEntry {
     pub scope: String,
@@ -159,7 +159,7 @@ pub struct ManagedRunningEntry {
     pub last_active_at: i64,
 }
 
-/// 托管进程或容器停止控制句柄
+/// Stop handle for a managed process or container.
 pub(super) enum ManagedStopHandle {
     LocalProcess {
         stop_tx: oneshot::Sender<(u64, oneshot::Sender<()>)>,
@@ -181,7 +181,7 @@ pub(super) enum ManagedStopHandle {
     },
 }
 
-/// 单个受托管服务的运行状态记录
+/// Runtime state record for a single managed service.
 pub(super) struct ManagedRuntimeRecord {
     pub(super) generation: u64,
     pub(super) state: LifecycleState,
@@ -234,7 +234,7 @@ impl Default for ManagedRuntimeRecord {
     }
 }
 
-/// 托管实例启动阶段传递上下文
+/// Context passed during managed instance launch.
 pub(super) struct LaunchContext<'a> {
     pub(super) scope: &'a str,
     pub(super) name: &'a str,
@@ -249,7 +249,7 @@ pub(super) struct LaunchContext<'a> {
     pub(super) start_cancel: CancellationToken,
 }
 
-/// 托管实例异常退出回调上下文
+/// Context passed when handling an unexpected managed instance exit.
 pub(super) struct UnexpectedExitContext {
     pub(super) scope: String,
     pub(super) name: String,
@@ -262,13 +262,13 @@ pub(super) struct UnexpectedExitContext {
     pub(super) detail: String,
 }
 
-/// 单服务并发唤醒单飞锁映射表
+/// Map of per-service singleflight wake locks.
 pub(super) type FlightLockMap = HashMap<(String, String), Arc<AsyncMutex<()>>>;
 
-/// 单服务启动/退避取消令牌映射表
+/// Map of per-service startup and backoff cancellation tokens.
 pub(super) type StartCancelMap = HashMap<(String, String), (u64, CancellationToken)>;
 
-/// 单服务取消令牌清理守卫
+/// RAII guard that removes a service's startup cancellation token on drop.
 pub(super) struct StartCancelGuard<'a> {
     pub(super) cancels: &'a Mutex<StartCancelMap>,
     pub(super) key: (String, String),
@@ -287,7 +287,7 @@ impl Drop for StartCancelGuard<'_> {
     }
 }
 
-/// 受托管 HTTP/SSE 进程与容器统一生命周期管理器
+/// Unified lifecycle manager for managed HTTP/SSE local processes and Docker containers.
 pub struct ManagedRuntimeManager {
     pub(super) paths: DataPaths,
     pub(super) logs: Arc<ServiceLogStore>,
@@ -304,7 +304,7 @@ pub struct ManagedRuntimeManager {
 }
 
 impl ManagedRuntimeManager {
-    /// 创建托管生命周期管理器
+    /// Creates a new managed runtime manager.
     pub fn new(
         paths: DataPaths,
         logs: Arc<ServiceLogStore>,
@@ -313,7 +313,7 @@ impl ManagedRuntimeManager {
         Self::new_with_docker_client(paths, logs, shutdown_ct, DockerClient::default_local())
     }
 
-    /// 使用自定义 Docker Engine 客户端创建托管生命周期管理器
+    /// Creates a managed runtime manager with a custom Docker Engine client.
     pub fn new_with_docker_client(
         paths: DataPaths,
         logs: Arc<ServiceLogStore>,
@@ -339,27 +339,27 @@ impl ManagedRuntimeManager {
         }
     }
 
-    /// 绑定状态变更广播回调
+    /// Registers the lifecycle status broadcast callback.
     pub fn set_status_callback(&self, cb: LifecycleStatusCallback) {
         *self.status_cb.lock() = Some(cb);
     }
 
-    /// 绑定最新配置快照读取回调，供自动重启退避复检使用
+    /// Registers the snapshot provider used for post-backoff restart verification.
     pub fn set_snapshot_provider(&self, provider: ConfigSnapshotProvider) {
         *self.snapshot_provider.lock() = Some(provider);
     }
 
-    /// 设置稳定运行后重置自动重启计数的时间窗口
+    /// Configures the stability window after which consecutive restart counts reset.
     pub fn set_restart_reset_window(&self, window: Duration) {
         *self.restart_reset_window.lock() = window;
     }
 
-    /// 返回关联的服务日志存储引用
+    /// Returns a reference to the backing service log store.
     pub fn log_store(&self) -> &Arc<ServiceLogStore> {
         &self.logs
     }
 
-    /// 仅读取托管服务生命周期状态而不触发内存采样
+    /// Reads the lifecycle state of a managed service without triggering memory sampling.
     pub fn state_for(
         &self,
         scope: &str,
@@ -377,7 +377,7 @@ impl ManagedRuntimeManager {
         default_lifecycle_state(def, has_catalog)
     }
 
-    /// 读取指定托管服务的运行状态快照（支持复用预采样内存映射避免重复系统调用）
+    /// Builds a lifecycle status snapshot, optionally reusing pre-sampled memory measurements.
     pub(crate) fn snapshot_for_with_memory(
         &self,
         scope: &str,
@@ -457,7 +457,7 @@ impl ManagedRuntimeManager {
         }
     }
 
-    /// 读取指定托管服务的运行状态快照
+    /// Builds a lifecycle status snapshot for a managed service.
     pub fn snapshot_for(
         &self,
         scope: &str,
@@ -468,7 +468,7 @@ impl ManagedRuntimeManager {
         self.snapshot_for_with_memory(scope, name, def, has_catalog, None)
     }
 
-    /// 读取单个运行中托管服务的当前内存字节数（Docker 仅走 Engine API 缓存）
+    /// Reads current memory bytes for a single running managed service (Docker via Engine API cache).
     fn read_running_memory_bytes(
         &self,
         key: &(String, String),
@@ -485,7 +485,7 @@ impl ManagedRuntimeManager {
         sample_managed_runtime_memory_bytes(runtime, pid, process_tree)
     }
 
-    /// 收集当前运行中托管服务的 Docker 缓存读数与本地进程树采样目标
+    /// Collects cached Docker readings and local process tree targets for running managed services.
     pub(crate) fn collect_running_memory_targets(
         &self,
     ) -> (ServiceMemoryMap, Vec<ManagedLocalMemoryTarget>) {
@@ -513,7 +513,7 @@ impl ManagedRuntimeManager {
         (docker_mem, local_targets)
     }
 
-    /// 列出所有当前处于运行态的托管服务实例信息
+    /// Lists all currently running managed service entries.
     pub fn list_running_entries(&self) -> Vec<ManagedRunningEntry> {
         let map = self.records.lock();
         let mut out = Vec::new();
@@ -540,7 +540,7 @@ impl ManagedRuntimeManager {
         out
     }
 
-    /// 判断托管服务是否处于运行态
+    /// Returns whether the managed service is currently running.
     pub fn is_running(&self, scope: &str, name: &str) -> bool {
         self.records
             .lock()
@@ -550,7 +550,7 @@ impl ManagedRuntimeManager {
             })
     }
 
-    /// 读取托管服务记录状态枚举
+    /// Returns the recorded lifecycle state for a managed service, if any.
     pub fn current_state(&self, scope: &str, name: &str) -> Option<LifecycleState> {
         self.records
             .lock()
@@ -558,7 +558,7 @@ impl ManagedRuntimeManager {
             .map(|r| r.state)
     }
 
-    /// 刷新服务最近活跃时间
+    /// Updates the last-active timestamp for a managed service.
     pub fn touch(&self, scope: &str, name: &str) {
         let window = *self.restart_reset_window.lock();
         if let Some(rec) = self
@@ -624,7 +624,7 @@ mod tests {
 
     #[tokio::test]
     async fn bounded_log_reader_truncates_1mib_and_concurrent_seq_strictly_increases() {
-        // P0-06 灌入 1 MiB 无换行字节流后再跟一行正常日志
+        // Feed a 1 MiB newline-less byte stream followed by a normal log line
         let mut payload = vec![b'A'; 1024 * 1024 + 128];
         payload.push(b'\n');
         payload.extend_from_slice(b"second-normal-line\n");
@@ -643,7 +643,7 @@ mod tests {
         assert_eq!(truncated2, Some(false));
         assert_eq!(String::from_utf8_lossy(&buf), "second-normal-line");
 
-        // 验证 ServiceLogStore::push 截断并附加 [truncated]
+        // Verify ServiceLogStore::push truncates oversized lines and appends [truncated]
         let store = Arc::new(ServiceLogStore::new(2000));
         let giant = "x".repeat(MAX_LOG_LINE_BYTES + 4096);
         store.push("global", "trunc-svc", LogStreamKind::Stdout, &giant);
@@ -652,7 +652,7 @@ mod tests {
         assert!(entries[0].line.ends_with(LOG_TRUNCATED_SUFFIX));
         assert!(entries[0].line.len() <= MAX_LOG_LINE_BYTES + LOG_TRUNCATED_SUFFIX.len());
 
-        // 多线程并发写 stdout/stderr 验证 seq 严格单调递增
+        // Concurrent stdout/stderr writes across threads maintain strictly monotonic seq numbers
         let mut handles = Vec::new();
         for tid in 0..8usize {
             let st = store.clone();
@@ -683,7 +683,7 @@ mod tests {
         }
     }
 
-    /// 校验 P-05 逆序日志截断保持时间升序、总数准确及 ASCII/Unicode 大小写不敏感筛选
+    /// Verifies reverse log truncation preserves ascending order, accurate totals, and case-insensitive search.
     #[test]
     fn service_log_query_reverse_truncates_and_matches_case_insensitively() {
         let store = ServiceLogStore::new(100);
@@ -703,7 +703,7 @@ mod tests {
             store.push("global", "svc", stream, &line);
         }
 
-        // 无筛选截断仅取最后 3 条且按 seq 升序输出，total 保持全量缓冲长度
+        // Unfiltered truncation returns the last 3 entries in ascending seq order with full buffer total
         let (tail3, total) = store.query("global", "svc", None, None, 3);
         assert_eq!(total, 20);
         let tail_lines: Vec<&str> = tail3.iter().map(|e| e.line.as_str()).collect();
@@ -713,7 +713,7 @@ mod tests {
         );
         assert!(tail3.windows(2).all(|w| w[0].seq < w[1].seq));
 
-        // 通道过滤 + 截断取最后 2 条 stderr
+        // Stream filter + truncation returns the last 2 stderr entries
         let (stderr2, total_err) =
             store.query("global", "svc", Some(LogStreamKind::Stderr), None, 2);
         assert_eq!(total_err, 20);
@@ -723,7 +723,7 @@ mod tests {
             vec!["ERROR: 服务重启 timeout", "info line 20"]
         );
 
-        // ASCII 关键词大小写不敏感匹配并截取最近 2 条
+        // ASCII keyword matches case-insensitively and returns the latest 2 entries
         let (warn2, _) = store.query("global", "svc", None, Some("  WARN "), 2);
         let warn_lines: Vec<&str> = warn2.iter().map(|e| e.line.as_str()).collect();
         assert_eq!(
@@ -731,7 +731,7 @@ mod tests {
             vec!["WARN: retry connection", "服务重启 wArN 完成"]
         );
 
-        // Unicode 关键词匹配与超限 limit 不越界
+        // Unicode keyword matches cleanly and oversized limits do not go out of bounds
         let (uni, _) = store.query("global", "svc", None, Some("服务重启"), 10);
         let uni_lines: Vec<&str> = uni.iter().map(|e| e.line.as_str()).collect();
         assert_eq!(

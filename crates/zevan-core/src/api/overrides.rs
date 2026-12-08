@@ -1,4 +1,4 @@
-//! 工具覆写配置、实时 Token 预览与孤立记录清理接口
+//! Tool override configuration, live token preview, and orphan cleanup endpoints.
 
 use std::sync::Arc;
 
@@ -35,61 +35,61 @@ use super::{
     save_and_reload_config,
 };
 
-/// 单工具覆写查询上下文参数
+/// Context query parameters for inspecting a single tool override.
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ToolOverrideContextQuery {
-    // 客户端标识
+    // Client identifier
     client_id: Option<String>,
 }
 
-/// 单工具覆写实时预览与保存共享载荷
+/// Shared payload for previewing and saving a single tool override.
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub(super) struct PreviewToolOverridePayload {
-    // 覆写作用域类型
+    // Override scope type
     scope_type: OverrideScopeType,
-    // 作用域目标标识
+    // Target scope identifier
     #[cfg_attr(test, ts(optional = nullable))]
     scope_id: Option<String>,
-    // 覆写后缀别名
+    // Custom tool alias suffix
     #[cfg_attr(test, ts(optional = nullable))]
     alias_suffix: Option<String>,
-    // 覆写描述文本
+    // Custom tool description
     #[cfg_attr(test, ts(optional = nullable))]
     description: Option<String>,
-    // 预览所用客户端标识
+    // Client identifier used for preview
     #[cfg_attr(test, ts(optional = nullable))]
     preview_client_id: Option<String>,
 }
 
-/// 单工具覆写保存请求体
+/// Request body for saving a single tool override.
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub(super) struct UpsertToolOverridePayload {
-    // 期望配置修订号
+    // Expected config revision
     #[cfg_attr(test, ts(optional = nullable))]
     revision: Option<String>,
-    // 覆写核心输入字段
+    // Core override input fields
     #[serde(flatten)]
     input: PreviewToolOverridePayload,
 }
 
-/// 单工具覆写删除查询参数
+/// Query parameters for deleting a single tool override.
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct DeleteToolOverrideQuery {
-    // 期望配置修订号
+    // Expected config revision
     revision: Option<String>,
-    // 覆写作用域类型
+    // Override scope type
     scope_type: Option<OverrideScopeType>,
-    // 作用域目标标识
+    // Target scope identifier
     scope_id: Option<String>,
 }
 
-/// 校验服务存在并读取预计算目录缓存
+/// Verifies the service exists and loads its cached tool catalog.
 async fn load_upstream_catalog(
     state: &GatewayState,
     scope: &str,
@@ -101,7 +101,7 @@ async fn load_upstream_catalog(
     let snap = state.current_snapshot();
     let Some((def, project_root)) = snap.find_upstream(scope, name) else {
         return Err(ZevanError::NotFound(format!(
-            "作用域 `{scope}` 中不存在上游服务 `{name}`"
+            "upstream `{name}` not found in scope `{scope}`"
         )));
     };
     let catalog_scope = catalog_scope_key(scope).to_string();
@@ -114,7 +114,7 @@ async fn load_upstream_catalog(
     Ok((snap, catalog))
 }
 
-/// 组装配置上下文并校验单服务的候选覆写命名冲突
+/// Validates candidate override naming conflicts for a single service.
 fn validate_service_override_conflicts(
     cfg: &AppConfig,
     scope: &str,
@@ -132,7 +132,7 @@ fn validate_service_override_conflicts(
     )
 }
 
-/// 构造预览校验失败的统一响应载荷
+/// Builds a uniform error response for invalid override previews.
 fn invalid_preview_response(
     error: String,
     before_effective: &ResolvedToolOverride,
@@ -148,7 +148,7 @@ fn invalid_preview_response(
     }
 }
 
-/// 解析默认预览客户端标识
+/// Resolves the default client identifier for override previews.
 fn effective_preview_client<'a>(
     explicit: Option<&'a str>,
     edited_scope_type: Option<OverrideScopeType>,
@@ -163,7 +163,7 @@ fn effective_preview_client<'a>(
     None
 }
 
-/// 解析工具在指定覆写列表与上下文中的合并预览
+/// Resolves effective override preview for an active or orphaned tool.
 fn resolve_for_tool_or_orphan(
     overrides: &[ToolOverrideRecord],
     scope: &str,
@@ -195,7 +195,7 @@ fn resolve_for_tool_or_orphan(
     )
 }
 
-/// 查询单个工具的覆写配置与生效继承预览
+/// Returns overrides and effective inheritance preview for a single tool.
 pub(super) async fn get_tool_overrides(
     State(state): State<Arc<GatewayState>>,
     Path((scope, name, tool_name)): Path<(String, String, String)>,
@@ -260,7 +260,7 @@ pub(super) async fn get_tool_overrides(
     }))
 }
 
-/// 保存单条工具作用域覆写配置
+/// Saves a scoped override for a single tool.
 pub(super) async fn upsert_tool_override(
     State(state): State<Arc<GatewayState>>,
     Path((scope, name, tool_name)): Path<(String, String, String)>,
@@ -321,7 +321,7 @@ pub(super) async fn upsert_tool_override(
     }))
 }
 
-/// 删除单条或全部指定工具的覆写配置
+/// Deletes one or all overrides for a single tool.
 pub(super) async fn delete_tool_override(
     State(state): State<Arc<GatewayState>>,
     Path((scope, name, tool_name)): Path<(String, String, String)>,
@@ -363,7 +363,7 @@ pub(super) async fn delete_tool_override(
     }))
 }
 
-/// 保存前实时预估工具覆写的 Token 变化与命名冲突
+/// Previews token delta and naming conflicts before saving a tool override.
 pub(super) async fn preview_tool_override(
     State(state): State<Arc<GatewayState>>,
     Path((scope, name, tool_name)): Path<(String, String, String)>,
@@ -438,7 +438,7 @@ pub(super) async fn preview_tool_override(
     }))
 }
 
-/// 列出指定服务下的全部工具覆写与孤立标记
+/// Lists all tool overrides and orphan flags under a service.
 pub(super) async fn list_service_overrides(
     State(state): State<Arc<GatewayState>>,
     Path((scope, name)): Path<(String, String)>,
@@ -477,7 +477,7 @@ pub(super) async fn list_service_overrides(
     }))
 }
 
-/// 一键清理指定服务下所有失效孤立的工具覆写记录
+/// Cleans all orphaned tool overrides under a service.
 pub(super) async fn clean_orphaned_overrides(
     State(state): State<Arc<GatewayState>>,
     Path((scope, name)): Path<(String, String)>,

@@ -1,4 +1,4 @@
-//! 网关总览聚合与拓扑视图接口
+//! Gateway overview aggregation and topology view endpoints.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -29,12 +29,12 @@ use super::{
     overview_items::{collect_overview_projects, collect_overview_servers},
 };
 
-/// 归一化非空项目标识
+/// Normalizes a non-empty project identifier.
 fn non_empty_project(raw: &str) -> Option<&str> {
     (!raw.is_empty()).then_some(raw)
 }
 
-/// 按客户端标识聚合最后活跃时间行
+/// Aggregates last-seen timestamps by client identifier.
 fn aggregate_client_last_seen(rows: &[ClientLastSeenRow]) -> HashMap<String, i64> {
     let mut map: HashMap<String, i64> = HashMap::new();
     for row in rows {
@@ -53,25 +53,25 @@ fn aggregate_client_last_seen(rows: &[ClientLastSeenRow]) -> HashMap<String, i64
     map
 }
 
-/// 令牌解析后的展示元数据
+/// Display metadata resolved from an entry token.
 struct ResolvedClientMeta {
-    // 客户端展示名
+    // Client display name
     display_name: String,
-    // 关联令牌名
+    // Associated token ID
     token_id: Option<String>,
-    // 令牌尾号
+    // Redacted token suffix
     token_suffix: Option<String>,
-    // 令牌色标
+    // Token badge color
     color: String,
-    // 预设客户端类型
+    // Preset client kind
     client_kind: Option<String>,
-    // 命中的小写令牌名
+    // Matched lowercase token name
     matched_token_lower: Option<String>,
-    // 命名令牌标记
+    // Whether this entry corresponds to a named token
     is_named_token: bool,
 }
 
-/// 解析客户端令牌展示信息
+/// Resolves display metadata for a client from configured entry tokens.
 fn resolve_client_meta(
     cfg: &AppConfig,
     agent: &str,
@@ -112,7 +112,7 @@ fn resolve_client_meta(
     }
 }
 
-/// 计算客户端实际可达服务键列表
+/// Computes the list of server keys accessible to a client.
 fn compute_accessible_servers(
     snap: &ConfigSnapshot,
     client_kind: Option<&str>,
@@ -135,7 +135,7 @@ fn compute_accessible_servers(
     keys
 }
 
-/// 合并去重字符串集合
+/// Appends unique strings while preserving insertion order.
 fn extend_unique(target: &mut Vec<String>, incoming: Vec<String>) {
     for item in incoming {
         if !target.contains(&item) {
@@ -144,7 +144,7 @@ fn extend_unique(target: &mut Vec<String>, incoming: Vec<String>) {
     }
 }
 
-/// 生成总览客户端实体聚合键
+/// Builds the overview aggregation key for a client entity.
 fn build_overview_client_key(meta: &ResolvedClientMeta) -> String {
     if let Some(ref tk_lower) = meta.matched_token_lower
         && meta.is_named_token
@@ -160,7 +160,7 @@ fn build_overview_client_key(meta: &ResolvedClientMeta) -> String {
     build_client_id(&meta.display_name, None)
 }
 
-/// 构造单个客户端作用域条目
+/// Builds a single client scope entry for the overview.
 fn build_overview_client_scope(
     snap: &ConfigSnapshot,
     project_opt: Option<&str>,
@@ -180,13 +180,13 @@ fn build_overview_client_scope(
         }
         None => OverviewClientScopeDto {
             scope: "global".to_string(),
-            label: "全局".to_string(),
+            label: "Global".to_string(),
             project_id: None,
         },
     }
 }
 
-/// 合并并排序客户端作用域
+/// Merges and stably sorts a client's scope entries.
 fn merge_client_scope(scopes: &mut Vec<OverviewClientScopeDto>, incoming: OverviewClientScopeDto) {
     if scopes.iter().any(|s| s.scope == incoming.scope) {
         return;
@@ -210,7 +210,7 @@ fn merge_client_scope(scopes: &mut Vec<OverviewClientScopeDto>, incoming: Overvi
     });
 }
 
-/// 聚合总览客户端列表与在线令牌
+/// Aggregates overview clients and online token references.
 fn collect_overview_clients(
     snap: &ConfigSnapshot,
     active_sessions: &[ActiveSessionDto],
@@ -226,7 +226,7 @@ fn collect_overview_clients(
     let mut online_token_names: HashSet<String> = HashSet::new();
     let mut represented_token_names: HashSet<String> = HashSet::new();
 
-    // 查找客户端在当前作用域的最新调用
+    // Find the latest call for a client within the current scope
     let find_scoped_call = |display_name: &str, agent: &str, project: Option<&str>| {
         let scoped_display_cid = build_client_id(display_name, project);
         let scoped_agent_cid = build_client_id(agent, project);
@@ -239,7 +239,7 @@ fn collect_overview_clients(
         .max_by_key(|r| (r.ts, r.id))
     };
 
-    // 合并在线会话或网关长流
+    // Merge an online session or active gateway stream
     let mut upsert_online = |agent: &str,
                              project: Option<&str>,
                              explicit_token: Option<&str>,
@@ -318,7 +318,7 @@ fn collect_overview_clients(
         }
     };
 
-    // 按作用域稳定排序在线会话
+    // Sort active sessions stably by scope
     let mut sorted_sessions: Vec<&ActiveSessionDto> = active_sessions.iter().collect();
     sorted_sessions.sort_by(|a, b| {
         a.project
@@ -364,7 +364,7 @@ fn collect_overview_clients(
         }
     }
 
-    // 按作用域稳定排序网关长流
+    // Sort active gateway streams stably by scope
     let mut sorted_streams: Vec<&GatewayStreamRecord> = active_gateway_streams.iter().collect();
     sorted_streams.sort_by(|a, b| {
         a.project
@@ -410,7 +410,7 @@ fn collect_overview_clients(
         }
     }
 
-    // 写入近期活跃客户端
+    // Insert a recently active client
     let mut insert_recent = |agent: &str,
                              project: Option<&str>,
                              explicit_token: Option<&str>,
@@ -465,7 +465,7 @@ fn collect_overview_clients(
         clients_by_id.insert(client_key, dto);
     };
 
-    // 汇总近 15 分钟调用记录
+    // Aggregate call records from the past 15 minutes
     for rec in recent_calls {
         if rec.ts < fifteen_min_ago {
             break;
@@ -481,7 +481,7 @@ fn collect_overview_clients(
         );
     }
 
-    // 汇总近 15 分钟网关请求
+    // Aggregate gateway activity from the past 15 minutes
     for act in recent_gateway_activities {
         insert_recent(
             &act.agent,
@@ -494,7 +494,7 @@ fn collect_overview_clients(
         );
     }
 
-    // 补齐已配置未活跃命名令牌
+    // Fill in configured but inactive named tokens
     for (idx, tk) in snap.config.data.entry_tokens.iter().enumerate() {
         if tk.name.trim().eq_ignore_ascii_case("default") {
             continue;
@@ -551,7 +551,7 @@ fn collect_overview_clients(
     (clients_by_id.into_values().collect(), online_token_names)
 }
 
-/// 查询网关总览数据
+/// Returns aggregated gateway overview data.
 pub(super) async fn get_overview(
     State(state): State<Arc<GatewayState>>,
 ) -> ZevanResult<impl IntoResponse> {
@@ -559,16 +559,16 @@ pub(super) async fn get_overview(
     let static_agg = state.admin_static_agg(&snap)?;
     let active_sessions = state.list_active_sessions();
     let active_gateway_streams = state.list_active_gateway_streams();
-    // 在线连接统计汇总
+    // Aggregate online connection counts
     let (online_connection_count, online_by_project) = state.count_online_summary();
     let running_instances = state.upstream_pool.count_running_instances();
 
-    // 统计全局上游与工具视图
+    // Compute global upstream and tool metrics
     let global_upstream_count = snap.global.data.upstreams.len();
     let global_default_tool_count = static_agg.global_default_tool_count;
     let global_tools_by_agent = &static_agg.global_tools_by_agent;
 
-    // 统计今日与近 7 天调用并离线探测项目根目录存在性
+    // Query today/7-day call stats and check project root existence offline
     let project_roots: Vec<(String, String)> = snap
         .projects
         .iter()
@@ -611,7 +611,7 @@ pub(super) async fn get_overview(
     let project_items =
         collect_overview_projects(&snap, &static_agg, &online_by_project, &root_exists_map);
 
-    // 收集待处理异常项
+    // Collect pending attention items
     let mut unprobed = Vec::new();
     let mut check_unprobed = |scope: &str, name: &str, def: &UpstreamDef| {
         if !def.enabled {
@@ -664,7 +664,7 @@ pub(super) async fn get_overview(
         .filter(|c| snap.config.data.resolve_agent(c) == "unknown")
         .collect();
 
-    // 索引近期调用记录
+    // Index recent call records
     let historical_last_seen = aggregate_client_last_seen(&historical_last_seen_rows);
     let mut latest_call_by_client: HashMap<String, &CallRecord> = HashMap::new();
     let mut latest_call_by_upstream: HashMap<(&str, &str), &CallRecord> = HashMap::new();
@@ -681,7 +681,7 @@ pub(super) async fn get_overview(
             .or_insert(rec);
     }
 
-    // 聚合客户端、令牌与服务列表
+    // Aggregate clients, tokens, and servers
     let recent_gateway_activities =
         state.list_recent_gateway_activities(Utc::now().timestamp() - 900);
     let (active_clients, online_token_names) = collect_overview_clients(
@@ -960,7 +960,7 @@ mod tests {
             .collect();
         assert_eq!(
             scope_pairs,
-            vec![("global", "全局"), ("alpha", "Alpha"), ("nova", "NOVA")]
+            vec![("global", "Global"), ("alpha", "Alpha"), ("nova", "NOVA")]
         );
         assert_eq!(
             zcode.accessible_server_keys,
@@ -970,7 +970,7 @@ mod tests {
         assert_eq!(zcode.last_latency_ms, Some(88));
         assert_eq!(zcode.last_seen_at, Some(2100));
 
-        // 序列化仅含新作用域字段，不含已移除旧字段
+        // Serialization exposes only the new scope fields and omits removed legacy fields
         let zcode_json = serde_json::to_value(zcode).expect("serialize zcode dto");
         assert!(zcode_json.get("scopeLabel").is_none());
         assert!(zcode_json.get("projectId").is_none());
@@ -1027,14 +1027,14 @@ mod tests {
             .iter()
             .map(|s| (s.scope.as_str(), s.label.as_str()))
             .collect();
-        assert_eq!(qoder_scopes, vec![("global", "全局"), ("nova", "NOVA")]);
+        assert_eq!(qoder_scopes, vec![("global", "Global"), ("nova", "NOVA")]);
         assert_eq!(
             qoder.accessible_server_keys,
             vec!["global/memory-mcp", "nova/design"]
         );
     }
 
-    /// 校验客户端最后活跃原始行按作用域与全局标识聚合
+    /// Verifies raw client last-seen rows merge across project and global scopes.
     #[test]
     fn aggregate_client_last_seen_merges_project_and_global_timestamps() {
         let rows = vec![
@@ -1061,7 +1061,7 @@ mod tests {
         assert_eq!(map.get("claude code@beta"), Some(&1200));
     }
 
-    /// 校验同名上游按作用域隔离最近调用统计，不跨项目串数
+    /// Verifies same-name upstreams isolate recent call stats across scopes.
     #[test]
     fn resolve_call_upstream_scope_isolates_same_name_upstreams_across_scopes() {
         let mut global_upstreams = IndexMap::new();

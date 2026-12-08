@@ -2,6 +2,6 @@
 import type { SnapshotKind } from "./SnapshotKind";
 
 /**
- * 快照内容与对比预览响应
+ * Response payload for previewing snapshot content against the current file.
  */
 export type SnapshotContentView = { id: string, client: string, targetPath: string, kind: SnapshotKind, existedBefore: boolean, matchesCurrent: boolean, createdAt: number, archivedUpstreams: Array<string>, snapshotContent: string | null, currentContent: string | null, restoredPreviewContent: string | null, snapshotBytes: number, currentBytes: number, truncated: boolean, binary: boolean, };

@@ -10,6 +10,6 @@ import type { ProjectOverviewItem } from "./ProjectOverviewItem";
 import type { RecentCallSummary } from "./RecentCallSummary";
 
 /**
- * 网关总览接口完整响应
+ * Complete response payload for the gateway overview endpoint.
  */
 export type OverviewResponse = { listen: string, mcpBaseUrl: string, closeToTray: boolean, freezeSessionTools: boolean, frozenPendingSessions: number, selfMemoryBytes: number | null, entryTokenCount: number, entryTokens: Array<OverviewEntryTokenSummary>, activeClients: Array<OverviewClientItem>, activeProjectIds: Array<string>, servers: Array<OverviewServerItem>, tokenSummary: OverviewTokenSummary, recentCall: RecentCallSummary | null, global: OverviewGlobalStats, projects: Array<ProjectOverviewItem>, onlineSessions: number, runningInstances: number, callsToday: CountPair, callsLast7Days: CountPair, pending: OverviewPending, };

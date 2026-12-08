@@ -1,7 +1,7 @@
 interface:
-  display_name: "Zevan 代码审查"
-  short_description: "核对 Zevan 的契约、安全、工程防呆、前后端性能与 UI 工程质量，输出分级审查清单"
-  default_prompt: "Use $zevan-code-review to 审查当前工作区或分支的改动，并输出分级问题清单。"
+  display_name: "Zevan Code Review"
+  short_description: "Audit Zevan contracts, security, guardrails, performance, and UI craft with a prioritized findings list"
+  default_prompt: "Use $zevan-code-review to review changes in the current worktree or branch and output a prioritized findings list."
 
 policy:
   allow_implicit_invocation: false

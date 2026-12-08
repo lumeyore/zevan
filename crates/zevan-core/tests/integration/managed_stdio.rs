@@ -1,4 +1,4 @@
-//! STDIO 作用域日志隔离、实时清空、数据目录自动创建、指纹校验、实例计数与常驻唤醒集成测试
+//! Integration tests for STDIO scoped log isolation, live truncation, data-dir creation, fingerprints, instances, and always-on wake.
 
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
@@ -86,7 +86,7 @@ async fn wave4a_p0_06_stdio_scoped_logs_isolated_and_live_truncate_effective() {
     assert!(g_text.contains("GLOBAL_ONLY_MARKER") && !g_text.contains("PROJECT_ONLY_MARKER"));
     assert!(p_text.contains("PROJECT_ONLY_MARKER") && !p_text.contains("GLOBAL_ONLY_MARKER"));
 
-    // 进程运行中清空全局日志，立即查回 0 条且不影响项目日志
+    // Clearing global logs while running returns 0 lines immediately without affecting project logs
     assert_eq!(
         h.admin_json(
             reqwest::Method::DELETE,
@@ -118,7 +118,7 @@ async fn wave4a_p0_06_stdio_scoped_logs_isolated_and_live_truncate_effective() {
 
 #[tokio::test]
 async fn wave4a_p1_01_p1_06_p1_07_p2_04_stdio_datadir_fingerprints_instances_and_always_on() {
-    // P1-06: 校验 catalog_fingerprint / runtime_fingerprint 与全局 Docker 模板变量拦截
+    // Verify catalog_fingerprint, runtime_fingerprint, and global Docker template variable validation
     let mut managed_def = UpstreamDef {
         transport: TransportKind::Http,
         url: Some("http://127.0.0.1:19910/mcp".into()),
@@ -171,7 +171,7 @@ async fn wave4a_p1_01_p1_06_p1_07_p2_04_stdio_datadir_fingerprints_instances_and
         assert!(bad_def.validate("bad-dk", true).is_err());
     }
 
-    // 真实网关环境验证 P1-01 / P1-07 / P2-04
+    // Verify data-dir creation, session-scoped manual start, instance controls, and always-on in a live gateway
     let script_dir = tempfile::tempdir().unwrap();
     let stdio_script = script_dir.path().join("stdio_dir.mjs");
     let managed_script = script_dir.path().join("managed_http.mjs");
@@ -228,7 +228,7 @@ async fn wave4a_p1_01_p1_06_p1_07_p2_04_stdio_datadir_fingerprints_instances_and
         DataPaths::from_root(h.data_dir.clone()).service_data_dir("global", "stdio-dir");
     assert!(!expected_stdio_dir.exists());
 
-    // P1-01: 启动 STDIO 自动创建 ${serviceDataDir}
+    // Starting STDIO automatically creates ${serviceDataDir}
     assert_eq!(
         h.admin_json(
             reqwest::Method::POST,
@@ -241,7 +241,7 @@ async fn wave4a_p1_01_p1_06_p1_07_p2_04_stdio_datadir_fingerprints_instances_and
     );
     assert!(expected_stdio_dir.is_dir());
 
-    // P1-07: share:session STDIO 手动启动不遗留 session:manual: 僵尸实例
+    // Manually starting a share:session STDIO upstream does not leave a lingering session:manual instance
     assert_eq!(
         h.admin_json(
             reqwest::Method::POST,
@@ -259,7 +259,7 @@ async fn wave4a_p1_01_p1_06_p1_07_p2_04_stdio_datadir_fingerprints_instances_and
             .contains("session:manual:")
     );
 
-    // 启动托管 HTTP 后校验实例总数、GET /instances 条目与 POST /instances/stop 停止
+    // Verify running instance totals, GET /instances entries, and POST /instances/stop after starting managed HTTP
     assert_eq!(
         h.admin_json(
             reqwest::Method::POST,
@@ -301,7 +301,7 @@ async fn wave4a_p1_01_p1_06_p1_07_p2_04_stdio_datadir_fingerprints_instances_and
         Some(LifecycleState::Sleeping)
     );
 
-    // P1-07: reap_idle_services 联动全局默认空闲时长
+    // Verify reap_idle_services honors global default idleStopMinutes
     assert_eq!(
         h.admin_json(
             reqwest::Method::POST,
@@ -323,7 +323,7 @@ async fn wave4a_p1_01_p1_06_p1_07_p2_04_stdio_datadir_fingerprints_instances_and
         1
     );
 
-    // 启用 always_on 托管服务后自动拉起
+    // Enabling an always_on managed service wakes it automatically
     let mut enable_always =
         h.gw.state
             .current_snapshot()

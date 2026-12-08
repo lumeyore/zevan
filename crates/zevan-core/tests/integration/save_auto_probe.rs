@@ -1,4 +1,4 @@
-//! 保存上游自动探测、工具缓存保护与自动路由用途说明优先级集成测试
+//! Integration tests for save-triggered auto-probing, catalog cache protection, and description priority in auto-routing.
 
 use std::{
     fs,
@@ -117,7 +117,7 @@ async fn save_upstream_auto_probe_and_routing_descriptions_e2e() {
             .expect("connect watch client");
     tokio::time::sleep(Duration::from_millis(120)).await;
 
-    // 创建带首尾空白 description 的项目 shop
+    // Create project shop with leading and trailing whitespace in description
     assert_eq!(
         h.admin_post(
             "/projects",
@@ -136,7 +136,7 @@ async fn save_upstream_auto_probe_and_routing_descriptions_e2e() {
         "核心零售交易与订单履约系统"
     );
 
-    // 新增 STDIO 与停用 HTTP 不探测，纯空白 description 省略
+    // Adding STDIO or disabled HTTP skips probing, and blank descriptions are omitted
     let create_stdio = h
         .admin_post(
             "/upstreams",
@@ -179,7 +179,7 @@ async fn save_upstream_auto_probe_and_routing_descriptions_e2e() {
             .is_none()
     );
 
-    // 新增启用 HTTP 上游 order-api，保存后自动探通并推 list_changed
+    // Adding enabled HTTP upstream order-api auto-probes and pushes list_changed
     let before_create = notify_counter.load(Ordering::SeqCst);
     let create_http = h
         .admin_post(
@@ -223,12 +223,12 @@ async fn save_upstream_auto_probe_and_routing_descriptions_e2e() {
     };
 
     let desc_1 = use_proj_desc(&auto_cli.peer().list_all_tools().await.unwrap());
-    assert!(desc_1.contains("用途: 核心零售交易与订单履约系统"));
+    assert!(desc_1.contains("purpose: 核心零售交易与订单履约系统"));
     assert!(
-        desc_1.contains("order-api (Order API) (1 工具)：服务端默认说明：查询历史订单与账单明细")
+        desc_1.contains("order-api (Order API) (1 tools): 服务端默认说明：查询历史订单与账单明细")
     );
 
-    // 编辑上游补手写 description 与新工具，自动重探推送通知并覆盖默认 instructions
+    // Editing upstream with manual description and new tool auto-reprobes, pushes notify, and overrides default instructions
     include_refund.store(true, Ordering::SeqCst);
     let before_edit = notify_counter.load(Ordering::SeqCst);
     let edit_http = h
@@ -268,11 +268,12 @@ async fn save_upstream_auto_probe_and_routing_descriptions_e2e() {
     );
     let desc_2 = use_proj_desc(&auto_cli.peer().list_all_tools().await.unwrap());
     assert!(
-        desc_2.contains("order-api (Order API) (2 工具)：手写优先说明：查询实时订单并执行售后退款")
+        desc_2
+            .contains("order-api (Order API) (2 tools): 手写优先说明：查询实时订单并执行售后退款")
             && !desc_2.contains("服务端默认说明")
     );
 
-    // 清空项目 description 推通知并从落盘 JSON 移除空字段
+    // Clearing project description pushes notification and removes the empty field from disk JSON
     let shop_cur = h.admin_get("/projects/shop").await;
     let before_proj_clear = notify_counter.load(Ordering::SeqCst);
     assert_eq!(
@@ -298,9 +299,9 @@ async fn save_upstream_auto_probe_and_routing_descriptions_e2e() {
     let shop_cleared: Value =
         serde_json::from_str(&fs::read_to_string(paths.project_file("shop")).unwrap()).unwrap();
     assert!(shop_cleared.get("description").is_none());
-    assert!(!use_proj_desc(&auto_cli.peer().list_all_tools().await.unwrap()).contains("用途:"));
+    assert!(!use_proj_desc(&auto_cli.peer().list_all_tools().await.unwrap()).contains("purpose:"));
 
-    // 关停上游后编辑转 failed，仍保留 2 项工具缓存并回退到 instructions 摘要
+    // Editing after upstream shutdown marks failed while preserving 2 cached tools and falling back to instructions summary
     up_shutdown.cancel();
     let _ = up_handle.await;
     let order_pre_off = h.admin_get("/upstreams/shop/order-api").await;

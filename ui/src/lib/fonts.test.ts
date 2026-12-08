@@ -6,12 +6,18 @@ import {
   findMatchingSystemFont,
   getCachedSystemFonts,
   loadAvailableSystemFonts,
+  localizeBrowserFontOptions,
   matchesDefaultFontQuery,
   normalizeBrowserFontData,
   resetSystemFontsCacheForTests,
 } from './fonts';
 import type { SystemFontOption } from './tauri';
-import { buildFontStack, DEFAULT_FONT_STACK, sanitizeCustomFontName } from './theme';
+import {
+  buildFontStack,
+  DEFAULT_FONT_STACK,
+  getDefaultFontStack,
+  sanitizeCustomFontName,
+} from './theme';
 
 const SAMPLE_FONTS: SystemFontOption[] = [
   { family: 'Microsoft YaHei', label: '微软雅黑', isCjk: true },
@@ -22,13 +28,24 @@ const SAMPLE_FONTS: SystemFontOption[] = [
 ];
 
 describe('fonts and font stack', () => {
-  it('defaults to Microsoft YaHei stack and prepends sanitized custom font', () => {
-    expect(DEFAULT_FONT_STACK.startsWith('"Microsoft YaHei UI", "Microsoft YaHei"')).toBe(true);
+  it('uses locale-aware default stacks and prepends sanitized custom font', () => {
+    expect(DEFAULT_FONT_STACK).toBe(getDefaultFontStack('en'));
+    expect(getDefaultFontStack('en').startsWith('"Segoe UI", -apple-system')).toBe(true);
+    expect(getDefaultFontStack('zh-CN').startsWith('"Microsoft YaHei UI", "PingFang SC"')).toBe(
+      true,
+    );
+    expect(getDefaultFontStack('ja').startsWith('"Yu Gothic UI", "Hiragino Sans"')).toBe(true);
+    expect(getDefaultFontStack('ko').startsWith('"Malgun Gothic", "Apple SD Gothic Neo"')).toBe(
+      true,
+    );
     expect(buildFontStack('')).toBe(DEFAULT_FONT_STACK);
     expect(buildFontStack('   ')).toBe(DEFAULT_FONT_STACK);
     expect(sanitizeCustomFontName(' "KaiTi"; ')).toBe('KaiTi');
-    expect(buildFontStack('JetBrainsMono NF')).toBe(
-      '"JetBrainsMono NF", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif',
+    expect(buildFontStack('JetBrainsMono NF', 'en')).toBe(
+      `"JetBrainsMono NF", ${getDefaultFontStack('en')}`,
+    );
+    expect(buildFontStack('JetBrainsMono NF', 'zh-CN')).toBe(
+      `"JetBrainsMono NF", ${getDefaultFontStack('zh-CN')}`,
     );
   });
 
@@ -39,9 +56,8 @@ describe('fonts and font stack', () => {
     );
     expect(sanitizeCustomFontName('  "KaiTi"\r\n\t\u0000\u001f\u007f;{}()\\  ')).toBe('KaiTi');
     expect(sanitizeCustomFontName('  "\\{}(),;\r\n\u0000\u007f"  ')).toBe('');
-    expect(buildFontStack('Foo\\"; }')).toBe(
-      '"Foo", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif',
-    );
+    expect(buildFontStack('Foo\\"; }')).toBe(`"Foo", ${DEFAULT_FONT_STACK}`);
+    expect(buildFontStack('Foo\\"; }', 'zh-CN')).toBe(`"Foo", ${getDefaultFontStack('zh-CN')}`);
     expect(buildFontStack('\\";{}()\r\n')).toBe(DEFAULT_FONT_STACK);
   });
 
@@ -63,9 +79,10 @@ describe('fonts and font stack', () => {
     expect(findMatchingSystemFont(SAMPLE_FONTS, '宋体')?.family).toBe('SimSun');
     expect(findMatchingSystemFont(SAMPLE_FONTS, 'HarmonyOS Sans SC')).toBeNull();
     expect(matchesDefaultFontQuery('')).toBe(true);
-    expect(matchesDefaultFontQuery('雅黑')).toBe(true);
-    expect(matchesDefaultFontQuery('yahei')).toBe(true);
-    expect(matchesDefaultFontQuery('默认')).toBe(true);
+    expect(matchesDefaultFontQuery('系统', 'zh-CN')).toBe(true);
+    expect(matchesDefaultFontQuery('默认', 'zh-CN')).toBe(true);
+    expect(matchesDefaultFontQuery('default', 'en')).toBe(true);
+    expect(matchesDefaultFontQuery('system', 'en')).toBe(true);
     expect(matchesDefaultFontQuery('Roboto')).toBe(false);
   });
 
@@ -102,6 +119,20 @@ describe('fonts and font stack', () => {
       isCjk: true,
     });
     expect(normalized[2].isCjk).toBe(false);
+
+    // Non-Chinese locales display native English family names instead of Simplified Chinese labels.
+    const enNormalized = normalizeBrowserFontData(
+      [{ family: 'Microsoft YaHei UI' }, { family: 'Noto Sans CJK SC' }, { family: 'Inter' }],
+      'en',
+    );
+    expect(enNormalized.map((item) => item.label)).toEqual([
+      'Microsoft YaHei UI',
+      'Noto Sans CJK SC',
+      'Inter',
+    ]);
+    expect(localizeBrowserFontOptions(normalized, 'browser-fallback', 'de')[0]?.label).toBe(
+      'Microsoft YaHei',
+    );
   });
 });
 
@@ -127,7 +158,7 @@ describe('font virtual list helpers and cache', () => {
       offsetY: 0,
     });
 
-    // 400 款字体首帧只挂载可视区 8 项 + 下方 4 项缓冲 = 12 项
+    // Initial frame mounts only 8 visible items + 4 overscan items below = 12 out of 400 fonts
     const firstFrame = computeVirtualWindow({
       totalCount: 400,
       itemHeight: 40,
@@ -143,7 +174,7 @@ describe('font virtual list helpers and cache', () => {
       offsetY: 0,
     });
 
-    // 中部滚动区间保持上下各 4 项缓冲
+    // Mid-list scroll keeps 4 overscan items above and below
     const middle = computeVirtualWindow({
       totalCount: 400,
       itemHeight: 40,
@@ -156,7 +187,7 @@ describe('font virtual list helpers and cache', () => {
     expect(middle.endIndex).toBe(111);
     expect(middle.offsetY).toBe(96 * 40);
 
-    // 滚动到底部不越界
+    // Scrolling to the bottom stays within bounds
     const bottom = computeVirtualWindow({
       totalCount: 400,
       itemHeight: 40,
@@ -170,7 +201,7 @@ describe('font virtual list helpers and cache', () => {
   });
 
   it('computes scroll offsets for center initial focus and nearest keyboard navigation', () => {
-    // 选中项位于首屏时不强制滚动
+    // Do not force-scroll when selected item is already in initial viewport
     expect(
       computeScrollTopForIndex({
         index: 2,
@@ -184,7 +215,7 @@ describe('font virtual list helpers and cache', () => {
       }),
     ).toBe(0);
 
-    // 选中项在列表中部时居中定位
+    // Center selected item when it lies in the middle of the list
     expect(
       computeScrollTopForIndex({
         index: 100,
@@ -198,7 +229,7 @@ describe('font virtual list helpers and cache', () => {
       }),
     ).toBe(3870);
 
-    // 键盘向下超出可视底边时对齐底部
+    // Align to bottom when moving down past the visible bottom edge via keyboard
     expect(
       computeScrollTopForIndex({
         index: 10,
@@ -212,7 +243,7 @@ describe('font virtual list helpers and cache', () => {
       }),
     ).toBe(140);
 
-    // 键盘向上超出可视顶边时对齐顶部
+    // Align to top when moving up past the visible top edge via keyboard
     expect(
       computeScrollTopForIndex({
         index: 2,
@@ -226,7 +257,7 @@ describe('font virtual list helpers and cache', () => {
       }),
     ).toBe(80);
 
-    // 已在可视区内时保持当前位置不变
+    // Preserve current scroll position when item is already visible
     expect(
       computeScrollTopForIndex({
         index: 4,

@@ -1,4 +1,5 @@
 import type { TransportKind } from '@/lib/api';
+import { formatPlural, translate } from '@/lib/locale-store';
 import {
   type ParsedServiceCandidate,
   parseSingleUpstreamJson,
@@ -46,13 +47,13 @@ const GENERIC_SEGMENTS = new Set(
   'mcp sse api v1 v2 server servers index main app dist build src bin www localhost'.split(' '),
 );
 
-/** 判断命令或参数是否包含换行符 */
+/** Check whether command or arguments contain newlines */
 export function hasMultilineCommandArgs(command: string, args: readonly string[]): boolean {
   if (/[\r\n]/.test(command)) return true;
   return args.some((arg) => /[\r\n]/.test(arg));
 }
 
-/** 将单行命令行按 shell 引号与 Windows 路径兼容规则拆分为参数数组 */
+/** Split a single-line command into args using shell quoting and Windows path compatibility rules */
 export function tokenizeCommandLine(input: string): string[] {
   const tokens: string[] = [];
   let current = '';
@@ -140,7 +141,7 @@ export function tokenizeCommandLine(input: string): string[] {
   return tokens;
 }
 
-/** 拆分单行命令为启动命令与参数列表 */
+/** Split a single-line command into executable and argument list */
 export function splitCommandLine(input: string): { command: string; args: string[] } {
   const tokens = tokenizeCommandLine(input);
   if (tokens.length === 0) {
@@ -149,7 +150,7 @@ export function splitCommandLine(input: string): { command: string; args: string
   return { command: tokens[0], args: tokens.slice(1) };
 }
 
-/** 按可逆规则为含空格、引号或尾反斜杠的命令参数加引号 */
+/** Reversibly quote command arguments containing spaces, quotes, or trailing backslashes */
 export function quoteCommandToken(token: string): string {
   if (token === '') return '""';
   if (!/[\s"']|\\$/.test(token)) return token;
@@ -157,7 +158,7 @@ export function quoteCommandToken(token: string): string {
   return `"${escaped}"`;
 }
 
-/** 将命令与参数数组无损格式化为单行命令文本 */
+/** Losslessly format executable and argument array into a single-line command */
 export function formatCommandLine(command: string, args: readonly string[]): string {
   const cleanCmd = command.trim();
   if (!cleanCmd && args.length === 0) return '';
@@ -165,7 +166,7 @@ export function formatCommandLine(command: string, args: readonly string[]): str
   return tokens.map(quoteCommandToken).join(' ');
 }
 
-/** 缩短超长文件路径标签文本，保留根前缀与末两段路径 */
+/** Shorten long file path labels while preserving root prefix and trailing two segments */
 export function formatCommandChipDisplay(raw: string, maxLen = 56): string {
   if (raw.length <= maxLen) return raw;
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(raw)) return raw;
@@ -227,13 +228,13 @@ export function formatCommandChipDisplay(raw: string, maxLen = 56): string {
   return fallback.length < raw.length ? fallback : raw;
 }
 
-/** 提取路径基名并去掉常见可执行后缀 */
+/** Extract path basename and strip common executable extensions */
 function baseExecutableName(raw: string): string {
   const leaf = raw.split(/[/\\]/).filter(Boolean).pop() ?? raw;
   return leaf.replace(/\.(?:exe|cmd|bat|ps1|sh|mjs|cjs|js|ts|py)$/i, '');
 }
 
-/** 将包名或脚本名清洗为建议服务 slug */
+/** Sanitize a package or script name into a suggested service slug */
 function slugFromPackageOrPath(raw: string): string | null {
   let clean = raw.trim();
   if (!clean) return null;
@@ -252,7 +253,7 @@ function slugFromPackageOrPath(raw: string): string | null {
   return suggestUpstreamSlug(stripped || candidate) || null;
 }
 
-/** 从命令与参数列表推断建议服务名称 */
+/** Infer a suggested service name from command and argument list */
 export function inferServiceNameFromCommand(
   command: string,
   args: readonly string[],
@@ -281,7 +282,7 @@ export function inferServiceNameFromCommand(
   return slugFromPackageOrPath(cmdBase);
 }
 
-/** 从远端 URL 推断建议服务名称 */
+/** Infer a suggested service name from a remote URL */
 export function inferServiceNameFromUrl(rawUrl: string): string | null {
   try {
     const parsed = new URL(rawUrl);
@@ -311,13 +312,13 @@ export function inferServiceNameFromUrl(rawUrl: string): string | null {
   return null;
 }
 
-/** 判断 URL 是否默认指向旧版 SSE 端点 */
+/** Check whether a URL defaults to a legacy SSE endpoint */
 function inferRemoteTransport(url: string): 'http' | 'sse' {
   const withoutQuery = url.split(/[?#]/)[0] ?? url;
   return withoutQuery.replace(/\/+$/, '').toLowerCase().endsWith('/sse') ? 'sse' : 'http';
 }
 
-/** 尝试解析 curl 命令中的 URL 与请求头 */
+/** Parse URL and request headers from a curl command */
 function parseCurlCommand(raw: string): SmartPasteResult | null {
   const joined = raw.replace(/\\\r?\n/g, ' ').trim();
   const tokens = tokenizeCommandLine(joined);
@@ -350,18 +351,25 @@ function parseCurlCommand(raw: string): SmartPasteResult | null {
   const transportLabel = transport === 'sse' ? 'SSE' : 'Streamable HTTP';
   const summary =
     headerCount > 0
-      ? `已识别 ${transportLabel} · ${headerCount} 项 Header`
-      : `已识别 ${transportLabel} 地址`;
+      ? formatPlural(
+          headerCount,
+          {
+            one: translate('upstreamsForm.paste.urlWithHeadersOne'),
+            other: translate('upstreamsForm.paste.urlWithHeadersOther'),
+          },
+          { transport: transportLabel, count: headerCount },
+        )
+      : translate('upstreamsForm.paste.urlSimple', { transport: transportLabel });
   return { kind: 'url', transport, url, headers, suggestedName, summary };
 }
 
-/** 格式化协议短标签供智能粘贴提示复用 */
+/** Format short transport protocol label for smart-paste hints */
 function formatTransportShort(transport: TransportKind): string {
   if (transport === 'stdio') return 'STDIO';
   return transport === 'sse' ? 'SSE' : 'Streamable HTTP';
 }
 
-/** 智能识别剪贴板中的 MCP JSON、URL、curl 或单行 STDIO 命令 */
+/** Auto-detect MCP JSON, URL, curl, or single-line STDIO command from clipboard text */
 export function parseSmartPasteInput(raw: string): SmartPasteResult | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -376,7 +384,9 @@ export function parseSmartPasteInput(raw: string): SmartPasteResult | null {
         candidate: parsed.item,
         totalCandidates: 1,
         rawJson: trimmed,
-        summary: name ? `已识别 MCP 配置 · ${name}（${tLabel}）` : `已识别 ${tLabel} JSON 配置`,
+        summary: name
+          ? translate('upstreamsForm.paste.jsonWithName', { name, transport: tLabel })
+          : translate('upstreamsForm.paste.jsonGeneric', { transport: tLabel }),
       };
     }
     if (parsed.kind === 'multi' && parsed.candidates[0]) {
@@ -388,7 +398,10 @@ export function parseSmartPasteInput(raw: string): SmartPasteResult | null {
           candidate: picked.selected,
           totalCandidates: parsed.candidates.length,
           rawJson: trimmed,
-          summary: `检测到 ${parsed.candidates.length} 个服务，已填入 ${name}`,
+          summary: translate('upstreamsForm.paste.jsonMulti', {
+            count: parsed.candidates.length,
+            name,
+          }),
         };
       }
     }
@@ -405,7 +418,12 @@ export function parseSmartPasteInput(raw: string): SmartPasteResult | null {
       url: trimmed,
       headers: {},
       suggestedName,
-      summary: suggestedName ? `已识别 ${tLabel} · ${suggestedName}` : `已识别 ${tLabel} 地址`,
+      summary: suggestedName
+        ? translate('upstreamsForm.paste.urlWithName', {
+            transport: tLabel,
+            name: suggestedName,
+          })
+        : translate('upstreamsForm.paste.urlSimple', { transport: tLabel }),
     };
   }
 
@@ -456,9 +474,33 @@ export function parseSmartPasteInput(raw: string): SmartPasteResult | null {
 
   const suggestedName = inferServiceNameFromCommand(command, args);
   const envCount = Object.keys(env).length;
-  const parts = [`已识别 STDIO · ${baseExecutableName(command) || command}`];
-  if (args.length > 0) parts.push(`${args.length} 项参数`);
-  if (envCount > 0) parts.push(`${envCount} 项环境变量`);
+  const parts = [
+    translate('upstreamsForm.paste.cmdBase', { command: baseExecutableName(command) || command }),
+  ];
+  if (args.length > 0) {
+    parts.push(
+      formatPlural(
+        args.length,
+        {
+          one: translate('upstreamsForm.paste.cmdArgsOne'),
+          other: translate('upstreamsForm.paste.cmdArgsOther'),
+        },
+        { count: args.length },
+      ),
+    );
+  }
+  if (envCount > 0) {
+    parts.push(
+      formatPlural(
+        envCount,
+        {
+          one: translate('upstreamsForm.paste.cmdEnvOne'),
+          other: translate('upstreamsForm.paste.cmdEnvOther'),
+        },
+        { count: envCount },
+      ),
+    );
+  }
 
   return {
     kind: 'command',
@@ -466,6 +508,6 @@ export function parseSmartPasteInput(raw: string): SmartPasteResult | null {
     args,
     env,
     suggestedName,
-    summary: parts.join('，'),
+    summary: parts.join(translate('upstreamsForm.paste.listSep')),
   };
 }

@@ -3,54 +3,54 @@ import type { ManagedDockerConfig } from "./ManagedDockerConfig";
 import type { ManagedRuntimeKind } from "./ManagedRuntimeKind";
 
 /**
- * HTTP/SSE 上游生命周期托管配置
+ * Lifecycle management configuration for HTTP/SSE upstreams.
  */
 export type ManagedUpstreamConfig = { 
 /**
- * 是否启用托管
+ * Whether lifecycle management is enabled.
  */
 enabled: boolean, 
 /**
- * 运行时类型
+ * Managed runtime kind.
  */
 runtime: ManagedRuntimeKind, 
 /**
- * 启动命令或包名
+ * Launch command or package name.
  */
 command?: string | null, 
 /**
- * 命令行参数列表
+ * Command-line arguments.
  */
 args?: Array<string>, 
 /**
- * 工作目录路径
+ * Working directory path.
  */
 cwd?: string | null, 
 /**
- * 环境变量映射表
+ * Environment variables map.
  */
 env?: { [key in string]: string }, 
 /**
- * Docker 子配置
+ * Docker runtime sub-configuration.
  */
 docker?: ManagedDockerConfig | null, 
 /**
- * 健康探活地址
+ * Readiness probe URL.
  */
 readyUrl?: string | null, 
 /**
- * 启动就绪超时秒数
+ * Startup readiness timeout in seconds.
  */
 startTimeoutSec?: number, 
 /**
- * 停止宽限秒数
+ * Graceful stop timeout in seconds.
  */
 stopGraceSec?: number, 
 /**
- * 崩溃自动重启开关
+ * Whether to auto-restart on unexpected exit.
  */
 autoRestart?: boolean, 
 /**
- * 最大自动重启次数
+ * Maximum consecutive auto-restart attempts.
  */
 maxRestarts?: number, };

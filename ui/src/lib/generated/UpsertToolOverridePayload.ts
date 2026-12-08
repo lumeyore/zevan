@@ -2,6 +2,6 @@
 import type { OverrideScopeType } from "./OverrideScopeType";
 
 /**
- * 单工具覆写保存请求体
+ * Request body for saving a single tool override.
  */
 export type UpsertToolOverridePayload = { revision?: string | null, scopeType: OverrideScopeType, scopeId?: string | null, aliasSuffix?: string | null, description?: string | null, previewClientId?: string | null, };

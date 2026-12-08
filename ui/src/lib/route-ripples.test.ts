@@ -555,7 +555,7 @@ describe('route-ripples math contract', () => {
     expect(hubTag.textContent).toBe('fs · new_tool');
     expect(footLog.textContent).toContain('new_tool');
 
-    // 实时任务中途断开时还原底栏默认文本
+    // Restore default footer text when a live task disconnects mid-flight
     const liveJobs = [
       makeFlightJob({ id: 'live-drop-1', finished: false, durationMs: 0, finishedElapsed: null }),
     ];
@@ -660,7 +660,7 @@ describe('route-ripples math contract', () => {
     expect(cPort.style.borderColor).toBe('');
     expect(sPort.style.borderColor).toBe('');
 
-    // 等待态中途断开立即清理并还原状态文案
+    // Clean up immediately and restore status label when disconnected while waiting
     jobs.push(
       makeFlightJob({
         id: 'call-disconnect',
@@ -720,7 +720,7 @@ describe('route-ripples math contract', () => {
       });
     };
 
-    // 场景一：同一客户端并发调用两个不同服务
+    // Scenario 1: single client concurrently calls two distinct services
     const job1 = makeFlightJob({
       id: 'shared-left-1',
       clientId: 'cli-a',
@@ -767,7 +767,7 @@ describe('route-ripples math contract', () => {
     expect(sharedLeft).toHaveLength(0);
     expect(strokes).toHaveLength(0);
 
-    // 场景二：不同客户端并发调用同一服务
+    // Scenario 2: distinct clients concurrently call the same service
     const jobA = makeFlightJob({ id: 'shared-right-a', clientId: 'cli-a', serverLabel: 'srv-x' });
     const jobB = makeFlightJob({
       id: 'shared-right-b',
@@ -798,7 +798,7 @@ describe('route-ripples math contract', () => {
     expect(sharedRight).toHaveLength(0);
     expect(strokes).toHaveLength(0);
 
-    // 场景三：策略拦截调用仅点亮左侧入站路径
+    // Scenario 3: policy-blocked call lights up only the inbound left path
     const blockedJobs = [
       makeFlightJob({
         id: 'blocked-call',

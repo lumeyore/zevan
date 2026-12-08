@@ -1,0 +1,534 @@
+import {
+  ArrowsClockwise,
+  CaretDown,
+  Copy,
+  Lightning,
+  MagnifyingGlass,
+  PencilSimple,
+  Plus,
+} from '@phosphor-icons/react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuLabel,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from '@/components/motion/context-menu';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { getPopoverMotionProps } from '@/components/ui/overlays';
+import { UpstreamIcon } from '@/components/upstream-icon';
+import { UpstreamVisibilityBadge } from '@/components/upstream-status-badge';
+import type { UpstreamSummary } from '@/lib/api';
+import {
+  formatTokensK,
+  formatTokensTooltip,
+  formatUpstreamEndpoint,
+  SERVICE_TOKEN_WARN_THRESHOLD,
+} from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
+import { resolveProjectColorHex } from '@/lib/palette';
+import { copyWithToast } from '@/lib/toast';
+import type { UpstreamScopeGroup, UpstreamScopeGroupMeta } from '@/lib/upstream-groups';
+import {
+  getUpstreamStatusMeta,
+  resolveUpstreamHealth,
+  type ScopedOfflineSummary,
+  type UpstreamHealthCounts,
+} from '@/lib/upstream-health';
+import { cn } from '@/lib/utils';
+
+export interface UpstreamSidebarListProps {
+  items: UpstreamSummary[];
+  filtered: UpstreamSummary[];
+  groupedFiltered: UpstreamScopeGroup[];
+  activeSummary: UpstreamSummary | null;
+  projectScopes: string[];
+  projectMetaMap: ReadonlyMap<string, UpstreamScopeGroupMeta>;
+  scopeFilter: string;
+  isProjectScopeActive: boolean;
+  managedFilter: 'all' | 'managed' | 'unmanaged';
+  managedUpstreamCount: number;
+  globalUpstreamCount: number;
+  projectUpstreamCount: number;
+  query: string;
+  offlineScopeSummary: ScopedOfflineSummary;
+  recheckingOffline: boolean;
+  healthSummary: UpstreamHealthCounts;
+  onScopeFilterChange: (next: string) => void;
+  onManagedFilterChange: (next: 'all' | 'managed' | 'unmanaged') => void;
+  onQueryChange: (next: string) => void;
+  onAddService: () => void;
+  onRecheckOffline: () => void;
+  onSelectItem: (item: UpstreamSummary) => void;
+  onEditItem: (scope: string, name: string) => void;
+  onTestItem: (scope: string, name: string) => void;
+}
+
+/** Render left-pane service filter controls, grouped list, and footer health summary */
+export function UpstreamSidebarList({
+  items,
+  filtered,
+  groupedFiltered,
+  activeSummary,
+  projectScopes,
+  projectMetaMap,
+  scopeFilter,
+  isProjectScopeActive,
+  managedFilter,
+  managedUpstreamCount,
+  globalUpstreamCount,
+  projectUpstreamCount,
+  query,
+  offlineScopeSummary,
+  recheckingOffline,
+  healthSummary,
+  onScopeFilterChange,
+  onManagedFilterChange,
+  onQueryChange,
+  onAddService,
+  onRecheckOffline,
+  onSelectItem,
+  onEditItem,
+  onTestItem,
+}: UpstreamSidebarListProps) {
+  const { t, plural } = useI18n();
+  const reduce = useReducedMotion();
+  const [managedMenuOpen, setManagedMenuOpen] = useState(false);
+  const managedMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!managedMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (managedMenuRef.current && !managedMenuRef.current.contains(e.target as Node)) {
+        setManagedMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setManagedMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [managedMenuOpen]);
+
+  return (
+    <aside className="flex w-full shrink-0 flex-col border-b border-border bg-card-subtle/35 md:w-[17rem] md:border-r md:border-b-0">
+      <div className="shrink-0 space-y-2 border-b border-border px-3 py-2.5 select-none">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5 text-[0.78125rem]">
+            <span className="font-semibold text-foreground">
+              {t('upstreams.page.sidebarTitle')}
+            </span>
+            <span className="inline-flex items-center rounded-[6px] border border-border bg-card px-1.5 py-[1px] text-[0.6875rem] font-medium tabular-nums text-ink-2">
+              {filtered.length}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <div ref={managedMenuRef} className="relative">
+              <button
+                type="button"
+                aria-expanded={managedMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => setManagedMenuOpen((v) => !v)}
+                className={cn(
+                  'inline-flex h-6.5 items-center gap-1 rounded-[7px] border px-2 text-[0.6875rem] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer select-none',
+                  managedFilter !== 'all'
+                    ? 'border-border-strong bg-card text-foreground'
+                    : 'border-border bg-card/80 text-ink-2 hover:border-border-strong hover:text-foreground',
+                )}
+              >
+                <span>
+                  {managedFilter === 'managed'
+                    ? t('upstreams.page.sourceManaged')
+                    : managedFilter === 'unmanaged'
+                      ? t('upstreams.page.sourceUnmanaged')
+                      : t('upstreams.page.sourceAll')}
+                </span>
+                <CaretDown
+                  weight="bold"
+                  className={cn(
+                    'size-2.5 text-ink-3 transition-transform',
+                    managedMenuOpen && 'rotate-180',
+                  )}
+                />
+              </button>
+              <AnimatePresence>
+                {managedMenuOpen && (
+                  <motion.div
+                    key="managed-filter-menu"
+                    role="menu"
+                    aria-label={t('upstreams.page.sourceFilterAria')}
+                    {...getPopoverMotionProps(reduce)}
+                    className="absolute right-0 top-[calc(100%+4px)] z-40 min-w-[132px] w-max max-w-[15rem] origin-top-right rounded-[10px] border border-border-strong bg-popover p-1 text-popover-foreground shadow-[0_10px_28px_-8px_rgba(15,23,42,0.2)] dark:shadow-[0_12px_32px_-8px_rgba(0,0,0,0.65)]"
+                  >
+                    {(
+                      [
+                        { value: 'all', label: t('upstreams.page.sourceAll'), count: items.length },
+                        {
+                          value: 'managed',
+                          label: t('upstreams.page.sourceManaged'),
+                          count: managedUpstreamCount,
+                        },
+                        {
+                          value: 'unmanaged',
+                          label: t('upstreams.page.sourceUnmanaged'),
+                          count: items.length - managedUpstreamCount,
+                        },
+                      ] as const
+                    ).map((opt) => {
+                      const active = managedFilter === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            onManagedFilterChange(opt.value);
+                            setManagedMenuOpen(false);
+                          }}
+                          className={cn(
+                            'flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1 text-[0.71875rem] transition-colors focus-visible:outline-none focus-visible:bg-surface-hover cursor-pointer',
+                            active
+                              ? 'bg-card-subtle font-semibold text-foreground'
+                              : 'text-ink-2 hover:bg-surface-hover hover:text-foreground',
+                          )}
+                        >
+                          <span className="whitespace-nowrap">{opt.label}</span>
+                          <span className="tabular-nums text-ink-3">{opt.count}</span>
+                        </button>
+                      );
+                    })}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+            <Button
+              size="xs"
+              onClick={onAddService}
+              className="h-6.5 shrink-0 rounded-[7px] px-2 text-[0.71875rem]"
+            >
+              <Plus weight="bold" className="size-3" />
+              {t('upstreams.page.addShort')}
+            </Button>
+          </div>
+        </div>
+
+        <div className="relative">
+          <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-ink-3" />
+          <Input
+            value={query}
+            onChange={(e) => onQueryChange(e.target.value)}
+            placeholder={t('upstreams.page.searchPlaceholder')}
+            className="h-7.5 w-full rounded-[7px] bg-card pl-8 text-[0.75rem]"
+          />
+        </div>
+
+        <div
+          role="tablist"
+          aria-label={t('upstreams.page.scopeFilterAria')}
+          className="flex items-center gap-0.5 rounded-[8px] border border-border bg-card p-0.5 text-[0.71875rem]"
+        >
+          {(
+            [
+              ['all', t('upstreams.page.scopeAll'), items.length, scopeFilter === 'all'],
+              ['global', t('common.global'), globalUpstreamCount, scopeFilter === 'global'],
+              [
+                'project',
+                t('upstreams.page.scopeProject'),
+                projectUpstreamCount,
+                isProjectScopeActive,
+              ],
+            ] as const
+          ).map(([value, label, count, active]) => (
+            <button
+              key={value}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              title={`${label} (${count})`}
+              onClick={() => onScopeFilterChange(value)}
+              className={cn(
+                'min-w-0 flex-auto truncate whitespace-nowrap rounded-[6px] px-1.5 py-1 text-center transition-colors cursor-pointer tabular-nums',
+                active
+                  ? 'bg-card-subtle font-semibold text-foreground shadow-[var(--nav-shadow)]'
+                  : 'font-medium text-ink-2 hover:text-foreground',
+              )}
+            >
+              {label} ({count})
+            </button>
+          ))}
+        </div>
+
+        {isProjectScopeActive && projectScopes.length > 1 && (
+          <div className="flex flex-wrap items-center gap-1 pt-0.5">
+            <button
+              type="button"
+              onClick={() => onScopeFilterChange('project')}
+              className={cn(
+                'rounded-[6px] border px-1.5 py-0.5 text-[0.6875rem] transition-colors cursor-pointer',
+                scopeFilter === 'project'
+                  ? 'border-border-strong bg-card font-semibold text-foreground'
+                  : 'border-transparent text-ink-2 hover:bg-card/70 hover:text-foreground',
+              )}
+            >
+              {t('upstreams.page.allProjects')}
+            </button>
+            {projectScopes.map((sc) => (
+              <button
+                key={sc}
+                type="button"
+                onClick={() => onScopeFilterChange(sc)}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-[6px] border px-1.5 py-0.5 text-[0.6875rem] transition-colors cursor-pointer',
+                  scopeFilter === sc
+                    ? 'border-border-strong bg-card font-semibold text-foreground'
+                    : 'border-transparent text-ink-2 hover:bg-card/70 hover:text-foreground',
+                )}
+              >
+                <span
+                  className="size-1.5 shrink-0 rounded-full"
+                  style={{
+                    backgroundColor: resolveProjectColorHex(projectMetaMap.get(sc)?.color),
+                  }}
+                />
+                <span className="max-w-[7rem] truncate">{projectMetaMap.get(sc)?.name || sc}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {(offlineScopeSummary.offlineCount > 0 || recheckingOffline) && (
+          <div className="flex h-[30px] items-center justify-between gap-2 rounded-[7px] border border-orange-500/30 bg-orange-500/[0.08] pr-1.5 pl-2.5 text-[0.71875rem] dark:border-orange-400/25 dark:bg-orange-400/[0.10]">
+            <span className="inline-flex min-w-0 items-center gap-1.5 truncate font-medium tabular-nums text-[#ea580c] dark:text-orange-300">
+              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-[#ea580c]" />
+              <span className="truncate">
+                {plural(
+                  offlineScopeSummary.offlineCount,
+                  {
+                    one: t('upstreams.page.offlineCountOne'),
+                    other: t('upstreams.page.offlineCountOther'),
+                  },
+                  { count: offlineScopeSummary.offlineCount },
+                )}
+              </span>
+            </span>
+            {(offlineScopeSummary.recheckableRemoteCount > 0 || recheckingOffline) && (
+              <button
+                type="button"
+                disabled={recheckingOffline}
+                onClick={onRecheckOffline}
+                className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[5px] border border-orange-500/35 bg-card px-2 text-[0.6875rem] font-medium text-[#ea580c] transition-colors hover:bg-surface-hover disabled:opacity-50 dark:border-orange-400/35 dark:text-orange-200 cursor-pointer"
+              >
+                <ArrowsClockwise className={cn('size-3', recheckingOffline && 'animate-spin')} />
+                <span>
+                  {recheckingOffline ? t('upstreams.page.rechecking') : t('upstreams.page.recheck')}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="flex flex-1 flex-col gap-2 overflow-y-auto px-1.5 pt-2 pb-3.5">
+        {filtered.length === 0 ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 px-3 py-8 text-center text-[0.75rem] text-ink-3">
+            <span>{t('upstreams.page.emptyFiltered')}</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={() => {
+                onScopeFilterChange('all');
+                onManagedFilterChange('all');
+                onQueryChange('');
+              }}
+              className="rounded-[6px]"
+            >
+              {t('upstreams.tools.resetFilters')}
+            </Button>
+          </div>
+        ) : (
+          groupedFiltered.map((group, groupIndex) => (
+            <div
+              key={group.key}
+              data-scope-group={group.scope}
+              className={cn(
+                'flex flex-col gap-0.5',
+                group.showHeader && groupIndex > 0 && 'border-t border-border/70 pt-2',
+              )}
+            >
+              {group.showHeader && (
+                <div className="flex items-center justify-between gap-2 px-2 pt-0.5 pb-1 select-none">
+                  <span
+                    className={cn(
+                      'inline-flex min-w-0 items-center gap-1.5 text-[0.6875rem] font-semibold',
+                      group.isProject ? 'text-ink-2' : 'text-ink-3',
+                    )}
+                  >
+                    {group.isProject && (
+                      <span
+                        aria-hidden="true"
+                        className="size-1.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: group.colorHex }}
+                      />
+                    )}
+                    <span className="truncate">{group.label}</span>
+                  </span>
+                  <span className="shrink-0 text-[0.6875rem] tabular-nums text-ink-3">
+                    {group.items.length}
+                  </span>
+                </div>
+              )}
+
+              {group.items.map((u) => {
+                const key = `${u.scope}/${u.name}`;
+                const isSelected = Boolean(
+                  activeSummary && `${activeSummary.scope}/${activeSummary.name}` === key,
+                );
+                const endpoint = formatUpstreamEndpoint({
+                  transport: u.transport,
+                  command: u.definition.command,
+                  args: u.definition.args,
+                  url: u.definition.url,
+                });
+                const health = resolveUpstreamHealth(u);
+                const statusMeta = getUpstreamStatusMeta(
+                  u.enabled ? u.status : 'disabled',
+                  u.transport,
+                  u.managed,
+                );
+
+                return (
+                  <ContextMenu key={key}>
+                    <ContextMenuTrigger>
+                      <button
+                        type="button"
+                        aria-current={isSelected ? 'true' : undefined}
+                        onClick={() => onSelectItem(u)}
+                        className={cn(
+                          'relative flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left transition-colors cursor-pointer',
+                          isSelected
+                            ? 'bg-[#ECEEF2] dark:bg-[#242730]'
+                            : 'hover:bg-surface-hover/70 dark:hover:bg-white/[0.045]',
+                        )}
+                      >
+                        <span className="shrink-0">
+                          <UpstreamIcon
+                            icon={u.icon ?? u.definition.icon}
+                            size="sm"
+                            className={
+                              isSelected
+                                ? 'border-border-strong bg-card text-foreground dark:bg-white/[0.08]'
+                                : undefined
+                            }
+                          />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-[0.78125rem] font-semibold text-foreground">
+                              {u.title || u.name}
+                            </span>
+                            {Boolean(u.managed || u.definition.managed?.enabled) && (
+                              <span className="shrink-0 rounded-[4px] border border-border bg-card-subtle px-1 py-0 text-[0.59375rem] font-medium text-ink-2">
+                                {t('upstreams.page.managedTag')}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 flex items-center justify-between gap-1.5">
+                            {health === 'disabled' ? (
+                              <span className="truncate text-[0.6875rem] text-ink-3">
+                                {t('status.disabled')}
+                              </span>
+                            ) : health === 'unprobed' ? (
+                              <span className="truncate text-[0.6875rem] text-ink-3">
+                                {t('status.unprobed')}
+                              </span>
+                            ) : (
+                              <span
+                                title={formatTokensTooltip(u.estimatedTokens ?? 0)}
+                                className="truncate text-[0.6875rem] tabular-nums text-ink-3"
+                              >
+                                {plural(
+                                  u.exposedTools,
+                                  {
+                                    one: t('upstreams.page.toolsCountPrefixOne'),
+                                    other: t('upstreams.page.toolsCountPrefixOther'),
+                                  },
+                                  { count: u.exposedTools },
+                                )}
+                                <span
+                                  className={cn(
+                                    u.enabled &&
+                                      (u.estimatedTokens ?? 0) >= SERVICE_TOKEN_WARN_THRESHOLD &&
+                                      'font-medium text-amber-700 dark:text-amber-300',
+                                  )}
+                                >
+                                  {formatTokensK(u.estimatedTokens ?? 0)}
+                                </span>
+                              </span>
+                            )}
+                            <UpstreamVisibilityBadge
+                              agents={u.agents ?? u.definition?.agents}
+                              compact
+                              selected={isSelected}
+                            />
+                          </div>
+                        </div>
+                        <span
+                          role="img"
+                          title={statusMeta.label}
+                          aria-label={statusMeta.label}
+                          className={cn('size-[7px] shrink-0 rounded-full', statusMeta.dotClass)}
+                        />
+                      </button>
+                    </ContextMenuTrigger>
+                    <ContextMenuContent>
+                      <ContextMenuLabel>{u.title || u.name}</ContextMenuLabel>
+                      <ContextMenuItem onSelect={() => onEditItem(u.scope, u.name)}>
+                        <PencilSimple className="size-3.5" />
+                        {t('upstreams.page.editConfig')}
+                      </ContextMenuItem>
+                      <ContextMenuItem onSelect={() => onTestItem(u.scope, u.name)}>
+                        <Lightning weight="regular" className="size-3.5" />
+                        {t('upstreams.tools.testConnection')}
+                      </ContextMenuItem>
+                      <ContextMenuSeparator />
+                      <ContextMenuItem
+                        disabled={!endpoint}
+                        onSelect={() =>
+                          void copyWithToast(endpoint, t('upstreams.page.copiedMaskedEndpoint'))
+                        }
+                      >
+                        <Copy className="size-3.5" />
+                        {t('upstreams.page.copyEndpoint')}
+                      </ContextMenuItem>
+                    </ContextMenuContent>
+                  </ContextMenu>
+                );
+              })}
+            </div>
+          ))
+        )}
+      </div>
+
+      <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border bg-card-subtle/60 px-3 py-2 text-[0.71875rem] tabular-nums text-ink-3">
+        <span>{t('upstreams.page.footerRunning', { count: healthSummary.running })}</span>
+        <span>{t('upstreams.page.footerReady', { count: healthSummary.ready })}</span>
+        <span
+          className={cn(
+            healthSummary.offline > 0 && 'font-medium text-[#ea580c] dark:text-orange-400',
+          )}
+        >
+          {t('upstreams.page.footerOffline', { count: healthSummary.offline })}
+        </span>
+      </div>
+    </aside>
+  );
+}

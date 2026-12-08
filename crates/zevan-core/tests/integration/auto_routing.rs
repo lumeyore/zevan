@@ -1,4 +1,4 @@
-//! 自动项目路由索引、元工具切换回退与直调拓扑事件顺序集成测试
+//! Integration tests for auto-routing project index, meta-tool switching/fallback, and direct-call topology event order.
 
 use std::{fs, time::Duration};
 
@@ -13,7 +13,7 @@ use crate::harness::{
     write_stdio_mcp_script,
 };
 
-/// 断言事件流中先广播项目连接事件、再广播对应上游调用开始事件
+/// Asserts that the event stream broadcasts project connection before the corresponding upstream call start.
 fn assert_connected_before_call_started(
     ev_rx: &mut tokio::sync::broadcast::Receiver<GatewayEvent>,
     expected_project: &str,
@@ -57,7 +57,7 @@ fn assert_connected_before_call_started(
     );
 }
 
-/// 校验默认 `/gateway` 自动路由索引、元工具与拓扑联动及显式项目入口隔离
+/// Verifies default `/gateway` auto-routing index, meta-tools, topology updates, and isolated project entry.
 #[tokio::test]
 async fn auto_mode_project_index_activation_fallback_and_topology_verification() {
     let temp_dir = tempfile::tempdir().unwrap();
@@ -143,7 +143,7 @@ async fn auto_mode_project_index_activation_fallback_and_topology_verification()
         h.assert_probe_ok(scope, name).await;
     }
 
-    // 显式项目入口硬隔离
+    // Strict isolation for explicit project entry
     let mut isolated = connect_agent(&h.gateway_url(Some("NOVA")), &h.entry_token, "qoder")
         .await
         .expect("connect explicit project");
@@ -154,7 +154,7 @@ async fn auto_mode_project_index_activation_fallback_and_topology_verification()
     let _ = isolated.close().await;
     tokio::time::sleep(Duration::from_millis(100)).await;
 
-    // 默认入口自动项目路由：校验增强项目索引与规则文案
+    // Default entry auto-routing: verify enriched project index and routing rules
     let mut qoder = connect_agent(&h.gateway_url(None), &h.entry_token, "qoder")
         .await
         .expect("connect auto routing");
@@ -166,13 +166,13 @@ async fn auto_mode_project_index_activation_fallback_and_topology_verification()
     for needle in [
         "NOVA",
         expected_nova_root.as_str(),
-        "design (Design Kit) (2 工具)",
+        "design (Design Kit) (2 tools)",
         "设计稿标注与切图资源查询服务",
-        "[工具示例: get_design, list_pages]",
-        "【条件式强制触发】",
-        "【反向拦截】",
-        "【克制防误触】",
-        "【双保险与续聊指引】",
+        "[sample tools: get_design, list_pages]",
+        "[Conditional Required Trigger]",
+        "[Pre-Workaround Check]",
+        "[Avoid Unneeded Mounting]",
+        "[Fallback & Cross-Project Execution]",
         "## glob-http",
     ] {
         assert!(
@@ -206,10 +206,10 @@ async fn auto_mode_project_index_activation_fallback_and_topology_verification()
     for needle in [
         "NOVA",
         expected_nova_root.as_str(),
-        "design (Design Kit) (2 工具)",
-        "[工具示例: get_design, list_pages]",
-        "【条件式强制触发】",
-        "【反向拦截】",
+        "design (Design Kit) (2 tools)",
+        "[sample tools: get_design, list_pages]",
+        "[Conditional Required Trigger]",
+        "[Pre-Workaround Check]",
     ] {
         assert!(
             use_proj_desc.contains(needle),
@@ -217,9 +217,9 @@ async fn auto_mode_project_index_activation_fallback_and_topology_verification()
         );
     }
     let call_tool_desc = tool_desc("zevan__call_tool");
-    assert!(call_tool_desc.contains("无刷新兜底") && call_tool_desc.contains("project"));
+    assert!(call_tool_desc.contains("fallback") && call_tool_desc.contains("project"));
 
-    // 激活前总览仅含 global 作用域
+    // Overview exposes only global scope prior to project activation
     let ov_before = h.admin_get("/overview").await;
     let qoder_before = ov_before["activeClients"]
         .as_array()
@@ -236,7 +236,7 @@ async fn auto_mode_project_index_activation_fallback_and_topology_verification()
         .collect();
     assert_eq!(scopes_before, vec!["global"]);
 
-    // 未知项目返回错误与候选清单
+    // Unknown project returns an error listing candidate projects
     let bad_use = call_tool_result(
         qoder.peer(),
         "zevan__use_project",
@@ -247,7 +247,7 @@ async fn auto_mode_project_index_activation_fallback_and_topology_verification()
     let bad_text = bad_use.content[0].as_text().unwrap().text.as_str();
     assert!(bad_text.contains("NOVA") && bad_text.contains("alpha"));
 
-    // 大小写不敏感激活项目 NOVA
+    // Case-insensitive activation of project NOVA
     let use_nova = call_tool_result(
         qoder.peer(),
         "zevan__use_project",
@@ -279,7 +279,7 @@ async fn auto_mode_project_index_activation_fallback_and_topology_verification()
         assert!(!after_names.iter().any(|n| n == absent));
     }
 
-    // 激活后总览双作用域联动
+    // Overview reflects both global and activated project scopes after activation
     let ov_after = h.admin_get("/overview").await;
     assert_eq!(
         ov_after["projects"]
@@ -302,7 +302,7 @@ async fn auto_mode_project_index_activation_fallback_and_topology_verification()
         .iter()
         .map(|s| (s["scope"].as_str().unwrap(), s["label"].as_str().unwrap()))
         .collect();
-    assert_eq!(scopes_after, vec![("global", "全局"), ("NOVA", "NOVA")]);
+    assert_eq!(scopes_after, vec![("global", "Global"), ("NOVA", "NOVA")]);
     let qoder_keys: Vec<&str> = qoder_after["accessibleServerKeys"]
         .as_array()
         .unwrap()
@@ -311,7 +311,7 @@ async fn auto_mode_project_index_activation_fallback_and_topology_verification()
         .collect();
     assert_eq!(qoder_keys, vec!["global/glob-http", "NOVA/design"]);
 
-    // 通过元工具调用并验证禁用/黑名单拦截
+    // Invoke via meta-tool and verify disabled/denylisted tools are blocked
     let call_proj = call_tool_result(
         qoder.peer(),
         "zevan__call_tool",
@@ -334,7 +334,7 @@ async fn auto_mode_project_index_activation_fallback_and_topology_verification()
         assert_eq!(res.is_error, Some(true), "{blocked_tool} must be blocked");
     }
 
-    // 调用日志归属项目 NOVA
+    // Call audit log attributes the invocation to project NOVA
     let nova_calls = h.admin_get("/calls?project=NOVA").await;
     let items = nova_calls["items"].as_array().unwrap();
     assert_eq!(items.len(), 3);
@@ -348,7 +348,7 @@ async fn auto_mode_project_index_activation_fallback_and_topology_verification()
         }));
     }
 
-    // 传空 project 一步回退全局
+    // Passing an empty project switches back to global scope in one step
     assert_eq!(
         call_tool_text(
             qoder.peer(),
@@ -365,7 +365,7 @@ async fn auto_mode_project_index_activation_fallback_and_topology_verification()
             .any(|n| n == "design__get_design")
     );
 
-    // 删除已绑定项目后自动回退全局
+    // Deleting the active bound project automatically falls back to global scope
     let _ = call_tool_result(
         qoder.peer(),
         "zevan__use_project",
@@ -386,7 +386,7 @@ async fn auto_mode_project_index_activation_fallback_and_topology_verification()
     }
     assert!(!fb_names.iter().any(|n| n == "design__get_design"));
 
-    // 携带 project=alpha 切项并调用 SSE 工具
+    // Passing project=alpha switches scope and invokes the SSE tool
     assert_eq!(
         call_tool_text(
             qoder.peer(),
@@ -404,7 +404,7 @@ async fn auto_mode_project_index_activation_fallback_and_topology_verification()
     h.shutdown().await;
 }
 
-/// 校验自动路由直调 `zevan__call_tool` 在长流、无状态 inline 与有状态会话下的拓扑同步与事件顺序
+/// Verifies direct `zevan__call_tool` topology sync and event ordering across streams, inline, and stateful sessions.
 #[tokio::test]
 async fn auto_mode_direct_call_tool_syncs_stream_inline_session_overview_and_event_order() {
     let temp_dir = tempfile::tempdir().unwrap();
@@ -484,7 +484,7 @@ async fn auto_mode_direct_call_tool_syncs_stream_inline_session_overview_and_eve
             .iter()
             .map(|s| (s["scope"].as_str().unwrap(), s["label"].as_str().unwrap()))
             .collect();
-        assert_eq!(scopes, vec![("global", "全局"), ("nova", "NOVA")]);
+        assert_eq!(scopes, vec![("global", "Global"), ("nova", "NOVA")]);
         let keys: Vec<&str> = qoder["accessibleServerKeys"]
             .as_array()
             .unwrap()
@@ -542,7 +542,7 @@ async fn auto_mode_direct_call_tool_syncs_stream_inline_session_overview_and_eve
         }
     };
 
-    // 场景一：长流与无会话直调联动 + 后续请求继承长流项目
+    // Case 1: gateway stream + stateless direct call sync and subsequent stream project inheritance
     h.gw.state.register_gateway_stream(
         "gw-qoder-auto-stream".into(),
         None,
@@ -565,7 +565,7 @@ async fn auto_mode_direct_call_tool_syncs_stream_inline_session_overview_and_eve
     h.gw.state
         .unregister_gateway_stream("gw-qoder-auto-stream", "stream_closed");
 
-    // 场景二：无状态 inline 直调项目
+    // Case 2: stateless inline direct project call
     while ev_rx.try_recv().is_ok() {}
     post_inline_call(
         3,
@@ -576,7 +576,7 @@ async fn auto_mode_direct_call_tool_syncs_stream_inline_session_overview_and_eve
     assert_overview(&h.admin_get("/overview").await, 1);
     h.gw.state.finalize_session("inline:qoder", "closed");
 
-    // 场景三：有状态会话直调项目
+    // Case 3: stateful session direct project call
     let mut qoder_stateful = connect_agent(&h.gateway_url(None), &h.entry_token, "qoder")
         .await
         .expect("connect stateful qoder");

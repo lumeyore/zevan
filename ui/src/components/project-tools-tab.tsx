@@ -29,6 +29,7 @@ import {
   formatTokensTooltip,
   TOOL_TOKEN_WARN_THRESHOLD,
 } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
 import type { GroupedPreviewToolSet, ProjectExclusiveServicesSummary } from '@/lib/project-helpers';
 import { cn } from '@/lib/utils';
 
@@ -63,7 +64,7 @@ export interface ProjectToolsTabProps {
   onOpenAddUpstream: () => void;
 }
 
-/** 渲染项目详情「暴露工具」页签内容 */
+/** Render the "Exposed Tools" tab in project detail view */
 export function ProjectToolsTab({
   projectId,
   preview,
@@ -94,6 +95,7 @@ export function ProjectToolsTab({
   onBatchTestUnprobed,
   onOpenAddUpstream,
 }: ProjectToolsTabProps) {
+  const { t: tr, plural } = useI18n();
   return (
     <>
       {((preview && preview.tools.length > 0) ||
@@ -104,10 +106,16 @@ export function ProjectToolsTab({
             {preview && preview.tools.length > 0 && (
               <>
                 <span className="text-[0.75rem] font-medium tabular-nums text-ink-2">
-                  {totalEnabledTools} / {preview.tools.length} 启用
+                  {tr('projects.tools.enabledRatio', {
+                    enabled: totalEnabledTools,
+                    total: preview.tools.length,
+                  })}
                 </span>
                 <span
-                  title={formatTokensTooltip(totalEnabledPreviewTokens, '当前预览已启用工具约')}
+                  title={formatTokensTooltip(
+                    totalEnabledPreviewTokens,
+                    tr('projects.tools.previewTokensPrefix'),
+                  )}
                   className="rounded-[5px] border border-border bg-card-subtle px-2 py-0.5 font-mono text-[0.6875rem] font-medium tabular-nums text-ink-2"
                 >
                   {formatTokensK(totalEnabledPreviewTokens)}
@@ -119,13 +127,13 @@ export function ProjectToolsTab({
           <div className="flex flex-wrap items-center gap-2">
             <Select value={previewAgent} onValueChange={onPreviewAgentChange}>
               <SelectTrigger
-                aria-label="切换客户端预览视角"
+                aria-label={tr('projects.tools.agentSelectAria')}
                 className="h-8 min-w-[11.5rem] rounded-[8px] bg-card px-2.5 text-[0.75rem]"
               >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent className="max-h-72 overflow-y-auto">
-                <SelectItem value="all">全部（不限客户端）</SelectItem>
+                <SelectItem value="all">{tr('projects.tools.agentAll')}</SelectItem>
                 {previewAgentOptions.map((opt) => (
                   <SelectItem key={opt.value} value={opt.value}>
                     {opt.label}
@@ -139,7 +147,7 @@ export function ProjectToolsTab({
               <Input
                 value={previewSearch}
                 onChange={(e) => onPreviewSearchChange(e.target.value)}
-                placeholder="搜索工具或 MCP…"
+                placeholder={tr('projects.tools.searchPlaceholder')}
                 className="w-56 pl-8"
               />
             </div>
@@ -161,7 +169,10 @@ export function ProjectToolsTab({
             exclusiveSummary.unprobedNames.length > 0 ? (
               <>
                 <p className="text-[0.8125rem] font-medium text-foreground">
-                  {exclusiveSummary.unprobedNames.length} 项服务待连接，连接后可查看暴露工具
+                  {plural(exclusiveSummary.unprobedNames.length, {
+                    one: tr('projects.tools.unprobedHintOne'),
+                    other: tr('projects.tools.unprobedHintOther'),
+                  })}
                 </p>
                 <Button
                   type="button"
@@ -172,26 +183,32 @@ export function ProjectToolsTab({
                 >
                   <Lightning weight="regular" className="size-3.5" />
                   {batchTestingUnprobed
-                    ? '批量测试中…'
-                    : `测试待连接 (${exclusiveSummary.unprobedNames.length})`}
+                    ? tr('projects.services.batchTesting')
+                    : tr('projects.services.testUnprobed', {
+                        count: exclusiveSummary.unprobedNames.length,
+                      })}
                 </Button>
               </>
             ) : projectUpstreamCount === 0 ? (
               <>
-                <p className="text-[0.78125rem] text-ink-3">暂无专属服务，添加并连接后可查看工具</p>
+                <p className="text-[0.78125rem] text-ink-3">
+                  {tr('projects.tools.emptyNoServices')}
+                </p>
                 <Button type="button" size="xs" onClick={onOpenAddUpstream}>
                   <Plus weight="bold" className="size-3" />
-                  添加专属服务
+                  {tr('projects.services.add')}
                 </Button>
               </>
             ) : !hasEnabledUpstreams ? (
-              <p className="text-[0.78125rem] text-ink-3">专属服务已停用，启用后可查看工具</p>
+              <p className="text-[0.78125rem] text-ink-3">
+                {tr('projects.tools.emptyAllDisabled')}
+              </p>
             ) : (
-              <p className="text-[0.78125rem] text-ink-3">暂无暴露工具</p>
+              <p className="text-[0.78125rem] text-ink-3">{tr('projects.tools.emptyNoTools')}</p>
             )
           ) : (
             <>
-              <p className="text-[0.78125rem] text-ink-3">无匹配工具</p>
+              <p className="text-[0.78125rem] text-ink-3">{tr('projects.tools.emptyNoMatch')}</p>
               {previewSearch.trim() && (
                 <Button
                   type="button"
@@ -199,7 +216,7 @@ export function ProjectToolsTab({
                   size="xs"
                   onClick={() => onPreviewSearchChange('')}
                 >
-                  清空搜索
+                  {tr('projects.tools.clearSearch')}
                 </Button>
               )}
             </>
@@ -296,7 +313,7 @@ export function ProjectToolsTab({
                               )}
                             >
                               <Play weight="fill" className="size-2.5 translate-x-[0.5px]" />
-                              <span>测试</span>
+                              <span>{tr('projects.tools.test')}</span>
                             </button>
                           );
 
@@ -354,7 +371,10 @@ export function ProjectToolsTab({
                                         <span
                                           title={
                                             t.effectiveName
-                                              ? `${overrideLabel} · 暴露名 ${t.effectiveName}`
+                                              ? tr('projects.tools.overrideExposedTitle', {
+                                                  label: overrideLabel,
+                                                  name: t.effectiveName,
+                                                })
                                               : overrideLabel
                                           }
                                           className="inline-flex shrink-0 items-center rounded-[5px] border border-sky-500/30 bg-sky-500/10 px-1.5 py-[1px] text-[0.65625rem] font-medium leading-tight text-sky-700 dark:border-sky-400/30 dark:bg-sky-400/15 dark:text-sky-300 select-none"
@@ -393,7 +413,11 @@ export function ProjectToolsTab({
                                 >
                                   <button
                                     type="button"
-                                    title={hasOverride ? overrideLabel : '自定义工具定义'}
+                                    title={
+                                      hasOverride
+                                        ? overrideLabel
+                                        : tr('projects.tools.customizeTooltip')
+                                    }
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       onOpenOverride?.(t);
@@ -413,11 +437,11 @@ export function ProjectToolsTab({
                                     ) : (
                                       <SlidersHorizontal className="size-3" />
                                     )}
-                                    <span>自定义</span>
+                                    <span>{tr('terms.customize')}</span>
                                   </button>
                                   {serviceDisabled ? (
                                     <Tooltip
-                                      content="当前服务已停用，请先启用服务后再试运行工具"
+                                      content={tr('projects.tools.disabledRunTip')}
                                       side="top"
                                       sideOffset={6}
                                     >
@@ -432,7 +456,9 @@ export function ProjectToolsTab({
                                     onCheckedChange={(checked) =>
                                       onToggleProjectTool(toolKey, t.exposedName, checked)
                                     }
-                                    ariaLabel={`切换项目工具 ${t.originalName}`}
+                                    ariaLabel={tr('projects.tools.toggleAria', {
+                                      name: t.originalName,
+                                    })}
                                   />
                                 </div>
                               </div>
@@ -444,11 +470,13 @@ export function ProjectToolsTab({
                                       {displayDescription}
                                     </p>
                                   ) : (
-                                    <p className="text-ink-3">上游未提供工具描述</p>
+                                    <p className="text-ink-3">
+                                      {tr('projects.tools.noDescription')}
+                                    </p>
                                   )}
                                   {t.effectiveName && (
                                     <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem] text-ink-3">
-                                      <span>暴露名</span>
+                                      <span>{tr('projects.tools.exposedNameLabel')}</span>
                                       <code className="rounded-[5px] border border-border bg-card px-1.5 py-[1px] font-mono text-foreground">
                                         {t.effectiveName}
                                       </code>

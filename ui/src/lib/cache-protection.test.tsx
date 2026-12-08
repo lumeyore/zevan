@@ -5,8 +5,8 @@ import { ToolOverrideDialog } from '@/components/tool-override-dialog';
 import { UpstreamSheet } from '@/components/upstream-sheet';
 import * as api from '@/lib/api';
 import {
-  CACHE_PROTECTION_FOOTER_HINT,
-  CACHE_PROTECTION_TOAST_HINT,
+  getCacheProtectionFooterHint,
+  getCacheProtectionToastHint,
   resetCacheProtectionState,
   updateCacheProtectionState,
 } from '@/lib/cache-protection';
@@ -57,22 +57,22 @@ describe('prefix cache protection toast and editor footer hints', () => {
       root.render(createElement(ToastHost));
     });
 
-    // 关闭态：不附带任何前缀缓存保护提示
+    // Disabled state: attach no prefix cache protection hint
     await act(async () => {
       appToast.toolMutationSuccess('配置已保存', '测试说明');
     });
     expect(dom.doc.body.textContent).toContain('配置已保存');
     expect(dom.doc.body.textContent).toContain('测试说明');
-    expect(dom.doc.body.textContent).not.toContain(CACHE_PROTECTION_TOAST_HINT);
+    expect(dom.doc.body.textContent).not.toContain(getCacheProtectionToastHint());
 
-    // 开启态：无原 description 时直接附带提示，有原 description 时用 · 拼接
+    // Enabled: appends hint directly or joined with a middot when description is present.
     updateCacheProtectionState({ freezeSessionTools: true });
     await act(async () => {
       appToast.toolMutationSuccess('已停用该服务');
       appToast.toolMutationSuccess('已更新客户端可见性', '仅 1 端可见');
     });
-    expect(dom.doc.body.textContent).toContain(CACHE_PROTECTION_TOAST_HINT);
-    expect(dom.doc.body.textContent).toContain(`仅 1 端可见 · ${CACHE_PROTECTION_TOAST_HINT}`);
+    expect(dom.doc.body.textContent).toContain(getCacheProtectionToastHint());
+    expect(dom.doc.body.textContent).toContain(`仅 1 端可见 · ${getCacheProtectionToastHint()}`);
 
     await act(async () => {
       root.unmount();
@@ -135,19 +135,19 @@ describe('prefix cache protection toast and editor footer hints', () => {
         }),
       );
 
-    // 关闭态：两个编辑器底栏均不渲染提示
+    // Disabled state: neither editor footer renders a hint
     await act(async () => {
       root.render(renderEditors());
       await Promise.resolve();
     });
-    expect(host.textContent).not.toContain(CACHE_PROTECTION_FOOTER_HINT);
+    expect(host.textContent).not.toContain(getCacheProtectionFooterHint());
 
-    // 开启态：两个编辑器底栏均渲染极轻灰字提示
+    // Enabled: both editor footers display the subtle grey hint.
     await act(async () => {
       updateCacheProtectionState({ freezeSessionTools: true });
     });
     const hints = host.findAll(
-      (el) => el.tagName === 'P' && (el.textContent || '') === CACHE_PROTECTION_FOOTER_HINT,
+      (el) => el.tagName === 'P' && (el.textContent || '') === getCacheProtectionFooterHint(),
     );
     expect(hints).toHaveLength(2);
     for (const p of hints) {

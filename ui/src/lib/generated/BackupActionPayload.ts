@@ -3,6 +3,6 @@ import type { BackupBundle } from "./BackupBundle";
 import type { BackupMode } from "./BackupMode";
 
 /**
- * 预检与导入请求体
+ * Preview and import request payload.
  */
 export type BackupActionPayload = { backup: BackupBundle, mode?: BackupMode, };

@@ -1,4 +1,4 @@
-//! 会话、调用日志与拦截记录接口
+//! Session, call audit log, and rejected-request endpoints.
 
 use std::sync::Arc;
 
@@ -24,12 +24,12 @@ use super::{
     resolve_client_kind_for_agent,
 };
 
-/// 判断 HTTP 项目查询参数是否指代全局作用域
+/// Returns whether an HTTP project query token refers to the global scope.
 fn is_global_project_query_token(val: &str) -> bool {
     val.eq_ignore_ascii_case("__global__") || val.eq_ignore_ascii_case("global") || val == "全局"
 }
 
-/// 展开客户端筛选条件至落库可能的规范 ID、别名与入口令牌名
+/// Expands client filter terms into persisted canonical IDs, aliases, and entry token names.
 fn expand_client_filter_terms(cfg: &AppConfig, raw_terms: &[String]) -> Vec<String> {
     let mut expanded = Vec::new();
     let mut push_unique = |val: &str| {
@@ -80,7 +80,7 @@ fn expand_client_filter_terms(cfg: &AppConfig, raw_terms: &[String]) -> Vec<Stri
     expanded
 }
 
-/// 收集去重小写词项并校验累计词项上限
+/// Appends deduplicated lowercase terms while enforcing the filter bind-parameter limit.
 fn push_dedup_term(target: &mut Vec<String>, raw: &str) {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -92,7 +92,7 @@ fn push_dedup_term(target: &mut Vec<String>, raw: &str) {
     }
 }
 
-/// 解析 `GET /calls` 重复键与逗号分隔查询参数
+/// Parses repeated and comma-separated query parameters for `GET /calls`.
 fn parse_calls_query(raw_query: Option<&str>, cfg: &AppConfig) -> ZevanResult<CallFilter> {
     let mut filter = CallFilter::default();
     let mut raw_clients = Vec::new();
@@ -117,7 +117,7 @@ fn parse_calls_query(raw_query: Option<&str>, cfg: &AppConfig) -> ZevanResult<Ca
                     raw_term_count += 1;
                     if raw_term_count > MAX_CALL_FILTER_BIND_PARAMS {
                         return Err(ZevanError::Validation(format!(
-                            "筛选条件过多，最多支持 {MAX_CALL_FILTER_BIND_PARAMS} 项"
+                            "too many filter conditions (maximum {MAX_CALL_FILTER_BIND_PARAMS})"
                         )));
                     }
                     if is_global_project_query_token(s) {
@@ -128,7 +128,7 @@ fn parse_calls_query(raw_query: Option<&str>, cfg: &AppConfig) -> ZevanResult<Ca
                 }
             }
             "client" | "clients" | "agent" | "agents" => {
-                // 若整值精确匹配已配置的含逗号令牌名，则保持整体不拆词
+                // Keep the raw value intact without comma-splitting if it matches a configured token name containing commas
                 let is_exact_token_name = cfg
                     .entry_tokens
                     .iter()
@@ -137,7 +137,7 @@ fn parse_calls_query(raw_query: Option<&str>, cfg: &AppConfig) -> ZevanResult<Ca
                     raw_term_count += 1;
                     if raw_term_count > MAX_CALL_FILTER_BIND_PARAMS {
                         return Err(ZevanError::Validation(format!(
-                            "筛选条件过多，最多支持 {MAX_CALL_FILTER_BIND_PARAMS} 项"
+                            "too many filter conditions (maximum {MAX_CALL_FILTER_BIND_PARAMS})"
                         )));
                     }
                     raw_clients.push(trimmed.to_string());
@@ -150,7 +150,7 @@ fn parse_calls_query(raw_query: Option<&str>, cfg: &AppConfig) -> ZevanResult<Ca
                         raw_term_count += 1;
                         if raw_term_count > MAX_CALL_FILTER_BIND_PARAMS {
                             return Err(ZevanError::Validation(format!(
-                                "筛选条件过多，最多支持 {MAX_CALL_FILTER_BIND_PARAMS} 项"
+                                "too many filter conditions (maximum {MAX_CALL_FILTER_BIND_PARAMS})"
                             )));
                         }
                         raw_clients.push(s.to_string());
@@ -166,7 +166,7 @@ fn parse_calls_query(raw_query: Option<&str>, cfg: &AppConfig) -> ZevanResult<Ca
                     raw_term_count += 1;
                     if raw_term_count > MAX_CALL_FILTER_BIND_PARAMS {
                         return Err(ZevanError::Validation(format!(
-                            "筛选条件过多，最多支持 {MAX_CALL_FILTER_BIND_PARAMS} 项"
+                            "too many filter conditions (maximum {MAX_CALL_FILTER_BIND_PARAMS})"
                         )));
                     }
                     push_dedup_term(&mut filter.upstreams, s);
@@ -180,26 +180,26 @@ fn parse_calls_query(raw_query: Option<&str>, cfg: &AppConfig) -> ZevanResult<Ca
             }
             "since" => {
                 let parsed = trimmed.parse::<i64>().map_err(|_| {
-                    ZevanError::Validation(format!("非法的起始时间戳 since `{trimmed}`"))
+                    ZevanError::Validation(format!("invalid start timestamp since `{trimmed}`"))
                 })?;
                 filter.since = Some(parsed);
             }
             "until" => {
                 let parsed = trimmed.parse::<i64>().map_err(|_| {
-                    ZevanError::Validation(format!("非法的结束时间戳 until `{trimmed}`"))
+                    ZevanError::Validation(format!("invalid end timestamp until `{trimmed}`"))
                 })?;
                 filter.until = Some(parsed);
             }
             "page" => {
                 let parsed = trimmed
                     .parse::<usize>()
-                    .map_err(|_| ZevanError::Validation(format!("非法的页码 page `{trimmed}`")))?;
+                    .map_err(|_| ZevanError::Validation(format!("invalid page `{trimmed}`")))?;
                 filter.page = Some(parsed);
             }
             "pageSize" | "page_size" => {
-                let parsed = trimmed.parse::<usize>().map_err(|_| {
-                    ZevanError::Validation(format!("非法的分页大小 pageSize `{trimmed}`"))
-                })?;
+                let parsed = trimmed
+                    .parse::<usize>()
+                    .map_err(|_| ZevanError::Validation(format!("invalid pageSize `{trimmed}`")))?;
                 filter.page_size = Some(parsed);
             }
             _ => {}
@@ -222,14 +222,14 @@ fn parse_calls_query(raw_query: Option<&str>, cfg: &AppConfig) -> ZevanResult<Ca
         filter.projects.len() + filter.clients.len() + filter.upstreams.len() + scalar_binds;
     if total_binds > MAX_CALL_FILTER_BIND_PARAMS {
         return Err(ZevanError::Validation(format!(
-            "筛选条件展开后过多，单次最多支持 {MAX_CALL_FILTER_BIND_PARAMS} 项"
+            "expanded filter conditions exceed limit ({MAX_CALL_FILTER_BIND_PARAMS} max)"
         )));
     }
 
     Ok(filter)
 }
 
-/// 查询在线与近期会话
+/// Lists active and recent MCP sessions.
 pub(super) async fn list_sessions(
     State(state): State<Arc<GatewayState>>,
 ) -> ZevanResult<impl IntoResponse> {
@@ -241,7 +241,7 @@ pub(super) async fn list_sessions(
     }))
 }
 
-/// 立即强制同步全部在线会话工具视图并推送真实变化会话的 `list_changed`
+/// Forces immediate tool-view sync across all active sessions and pushes `list_changed` only where tools changed.
 pub(super) async fn sync_session_tools(
     State(state): State<Arc<GatewayState>>,
 ) -> impl IntoResponse {
@@ -249,7 +249,7 @@ pub(super) async fn sync_session_tools(
     Json(SyncSessionToolsResponse { synced })
 }
 
-/// 分页查询调用审计记录列表
+/// Returns a paginated list of call audit records.
 pub(super) async fn list_calls(
     State(state): State<Arc<GatewayState>>,
     RawQuery(raw_query): RawQuery,
@@ -275,21 +275,23 @@ pub(super) async fn list_calls(
     }))
 }
 
-/// 查询单条调用记录详情
+/// Returns detailed payload and metadata for a single call record.
 pub(super) async fn get_call_detail(
     State(state): State<Arc<GatewayState>>,
     Path(id): Path<i64>,
 ) -> ZevanResult<impl IntoResponse> {
     let Some(rec) = super::run_store_read(&state.store, move |s| s.get_call_by_id(id)).await?
     else {
-        return Err(ZevanError::NotFound(format!("调用记录 `{id}` 不存在")));
+        return Err(ZevanError::NotFound(format!(
+            "call record `{id}` not found"
+        )));
     };
     let snap = state.current_snapshot();
     let client_kind = resolve_client_kind_for_agent(&snap.config.data, &rec.agent);
     Ok(Json(CallDetailRecordDto::from_detail(rec, client_kind)))
 }
 
-/// 清空全部调用记录
+/// Clears all persisted call audit records.
 pub(super) async fn clear_calls(
     State(state): State<Arc<GatewayState>>,
 ) -> ZevanResult<impl IntoResponse> {
@@ -305,7 +307,7 @@ pub(super) struct ClearRejectedPayload {
     detail: Option<String>,
 }
 
-/// 清除已拦截提示条目
+/// Dismisses a rejected-project notice entry.
 pub(super) async fn clear_rejected_item(
     State(state): State<Arc<GatewayState>>,
     Json(payload): Json<ClearRejectedPayload>,
@@ -359,7 +361,7 @@ mod tests {
         let paths = DataPaths::from_root(dir.path().to_path_buf());
         let state = GatewayState::initialize_with_executable(paths, None).unwrap();
 
-        // 写入 25 条调用记录，18 条属 alpha，7 条属全局
+        // Insert 25 call records: 18 for alpha and 7 for global
         for idx in 1..=25_usize {
             let (project, agent, upstream, status) = if idx <= 18 {
                 let st = if idx <= 7 {
@@ -389,7 +391,7 @@ mod tests {
 
         let app = admin_api_routes().with_state(state);
 
-        // 校验默认分页返回第 1 页 20 条
+        // Verify default pagination returns 20 items on page 1
         let (st, p1) = send_json(&app, Method::GET, "/calls").await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(p1["total"], 25);
@@ -401,7 +403,7 @@ mod tests {
         assert_eq!(p1_items[0]["tool"], "tool-25");
         assert_eq!(p1_items[19]["tool"], "tool-06");
 
-        // 校验第 2 页无重复衔接
+        // Verify page 2 continues without duplicate records
         let (st, p2) = send_json(&app, Method::GET, "/calls?page=2&pageSize=20").await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(p2["total"], 25);
@@ -413,14 +415,14 @@ mod tests {
         assert_eq!(p2_items[0]["tool"], "tool-05");
         assert_eq!(p2_items[4]["tool"], "tool-01");
 
-        // 越界页码自动钳制到末页
+        // Clamp out-of-range page numbers to the last page
         let (st, clamped) = send_json(&app, Method::GET, "/calls?page=99&pageSize=20").await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(clamped["page"], 2);
         assert_eq!(clamped["totalPages"], 2);
         assert_eq!(clamped["items"].as_array().unwrap().len(), 5);
 
-        // 校验筛选条件与分页联动
+        // Verify filter criteria combined with pagination
         let (st, filtered) = send_json(
             &app,
             Method::GET,
@@ -437,7 +439,7 @@ mod tests {
         assert_eq!(f_items[0]["tool"], "tool-04");
         assert_eq!(f_items[2]["tool"], "tool-02");
 
-        // 非法页码与过大 pageSize 钳制至合法区间 `1..=100`
+        // Clamp invalid page and oversized pageSize into `1..=100`
         let (st, bounded) = send_json(&app, Method::GET, "/calls?page=0&pageSize=500").await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(bounded["page"], 1);
@@ -445,7 +447,7 @@ mod tests {
         assert_eq!(bounded["totalPages"], 1);
         assert_eq!(bounded["items"].as_array().unwrap().len(), 25);
 
-        // 清空后高页码收敛至第 1 页且总数为 0
+        // After clearing, high page numbers clamp to page 1 with total 0
         let (st, cleared) = send_json(&app, Method::DELETE, "/calls").await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(cleared["deleted"], 25);
@@ -459,7 +461,7 @@ mod tests {
         assert!(empty["items"].as_array().unwrap().is_empty());
     }
 
-    /// 校验调用日志接口支持项目、客户端与上游的多选筛选及内置元工具筛选
+    /// Verifies multi-value project, client, upstream, and built-in meta-tool filtering on `GET /calls`.
     #[tokio::test]
     async fn list_calls_supports_multi_value_project_client_and_upstream_filters() {
         let dir = tempfile::tempdir().unwrap();
@@ -503,14 +505,14 @@ mod tests {
 
         let app = admin_api_routes().with_state(state.clone());
 
-        // 同维重复参数 OR：__global__ 与精确项目 alpha（不误伤 alpha-extra）
+        // Same-dimension repeated keys use OR: __global__ and exact project alpha (excluding alpha-extra)
         let (st, res_proj) =
             send_json(&app, Method::GET, "/calls?project=__global__&project=alpha").await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(res_proj["total"], 4);
         assert_eq!(res_proj["items"].as_array().unwrap().len(), 4);
 
-        // 逗号分隔别名参数 + 跨维 AND：projects + clients + upstreams（含内置 zevan）
+        // Comma-separated alias parameters with cross-dimension AND: projects + clients + upstreams (including built-in zevan)
         let (st, res_combo) = send_json(
             &app,
             Method::GET,
@@ -528,7 +530,7 @@ mod tests {
         assert!(tools.contains(&"zevan__use_project"));
         assert!(tools.contains(&"mem_read"));
 
-        // 校验精确匹配不把子串当作前缀模糊命中
+        // Verify exact matching does not treat substrings as prefix matches
         let (st, res_exact) = send_json(&app, Method::GET, "/calls?project=alp").await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(res_exact["total"], 0);
@@ -537,14 +539,14 @@ mod tests {
         state.shutdown_ct.cancel();
     }
 
-    /// 校验非法查询参数、超限多值筛选与含逗号令牌名展开匹配
+    /// Verifies query bound validation, max-term limits, and comma-containing token name expansion.
     #[tokio::test]
     async fn list_calls_validates_query_bounds_and_expands_comma_token_names() {
         let dir = tempfile::tempdir().unwrap();
         let paths = DataPaths::from_root(dir.path().to_path_buf());
         let state = GatewayState::initialize_with_executable(paths.clone(), None).unwrap();
 
-        // 写入含逗号的入口令牌并重载快照
+        // Write an entry token containing a comma and reload the snapshot
         let snap = state.current_snapshot();
         let mut cfg = snap.config.data.clone();
         cfg.entry_tokens.push(crate::config::EntryToken {
@@ -579,19 +581,19 @@ mod tests {
 
         let app = admin_api_routes().with_state(state.clone());
 
-        // 按预设类型筛选时自动展开并保留含逗号令牌名
+        // Filtering by preset client kind expands and preserves comma-containing token names
         let (st, by_kind) = send_json(&app, Method::GET, "/calls?client=claude-code").await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(by_kind["total"], 1);
         assert_eq!(by_kind["items"][0]["agent"], "Team, Inc.");
 
-        // 直接按含逗号令牌名筛选同样命中
+        // Direct filtering by a comma-containing token name also matches
         let (st, by_token) = send_json(&app, Method::GET, "/calls?client=Team%2C%20Inc.").await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(by_token["total"], 1);
         assert_eq!(by_token["items"][0]["tool"], "comma_tool");
 
-        // 非法 since/until/page/pageSize 返回 400
+        // Reject malformed since/until/page/pageSize values with 400
         for bad_uri in [
             "/calls?since=not_num",
             "/calls?until=xyz",
@@ -602,7 +604,7 @@ mod tests {
             assert_eq!(st, StatusCode::BAD_REQUEST, "must reject {bad_uri}");
         }
 
-        // 超出词项上限返回 400 而非 500
+        // Exceeding the filter parameter cap returns 400 instead of 500
         let many: Vec<String> = (0..=crate::store::MAX_CALL_FILTER_BIND_PARAMS)
             .map(|i| format!("u{i}"))
             .collect();

@@ -68,29 +68,29 @@ describe('page-cache storage and auth invalidation', () => {
   it('clears cache on token change, clearAdminToken, hash bootstrap, and 401 response', async () => {
     writePageCache('tokens:data', { revision: 'r1' });
 
-    // 设置相同令牌不误清空缓存
+    // Setting the same token preserves cached entries
     setAdminToken('zv_adm_test_initial');
     expect(readPageCache('tokens:data')).toEqual({ revision: 'r1' });
 
-    // 切换令牌立即清空缓存
+    // Switching tokens clears cache immediately
     setAdminToken('zv_adm_test_rotated');
     expect(getAdminToken()).toBe('zv_adm_test_rotated');
     expect(readPageCache('tokens:data')).toBeUndefined();
 
-    // clearAdminToken 清空令牌与缓存
+    // clearAdminToken clears both token and cache
     writePageCache('settings:data', { revision: 's1' });
     clearAdminToken();
     expect(getAdminToken()).toBe('');
     expect(readPageCache('settings:data')).toBeUndefined();
 
-    // URL hash 引导新令牌清空缓存
+    // Bootstrapping a new token from URL hash clears cache
     writePageCache('projects:list', { projects: [], upstreams: [] });
     (window as unknown as { location: { hash: string } }).location.hash = '#token=zv_adm_test_hash';
     bootstrapTokenFromHash();
     expect(getAdminToken()).toBe('zv_adm_test_hash');
     expect(readPageCache('projects:list')).toBeUndefined();
 
-    // 401 响应清空缓存并抛出 UnauthorizedError
+    // 401 response clears cache and throws UnauthorizedError
     writePageCache('tokens:data', { revision: 'r2' });
     vi.stubGlobal(
       'fetch',

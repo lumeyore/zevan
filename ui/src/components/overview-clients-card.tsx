@@ -3,34 +3,38 @@ import type React from 'react';
 import { useMemo } from 'react';
 import { ClientAvatar } from '@/components/client-icon';
 import { Button } from '@/components/ui/button';
-import type { OverviewClientItem, OverviewEntryTokenSummary } from '@/lib/api';
+import type { OverviewClientItem, OverviewEntryTokenSummary, ResolvedLanguage } from '@/lib/api';
 import { formatTime } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
+import { selectPluralTemplate } from '@/lib/locale-core';
+import { getActiveLocale, translateForLocale } from '@/lib/locale-store';
 import { resolveTokenColorHex } from '@/lib/palette';
 import { useTheme } from '@/lib/theme';
 
 const MAX_VISIBLE_CLIENTS = 6;
 
 export interface OverviewConnectedClientRow {
-  // 令牌标识
+  // Token identifier
   id: string;
-  // 客户端展示名
+  // Client display name
   name: string;
-  // 预设客户端类型
+  // Preset client type
   clientKind: string | null;
-  // 脱敏令牌后缀
+  // Redacted token suffix
   suffix: string;
-  // 客户端色标
+  // Client color tag
   color: string;
-  // 是否当前在线
+  // Whether currently online
   online: boolean;
-  // 最近活跃 Unix 秒级时间戳
+  // Last active Unix timestamp in seconds
   lastSeenAt: number | null;
 }
 
-/** 合并自定义入口令牌与活跃客户端状态并按在线与最近活跃排序 */
+/** Merge custom entry tokens with live client status, sorted by online state and recency */
 export function buildOverviewClientRows(
   entryTokens: OverviewEntryTokenSummary[],
   activeClients: OverviewClientItem[],
+  locale?: ResolvedLanguage,
 ): OverviewConnectedClientRow[] {
   const customTokens = entryTokens.filter((tok) => !tok.isDefault);
   const rows: OverviewConnectedClientRow[] = customTokens.map((tok) => {
@@ -54,27 +58,65 @@ export function buildOverviewClientRows(
     };
   });
 
+  const activeLocale = locale ?? getActiveLocale();
   rows.sort((a, b) => {
     if (a.online !== b.online) return a.online ? -1 : 1;
     const aSeen = a.lastSeenAt ?? 0;
     const bSeen = b.lastSeenAt ?? 0;
     if (aSeen !== bSeen) return bSeen - aSeen;
-    return a.name.localeCompare(b.name, 'zh-CN');
+    return a.name.localeCompare(b.name, activeLocale);
   });
 
   return rows;
 }
 
-/** 格式化离线客户端的最近活跃时间短文案 */
-export function formatClientLastSeenLabel(ts?: number | null, nowSec?: number): string {
-  if (!ts || !Number.isFinite(ts) || ts <= 0) return '已接入';
+/** Format compact relative last-active label for an offline client in the active locale. */
+export function formatClientLastSeenLabel(
+  ts?: number | null,
+  nowSec?: number,
+  locale?: ResolvedLanguage,
+): string {
+  const resolvedLocale = locale ?? getActiveLocale();
+  if (!ts || !Number.isFinite(ts) || ts <= 0) {
+    return translateForLocale('time.connected', undefined, resolvedLocale);
+  }
   const current = nowSec ?? Math.floor(Date.now() / 1000);
   const diff = Math.max(0, current - ts);
-  if (diff < 60) return '刚刚活跃';
-  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
-  if (diff < 7 * 86400) return `${Math.floor(diff / 86400)} 天前`;
-  return formatTime(ts);
+  if (diff < 60) return translateForLocale('time.activeJustNow', undefined, resolvedLocale);
+  if (diff < 3600) {
+    const count = Math.floor(diff / 60);
+    return selectPluralTemplate(
+      count,
+      {
+        one: translateForLocale('time.minutesAgoOne', { count }, resolvedLocale),
+        other: translateForLocale('time.minutesAgoOther', { count }, resolvedLocale),
+      },
+      resolvedLocale,
+    );
+  }
+  if (diff < 86400) {
+    const count = Math.floor(diff / 3600);
+    return selectPluralTemplate(
+      count,
+      {
+        one: translateForLocale('time.hoursAgoOne', { count }, resolvedLocale),
+        other: translateForLocale('time.hoursAgoOther', { count }, resolvedLocale),
+      },
+      resolvedLocale,
+    );
+  }
+  if (diff < 7 * 86400) {
+    const count = Math.floor(diff / 86400);
+    return selectPluralTemplate(
+      count,
+      {
+        one: translateForLocale('time.daysAgoOne', { count }, resolvedLocale),
+        other: translateForLocale('time.daysAgoOther', { count }, resolvedLocale),
+      },
+      resolvedLocale,
+    );
+  }
+  return formatTime(ts, resolvedLocale);
 }
 
 interface OverviewClientsCardProps {
@@ -83,8 +125,8 @@ interface OverviewClientsCardProps {
   onNavigateTokens: () => void;
 }
 
-/** 总览右栏底部已接入客户端摘要卡片 */
-/** 渲染总览卡片右上角跳转按钮 */
+/** Connected clients summary card at the bottom of the overview right column */
+/** Render top-right navigation button for overview cards */
 export function OverviewCardLink({ label, onClick }: { label: string; onClick: () => void }) {
   return (
     <button
@@ -98,7 +140,7 @@ export function OverviewCardLink({ label, onClick }: { label: string; onClick: (
   );
 }
 
-/** 渲染总览三栏统一样式卡片容器 */
+/** Render unified card container for the three overview columns */
 export function OverviewSectionCard({
   title,
   count,
@@ -132,20 +174,23 @@ export function OverviewClientsCard({
   onNavigateTokens,
 }: OverviewClientsCardProps) {
   const { resolved } = useTheme();
+  const { locale, t } = useI18n();
   const isDark = resolved === 'dark';
 
   const rows = useMemo(
-    () => buildOverviewClientRows(entryTokens, activeClients),
-    [entryTokens, activeClients],
+    () => buildOverviewClientRows(entryTokens, activeClients, locale),
+    [entryTokens, activeClients, locale],
   );
   const visibleRows = rows.slice(0, MAX_VISIBLE_CLIENTS);
   const hasMore = rows.length > MAX_VISIBLE_CLIENTS;
 
   return (
     <OverviewSectionCard
-      title="已接入客户端"
+      title={t('overview.clients.title')}
       count={rows.length}
-      right={<OverviewCardLink label="配置" onClick={onNavigateTokens} />}
+      right={
+        <OverviewCardLink label={t('overview.clients.configureLink')} onClick={onNavigateTokens} />
+      }
     >
       <div className="divide-y divide-border">
         {visibleRows.map((client) => {
@@ -181,12 +226,16 @@ export function OverviewClientsCard({
               {client.online ? (
                 <span className="inline-flex shrink-0 items-center gap-1.5 text-[0.71875rem] font-medium text-emerald-700 dark:text-emerald-400">
                   <span className="size-[6px] shrink-0 rounded-full bg-emerald-500" />
-                  <span>当前在线</span>
+                  <span>{t('overview.clients.online')}</span>
                 </span>
               ) : (
                 <span
                   title={
-                    client.lastSeenAt ? `最近活跃：${formatTime(client.lastSeenAt)}` : undefined
+                    client.lastSeenAt
+                      ? t('overview.clients.lastActiveTitle', {
+                          time: formatTime(client.lastSeenAt),
+                        })
+                      : undefined
                   }
                   className="shrink-0 text-[0.71875rem] tabular-nums text-ink-3"
                 >
@@ -199,9 +248,9 @@ export function OverviewClientsCard({
 
         {rows.length === 0 && (
           <div className="flex items-center justify-between px-[15px] py-3.5 text-[0.75rem] text-ink-3">
-            <span>暂未配置自定义客户端</span>
+            <span>{t('overview.clients.empty')}</span>
             <Button size="xs" variant="outline" onClick={onNavigateTokens}>
-              前往配置
+              {t('overview.clients.goConfigure')}
             </Button>
           </div>
         )}
@@ -212,7 +261,7 @@ export function OverviewClientsCard({
             onClick={onNavigateTokens}
             className="flex w-full items-center justify-center gap-1 px-[15px] py-2 text-[0.71875rem] font-medium text-ink-3 transition-colors hover:bg-card-subtle hover:text-foreground cursor-pointer"
           >
-            <span>查看全部 ({rows.length})</span>
+            <span>{t('overview.clients.viewAll', { count: rows.length })}</span>
             <ArrowRight className="size-3" />
           </button>
         )}

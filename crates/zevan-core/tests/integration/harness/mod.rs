@@ -1,4 +1,4 @@
-//! 集成测试共享基础设施，提供端口分配、网关启动、测试客户端与模拟上游
+//! Shared integration test harness providing ephemeral ports, gateway startup, test clients, and mock upstreams.
 
 mod builders;
 mod mocks;
@@ -38,26 +38,26 @@ use zevan_core::{
 pub(crate) use builders::*;
 pub(crate) use mocks::*;
 
-/// 绑定本机临时 0 端口并返回监听器与实际地址
+/// Binds an ephemeral local TCP listener on port 0 and returns the listener and bound address.
 pub(crate) async fn bind_ephemeral_listener() -> (TcpListener, SocketAddr) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     (listener, addr)
 }
 
-/// 绑定 0 端口读取实际可用地址后释放，用于需提前写入地址的测试
+/// Reserves an available local address via port 0 for tests that must configure URLs before binding.
 pub(crate) async fn reserve_free_addr() -> SocketAddr {
     let (listener, addr) = bind_ephemeral_listener().await;
     drop(listener);
     addr
 }
 
-/// 绑定 0 端口读取实际可用端口号后释放
+/// Reserves an available local TCP port via port 0.
 pub(crate) async fn reserve_free_port() -> u16 {
     reserve_free_addr().await.port()
 }
 
-/// 轮询等待异步条件成立并返回结果
+/// Polls an async predicate until it returns `Some(T)` or times out.
 pub(crate) async fn wait_until<T, F, Fut>(
     timeout: Duration,
     interval: Duration,
@@ -81,7 +81,7 @@ where
     }
 }
 
-/// 构造带参数的 MCP 工具调用请求
+/// Builds MCP tool call request parameters with optional JSON arguments.
 pub(crate) fn tool_call_params(name: &str, args: Option<Value>) -> CallToolRequestParams {
     let mut req = CallToolRequestParams::new(name.to_string());
     if let Some(val) = args {
@@ -90,7 +90,7 @@ pub(crate) fn tool_call_params(name: &str, args: Option<Value>) -> CallToolReque
     req
 }
 
-/// 调用 MCP 工具并返回完整结果
+/// Invokes an MCP tool and returns the full call result.
 pub(crate) async fn call_tool_result(
     peer: &Peer<RoleClient>,
     name: &str,
@@ -99,7 +99,7 @@ pub(crate) async fn call_tool_result(
     peer.call_tool(tool_call_params(name, args)).await.unwrap()
 }
 
-/// 调用 MCP 工具并读取首条文本内容
+/// Invokes an MCP tool and extracts its first text content block.
 pub(crate) async fn call_tool_text(
     peer: &Peer<RoleClient>,
     name: &str,
@@ -112,7 +112,7 @@ pub(crate) async fn call_tool_text(
         .clone()
 }
 
-/// 获取当前会话可见的全部工具名称列表
+/// Lists all exposed tool names visible to the current session.
 pub(crate) async fn list_tool_names(peer: &Peer<RoleClient>) -> Vec<String> {
     peer.list_all_tools()
         .await
@@ -122,7 +122,7 @@ pub(crate) async fn list_tool_names(peer: &Peer<RoleClient>) -> Vec<String> {
         .collect()
 }
 
-/// 解析 MCP HTTP JSON 或 SSE 响应体并返回最后一条 JSON-RPC 帧
+/// Parses an MCP HTTP JSON or SSE response body and returns the last JSON-RPC frame.
 pub(crate) async fn parse_mcp_http_response(resp: reqwest::Response) -> Value {
     let status = resp.status();
     let ct = resp
@@ -156,14 +156,14 @@ pub(crate) async fn parse_mcp_http_response(resp: reqwest::Response) -> Value {
     }
 }
 
-/// 统一测试客户端事件记录句柄
+/// Event recorder handle attached to a mock test client.
 #[derive(Clone, Default)]
 pub(crate) struct TestClientRecorder {
     pub list_changed_count: Arc<AtomicUsize>,
     pub progress_events: Arc<Mutex<Vec<ProgressNotificationParam>>>,
 }
 
-/// 统一模拟 Agent 客户端，替代各测试文件的多份客户端实现
+/// Unified mock agent client shared across integration tests.
 #[derive(Clone)]
 pub(crate) struct TestAgentClient {
     name: &'static str,
@@ -171,7 +171,7 @@ pub(crate) struct TestAgentClient {
 }
 
 impl TestAgentClient {
-    /// 构造指定名称的模拟客户端及其事件记录器
+    /// Creates a named mock agent client and its event recorder.
     pub(crate) fn new(name: &'static str) -> (Self, TestClientRecorder) {
         let recorder = TestClientRecorder::default();
         (
@@ -209,7 +209,7 @@ impl ClientHandler for TestAgentClient {
     }
 }
 
-/// 连接网关并返回客户端运行句柄与事件记录器
+/// Connects a mock agent to the gateway and returns the client handle and recorder.
 pub(crate) async fn connect_agent_with_recorder(
     url: &str,
     entry_token: &str,
@@ -232,7 +232,7 @@ pub(crate) async fn connect_agent_with_recorder(
     Ok((svc, recorder))
 }
 
-/// 连接网关并仅返回客户端运行句柄
+/// Connects a mock agent to the gateway and returns the client handle.
 pub(crate) async fn connect_agent(
     url: &str,
     entry_token: &str,
@@ -242,7 +242,7 @@ pub(crate) async fn connect_agent(
     Ok(svc)
 }
 
-/// 连接网关并返回客户端运行句柄与工具变更计数器
+/// Connects a mock agent to the gateway and returns the client handle and list-changed counter.
 pub(crate) async fn connect_recording_agent(
     url: &str,
     entry_token: &str,
@@ -258,7 +258,7 @@ pub(crate) async fn connect_recording_agent(
     Ok((svc, recorder.list_changed_count))
 }
 
-/// 统一测试网关运行脚手架，监听 0 端口后读取实际绑定端口
+/// Integration test gateway harness binding port 0 and exposing helper HTTP/MCP clients.
 pub(crate) struct TestGatewayHarness {
     pub _temp_dir: tempfile::TempDir,
     pub data_dir: PathBuf,
@@ -270,7 +270,7 @@ pub(crate) struct TestGatewayHarness {
 }
 
 impl TestGatewayHarness {
-    /// 按完整参数启动网关，保留自定义入口令牌与启动选项
+    /// Starts the test gateway with full custom configuration, tokens, and start options.
     pub(crate) async fn start_custom(
         temp_dir: tempfile::TempDir,
         mut cfg: AppConfig,
@@ -331,7 +331,7 @@ impl TestGatewayHarness {
         }
     }
 
-    /// 按自定义配置启动网关，监听地址自动设为 127.0.0.1:0
+    /// Starts the test gateway with a custom `AppConfig`, overriding listen address to `127.0.0.1:0`.
     pub(crate) async fn start_with_cfg(
         mut cfg: AppConfig,
         global_manifest: GlobalManifest,
@@ -359,7 +359,7 @@ impl TestGatewayHarness {
         .await
     }
 
-    /// 使用默认配置与自定义启动选项启动网关
+    /// Starts the test gateway with default config and custom `GatewayStartOptions`.
     pub(crate) async fn start_with_options(
         global_manifest: GlobalManifest,
         projects: Vec<(&str, ProjectManifest)>,
@@ -375,7 +375,7 @@ impl TestGatewayHarness {
         .await
     }
 
-    /// 使用默认配置启动测试网关
+    /// Starts the test gateway with default configuration.
     pub(crate) async fn start(
         global_manifest: GlobalManifest,
         projects: Vec<(&str, ProjectManifest)>,
@@ -383,7 +383,7 @@ impl TestGatewayHarness {
         Self::start_with_cfg(AppConfig::generate_default(), global_manifest, projects).await
     }
 
-    /// 使用指定入口令牌列表启动测试网关
+    /// Starts the test gateway with explicit entry tokens.
     pub(crate) async fn start_with_tokens(
         tokens: Vec<EntryToken>,
         global_manifest: GlobalManifest,
@@ -402,7 +402,7 @@ impl TestGatewayHarness {
         .await
     }
 
-    /// 返回网关 `/gateway` 入口完整地址
+    /// Builds the full `/gateway` URL with optional project query parameter.
     pub(crate) fn gateway_url(&self, project: Option<&str>) -> String {
         match project {
             Some(pid) => format!("{}/gateway?project={pid}", self.base_url),
@@ -410,7 +410,7 @@ impl TestGatewayHarness {
         }
     }
 
-    /// 发送带管理令牌的 JSON 管理面请求
+    /// Sends an authenticated JSON request to an admin API endpoint.
     pub(crate) async fn admin_json(
         &self,
         method: reqwest::Method,
@@ -431,29 +431,29 @@ impl TestGatewayHarness {
         (status, parsed)
     }
 
-    /// 发送 GET 管理面请求并解析 JSON
+    /// Sends an authenticated GET request to an admin API endpoint and parses JSON.
     pub(crate) async fn admin_get(&self, path: &str) -> Value {
         self.admin_json(reqwest::Method::GET, path, None).await.1
     }
 
-    /// 发送 POST 管理面请求并解析 JSON
+    /// Sends an authenticated POST request to an admin API endpoint and parses JSON.
     pub(crate) async fn admin_post(&self, path: &str, body: Option<Value>) -> Value {
         self.admin_json(reqwest::Method::POST, path, body).await.1
     }
 
-    /// 发送 PUT 管理面请求并解析 JSON
+    /// Sends an authenticated PUT request to an admin API endpoint and parses JSON.
     pub(crate) async fn admin_put(&self, path: &str, body: Value) -> Value {
         self.admin_json(reqwest::Method::PUT, path, Some(body))
             .await
             .1
     }
 
-    /// 发送 DELETE 管理面请求并解析 JSON
+    /// Sends an authenticated DELETE request to an admin API endpoint and parses JSON.
     pub(crate) async fn admin_delete(&self, path: &str) -> Value {
         self.admin_json(reqwest::Method::DELETE, path, None).await.1
     }
 
-    /// 探测单个上游并断言返回成功
+    /// Probes a single upstream via the admin API and asserts success.
     pub(crate) async fn assert_probe_ok(&self, scope: &str, name: &str) -> Value {
         let resp = self
             .admin_post(
@@ -465,7 +465,7 @@ impl TestGatewayHarness {
         resp
     }
 
-    /// 发送原始 POST `/gateway` MCP 请求
+    /// Sends a raw POST request to `/gateway`.
     pub(crate) async fn post_mcp_raw(
         &self,
         token: &str,
@@ -483,7 +483,7 @@ impl TestGatewayHarness {
         req.json(&body).send().await.unwrap()
     }
 
-    /// 完成原始 2025-03-26 `initialize` 握手并返回会话 ID
+    /// Performs a raw `2025-03-26` `initialize` handshake and returns the session ID.
     pub(crate) async fn init_mcp_session(
         &self,
         token: &str,
@@ -523,7 +523,7 @@ impl TestGatewayHarness {
         sid
     }
 
-    /// 优雅关闭测试网关
+    /// Gracefully shuts down the test gateway.
     pub(crate) async fn shutdown(self) {
         self.gw.shutdown().await;
     }

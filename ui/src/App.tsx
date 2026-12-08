@@ -1,7 +1,4 @@
 import {
-  ArrowCounterClockwise,
-  ArrowsClockwise,
-  Copy,
   Desktop,
   DownloadSimple,
   FolderSimple,
@@ -21,7 +18,6 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { SectionErrorBoundary } from '@/components/error-boundary';
 import { InfoTooltip } from '@/components/info-tooltip';
-import type { CommandItem } from '@/components/motion/command-palette';
 import { Tooltip, TooltipProvider } from '@/components/motion/tooltip';
 import {
   DEFAULT_GATEWAY_URL,
@@ -58,12 +54,15 @@ import {
   type UpstreamSummary,
 } from '@/lib/api';
 import { updateCacheProtectionState } from '@/lib/cache-protection';
-import { formatTokensK, getErrorMessage } from '@/lib/format';
+import { getErrorMessage } from '@/lib/format';
+import { LocaleProvider, useI18n } from '@/lib/i18n';
 import {
   isImeComposingEvent,
   resolveGlobalShortcutAction,
   shouldToggleCommandPalette,
 } from '@/lib/keyboard-guards';
+import { isResolvedLanguage, isUiLanguage } from '@/lib/locale-core';
+import { getLocalIntentEpoch, hasPendingLocalLanguageWrite, translate } from '@/lib/locale-store';
 import {
   checkAppUpdate,
   getCachedAppUpdateCheck,
@@ -74,15 +73,9 @@ import {
   toggleMaximizeDesktopWindow,
 } from '@/lib/tauri';
 import { type ThemeMode, useTheme } from '@/lib/theme';
-import {
-  appToast,
-  copyWithToast,
-  notifyRecheckOfflineResult,
-  ToastHost,
-  useCopyFeedback,
-} from '@/lib/toast';
+import { appToast, notifyRecheckOfflineResult, ToastHost, useCopyFeedback } from '@/lib/toast';
 import { countActiveOverviewPending } from '@/lib/upstream-alerts';
-import { isTrueOfflineUpstream, resolveUpstreamHealth } from '@/lib/upstream-health';
+import { isTrueOfflineUpstream } from '@/lib/upstream-health';
 import { cn } from '@/lib/utils';
 import {
   callsEntry,
@@ -110,12 +103,6 @@ const NEXT_THEME_MODE: Record<ThemeMode, ThemeMode> = {
   dark: 'system',
 };
 
-const THEME_MODE_LABELS: Record<ThemeMode, string> = {
-  system: '跟随系统',
-  light: '浅色',
-  dark: '深色',
-};
-
 const PRIMARY_SHORTCUT_TABS: readonly NavTab[] = [
   'overview',
   'upstreams',
@@ -132,7 +119,20 @@ const MOD_KEY_LABEL = IS_MAC_PLATFORM ? '⌘' : 'Ctrl+';
 const LOCAL_MUTATION_SSE_COLLAPSE_MS = 500;
 
 export function App() {
+  const handleLocalePersistError = useCallback((err: unknown) => {
+    appToast.error(translate('settings.language.saveFailedToast'), getErrorMessage(err));
+  }, []);
+
+  return (
+    <LocaleProvider onPersistError={handleLocalePersistError}>
+      <AppShell />
+    </LocaleProvider>
+  );
+}
+
+function AppShell() {
   const { mode, setMode } = useTheme();
+  const { syncFromServer, t, plural } = useI18n();
   const reduce = useReducedMotion();
   const inTauri = isTauriDesktop();
 
@@ -161,10 +161,10 @@ export function App() {
   const [dataVersion, setDataVersion] = useState(0);
   const [updateInfo, setUpdateInfo] = useState(() => getCachedAppUpdateCheck());
 
-  // 记录最新总览拉取序号与最近一次本地写操作时间用于折叠同源 SSE 补刷
+  // Track latest overview fetch sequence and last local write timestamp to coalesce redundant SSE refreshes
   const fetchSeqRef = useRef(0);
   const lastLocalRefreshAtRef = useRef(0);
-  // 共享全局事件流订阅列表
+  // Shared global event stream subscribers
   const gatewayListenersRef = useRef<Set<(ev: GatewayEvent) => void>>(new Set());
   const statusRefreshTimerRef = useRef<number | null>(null);
   const mainScrollRef = useRef<HTMLDivElement | null>(null);
@@ -175,13 +175,13 @@ export function App() {
   const [authReason, setAuthReason] = useState<string | null>(null);
   const { copied: gatewayCopied, copy: copyGatewayUrl } = useCopyFeedback();
 
-  // 切换侧边栏收起展开态
+  // Toggle sidebar collapsed state
   const toggleSidebarCollapsed = useCallback(() => {
     setSidebarTransitionEnabled(true);
     setSidebarCollapsed((prev) => !prev);
   }, []);
 
-  // 同步侧栏宽度、顶栏高度变量与本地持久化状态
+  // Sync sidebar width, titlebar height CSS variables, and persisted state
   useEffect(() => {
     document.documentElement.style.setProperty(
       '--zv-sidebar-width',
@@ -195,10 +195,10 @@ export function App() {
 
   const viewKey = tab === 'projects' ? `projects-${selectedProjectId || 'list'}` : tab;
 
-  // 首屏稳定后在空闲时段静默预加载其余子页面分包
+  // Silently preload remaining tab chunks during idle time after initial render settles
   useEffect(() => scheduleIdleTabPreload(), []);
 
-  // 切换主视图后重置滚动容器位置
+  // Reset main scroll container position when switching primary views
   useEffect(() => {
     void viewKey;
     if (mainScrollRef.current) mainScrollRef.current.scrollTop = 0;
@@ -234,7 +234,7 @@ export function App() {
 
   const isAuthenticated = Boolean(overview);
 
-  // 绑定命令面板 (Ctrl+K)、侧边栏折叠 (Ctrl+B) 与一级视图快捷键 (Ctrl+1~6)
+  // Bind command palette (Ctrl+K), sidebar toggle (Ctrl+B), and primary tab shortcuts (Ctrl+1~6)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
@@ -288,7 +288,7 @@ export function App() {
       if (seq !== fetchSeqRef.current) return;
       if (err instanceof UnauthorizedError && !inTauri) {
         setTokenInput(getAdminToken());
-        setAuthReason('需要有效的管理令牌方可访问网关控制面');
+        setAuthReason(translate('shell.tokenDialog.authRequired'));
         setTokenDialogOpen(true);
       }
     }
@@ -321,30 +321,38 @@ export function App() {
     };
   }, []);
 
-  // 订阅桌面端应用更新结果以点亮底栏版本微点
+  // Subscribe to desktop updater results to light up the footer version dot
   useEffect(() => {
     return subscribeAppUpdateCheck((res) => {
       setUpdateInfo(res);
     });
   }, []);
 
-  // 启动时按配置静默检查桌面端更新
+  // Sync authoritative language from config.json on startup and trigger silent desktop update check.
   useEffect(() => {
-    if (!isAuthenticated || !inTauri || hasAutoCheckedAppUpdate()) return;
+    if (!isAuthenticated) return;
     let cancelled = false;
+    const intentEpoch = getLocalIntentEpoch();
     void getSettings()
       .then((res) => {
         if (cancelled) return;
-        const autoEnabled = res.config.autoCheckUpdates;
-        if (!autoEnabled || hasAutoCheckedAppUpdate()) return;
-        markAutoCheckedAppUpdate();
-        void checkAppUpdate().catch(() => {});
+        if (
+          getLocalIntentEpoch() === intentEpoch &&
+          isUiLanguage(res.config?.language) &&
+          isResolvedLanguage(res.resolvedLanguage)
+        ) {
+          void syncFromServer(res.config.language, res.resolvedLanguage);
+        }
+        if (inTauri && res.config?.autoCheckUpdates && !hasAutoCheckedAppUpdate()) {
+          markAutoCheckedAppUpdate();
+          void checkAppUpdate().catch(() => {});
+        }
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [isAuthenticated, inTauri]);
+  }, [isAuthenticated, inTauri, syncFromServer]);
 
   useEffect(() => {
     if (!isAuthenticated) return;
@@ -364,7 +372,11 @@ export function App() {
     const unsubscribe = subscribeGatewayEvents(
       (ev) => {
         if (ev.type === 'sessions_sync_changed') updateCacheProtectionState(ev);
-        if (
+        if (ev.type === 'locale_changed') {
+          if (!hasPendingLocalLanguageWrite())
+            void syncFromServer(ev.language, ev.resolvedLanguage);
+          scheduleStatusRefresh(false);
+        } else if (
           ev.type === 'resync_required' ||
           ev.type === 'upstream_status_changed' ||
           ev.type === 'upstream_waking' ||
@@ -373,18 +385,12 @@ export function App() {
         ) {
           scheduleStatusRefresh(ev.type === 'resync_required');
         }
-        gatewayListenersRef.current.forEach((listener) => {
-          listener(ev);
-        });
+        for (const listener of gatewayListenersRef.current) listener(ev);
       },
       (connected) => {
-        if (connected) {
-          if (hasConnectedOnce) {
-            triggerGlobalRefresh('sse');
-          } else {
-            hasConnectedOnce = true;
-          }
-        }
+        if (!connected) return;
+        if (hasConnectedOnce) triggerGlobalRefresh('sse');
+        else hasConnectedOnce = true;
       },
     );
 
@@ -395,7 +401,7 @@ export function App() {
       }
       unsubscribe();
     };
-  }, [isAuthenticated, triggerGlobalRefresh]);
+  }, [isAuthenticated, triggerGlobalRefresh, syncFromServer]);
 
   const openUpstreamDetail = useCallback(
     (scope: string, name: string) => {
@@ -415,9 +421,9 @@ export function App() {
       triggerGlobalRefresh();
       notifyRecheckOfflineResult(res);
     } catch (err: unknown) {
-      appToast.error('重检离线服务失败', getErrorMessage(err));
+      appToast.error(t('palette.action.recheckOfflineFailed'), getErrorMessage(err));
     }
-  }, [triggerGlobalRefresh]);
+  }, [triggerGlobalRefresh, t]);
 
   const gatewayUrl =
     overview?.mcpBaseUrl ||
@@ -425,14 +431,14 @@ export function App() {
 
   const pendingTotal = countActiveOverviewPending(overview?.pending, overview?.activeProjectIds);
 
-  // 仅当存在真正离线的已启用服务时点亮 MCP 服务 6px 微点
+  // Light up the 6px MCP services dot only when an enabled service is genuinely offline
   const upstreamAlertCount = useMemo(
     () => upstreamsIndex.filter((u) => isTrueOfflineUpstream(u)).length,
     [upstreamsIndex],
   );
   const hasUpstreamAlert = upstreamAlertCount > 0;
 
-  // 计算各项目专属服务数量用于侧栏项目快捷入口
+  // Count project-scoped services for sidebar project shortcuts
   const projectExclusiveCounts = useMemo(() => {
     const map = new Map<string, number>();
     for (const u of upstreamsIndex) {
@@ -442,27 +448,30 @@ export function App() {
     return map;
   }, [upstreamsIndex]);
 
+  const themeModeLabel =
+    mode === 'light' ? t('theme.light') : mode === 'dark' ? t('theme.dark') : t('theme.system');
+
   const workbenchItems: NavGroupItem[] = [
     {
       key: 'overview',
-      title: '总览',
+      title: t('nav.overview'),
       icon: SquaresFour,
       shortcutIndex: 1,
       count: pendingTotal > 0 ? pendingTotal : undefined,
     },
     {
       key: 'upstreams',
-      title: 'MCP 服务',
+      title: t('nav.upstreams'),
       icon: LinkSimpleHorizontal,
       strokeOnly: true,
       shortcutIndex: 2,
       count: upstreamsIndex.length > 0 ? upstreamsIndex.length : undefined,
       amberDot: hasUpstreamAlert,
-      amberDotTip: `${upstreamAlertCount} 项离线或异常`,
+      amberDotTip: t('nav.upstreamAlertTip', { count: upstreamAlertCount }),
     },
     {
       key: 'projects',
-      title: '项目管理',
+      title: t('nav.projects'),
       icon: FolderSimple,
       shortcutIndex: 3,
       count: overview && overview.projects.length > 0 ? overview.projects.length : undefined,
@@ -472,7 +481,7 @@ export function App() {
   const opsItems: NavGroupItem[] = [
     {
       key: 'tokens',
-      title: '客户端接入',
+      title: t('nav.tokens'),
       icon: Key,
       shortcutIndex: 4,
       count:
@@ -480,217 +489,21 @@ export function App() {
           ? overview.entryTokenCount
           : undefined,
     },
-    { key: 'import', title: '配置导入', icon: DownloadSimple, shortcutIndex: 5 },
-    { key: 'calls', title: '调用日志', icon: ListBullets, shortcutIndex: 6 },
+    { key: 'import', title: t('nav.import'), icon: DownloadSimple, shortcutIndex: 5 },
+    { key: 'calls', title: t('nav.calls'), icon: ListBullets, shortcutIndex: 6 },
   ];
 
   const pageTitles: Record<NavTab, string> = {
-    overview: '总览',
-    upstreams: 'MCP 服务',
-    projects: selectedProjectId ? `项目管理 · ${selectedProjectId}` : '项目管理',
-    tokens: '客户端接入',
-    import: '配置导入',
-    calls: '调用日志',
-    settings: '设置',
+    overview: t('nav.overview'),
+    upstreams: t('nav.upstreams'),
+    projects: selectedProjectId
+      ? t('nav.projectsWithId', { projectId: selectedProjectId })
+      : t('nav.projects'),
+    tokens: t('nav.tokens'),
+    import: t('nav.import'),
+    calls: t('nav.calls'),
+    settings: t('nav.settings'),
   };
-
-  const commandItems = useMemo<CommandItem[]>(() => {
-    if (!paletteOpen) return [];
-    const items: CommandItem[] = [
-      {
-        id: 'nav-overview',
-        label: '前往：总览',
-        group: '视图导航',
-        icon: SquaresFour,
-        hint: `${MOD_KEY_LABEL}1`,
-        keywords: ['overview', '总览', '首页'],
-        onSelect: () => navigateTab('overview'),
-      },
-      {
-        id: 'nav-upstreams',
-        label: '前往：MCP 服务',
-        group: '视图导航',
-        icon: LinkSimpleHorizontal,
-        hint: `${MOD_KEY_LABEL}2`,
-        keywords: ['upstreams', 'services', '上游', 'mcp'],
-        onSelect: () => navigateTab('upstreams'),
-      },
-      {
-        id: 'nav-projects',
-        label: '前往：项目管理',
-        group: '视图导航',
-        icon: FolderSimple,
-        hint: `${MOD_KEY_LABEL}3`,
-        keywords: ['projects', '项目', '项目管理', '工具预览'],
-        onSelect: () => navigateTab('projects'),
-      },
-      {
-        id: 'nav-tokens',
-        label: '前往：客户端接入',
-        group: '视图导航',
-        icon: Key,
-        hint: `${MOD_KEY_LABEL}4`,
-        keywords: ['tokens', 'token', 'bearer', '令牌', '访问', '客户端接入', 'clients'],
-        onSelect: () => navigateTab('tokens'),
-      },
-      {
-        id: 'nav-import',
-        label: '前往：配置导入',
-        group: '视图导航',
-        icon: DownloadSimple,
-        hint: `${MOD_KEY_LABEL}5`,
-        keywords: ['import', '导入', '扫描', 'claude', 'codex'],
-        onSelect: () => navigateTab('import'),
-      },
-      {
-        id: 'nav-calls',
-        label: '前往：调用日志',
-        group: '视图导航',
-        icon: ListBullets,
-        hint: `${MOD_KEY_LABEL}6`,
-        keywords: ['calls', '日志', '调用'],
-        onSelect: () => navigateTab('calls'),
-      },
-      {
-        id: 'nav-settings',
-        label: '前往：设置',
-        group: '视图导航',
-        icon: GearSix,
-        keywords: ['settings', '设置', '令牌', 'token', '端口'],
-        onSelect: () => navigateTab('settings'),
-      },
-    ];
-
-    for (const p of overview?.projects || []) {
-      const exclusiveCount = projectExclusiveCounts.get(p.id) ?? 0;
-      items.push({
-        id: `proj-${p.id}`,
-        label: `${p.name} (${p.id})`,
-        group: '项目直达',
-        icon: FolderSimple,
-        badge: (
-          <span className="text-[0.6875rem] tabular-nums text-ink-3">
-            {exclusiveCount} 专属服务
-          </span>
-        ),
-        keywords: [p.id, p.name, p.root, p.note || ''],
-        onSelect: () => navigateTab('projects', p.id),
-      });
-    }
-
-    for (const u of upstreamsIndex) {
-      const uHealth = resolveUpstreamHealth(u);
-      const uStatText =
-        uHealth === 'disabled'
-          ? '已停用'
-          : uHealth === 'unprobed'
-            ? '待连接'
-            : `${u.exposedTools} 工具 · ${formatTokensK(u.estimatedTokens ?? 0)}`;
-      items.push({
-        id: `up-${u.scope}-${u.name}`,
-        label: u.title || u.name,
-        group: 'MCP 服务',
-        icon: LinkSimpleHorizontal,
-        badge: (
-          <span className="font-mono text-[0.6875rem] tabular-nums text-ink-3">
-            {u.scope === 'global' ? '全局' : u.scope} · {uStatText}
-          </span>
-        ),
-        keywords: [
-          u.name,
-          u.scope,
-          u.title || '',
-          u.definition.description || u.description || '',
-          u.transport,
-          u.managed ? '托管 managed' : '',
-        ],
-        onSelect: () => openUpstreamDetail(u.scope, u.name),
-      });
-    }
-
-    items.push(
-      {
-        id: 'act-recheck-offline',
-        label: '重检离线服务',
-        group: '快捷操作',
-        icon: ArrowCounterClockwise,
-        keywords: ['recheck', 'offline', '重检', '离线', '探测'],
-        onSelect: () => void handleRecheckOfflineFromPalette(),
-      },
-      {
-        id: 'act-refresh',
-        label: '刷新网关状态',
-        group: '快捷操作',
-        icon: ArrowsClockwise,
-        hint: 'Reload',
-        keywords: ['refresh', '刷新'],
-        onSelect: () => triggerGlobalRefresh(),
-      },
-      {
-        id: 'act-copy-entry',
-        label: '复制网关地址',
-        group: '快捷操作',
-        icon: Copy,
-        badge: (
-          <span className="max-w-[260px] truncate font-mono text-[0.6875rem] text-ink-3">
-            {gatewayUrl}
-          </span>
-        ),
-        keywords: ['复制', '网关', '地址', 'gateway', 'url', 'copy', 'mcp', '入口'],
-        onSelect: () => {
-          void copyWithToast(gatewayUrl, '已复制网关地址');
-        },
-      },
-      {
-        id: 'act-toggle-sidebar',
-        label: sidebarCollapsed ? '展开左侧菜单栏' : '收起左侧菜单栏',
-        group: '快捷操作',
-        icon: SidebarSimple,
-        hint: `${MOD_KEY_LABEL}B`,
-        keywords: ['sidebar', '侧栏', '收起', '展开'],
-        onSelect: () => toggleSidebarCollapsed(),
-      },
-      {
-        id: 'theme-system',
-        label: '外观主题：跟随系统',
-        group: '外观主题',
-        icon: Desktop,
-        keywords: ['theme', 'system', '主题', '系统'],
-        onSelect: () => setMode('system'),
-      },
-      {
-        id: 'theme-light',
-        label: '外观主题：浅色',
-        group: '外观主题',
-        icon: Sun,
-        keywords: ['theme', 'light', '浅色', '亮色'],
-        onSelect: () => setMode('light'),
-      },
-      {
-        id: 'theme-dark',
-        label: '外观主题：深色',
-        group: '外观主题',
-        icon: Moon,
-        keywords: ['theme', 'dark', '深色', '暗色'],
-        onSelect: () => setMode('dark'),
-      },
-    );
-
-    return items;
-  }, [
-    paletteOpen,
-    overview,
-    upstreamsIndex,
-    projectExclusiveCounts,
-    gatewayUrl,
-    sidebarCollapsed,
-    navigateTab,
-    triggerGlobalRefresh,
-    setMode,
-    openUpstreamDetail,
-    toggleSidebarCollapsed,
-    handleRecheckOfflineFromPalette,
-  ]);
 
   const handleHeaderDoubleClick = (e: React.MouseEvent<HTMLElement>) => {
     if (!inTauri) return;
@@ -732,12 +545,12 @@ export function App() {
   return (
     <MotionConfig reducedMotion="user">
       <TooltipProvider delay={180} closeDelay={0} skipDelay={250}>
-        {/* 贴边无缝双面板 */}
+        {/* Edge-to-edge split pane layout */}
         <div
           data-tauri-drag-region
           className="relative flex h-dvh w-full gap-0 overflow-hidden bg-frame p-0 text-foreground"
         >
-          {/* 左侧效率工作台侧栏（展开 244px / 收起 56px） */}
+          {/* Left workbench sidebar (244px expanded / 56px collapsed) */}
           <aside
             data-tauri-drag-region
             className={cn(
@@ -747,28 +560,30 @@ export function App() {
                 'transition-[width] duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)]',
             )}
           >
-            {/* 左侧栏顶部无框单行品牌头与可点击复制的状态徽章 */}
+            {/* Frameless single-row brand header with click-to-copy status badge */}
             <SidebarBrandHeader
               collapsed={sidebarCollapsed}
               connected={Boolean(overview)}
               gatewayUrl={gatewayUrl}
               copied={gatewayCopied}
               collapsedDotClassName={sidebarCollapsedDotTransition}
-              onCopyGatewayUrl={() => void copyGatewayUrl(gatewayUrl, '已复制网关地址')}
+              onCopyGatewayUrl={() =>
+                void copyGatewayUrl(gatewayUrl, t('shell.brand.copiedGatewayUrl'))
+              }
               onDoubleClick={handleHeaderDoubleClick}
             />
 
-            {/* 顶部全局命令面板搜索框 (Ctrl+K) */}
+            {/* Global Ctrl+K command palette trigger */}
             <div className="mb-2.5 shrink-0" data-tauri-no-drag>
               <Tooltip
-                content={`快速跳转 (${IS_MAC_PLATFORM ? '⌘K' : 'Ctrl K'})`}
+                content={t('nav.quickJump', { shortcut: IS_MAC_PLATFORM ? '⌘K' : 'Ctrl K' })}
                 side="right"
                 sideOffset={10}
                 disabled={!sidebarCollapsed}
               >
                 <button
                   type="button"
-                  aria-label={sidebarCollapsed ? '快速跳转' : undefined}
+                  aria-label={sidebarCollapsed ? t('nav.quickJumpAria') : undefined}
                   onPointerDown={preloadCommandPalette}
                   onMouseEnter={preloadCommandPalette}
                   onFocus={preloadCommandPalette}
@@ -779,12 +594,12 @@ export function App() {
                   <span
                     aria-hidden={sidebarCollapsed}
                     className={cn(
-                      'flex min-w-[136px] flex-1 items-center justify-between gap-2 whitespace-nowrap text-ink-3',
+                      'flex min-w-0 flex-1 items-center justify-between gap-2 whitespace-nowrap text-ink-3',
                       sidebarLabelTransition,
                     )}
                   >
-                    <span>快速跳转…</span>
-                    <kbd className="rounded-[5px] border border-border bg-card px-1.5 py-[1px] font-mono text-[0.625rem] font-medium text-ink-3">
+                    <span className="min-w-0 truncate">{t('nav.quickJumpPlaceholder')}</span>
+                    <kbd className="shrink-0 rounded-[5px] border border-border bg-card px-1.5 py-[1px] font-mono text-[0.625rem] font-medium text-ink-3">
                       {IS_MAC_PLATFORM ? '⌘K' : 'Ctrl K'}
                     </kbd>
                   </span>
@@ -792,15 +607,14 @@ export function App() {
               </Tooltip>
             </div>
 
-            {/* 双轻分组纯净导航区（工作台 + 接入与观测） */}
+            {/* Dual-group sidebar navigation */}
             <nav
               className="flex flex-1 flex-col gap-0.5 overflow-x-hidden overflow-y-auto pb-2"
               data-tauri-no-drag
             >
-              {/* 工作台分组 */}
               {!sidebarCollapsed && (
-                <div className="px-2.5 pt-0.5 pb-1 text-[0.65625rem] font-semibold tracking-wide text-ink-3/85">
-                  工作台
+                <div className="truncate px-2.5 pt-0.5 pb-1 text-[0.65625rem] font-semibold tracking-wide text-ink-3/85">
+                  {t('nav.group.workbench')}
                 </div>
               )}
               <div className="flex flex-col gap-[2px]">
@@ -820,12 +634,11 @@ export function App() {
                 ))}
               </div>
 
-              {/* 接入与观测分组 */}
               {sidebarCollapsed ? (
                 <div className="my-1.5 h-px w-full bg-border/75" />
               ) : (
-                <div className="mt-3 px-2.5 pt-0.5 pb-1 text-[0.65625rem] font-semibold tracking-wide text-ink-3/85">
-                  接入与观测
+                <div className="mt-3 truncate px-2.5 pt-0.5 pb-1 text-[0.65625rem] font-semibold tracking-wide text-ink-3/85">
+                  {t('nav.group.ops')}
                 </div>
               )}
               <div className="flex flex-col gap-[2px]">
@@ -846,7 +659,7 @@ export function App() {
               </div>
             </nav>
 
-            {/* 左侧底栏上方常驻全局资源占用汇总入口与明细浮层 */}
+            {/* Persistent resource usage summary trigger and popover above sidebar footer */}
             <SidebarResourceUsage
               overview={overview}
               upstreams={upstreamsIndex}
@@ -855,22 +668,22 @@ export function App() {
               onRefresh={triggerLocalRefresh}
             />
 
-            {/* 单行极简底栏：设置 + 版本号(更新微点) + 单颗循环主题按钮 */}
+            {/* Single-row footer bar: Settings + version badge + theme cycle button */}
             <div className="shrink-0 border-t border-border pt-2" data-tauri-no-drag>
               {sidebarCollapsed ? (
                 <div className="flex flex-col items-center gap-1">
                   <Tooltip
                     content={
                       hasAppUpdate
-                        ? `设置 · 有新版本 v${updateInfo?.latestVersion}`
-                        : `设置 · v${PACKAGE_VERSION}`
+                        ? t('nav.settingsWithUpdate', { version: updateInfo?.latestVersion ?? '' })
+                        : t('nav.settingsWithVersion', { version: PACKAGE_VERSION })
                     }
                     side="right"
                     sideOffset={10}
                   >
                     <button
                       type="button"
-                      aria-label="设置"
+                      aria-label={t('nav.settings')}
                       onPointerDown={preloadSettings}
                       onMouseEnter={preloadSettings}
                       onFocus={preloadSettings}
@@ -896,13 +709,13 @@ export function App() {
                   </Tooltip>
 
                   <Tooltip
-                    content={`主题：${THEME_MODE_LABELS[mode]}（点击切换）`}
+                    content={t('theme.cycleTooltip', { label: themeModeLabel })}
                     side="right"
                     sideOffset={10}
                   >
                     <button
                       type="button"
-                      aria-label={`切换外观主题，当前为${THEME_MODE_LABELS[mode]}`}
+                      aria-label={t('theme.cycleAria', { label: themeModeLabel })}
                       onClick={handleCycleTheme}
                       className="grid h-8 w-full place-items-center rounded-[8px] text-ink-2 transition-colors hover:bg-sidebar-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/35 cursor-pointer"
                     >
@@ -911,10 +724,10 @@ export function App() {
                   </Tooltip>
 
                   {!inTauri && (
-                    <Tooltip content="配置管理令牌" side="right" sideOffset={10}>
+                    <Tooltip content={t('nav.adminTokenConfig')} side="right" sideOffset={10}>
                       <button
                         type="button"
-                        aria-label="配置管理令牌"
+                        aria-label={t('nav.adminTokenConfig')}
                         onClick={() => {
                           setTokenInput(getAdminToken());
                           setAuthReason(null);
@@ -928,33 +741,38 @@ export function App() {
                   )}
                 </div>
               ) : (
-                <div className="flex h-8 items-center justify-between gap-1">
-                  <button
-                    type="button"
-                    onPointerDown={preloadSettings}
-                    onMouseEnter={preloadSettings}
-                    onFocus={preloadSettings}
-                    onClick={() => navigateTab('settings')}
-                    className={cn(
-                      'press inline-flex h-8 items-center gap-1.5 rounded-[8px] px-2 text-[0.78125rem] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer',
-                      tab === 'settings'
-                        ? 'bg-sidebar-active font-semibold text-foreground shadow-[var(--nav-shadow)]'
-                        : 'font-medium text-ink-2 hover:bg-sidebar-hover hover:text-foreground',
-                    )}
-                  >
-                    <GearSix
-                      weight={tab === 'settings' ? 'fill' : 'regular'}
-                      className="size-4 shrink-0"
-                    />
-                    <span>设置</span>
-                  </button>
+                <div className="flex h-8 min-w-0 items-center justify-between gap-1">
+                  <Tooltip content={t('nav.settings')} side="top" sideOffset={6}>
+                    <button
+                      type="button"
+                      title={t('nav.settings')}
+                      onPointerDown={preloadSettings}
+                      onMouseEnter={preloadSettings}
+                      onFocus={preloadSettings}
+                      onClick={() => navigateTab('settings')}
+                      className={cn(
+                        'press inline-flex h-8 min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-[8px] px-2 text-[0.78125rem] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer',
+                        tab === 'settings'
+                          ? 'bg-sidebar-active font-semibold text-foreground shadow-[var(--nav-shadow)]'
+                          : 'font-medium text-ink-2 hover:bg-sidebar-hover hover:text-foreground',
+                      )}
+                    >
+                      <GearSix
+                        weight={tab === 'settings' ? 'fill' : 'regular'}
+                        className="size-4 shrink-0"
+                      />
+                      <span className="min-w-0 truncate">{t('nav.settings')}</span>
+                    </button>
+                  </Tooltip>
 
-                  <div className="flex items-center gap-1">
+                  <div className="flex shrink-0 items-center gap-1">
                     <Tooltip
                       content={
                         hasAppUpdate
-                          ? `发现新版本 v${updateInfo?.latestVersion}，前往设置更新`
-                          : `Zevan v${PACKAGE_VERSION}`
+                          ? t('nav.versionUpdateTip', {
+                              version: updateInfo?.latestVersion ?? '',
+                            })
+                          : t('nav.versionTooltip', { version: PACKAGE_VERSION })
                       }
                       side="top"
                       sideOffset={6}
@@ -965,7 +783,7 @@ export function App() {
                         onMouseEnter={preloadSettings}
                         onFocus={preloadSettings}
                         onClick={() => navigateTab('settings')}
-                        className="relative inline-flex h-7 items-center rounded-[6px] px-1.5 font-mono text-[0.65625rem] text-ink-3 transition-colors hover:bg-sidebar-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer"
+                        className="relative inline-flex h-7 shrink-0 items-center rounded-[6px] px-1.5 font-mono text-[0.65625rem] text-ink-3 transition-colors hover:bg-sidebar-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer"
                       >
                         <span>v{PACKAGE_VERSION}</span>
                         {hasAppUpdate && (
@@ -978,16 +796,16 @@ export function App() {
                     </Tooltip>
 
                     {!inTauri && (
-                      <Tooltip content="配置管理令牌" side="top" sideOffset={6}>
+                      <Tooltip content={t('nav.adminTokenConfig')} side="top" sideOffset={6}>
                         <button
                           type="button"
-                          aria-label="配置管理令牌"
+                          aria-label={t('nav.adminTokenConfig')}
                           onClick={() => {
                             setTokenInput(getAdminToken());
                             setAuthReason(null);
                             setTokenDialogOpen(true);
                           }}
-                          className="grid size-7 place-items-center rounded-[7px] text-ink-3 transition-colors hover:bg-sidebar-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer"
+                          className="grid size-7 shrink-0 place-items-center rounded-[7px] text-ink-3 transition-colors hover:bg-sidebar-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer"
                         >
                           <Key className="size-3.5" />
                         </button>
@@ -995,15 +813,15 @@ export function App() {
                     )}
 
                     <Tooltip
-                      content={`主题：${THEME_MODE_LABELS[mode]}（点击切换）`}
+                      content={t('theme.cycleTooltip', { label: themeModeLabel })}
                       side="top"
                       sideOffset={6}
                     >
                       <button
                         type="button"
-                        aria-label={`切换外观主题，当前为${THEME_MODE_LABELS[mode]}`}
+                        aria-label={t('theme.cycleAria', { label: themeModeLabel })}
                         onClick={handleCycleTheme}
-                        className="grid size-7 place-items-center rounded-[7px] text-ink-2 transition-colors hover:bg-sidebar-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer"
+                        className="grid size-7 shrink-0 place-items-center rounded-[7px] text-ink-2 transition-colors hover:bg-sidebar-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer"
                       >
                         <ThemeCycleIcon weight="regular" className="size-4" />
                       </button>
@@ -1014,9 +832,9 @@ export function App() {
             </div>
           </aside>
 
-          {/* 右侧主画布 */}
+          {/* Right main canvas */}
           <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-l-[14px] border-l border-border bg-card shadow-[-1px_0_12px_rgba(0,0,0,0.035)] dark:shadow-none">
-            {/* 44px 融合顶栏 */}
+            {/* 44px integrated titlebar */}
             <header
               data-tauri-drag-region
               onDoubleClick={handleHeaderDoubleClick}
@@ -1029,8 +847,8 @@ export function App() {
                 <Tooltip
                   content={
                     sidebarCollapsed
-                      ? `展开侧边栏 (${MOD_KEY_LABEL}B)`
-                      : `收起侧边栏 (${MOD_KEY_LABEL}B)`
+                      ? t('nav.sidebarExpandShortcut', { shortcut: `${MOD_KEY_LABEL}B` })
+                      : t('nav.sidebarCollapseShortcut', { shortcut: `${MOD_KEY_LABEL}B` })
                   }
                   side="bottom"
                   sideOffset={6}
@@ -1038,7 +856,9 @@ export function App() {
                   <button
                     type="button"
                     data-tauri-no-drag
-                    aria-label={sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'}
+                    aria-label={
+                      sidebarCollapsed ? t('nav.sidebarExpand') : t('nav.sidebarCollapse')
+                    }
                     aria-pressed={sidebarCollapsed}
                     onClick={toggleSidebarCollapsed}
                     className="relative grid size-7 shrink-0 place-items-center rounded-[7px] text-ink-2 transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-0.5"
@@ -1055,10 +875,10 @@ export function App() {
                 </h1>
                 {tab === 'projects' && (
                   <InfoTooltip
-                    ariaLabel="项目管理用途说明"
+                    ariaLabel={t('nav.projectsTooltipAria')}
                     side="bottom"
                     noDrag
-                    content="按目录隔离项目专属 MCP；默认 /gateway 自动切换，?project=<id> 强隔离加载。"
+                    content={t('nav.projectsTooltip')}
                   />
                 )}
               </div>
@@ -1068,9 +888,9 @@ export function App() {
               </div>
             </header>
 
-            {/* 主画布非滚动视口层：承载滚动内容与随画布同步伸缩的抽屉遮罩宿主 */}
+            {/* Non-scrolling viewport layer hosting scrollable content and synced drawer backdrop */}
             <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-              {/* 主画布滚动容器 */}
+              {/* Main canvas scroll container */}
               <div
                 ref={mainScrollRef}
                 className={cn(
@@ -1109,7 +929,7 @@ export function App() {
                             aria-busy="true"
                             className="flex min-h-[240px] flex-1 items-center justify-center text-[0.75rem] text-ink-3"
                           >
-                            加载视图…
+                            {t('common.loadingView')}
                           </div>
                         }
                       >
@@ -1165,7 +985,7 @@ export function App() {
                 </div>
               </div>
 
-              {/* 抽屉遮罩挂载锚点 */}
+              {/* Drawer backdrop portal anchor */}
               <div
                 id={APP_MAIN_OVERLAY_HOST_ID}
                 className="pointer-events-none absolute inset-0 z-50 overflow-hidden"
@@ -1173,42 +993,42 @@ export function App() {
             </div>
           </main>
 
-          {/* 全局 Ctrl+K 快捷命令面板仅打开时挂载 */}
+          {/* Global Ctrl+K command palette mounted lazily on open */}
           {paletteOpen && (
             <Suspense fallback={null}>
               {commandPaletteEntry.render({
                 open: paletteOpen,
                 onOpenChange: setPaletteOpen,
                 disabled: !isAuthenticated || tokenDialogOpen,
-                items: commandItems,
-                recent: 'zevan-cmd-recent',
-                placeholder: '搜索页面、MCP 服务、项目或快捷操作…',
-                emptyMessage: '未找到匹配的命令或资源',
-                labels: {
-                  close: '关闭命令面板',
-                  dialog: '全局命令面板',
-                  list: '命令列表',
-                  results: '结果',
-                  navigate: '选择',
-                  select: '打开',
-                  dismiss: '关闭',
-                  recent: '最近使用',
-                  clearRecent: '清空最近记录',
-                },
+                overview,
+                upstreamsIndex,
+                projectExclusiveCounts,
+                gatewayUrl,
+                sidebarCollapsed,
+                modKeyLabel: MOD_KEY_LABEL,
+                onNavigateTab: navigateTab,
+                onOpenUpstreamDetail: openUpstreamDetail,
+                onRecheckOffline: () => void handleRecheckOfflineFromPalette(),
+                onRefresh: () => triggerGlobalRefresh(),
+                onToggleSidebar: toggleSidebarCollapsed,
+                onSetTheme: setMode,
               })}
             </Suspense>
           )}
 
-          {/* 设置页未保存修改离开确认 */}
+          {/* Unsaved runtime settings navigation confirmation */}
           <ConfirmDialog
             open={pendingNavAfterDirty !== null}
             onOpenChange={(open) => {
               if (!open) setPendingNavAfterDirty(null);
             }}
-            title={`基础运行有 ${settingsDirtyCount} 项未保存修改`}
-            description="离开设置页将放弃当前未保存的草稿，确认继续切换页面？"
-            confirmText="放弃并离开"
-            cancelText="留在当前页"
+            title={plural(settingsDirtyCount, {
+              one: t('shell.dirtyNav.titleOne'),
+              other: t('shell.dirtyNav.title', { count: settingsDirtyCount }),
+            })}
+            description={t('shell.dirtyNav.description')}
+            confirmText={t('shell.dirtyNav.confirm')}
+            cancelText={t('shell.dirtyNav.cancel')}
             onConfirm={() => {
               if (!pendingNavAfterDirty) return;
               const target = pendingNavAfterDirty;
@@ -1218,17 +1038,17 @@ export function App() {
             }}
           />
 
-          {/* 管理令牌配置弹窗 */}
+          {/* Admin token authentication dialog */}
           <Dialog open={tokenDialogOpen} onOpenChange={setTokenDialogOpen}>
             <DialogContent className="max-w-md">
               <DialogHeader>
-                <DialogTitle>管理面板认证令牌</DialogTitle>
+                <DialogTitle>{t('shell.tokenDialog.title')}</DialogTitle>
                 <DialogDescription>
-                  {authReason || '请输入 ~/.zevan/config.json 中的 Admin Token。'}
+                  {authReason || t('shell.tokenDialog.defaultDesc')}
                 </DialogDescription>
               </DialogHeader>
               <div className="space-y-1.5 py-1">
-                <Label>Admin Token</Label>
+                <Label>{t('shell.tokenDialog.tokenLabel')}</Label>
                 <Input
                   type="password"
                   value={tokenInput}
@@ -1254,7 +1074,7 @@ export function App() {
               </div>
               <DialogFooter>
                 <Button variant="outline" size="sm" onClick={() => setTokenDialogOpen(false)}>
-                  关闭
+                  {t('common.close')}
                 </Button>
                 <Button
                   size="sm"
@@ -1264,13 +1084,13 @@ export function App() {
                     triggerGlobalRefresh();
                   }}
                 >
-                  保存并连接
+                  {t('shell.tokenDialog.saveAndConnect')}
                 </Button>
               </DialogFooter>
             </DialogContent>
           </Dialog>
 
-          {/* 右下角堆叠通知 */}
+          {/* Bottom-right stacked toasts */}
           <ToastHost />
         </div>
       </TooltipProvider>

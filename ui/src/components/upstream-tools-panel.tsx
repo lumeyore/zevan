@@ -29,6 +29,8 @@ import {
   formatTokensTooltip,
   TOOL_TOKEN_WARN_THRESHOLD,
 } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
+import { translate } from '@/lib/locale-store';
 import {
   countToolFilterBuckets,
   evaluateZeroCallTrimEligibility,
@@ -52,9 +54,9 @@ interface UpstreamToolRowProps {
   onToggleTool: (toolName: string, checked: boolean) => void;
 }
 
-/** 渲染单个工具行及展开后的完整描述与入参 Schema 面板 */
+/** Render a single tool row with expandable description and input schema */
 const UpstreamToolRow = memo(function UpstreamToolRow({
-  tool: t,
+  tool,
   isEnabled,
   isExpanded,
   isTesting,
@@ -64,12 +66,13 @@ const UpstreamToolRow = memo(function UpstreamToolRow({
   onOpenPlayground,
   onToggleTool,
 }: UpstreamToolRowProps) {
-  const isProjectDisabled = Boolean(t.projectDisabled);
+  const { t, plural } = useI18n();
+  const isProjectDisabled = Boolean(tool.projectDisabled);
   const isEffectivelyActive = isEnabled && !isProjectDisabled;
-  const hasOverride = Boolean(t.overrideSource && t.overrideSource !== 'upstream');
-  const toolTokens = t.estimatedTokens ?? 0;
+  const hasOverride = Boolean(tool.overrideSource && tool.overrideSource !== 'upstream');
+  const toolTokens = tool.estimatedTokens ?? 0;
   const isHighTokenTool = isEffectivelyActive && toolTokens >= TOOL_TOKEN_WARN_THRESHOLD;
-  const displayDescription = (t.effectiveDescription ?? t.description ?? '').trim();
+  const displayDescription = (tool.effectiveDescription ?? tool.description ?? '').trim();
 
   const testBtn = (
     <button
@@ -77,7 +80,7 @@ const UpstreamToolRow = memo(function UpstreamToolRow({
       disabled={serviceDisabled}
       onClick={(e) => {
         e.stopPropagation();
-        onOpenPlayground(t);
+        onOpenPlayground(tool);
       }}
       className={cn(
         'inline-flex h-7 items-center gap-1 rounded-[6px] px-2 text-[0.71875rem] font-medium transition-colors disabled:opacity-40 cursor-pointer select-none',
@@ -87,7 +90,7 @@ const UpstreamToolRow = memo(function UpstreamToolRow({
       )}
     >
       <Play weight="fill" className="size-2.5 translate-x-[0.5px]" />
-      <span>测试</span>
+      <span>{t('upstreams.tools.testBtn')}</span>
     </button>
   );
 
@@ -104,11 +107,11 @@ const UpstreamToolRow = memo(function UpstreamToolRow({
         role="button"
         tabIndex={0}
         aria-expanded={isExpanded}
-        onClick={() => onToggleExpand(t.originalName)}
+        onClick={() => onToggleExpand(tool.originalName)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            onToggleExpand(t.originalName);
+            onToggleExpand(tool.originalName);
           }
         }}
         className="flex items-center justify-between gap-4 px-3.5 py-3 transition-colors hover:bg-card-subtle/70 focus-visible:outline-none focus-visible:bg-card-subtle cursor-pointer"
@@ -129,17 +132,17 @@ const UpstreamToolRow = memo(function UpstreamToolRow({
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="truncate font-mono text-[0.78125rem] font-semibold text-foreground">
-                {t.originalName}
+                {tool.originalName}
               </span>
               {isProjectDisabled && (
                 <span
-                  title="已在项目管理中禁用该工具，不计入该项目暴露工具与上下文估算"
+                  title={t('upstreams.tools.projectDisabledTip')}
                   className="inline-flex shrink-0 items-center rounded-[5px] border border-amber-500/30 bg-amber-500/10 px-1.5 py-[1px] text-[0.65625rem] font-medium leading-tight text-amber-800 dark:border-amber-400/30 dark:bg-amber-400/15 dark:text-amber-300 select-none"
                 >
-                  项目已禁用
+                  {t('upstreams.tools.projectDisabledBadge')}
                 </span>
               )}
-              {resolveToolAnnotationBadges(t.annotations).map((badge) => (
+              {resolveToolAnnotationBadges(tool.annotations).map((badge) => (
                 <span key={badge.key} title={badge.title} className={badge.className}>
                   {badge.label}
                 </span>
@@ -147,13 +150,16 @@ const UpstreamToolRow = memo(function UpstreamToolRow({
               {hasOverride && (
                 <span
                   title={
-                    t.effectiveName
-                      ? `${formatOverrideSourceLabel(t.overrideSource)} · 暴露名 ${t.effectiveName}`
-                      : formatOverrideSourceLabel(t.overrideSource)
+                    tool.effectiveName
+                      ? t('upstreams.tools.overrideWithExposed', {
+                          source: formatOverrideSourceLabel(tool.overrideSource),
+                          name: tool.effectiveName,
+                        })
+                      : formatOverrideSourceLabel(tool.overrideSource)
                   }
                   className="inline-flex shrink-0 items-center rounded-[5px] border border-sky-500/30 bg-sky-500/10 px-1.5 py-[1px] text-[0.65625rem] font-medium leading-tight text-sky-700 dark:border-sky-400/30 dark:bg-sky-400/15 dark:text-sky-300 select-none"
                 >
-                  已自定义
+                  {t('upstreams.tools.customizedBadge')}
                 </span>
               )}
             </div>
@@ -170,7 +176,16 @@ const UpstreamToolRow = memo(function UpstreamToolRow({
               <span aria-hidden="true" className="text-ink-3/60">
                 ·
               </span>
-              <span>7天 {t.calls7d} 次</span>
+              <span>
+                {plural(
+                  tool.calls7d,
+                  {
+                    one: t('upstreams.tools.calls7dOne'),
+                    other: t('upstreams.tools.calls7dOther'),
+                  },
+                  { count: tool.calls7d },
+                )}
+              </span>
             </div>
           </div>
         </div>
@@ -181,10 +196,14 @@ const UpstreamToolRow = memo(function UpstreamToolRow({
         >
           <button
             type="button"
-            title={hasOverride ? formatOverrideSourceLabel(t.overrideSource) : '自定义工具定义'}
+            title={
+              hasOverride
+                ? formatOverrideSourceLabel(tool.overrideSource)
+                : t('upstreams.tools.customizeToolTip')
+            }
             onClick={(e) => {
               e.stopPropagation();
-              onOpenOverride(t);
+              onOpenOverride(tool);
             }}
             className={cn(
               'inline-flex h-7 items-center gap-1 rounded-[6px] px-2 text-[0.71875rem] font-medium transition-colors cursor-pointer select-none',
@@ -198,10 +217,10 @@ const UpstreamToolRow = memo(function UpstreamToolRow({
             ) : (
               <SlidersHorizontal className="size-3" />
             )}
-            <span>自定义</span>
+            <span>{t('terms.customize')}</span>
           </button>
           {serviceDisabled ? (
-            <Tooltip content="当前服务已停用，请先启用服务后再试运行工具" side="top" sideOffset={6}>
+            <Tooltip content={t('upstreams.tools.disabledTestTip')} side="top" sideOffset={6}>
               <span className="inline-flex">{testBtn}</span>
             </Tooltip>
           ) : (
@@ -209,8 +228,8 @@ const UpstreamToolRow = memo(function UpstreamToolRow({
           )}
           <DesktopSwitch
             checked={isEnabled}
-            onCheckedChange={(checked) => onToggleTool(t.originalName, checked)}
-            ariaLabel={`切换工具 ${t.originalName} 启用状态`}
+            onCheckedChange={(checked) => onToggleTool(tool.originalName, checked)}
+            ariaLabel={t('upstreams.tools.toggleAria', { name: tool.originalName })}
           />
         </div>
       </div>
@@ -223,16 +242,16 @@ const UpstreamToolRow = memo(function UpstreamToolRow({
             </p>
           )}
 
-          {hasOverride && t.effectiveName && (
+          {hasOverride && tool.effectiveName && (
             <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem] text-ink-2">
-              <span className="text-ink-3">当前暴露名</span>
+              <span className="text-ink-3">{t('upstreams.tools.currentExposedName')}</span>
               <code className="rounded-[5px] border border-border bg-card px-1.5 py-[1px] font-mono text-foreground">
-                {t.effectiveName}
+                {tool.effectiveName}
               </code>
             </div>
           )}
 
-          <ToolSchemaParamsList inputSchema={t.inputSchema} />
+          <ToolSchemaParamsList inputSchema={tool.inputSchema} />
         </div>
       )}
     </div>
@@ -261,11 +280,12 @@ export interface UpstreamToolsPanelProps {
   onTestConnection: () => void;
 }
 
-const SORT_LABELS: Record<ToolSortMode, string> = {
-  default: '默认排序',
-  tokens_desc: '按消耗 ↓',
-  calls_desc: '按调用 ↓',
-};
+/** Resolve localized sort mode label */
+function getSortLabel(mode: ToolSortMode): string {
+  if (mode === 'tokens_desc') return translate('upstreams.tools.sortTokens');
+  if (mode === 'calls_desc') return translate('upstreams.tools.sortCalls');
+  return translate('upstreams.tools.sortDefault');
+}
 
 const NEXT_SORT_MODE: Record<ToolSortMode, ToolSortMode> = {
   default: 'tokens_desc',
@@ -275,7 +295,7 @@ const NEXT_SORT_MODE: Record<ToolSortMode, ToolSortMode> = {
 
 const TOOL_VIRTUALIZE_THRESHOLD = 50;
 
-/** 渲染服务详情页的工具筛选、瘦身治理与虚拟化工具列表 */
+/** Render service detail tool filters, trimming controls, and virtualized tool list */
 export function UpstreamToolsPanel({
   tools,
   catalogFetchedAt,
@@ -297,6 +317,7 @@ export function UpstreamToolsPanel({
   onRequestCleanOrphaned,
   onTestConnection,
 }: UpstreamToolsPanelProps) {
+  const { t, plural } = useI18n();
   const [filterMode, setFilterMode] = useState<ToolFilterMode>('all');
   const [sortMode, setSortMode] = useState<ToolSortMode>('default');
   const [confirmTrimOpen, setConfirmTrimOpen] = useState(false);
@@ -313,7 +334,7 @@ export function UpstreamToolsPanel({
     [tools, catalogFetchedAt, checkedTools],
   );
 
-  // 透传原始 tool 对象引用，配合 isEnabled 原始值维持 UpstreamToolRow 的 React.memo 命中率
+  // Pass raw tool object reference alongside primitive isEnabled to keep UpstreamToolRow React.memo hits high
   const unusedEnabledMap = filterMode === 'unused' ? checkedTools : undefined;
   const filteredTools = useMemo(
     () =>
@@ -346,13 +367,13 @@ export function UpstreamToolsPanel({
       <div className="flex flex-col items-center justify-center gap-3 rounded-[9px] border border-border bg-card-subtle/40 py-12 text-center">
         <div className="text-[0.78125rem] text-ink-3">
           {serviceDisabled
-            ? '当前服务已停用，启用后可测试连接获取工具列表'
-            : '尚未连接此服务，点击「测试连接」获取工具列表'}
+            ? t('upstreams.tools.emptyDisabled')
+            : t('upstreams.tools.emptyUnprobed')}
         </div>
         {!serviceDisabled && (
           <Button type="button" variant="outline" size="xs" onClick={onTestConnection}>
             <Lightning weight="regular" className="size-3.5" />
-            测试连接
+            {t('upstreams.tools.testConnection')}
           </Button>
         )}
       </div>
@@ -368,14 +389,14 @@ export function UpstreamToolsPanel({
             <Input
               value={toolSearch}
               onChange={(e) => onToolSearchChange(e.target.value)}
-              placeholder="搜索工具名或描述…"
-              aria-label="搜索工具"
+              placeholder={t('upstreams.tools.searchPlaceholder')}
+              aria-label={t('upstreams.tools.searchAria')}
               className={cn('h-7.5 w-full bg-card pl-7.5 text-[0.75rem]', toolSearch && 'pr-7')}
             />
             {toolSearch && (
               <button
                 type="button"
-                aria-label="清空工具搜索"
+                aria-label={t('upstreams.tools.clearSearchAria')}
                 onClick={() => onToolSearchChange('')}
                 className="absolute right-1.5 top-1.5 inline-flex size-4.5 items-center justify-center rounded-[5px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-[7px]"
               >
@@ -386,14 +407,18 @@ export function UpstreamToolsPanel({
 
           <div
             role="tablist"
-            aria-label="工具状态筛选"
+            aria-label={t('upstreams.tools.filterAria')}
             className="inline-flex shrink-0 items-center gap-0.5 rounded-[7px] border border-border bg-card p-0.5 text-[0.6875rem]"
           >
             {(
               [
-                { value: 'all', label: '全部', count: buckets.all },
-                { value: 'heavy', label: '高开销', count: buckets.heavy },
-                { value: 'unused', label: '零调用', count: buckets.unused },
+                { value: 'all', label: t('upstreams.tools.filterAll'), count: buckets.all },
+                { value: 'heavy', label: t('upstreams.tools.filterHeavy'), count: buckets.heavy },
+                {
+                  value: 'unused',
+                  label: t('upstreams.tools.filterUnused'),
+                  count: buckets.unused,
+                },
               ] as const
             ).map((seg) => {
               const active = filterMode === seg.value;
@@ -430,7 +455,7 @@ export function UpstreamToolsPanel({
                 : 'border-border bg-card text-ink-2 hover:border-border-strong hover:text-foreground',
             )}
           >
-            {SORT_LABELS[sortMode]}
+            {getSortLabel(sortMode)}
           </button>
         </div>
 
@@ -438,13 +463,13 @@ export function UpstreamToolsPanel({
           {toolSyncState === 'saving' && (
             <span className="inline-flex items-center gap-1 rounded-[6px] border border-border bg-card px-2 py-0.5 text-[0.6875rem] font-medium text-ink-2">
               <ArrowsClockwise className="size-3 animate-spin" />
-              同步中…
+              {t('upstreams.tools.syncing')}
             </span>
           )}
           {toolSyncState === 'saved' && (
             <span className="inline-flex items-center gap-1 rounded-[6px] bg-status-soft px-2 py-0.5 text-[0.6875rem] font-medium text-status-ink">
               <Check weight="bold" className="size-3" />
-              已自动保存
+              {t('upstreams.tools.autoSaved')}
             </span>
           )}
           {zeroCallTrim.eligible ? (
@@ -455,7 +480,7 @@ export function UpstreamToolsPanel({
               onClick={() => setConfirmTrimOpen(true)}
               className="h-7 rounded-[6px] px-2 text-[0.6875rem]"
             >
-              停用零调用 ({zeroCallTrim.zeroCallTools.length})
+              {t('upstreams.tools.disableUnused', { count: zeroCallTrim.zeroCallTools.length })}
             </Button>
           ) : (
             filterMode === 'unused' &&
@@ -468,13 +493,13 @@ export function UpstreamToolsPanel({
                   disabled
                   className="h-7 rounded-[6px] px-2 text-[0.6875rem]"
                 >
-                  停用零调用 ({zeroCallTrim.zeroCallTools.length})
+                  {t('upstreams.tools.disableUnused', { count: zeroCallTrim.zeroCallTools.length })}
                 </Button>
                 <InfoTooltip
-                  ariaLabel="停用零调用冷启动保护说明"
+                  ariaLabel={t('upstreams.tools.coldStartTipAria')}
                   side="top"
                   className="mr-1 after:-inset-y-2 after:-inset-x-1.5"
-                  content="积累 10 次以上调用或运行满 24 小时后可一键停用零调用工具"
+                  content={t('upstreams.tools.coldStartTip')}
                 />
               </span>
             )
@@ -487,7 +512,7 @@ export function UpstreamToolsPanel({
             onClick={() => onBulkToggleTools(true)}
             className="h-7 rounded-[6px] px-2 text-[0.6875rem]"
           >
-            全部启用
+            {t('upstreams.tools.enableAll')}
           </Button>
           <Button
             type="button"
@@ -497,7 +522,7 @@ export function UpstreamToolsPanel({
             onClick={() => onBulkToggleTools(false)}
             className="h-7 rounded-[6px] px-2 text-[0.6875rem]"
           >
-            全部停用
+            {t('upstreams.tools.disableAll')}
           </Button>
         </div>
       </div>
@@ -506,7 +531,14 @@ export function UpstreamToolsPanel({
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-amber-500/30 bg-amber-500/[0.08] px-3 py-2 text-[0.71875rem] text-amber-800 dark:border-amber-400/25 dark:bg-amber-400/[0.10] dark:text-amber-300">
           <span className="inline-flex items-center gap-1.5">
             <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-amber-500" />
-            检测到 {serviceOverrides.orphanedCount} 条已失效的工具自定义配置
+            {plural(
+              serviceOverrides.orphanedCount,
+              {
+                one: t('upstreams.tools.orphanedBannerOne'),
+                other: t('upstreams.tools.orphanedBannerOther'),
+              },
+              { count: serviceOverrides.orphanedCount },
+            )}
           </span>
           <Button
             type="button"
@@ -516,7 +548,7 @@ export function UpstreamToolsPanel({
             className="h-6 rounded-[6px] border-amber-500/35 bg-card px-2 text-[0.6875rem] text-amber-900 hover:bg-surface-hover dark:text-amber-200"
           >
             <Trash className="size-3" />
-            清理失效自定义
+            {t('upstreams.tools.cleanOrphanedBtn')}
           </Button>
         </div>
       )}
@@ -524,7 +556,7 @@ export function UpstreamToolsPanel({
       <div className="overflow-hidden rounded-[9px] border border-border bg-card">
         {filteredTools.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2.5 py-8 text-center">
-            <div className="text-[0.75rem] text-ink-3">当前筛选条件下无匹配工具</div>
+            <div className="text-[0.75rem] text-ink-3">{t('upstreams.tools.noMatches')}</div>
             <Button
               type="button"
               variant="outline"
@@ -536,7 +568,7 @@ export function UpstreamToolsPanel({
               }}
               className="rounded-[6px]"
             >
-              重置筛选
+              {t('upstreams.tools.resetFilters')}
             </Button>
           </div>
         ) : shouldVirtualize ? (
@@ -598,9 +630,22 @@ export function UpstreamToolsPanel({
       <ConfirmDialog
         open={confirmTrimOpen}
         onOpenChange={setConfirmTrimOpen}
-        title={`停用 ${zeroCallTrim.zeroCallTools.length} 个零调用工具`}
-        description={`将保留 ${zeroCallTrim.keptCount} 个近 7 天活跃工具，停用 ${zeroCallTrim.zeroCallTools.length} 个零调用工具；该服务上下文占用预计从 ${formatTokensK(zeroCallTrim.currentTokens)} 降至 ${formatTokensK(zeroCallTrim.afterTokens)}（节省 ${formatTokensK(zeroCallTrim.savedTokens)}）。`}
-        confirmText="确认停用"
+        title={plural(
+          zeroCallTrim.zeroCallTools.length,
+          {
+            one: t('upstreams.tools.confirmTrimTitleOne'),
+            other: t('upstreams.tools.confirmTrimTitleOther'),
+          },
+          { count: zeroCallTrim.zeroCallTools.length },
+        )}
+        description={t('upstreams.tools.confirmTrimDesc', {
+          kept: zeroCallTrim.keptCount,
+          disabled: zeroCallTrim.zeroCallTools.length,
+          from: formatTokensK(zeroCallTrim.currentTokens),
+          to: formatTokensK(zeroCallTrim.afterTokens),
+          saved: formatTokensK(zeroCallTrim.savedTokens),
+        })}
+        confirmText={t('upstreams.tools.confirmDisableBtn')}
         destructive={false}
         onConfirm={() => {
           onDisableTools(zeroCallTrim.zeroCallTools);

@@ -3,6 +3,6 @@ import type { ResolvedToolOverride } from "./ResolvedToolOverride";
 import type { ToolOverrideRecord } from "./ToolOverrideRecord";
 
 /**
- * 保存单条工具覆写响应
+ * Response for saving a tool override.
  */
 export type UpsertToolOverrideResponse = { ok: boolean, revision: string, serviceId: string, record: ToolOverrideRecord | null, effective: ResolvedToolOverride, };

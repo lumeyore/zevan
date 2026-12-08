@@ -17,7 +17,7 @@ import { PresenceGate } from '@/lib/presence-gate';
 import { useScrollLock } from '@/lib/scroll-lock';
 import { cn } from '@/lib/utils';
 
-// 桌面高频抽屉节奏：干脆利落进入，退场更快收束
+// Desktop drawer cadence: crisp entry with a faster exit
 const SLIDE_IN = { duration: 0.24, ease: EASE_DRAWER } as const;
 const SLIDE_OUT = { duration: 0.17, ease: EASE_DRAWER } as const;
 const BACKDROP_IN = { duration: 0.17, ease: EASE_OUT } as const;

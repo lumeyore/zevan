@@ -179,7 +179,7 @@ describe('buildResourceUsageSummary', () => {
           lastError: null,
         },
       }),
-      // 忽略休眠态、停用态与非托管远程 HTTP 服务
+      // Ignore sleeping, disabled, and unmanaged remote HTTP services
       makeUpstream({
         name: 'sleeping-stdio',
         status: 'sleeping',
@@ -322,6 +322,16 @@ describe('buildResourceUsageSummary', () => {
     expect(res.children[0].composeProject).toBe('demo-stack');
     expect(res.totalMemoryBytes).toBe(260 * 1024 * 1024);
   });
+
+  it('uses explicit locale argument for tie-breaking child display name collation', () => {
+    const upstreams = [
+      makeUpstream({ name: 'z-svc', title: 'z-service' }),
+      makeUpstream({ name: 'a-svc', title: 'ä-service' }),
+    ];
+    const res = buildResourceUsageSummary(makeOverview(), upstreams, null, 'de');
+    const expected = ['z-service', 'ä-service'].sort((a, b) => a.localeCompare(b, 'de'));
+    expect(res.children.map((c) => c.displayName)).toEqual(expected);
+  });
 });
 
 describe('SidebarResourceUsage polling cadence and visibility lifecycle', () => {
@@ -375,7 +385,7 @@ describe('SidebarResourceUsage polling cadence and visibility lifecycle', () => 
       await Promise.resolve();
     });
 
-    // 收起态挂载不立即重复请求；15s 后低频刷新并更新收起态读数
+    // Collapsed mount skips redundant immediate fetch; refreshes after 15s and updates collapsed reading
     expect(fetchSpy).toHaveBeenCalledTimes(0);
     expect(container.textContent).toContain('144 MB');
 
@@ -390,7 +400,7 @@ describe('SidebarResourceUsage polling cadence and visibility lifecycle', () => 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain('160 MB');
 
-    // 展开浮层立即拉取一次并切换为 5s 轮询
+    // Opening popover fetches immediately and switches to 5s polling
     const triggerBtn = container.findFirst((el) => el.tagName === 'BUTTON');
     await act(async () => {
       triggerBtn?.click();
@@ -403,7 +413,7 @@ describe('SidebarResourceUsage polling cadence and visibility lifecycle', () => 
     });
     expect(fetchSpy).toHaveBeenCalledTimes(3);
 
-    // 收起浮层保留最新 liveMemory（180 MB），切回 15s 间隔
+    // Closing popover keeps latest liveMemory (180 MB) and reverts to 15s interval
     await act(async () => {
       triggerBtn?.click();
       await Promise.resolve();
@@ -418,7 +428,7 @@ describe('SidebarResourceUsage polling cadence and visibility lifecycle', () => 
     });
     expect(fetchSpy).toHaveBeenCalledTimes(4);
 
-    // 窗口不可见立即停表，60s 内 0 次请求；恢复可见立刻拉取一次并恢复 15s 轮询
+    // Hiding window pauses polling immediately (0 calls over 60s); returning fetches once and resumes 15s polling
     await act(async () => {
       env.doc.dispatchVisibility(true);
       await vi.advanceTimersByTimeAsync(60_000);
@@ -436,7 +446,7 @@ describe('SidebarResourceUsage polling cadence and visibility lifecycle', () => 
     });
     expect(fetchSpy).toHaveBeenCalledTimes(6);
 
-    // 未登录 / overview 为空时停止后台轮询并清空 liveMemory
+    // Stop background polling and clear liveMemory when signed out or overview is empty
     await act(async () => {
       root.render(
         createElement(
@@ -462,7 +472,7 @@ describe('SidebarResourceUsage polling cadence and visibility lifecycle', () => 
     });
     expect(fetchSpy).toHaveBeenCalledTimes(6);
 
-    // 卸载组件彻底清理定时器与监听器
+    // Unmounting thoroughly cleans up timers and listeners
     await act(async () => {
       root.unmount();
       await Promise.resolve();

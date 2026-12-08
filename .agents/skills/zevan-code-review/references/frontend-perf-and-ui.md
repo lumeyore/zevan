@@ -1,80 +1,80 @@
-# 前端性能与桌面端 UI 工程质感审查清单
+# Frontend Performance and Desktop UI Craft Checklist
 
-本文档覆盖 Zevan 前端管理台的打包体积、资源裁剪、WebView2 生命周期、动画帧与高频渲染，以及桌面端交互质感与文案规范。改动触及 `ui/` 页面、组件、样式、动效、构建配置或前端静态资源托管时加载。
-
----
-
-## 1. 打包体积、资源裁剪与 WebView2 生命周期
-
-重点核查 `ui/vite.config.ts`、`ui/public/theme-boot.js`、`ui/src/App.tsx` 与 `crates/zevan-core/src/api/mod.rs`：
-
-- **非首屏按需懒加载与分包收敛**：
-  - 非首屏页面、重型表单抽屉与工具调试弹窗应优先按需动态导入，合理拆分 vendor chunk，避免单入口 JS 随新增页面或重依赖持续膨胀。
-  - 对照 `scripts/entropy-baseline.json` 的 `jsChunkKB` 上限核查增量体积；禁止重新引入 `lucide-react` 造成双图标库并存。
-- **构建期图标裁剪白名单一致**：
-  - 核查 `ui/vite.config.ts` 的 `CROSS_FILE_ICON_WEIGHTS`、`scanUsedPhosphorWeights` 与 `pruneUnusedPhosphorWeights` 插件逻辑，确保源码中所有 `@phosphor-icons/react` 图标引用的 `weight` 属性（含跨组件传递图标引用）均被完整保留。
-  - 凡开发态正常显示但生产构建后因字重被裁导致功能图标缺失的，直接判 `P0`。
-- **内嵌静态资源缓存与 WebView2 V8 Code Cache**：
-  - 核查 `crates/zevan-core/src/api/mod.rs` 中 `serve_embedded_file` 托管的 `ui/dist` 资源响应头。
-  - 带内容哈希的 JS 与 CSS 产物应核查强缓存头如 `Cache-Control: public, max-age=31536000, immutable`，入口 `index.html` 保持不强缓存，以命中 WebView2 V8 Code Cache 并加速托盘销毁重建开窗。
-- **首屏防闪烁引导与首帧一致**：
-  - 核查 `ui/public/theme-boot.js` 写入的暗色类、根字号 `--zv-root-size`、字体栈 `--zv-font-sans` 与侧栏宽度 `--zv-sidebar-width`，必须与 `ui/src/lib/theme.tsx`、`ui/src/index.css` 及 React 首帧渲染结果完全一致，避免窗口冷启或重建时首帧闪烁与布局跳动。
+This document covers Zevan's frontend bundle size, asset pruning, WebView2 lifecycle, animation frames and high-frequency rendering, and desktop UI craft and copy hygiene. Load it when changes touch `ui/` pages, components, styles, animations, locales, build configuration, or embedded static asset serving.
 
 ---
 
-## 2. 动画帧、高频事件与列表渲染
+## 1. Bundle Size, Asset Pruning, and WebView2 Lifecycle
 
-重点核查 `ui/src/components/route-topology.tsx`、`ui/src/components/project-route-canvas.tsx`、`ui/src/lib/route-ripples.ts`、`ui/src/components/sidebar-resource-usage.tsx` 与各列表页：
+Focus on `ui/vite.config.ts`, `ui/public/theme-boot.js`, `ui/src/App.tsx`, `ui/src/locales/loader.ts`, and `crates/zevan-core/src/api/mod.rs`:
 
-- **rAF 循环后台停机与防队列泄漏**：
-  - 所有 `requestAnimationFrame` 循环必须处理 `document.hidden` 与容器宽高为 `0` 的场景，及时清理过期动画粒子并主动中止循环，严禁后台永久空转或队列持续堆积。
-  - 窗口隐藏或切换至非活跃 Tab 时默认卸载或挂起画布渲染，禁止不可见画布持续消耗 CPU 与 GPU。
-- **禁止帧循环内读写交错引发布局抖动**：
-  - Canvas 与 rAF 回调内严禁交错执行 DOM 布局读取如 `getBoundingClientRect`、`offsetWidth` 与样式写入。
-  - 节点几何坐标与容器尺寸须在 `ResizeObserver` 或布局变更阶段缓存，帧循环内仅做纯绘制与合成层更新。
-- **高频 SSE 就近订阅与轻重轮询分离**：
-  - 高频 SSE 事件须在最小消费组件就近订阅，禁止在 `ui/src/App.tsx` 或顶层页面将单次调用事件扩散为整树重渲染，或重复触发全量接口拉取。
-  - 侧栏资源占用、状态浮层等高频轻量轮询须调用轻量专用接口，不得复用全量总览聚合端点。
-- **长列表引用稳定与虚拟滚动**：
-  - 工具列表、调用历史等可能超过 50 项的长列表，核查传给子项与 `React.memo` 组件的回调和对象引用是否稳定，避免父层状态微变导致整表重渲染。
-  - 数据规模可能持续增长的列表，核查是否采用 `@tanstack/react-virtual` 虚拟滚动。
-- **画布直写插槽隔离**：
-  - 使用 `ui/src/components/flight-text-slot.tsx` 的路由节点标签，核查帧动画仅更新 `data-flight-live` 子节点，React 渲染路径不直接覆盖其文本内容。
+- **Lazy loading and chunk discipline**:
+  - Dynamically import non-initial pages, heavy form drawers, locale chunks, and tool debug dialogs on demand, keeping vendor chunks cleanly split so the entry JS bundle does not bloat as features grow.
+  - Check bundle growth against `jsEntryKB` and `jsChunkKB` in `scripts/entropy-baseline.json`; never reintroduce `lucide-react` alongside `@phosphor-icons/react`.
+- **Build-time icon pruning allowlist parity**:
+  - Audit `CROSS_FILE_ICON_WEIGHTS`, `scanUsedPhosphorWeights`, and `pruneUnusedPhosphorWeights` in `ui/vite.config.ts` so every `@phosphor-icons/react` `weight` used in source—including icon references passed across components—is retained.
+  - Treat any functional icon that renders in dev mode but disappears in production builds due to weight pruning as `P0`.
+- **Embedded static caching and WebView2 V8 Code Cache**:
+  - Audit response headers in `serve_embedded_file` under `crates/zevan-core/src/api/mod.rs` for `ui/dist` assets.
+  - Content-hashed JS and CSS assets should retain immutable caching headers such as `Cache-Control: public, max-age=31536000, immutable`, while `index.html` avoids immutable caching so WebView2 V8 Code Cache hits reliably when recreating windows from the tray.
+- **Anti-flicker first-paint sync**:
+  - Verify the dark class, `<html lang>`, root font size `--zv-root-size`, locale font stack `--zv-font-sans`, and sidebar width `--zv-sidebar-width` written by `ui/public/theme-boot.js` match `ui/src/lib/theme.tsx`, `ui/src/lib/locale-core.ts`, `ui/src/lib/locale-fonts.ts`, `ui/src/index.css`, and initial React render to prevent cold-start flicker or layout jump.
 
 ---
 
-## 3. 桌面端 UI 交互质感、热区与克制文案
+## 2. Animation Frames, High-Frequency Events, and List Rendering
 
-本节仅检查可凭源码直接判定的交互、盒模型、可访问性与文案缺陷，不涉及主观审美争论或代码格式：
+Focus on `ui/src/components/route-topology.tsx`, `ui/src/components/project-route-canvas.tsx`, `ui/src/lib/route-ripples.ts`, `ui/src/components/sidebar-resource-usage.tsx`, and list pages:
 
-- **禁止 CSS 过渡冲突与性能滥用**：
-  - 禁止在同一元素叠加会互相覆盖 `transition-property` 的类名，例如 `ui/src/index.css` 定义的 `@utility press` 与 Tailwind `transition-colors` 共用导致按压或换色过渡失效。
-  - 禁止使用无差别 `transition-all`，不得在大量静态元素上滥用 `will-change`。
-- **禁止伪缩放交互控件**：
-  - 严禁使用 `transform: scale()` 缩小 `Switch`、复选框或按钮等交互控件，防止视觉盒与占位盒脱节、低 DPI 焦点环发虚或点击热区错位；需要紧凑尺寸时直接调整 `ui/src/components/desktop-switch.tsx` 或对应组件的真实宽高类名。
-- **异步首屏防空态闪烁与弹层连续性**：
-  - 异步页面首屏数据尚未返回前禁止直接渲染空态文案，防止先闪空态再跳出内容。
-  - Dialog、Popover、Drawer 与菜单须复用统一克制的进出场微过渡，避免生硬 0ms 跳变或浮夸动画；主题换色继续沿用 `theme-switching` 冻结机制。
-- **圆角、相对字号、焦点态与高危确认**：
-  - 遵循桌面端中小圆角与嵌套同心圆角，横向按钮、状态徽章与标签禁用 `rounded-full` 大胶囊。
-  - 字号优先使用 `rem` 相对单位跟随 `--zv-root-size` 缩放，避免写死大批 `px` 导致用户调节字号失效。
-  - 图标按钮须保证有效点击热区与清晰 `focus-visible` 键盘焦点态；高危删除、清空与重置操作一律走 `ui/src/components/confirm-dialog.tsx` 弹窗二次确认，禁用长按确认。
-- **界面文案极简与术语一致**：
-  - 不在页面堆砌大段解释性说明、冗余提示横幅或重复元数据，确需解释的内容统一收进 `ui/src/components/info-tooltip.tsx` 的 `ⓘ` Tooltip。
-  - 逐项排查新增或修改文案是否混入已废弃旧术语，例如「场景预设」「未探测」「覆写」「访问令牌」，确保全站状态词与核心概念口径一致。
+- **Stop rAF loops in background and prevent queue leaks**:
+  - Every `requestAnimationFrame` loop must guard against `document.hidden` and zero-sized containers, expire finished particles, and cancel itself cleanly; never spin indefinitely or accumulate unbounded animation queues in the background.
+  - Unmount or pause canvas rendering when the window is hidden or on inactive tabs so invisible canvases consume zero CPU/GPU.
+- **No interleaved DOM reads and writes inside frame loops**:
+  - Never interleave layout reads (`getBoundingClientRect`, `offsetWidth`) with style writes inside canvas or rAF callbacks.
+  - Cache node geometry and container bounds in `ResizeObserver` or layout-change passes so frame ticks perform pure drawing and compositor updates only.
+- **Localize high-frequency SSE subscriptions and separate lightweight polling**:
+  - Subscribe to high-frequency SSE events at the smallest consuming component; never propagate single tool-call events into root `ui/src/App.tsx` full-tree re-renders or repeated full-payload refetches.
+  - High-frequency lightweight polling such as sidebar resource usage or status popovers must call dedicated lightweight endpoints instead of full overview aggregations.
+- **Stable list references and virtualization**:
+  - For lists that can exceed 50 items (tool lists, call history), verify callbacks and props passed to row items and `React.memo` children keep stable references so minor parent state changes do not re-render entire tables.
+  - For unbounded growing lists, verify `@tanstack/react-virtual` virtualization is used.
+- **Direct-write canvas slot isolation**:
+  - For route node labels using `ui/src/components/flight-text-slot.tsx`, verify frame animations mutate only the `data-flight-live` child node and React render paths never overwrite its text content directly.
 
 ---
 
-## 4. 常见前端性能与 UI 工程缺陷速查
+## 3. Desktop UI Craft, Hit Targets, and Restraint in Copy
 
-审查中检出下表模式时，按对应级别给出源码证据与修复建议：
+Audit only defects verifiable directly from source code—interaction, box model, accessibility, i18n, and copy discipline—avoiding subjective aesthetic debates or formatting nitpicks:
 
-| 典型模式 | 重点核查位置 | 默认级别 |
+- **No conflicting CSS transitions or abusive hints**:
+  - Never stack classes that overwrite `transition-property` on the same element, such as combining `@utility press` from `ui/src/index.css` with Tailwind `transition-colors`.
+  - Avoid blanket `transition-all`, and do not scatter `will-change` across large numbers of static elements.
+- **No transform-scaled interactive controls**:
+  - Never shrink `Switch`, checkboxes, or buttons via `transform: scale()`, which decouples visual bounds from layout boxes, blurs focus rings at low DPI, and misaligns click targets; adjust true dimensions directly in `ui/src/components/desktop-switch.tsx` or the target component.
+- **No empty-state flash before initial load and cohesive overlays**:
+  - Never render empty-state copy before initial async data resolves, avoiding a flash of empty state before content arrives.
+  - Reuse subtle, consistent entry and exit transitions on dialogs, popovers, drawers, and menus instead of jarring 0ms snaps or flashy motion; preserve the `theme-switching` freeze mechanism for theme toggles.
+- **Radii, relative typography, focus rings, and destructive confirmations**:
+  - Keep desktop small-to-medium radii and concentric nested radii; avoid full-pill `rounded-full` on horizontal buttons, status badges, and tags.
+  - Prefer `rem` font sizes scaled by `--zv-root-size` instead of hardcoding large blocks of `px` values that break user typography scaling.
+  - Ensure icon buttons have reliable hit targets and clear `focus-visible` keyboard indicators; route destructive deletes, clears, and resets through `ui/src/components/confirm-dialog.tsx` rather than hold-to-confirm gestures.
+- **Minimal UI copy, i18n hygiene, and glossary consistency**:
+  - Do not clutter pages with paragraphs of explanatory prose, redundant banners, or repeated metadata; place needed explanations inside `ⓘ` tooltips via `ui/src/components/info-tooltip.tsx`.
+  - Keep all user-facing strings inside `ui/src/locales/<locale>/` with full 8-locale parity (`ui/src/locales/locales.test.ts`) and zero hardcoded CJK copy or fixed locale tags in production code (`ui/src/locales/no-hardcoded-cjk.test.ts`), avoiding deprecated terminology so status labels and domain concepts remain consistent across the app.
+
+---
+
+## 4. Quick Reference for Common Frontend Performance and UI Defects
+
+Flag these patterns with source evidence and concrete fix suggestions at the default severity below:
+
+| Pattern | Primary Files to Inspect | Default Severity |
 |---|---|---|
-| Phosphor 图标 `weight` 未入白名单导致生产构建图标缺失 | `ui/vite.config.ts`、`ui/src/` | `P0` |
-| rAF 循环未处理 `document.hidden` 或 0 尺寸导致后台空转与队列泄漏 | `route-topology.tsx`、`project-route-canvas.tsx`、`route-ripples.ts` | `P0` |
-| React 渲染路径覆盖 `FlightTextSlot` 的 `data-flight-live` 直写节点 | `flight-text-slot.tsx` 及画布调用方 | `P0` |
-| 首屏体积突破基线、高频 SSE 触发顶层整树重绘或 rAF 交错读写布局 | `ui/vite.config.ts`、`App.tsx`、画布与列表页 | `P1` |
-| 哈希静态资源缺少强缓存头，或 `theme-boot.js` 与 React 首帧主题/侧栏宽度不同步 | `crates/zevan-core/src/api/mod.rs`、`theme-boot.js`、`theme.tsx` | `P1` |
-| 同一元素叠加冲突 `transition`、无差别 `transition-all` 或伪缩放控件 | `ui/src/index.css`、组件类名与 `desktop-switch.tsx` | `P1` |
-| 首屏加载前闪现空态、横向按钮用 `rounded-full` 或混入已废弃旧术语 | `ui/src/pages/`、`ui/src/components/` | `P1` |
+| Phosphor icon `weight` missing from pruning allowlist, causing missing icons in production builds | `ui/vite.config.ts`, `ui/src/` | `P0` |
+| rAF loop missing `document.hidden` or zero-size guard, causing background spin or queue leak | `route-topology.tsx`, `project-route-canvas.tsx`, `route-ripples.ts` | `P0` |
+| React render path overwriting `FlightTextSlot`'s `data-flight-live` direct-write child | `flight-text-slot.tsx` and canvas callers | `P0` |
+| Bundle exceeding baseline, high-frequency SSE triggering root re-renders, or rAF layout thrashing | `ui/vite.config.ts`, `App.tsx`, canvas and list pages | `P1` |
+| Hashed static assets missing immutable caching, or `theme-boot.js` drifting from React first-paint theme, locale, or sidebar width | `crates/zevan-core/src/api/mod.rs`, `theme-boot.js`, `theme.tsx`, `locale-core.ts` | `P1` |
+| Conflicting `transition` classes, blanket `transition-all`, or `transform: scale()` controls | `ui/src/index.css`, component classes, `desktop-switch.tsx` | `P1` |
+| Pre-load empty-state flash, `rounded-full` horizontal buttons, hardcoded CJK UI strings, or deprecated domain terms | `ui/src/pages/`, `ui/src/components/`, `ui/src/locales/` | `P1` |

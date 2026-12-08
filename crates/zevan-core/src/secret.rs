@@ -1,4 +1,4 @@
-//! 敏感凭据新类型，阻断日志与调试输出泄露令牌明文
+//! Secret token newtype preventing plaintext leaks in logs and debug output.
 
 use std::{fmt, ops::Deref};
 
@@ -6,7 +6,7 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// 生成 `···xxxx` 格式的令牌脱敏尾号
+/// Formats a redacted token suffix as `···xxxx`.
 pub fn token_suffix(token: &str) -> String {
     let chars: Vec<char> = token.chars().collect();
     let tail: String = if chars.len() >= 4 {
@@ -17,7 +17,7 @@ pub fn token_suffix(token: &str) -> String {
     format!("···{tail}")
 }
 
-/// 生成随机十六进制敏感令牌
+/// Generates a cryptographically random hex token with the given prefix.
 pub(crate) fn generate_random_token(prefix: &str) -> SecretToken {
     let mut bytes = [0u8; 24];
     rand::rng().fill_bytes(&mut bytes);
@@ -29,7 +29,7 @@ pub(crate) fn generate_random_token(prefix: &str) -> SecretToken {
     SecretToken::new(out)
 }
 
-/// 计算字节流 SHA-256 小写十六进制摘要
+/// Computes the lowercase hex SHA-256 digest of a byte slice.
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -42,28 +42,28 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
-/// 敏感令牌封装类型，仅在调试输出中展示脱敏尾号或占位符
+/// Wrapper for secret tokens that renders only a redacted suffix or placeholder in `Debug`.
 #[derive(Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SecretToken(String);
 
 impl SecretToken {
-    /// 构造敏感令牌值
+    /// Wraps a raw secret token string.
     pub fn new(raw: impl Into<String>) -> Self {
         Self(raw.into())
     }
 
-    /// 显式读取底层令牌明文
+    /// Explicitly exposes the underlying plaintext token.
     pub fn expose(&self) -> &str {
         self.0.as_str()
     }
 
-    /// 消费封装并取出底层令牌明文
+    /// Consumes the wrapper and returns the underlying plaintext token.
     pub fn into_inner(self) -> String {
         self.0
     }
 
-    /// 返回脱敏尾号文本
+    /// Returns the redacted token suffix.
     pub fn suffix(&self) -> String {
         token_suffix(&self.0)
     }

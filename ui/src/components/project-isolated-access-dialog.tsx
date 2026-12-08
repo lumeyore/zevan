@@ -11,11 +11,12 @@ import {
   DialogTitle,
 } from '@/components/ui/overlays';
 import { type EntryTokenItem, fetchTokens } from '@/lib/api';
-import { buildClientMcpSnippet } from '@/lib/format';
+import { buildClientMcpSnippet } from '@/lib/client-snippets';
+import { useI18n } from '@/lib/i18n';
 import { useCopyFeedback } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
-// biome-ignore lint/suspicious/noTemplateCurlyInString: 向客户端配置片段输出环境变量占位符语法
+// biome-ignore lint/suspicious/noTemplateCurlyInString: output environment variable placeholder syntax in client config snippets
 const ENV_TOKEN_PLACEHOLDER = '${ZEVAN_TOKEN}';
 
 export interface ProjectIsolatedAccessDialogProps {
@@ -28,7 +29,7 @@ export interface ProjectIsolatedAccessDialogProps {
   hasEnabledUpstreams?: boolean;
 }
 
-/** 渲染项目独立接入弹窗，支持全客户端方言与入口令牌切换 */
+/** Render isolated project access dialog supporting all client dialects and entry token switching */
 export function ProjectIsolatedAccessDialog({
   open,
   onOpenChange,
@@ -38,6 +39,7 @@ export function ProjectIsolatedAccessDialog({
   entryTokens,
   hasEnabledUpstreams = true,
 }: ProjectIsolatedAccessDialogProps) {
+  const { locale, t } = useI18n();
   const { copied, copy, reset } = useCopyFeedback();
   const [selectedClientId, setSelectedClientId] = useState<string>('claude-code');
   const [selectedTokenId, setSelectedTokenId] = useState<string>('__placeholder__');
@@ -85,22 +87,23 @@ export function ProjectIsolatedAccessDialog({
       selectedClient?.id,
       selectedClient?.name,
       `zevan-${projectId}`,
+      locale,
     );
-  }, [entryUrl, projectId, selectedTokenValue, selectedClient]);
+  }, [entryUrl, projectId, selectedTokenValue, selectedClient, locale]);
 
-  const handleCopy = () => copy(entryUrl, '已复制项目独立接入地址');
+  const handleCopy = () => copy(entryUrl, t('projects.isolated.copiedUrl'));
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="w-[min(92vw,44rem)] max-w-[44rem] overflow-hidden">
         <DialogHeader>
-          <DialogTitle>独立接入 · {projectName}</DialogTitle>
+          <DialogTitle>{t('projects.isolated.title', { name: projectName })}</DialogTitle>
           <DialogDescription>
-            仅暴露本项目专属 MCP；常规用法接入默认{' '}
+            {t('projects.isolated.descBefore')}
             <code className="rounded-[5px] bg-secondary px-1 py-0.5 font-mono text-[0.6875rem] text-foreground">
               /gateway
-            </code>{' '}
-            即可。
+            </code>
+            {t('projects.isolated.descAfter')}
           </DialogDescription>
         </DialogHeader>
 
@@ -109,7 +112,7 @@ export function ProjectIsolatedAccessDialog({
             role="note"
             className="rounded-[8px] border border-amber-500/30 bg-amber-500/[0.08] px-3 py-2 text-[0.71875rem] leading-relaxed text-amber-800 dark:border-amber-400/25 dark:bg-amber-400/[0.10] dark:text-amber-300"
           >
-            暂无已启用的专属服务
+            {t('projects.isolated.noEnabledWarning')}
           </div>
         )}
 
@@ -118,7 +121,7 @@ export function ProjectIsolatedAccessDialog({
             <div
               role="button"
               tabIndex={0}
-              aria-label="点击复制项目独立接入地址"
+              aria-label={t('projects.isolated.copyUrlAria')}
               onClick={() => void handleCopy()}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
@@ -148,13 +151,15 @@ export function ProjectIsolatedAccessDialog({
                 )}
               >
                 <CopyStateIcon copied={copied} className="size-3" />
-                <span>{copied ? '已复制' : '复制'}</span>
+                <span>{copied ? t('common.copied') : t('common.copy')}</span>
               </button>
             </div>
 
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div className="min-w-0 space-y-1">
-                <span className="text-[0.6875rem] font-medium text-ink-3">目标客户端</span>
+                <span className="text-[0.6875rem] font-medium text-ink-3">
+                  {t('projects.isolated.targetClient')}
+                </span>
                 <Select value={selectedClientId} onValueChange={setSelectedClientId}>
                   <SelectTrigger className="h-8 rounded-[8px] bg-card px-2.5 text-[0.75rem]">
                     <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
@@ -178,18 +183,22 @@ export function ProjectIsolatedAccessDialog({
               </div>
 
               <div className="min-w-0 space-y-1">
-                <span className="text-[0.6875rem] font-medium text-ink-3">入口令牌</span>
+                <span className="text-[0.6875rem] font-medium text-ink-3">
+                  {t('projects.isolated.entryToken')}
+                </span>
                 <Select value={selectedTokenId} onValueChange={setSelectedTokenId}>
                   <SelectTrigger className="h-8 rounded-[8px] bg-card px-2.5 text-[0.75rem]">
                     <span className="truncate">
                       {selectedTokenId === '__placeholder__'
-                        ? '环境变量占位符'
+                        ? t('projects.isolated.envPlaceholder')
                         : (tokens.find((tok) => tok.id === selectedTokenId)?.name ??
-                          '环境变量占位符')}
+                          t('projects.isolated.envPlaceholder'))}
                     </span>
                   </SelectTrigger>
                   <SelectContent className="max-h-72 overflow-y-auto">
-                    <SelectItem value="__placeholder__">环境变量占位符</SelectItem>
+                    <SelectItem value="__placeholder__">
+                      {t('projects.isolated.envPlaceholder')}
+                    </SelectItem>
                     {tokens.map((tok) => (
                       <SelectItem key={tok.id} value={tok.id}>
                         {tok.name}
@@ -209,7 +218,9 @@ export function ProjectIsolatedAccessDialog({
                 }
                 language={snippet.language}
                 code={snippet.code}
-                copyNotice={`已复制 ${selectedClient?.name || '客户端'} 配置片段`}
+                copyNotice={t('projects.isolated.copiedSnippet', {
+                  client: selectedClient?.name || t('projects.isolated.defaultClientName'),
+                })}
               />
             )}
           </div>

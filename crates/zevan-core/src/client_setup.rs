@@ -1,15 +1,13 @@
-//! 客户端一键写入接入与快照回退
+//! One-click client configuration setup and snapshot rollback.
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashSet},
     fs,
     path::{Component, Path, PathBuf},
-    sync::{Arc, LazyLock},
 };
 
 use chrono::Utc;
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
 use toml_edit::{DocumentMut, InlineTable, Item, Table, Value as TomlValue};
 use zevan_import::{
@@ -20,6 +18,7 @@ use zevan_import::{
 
 use crate::{
     config::{ConfigSnapshot, atomic_write, resolve_preset_client_id, sha256_hex},
+    config_io::acquire_path_lock,
     error::{ZevanError, ZevanResult},
 };
 
@@ -29,35 +28,8 @@ const SNAPSHOT_PREVIEW_MAX_BYTES: usize = 512 * 1024;
 const MAX_APPLY_CAS_ATTEMPTS: usize = 3;
 
 static SNAPSHOT_INDEX_LOCK: Mutex<()> = Mutex::new(());
-static TARGET_FILE_LOCKS: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// 规范化目标文件互斥锁键
-fn normalize_target_lock_key(path: &Path) -> String {
-    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let raw = resolved.to_string_lossy();
-    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
-    let normalized = stripped.replace('\\', "/");
-    if cfg!(windows) {
-        normalized.to_ascii_lowercase()
-    } else {
-        normalized
-    }
-}
-
-/// 获取指定目标路径的进程内互斥锁
-fn acquire_target_file_lock(path: &Path) -> Arc<Mutex<()>> {
-    let key = normalize_target_lock_key(path);
-    let mut map = TARGET_FILE_LOCKS.lock();
-    if map.len() > 64 {
-        map.retain(|k, lock| k == &key || Arc::strong_count(lock) > 1);
-    }
-    map.entry(key)
-        .or_insert_with(|| Arc::new(Mutex::new(())))
-        .clone()
-}
-
-/// 读取可能不存在的文件字节
+/// Reads raw bytes from a file if it exists, returning `None` on `NotFound`.
 fn read_optional_file(path: &Path) -> ZevanResult<Option<Vec<u8>>> {
     match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
@@ -66,20 +38,21 @@ fn read_optional_file(path: &Path) -> ZevanResult<Option<Vec<u8>>> {
     }
 }
 
-/// 客户端配置目录环境
+/// Client configuration directory environment.
 #[derive(Debug, Clone)]
 pub(crate) struct ClientEnv {
-    // 用户主目录
+    // User home directory
     pub home_dir: PathBuf,
-    // 系统应用数据目录
+    // OS application data directory
     pub app_data_dir: PathBuf,
 }
 
 impl ClientEnv {
-    /// 探测本机主目录与应用数据目录
+    /// Detects local user home and application data directories.
     pub(crate) fn detect() -> ZevanResult<Self> {
-        let home_dir = dirs::home_dir()
-            .ok_or_else(|| ZevanError::Internal("无法定位当前用户主目录".into()))?;
+        let home_dir = dirs::home_dir().ok_or_else(|| {
+            ZevanError::Internal("unable to locate current user home directory".into())
+        })?;
         let app_data_dir = dirs::config_dir().unwrap_or_else(|| home_dir.join(".config"));
         Ok(Self {
             home_dir,
@@ -100,17 +73,17 @@ enum JsonDialect {
 
 #[derive(Debug, Clone, Copy)]
 struct ClientSpec {
-    // 规范客户端标识
+    // Canonical client identifier
     id: &'static str,
-    // 文件格式类型
+    // Config file format
     format: ConfigFormat,
-    // JSON 容器路径段
+    // JSON container object path segments
     container_path: &'static [&'static str],
-    // JSON 条目方言
+    // JSON server entry dialect
     dialect: JsonDialect,
 }
 
-/// 返回受支持客户端的写入条目方言
+/// Returns the JSON entry dialect for a supported client.
 fn json_dialect_for_client(client_id: &str) -> JsonDialect {
     match client_id {
         "claude-code" | "zcode" | "qoder" | "workbuddy" | "codebuddy" | "kiro-cli" | "vscode" => {
@@ -124,7 +97,7 @@ fn json_dialect_for_client(client_id: &str) -> JsonDialect {
     }
 }
 
-/// 从共享客户端配置规格构造写入规格
+/// Builds a write spec from the shared supported client config specification.
 fn client_spec_from_shared(base: &'static SupportedClientConfigSpec) -> ClientSpec {
     ClientSpec {
         id: base.id,
@@ -137,86 +110,18 @@ fn client_spec_from_shared(base: &'static SupportedClientConfigSpec) -> ClientSp
 const UNSUPPORTED_PRESETS: &[&str] = &["dsh", "cline", "zed"];
 
 pub(crate) use crate::client_setup_dto::{
-    ClientConfigSnapshot, ClientPathState, ClientSetupStatus, ClientSnapshotListItem,
+    ApplyClientResult, ClientConfigSnapshot, ClientPathState, ClientSetupStatus,
+    ClientSnapshotListItem, DeleteSnapshotsResult, PreviewClientResult, RestoreSnapshotResult,
     SnapshotContentView, SnapshotKind,
 };
 
-/// 一键接入执行结果
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ApplyClientResult {
-    // 规范客户端标识
-    pub client: String,
-    // 实际写入路径
-    pub target_path: String,
-    // 写入前快照记录
-    pub snapshot: Option<ClientConfigSnapshot>,
-    // 是否已接入 Zevan
-    pub zevan_configured: bool,
-    // 本次归档旧服务
-    pub archived_upstreams: Vec<String>,
-    // 配置无变化时跳过写入
-    pub unchanged: bool,
-}
-
-/// 一键接入只读预检结果
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PreviewClientResult {
-    // 规范客户端标识
-    pub client: String,
-    // 目标配置文件路径
-    pub target_path: String,
-    // 目标文件是否存在
-    pub file_exists: bool,
-    // 是否已接入 Zevan
-    pub zevan_configured: bool,
-    // 磁盘配置是否已是最新
-    pub up_to_date: bool,
-    // 可归档同名旧服务
-    pub reusable_old_mcps: Vec<String>,
-}
-
-/// 快照回退执行结果
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RestoreSnapshotResult {
-    // 已恢复快照标识
-    pub restored_id: String,
-    // 规范客户端标识
-    pub client: String,
-    // 目标配置文件路径
-    pub target_path: String,
-    // 是否已删除新建文件
-    pub removed_file: bool,
-    // 恢复前安全快照标识
-    pub pre_restore_snapshot_id: Option<String>,
-    // 是否原本已一致跳过
-    pub already_matched: bool,
-    // 是否复用已有保护快照
-    pub reused_existing_backup: bool,
-    // 是否新写入保护快照
-    pub backup_created: bool,
-}
-
-/// 快照删除与清理结果
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct DeleteSnapshotsResult {
-    // 已清理快照数量
-    pub deleted_count: usize,
-    // 单条删除快照标识
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-}
-
-/// 查找第一梯队客户端规格
+/// Looks up the first-tier setup specification for a client.
 fn find_supported_spec(raw_client: &str) -> Option<ClientSpec> {
     let canonical = resolve_preset_client_id(raw_client)?;
     find_supported_client_spec(canonical).map(client_spec_from_shared)
 }
 
-/// 返回客户端白名单路径列表
+/// Returns whitelisted candidate config paths for a client.
 fn candidate_paths_for_client(client_id: &str, env: &ClientEnv) -> Vec<PathBuf> {
     resolve_user_client_targets(client_id, &env.home_dir, Some(&env.app_data_dir))
         .into_iter()
@@ -224,12 +129,12 @@ fn candidate_paths_for_client(client_id: &str, env: &ClientEnv) -> Vec<PathBuf> 
         .collect()
 }
 
-/// 格式化路径为斜杠字符串
+/// Formats a path with forward slashes for display.
 fn display_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-/// 归一化白名单比对路径
+/// Normalizes a path for whitelist comparison.
 fn normalize_path_for_compare(raw: &Path) -> Option<String> {
     let mut parts = Vec::new();
     for comp in raw.components() {
@@ -250,7 +155,7 @@ fn normalize_path_for_compare(raw: &Path) -> Option<String> {
     }
 }
 
-/// 校验目标路径属于客户端白名单
+/// Validates that the requested target path belongs to the client's whitelist.
 fn resolve_whitelisted_path(
     client_id: &str,
     requested_path: Option<&str>,
@@ -259,29 +164,30 @@ fn resolve_whitelisted_path(
     let candidates = candidate_paths_for_client(client_id, env);
     if candidates.is_empty() {
         return Err(ZevanError::Validation(format!(
-            "客户端 `{client_id}` 不支持一键写入配置"
+            "client `{client_id}` does not support one-click config write"
         )));
     }
     let Some(raw) = requested_path.map(str::trim).filter(|s| !s.is_empty()) else {
-        // 优先选择已存在的候选路径
+        // Prefer the first existing candidate path
         if let Some(existing) = candidates.iter().find(|p| p.exists()) {
             return Ok(existing.clone());
         }
         return Ok(candidates[0].clone());
     };
-    let req_norm = normalize_path_for_compare(Path::new(raw))
-        .ok_or_else(|| ZevanError::Validation("目标路径包含非法目录穿越段".into()))?;
+    let req_norm = normalize_path_for_compare(Path::new(raw)).ok_or_else(|| {
+        ZevanError::Validation("target path contains invalid parent traversal".into())
+    })?;
     for allowed in &candidates {
         if normalize_path_for_compare(allowed).as_deref() == Some(req_norm.as_str()) {
             return Ok(allowed.clone());
         }
     }
     Err(ZevanError::Validation(format!(
-        "目标路径 `{raw}` 不在客户端 `{client_id}` 的允许路径白名单内"
+        "target path `{raw}` is outside the allowlist for client `{client_id}`"
     )))
 }
 
-/// 收集已纳管且启用的上游名称集
+/// Collects the set of managed and enabled upstream keys.
 fn collect_enabled_upstream_keys(snap: &ConfigSnapshot) -> HashSet<String> {
     let mut keys = HashSet::new();
     let mut push_up = |name: &str, title: Option<&str>| {
@@ -308,7 +214,7 @@ fn collect_enabled_upstream_keys(snap: &ConfigSnapshot) -> HashSet<String> {
     keys
 }
 
-/// 判断旧条目是否命中已纳管启用上游
+/// Returns whether a legacy server key matches an enabled managed upstream.
 fn matches_enabled_upstream(key: &str, enabled_keys: &HashSet<String>) -> bool {
     let lower = key.trim().to_ascii_lowercase();
     if enabled_keys.contains(&lower) {
@@ -318,25 +224,28 @@ fn matches_enabled_upstream(key: &str, enabled_keys: &HashSet<String>) -> bool {
     !slug.is_empty() && enabled_keys.contains(&slug)
 }
 
-/// 解析 JSON 配置文件根节点
+/// Parses a JSONC config file into its root JSON object, or empty object if blank.
 fn parse_json_object_or_empty(raw: &str, path: &Path) -> ZevanResult<JsonMap<String, JsonValue>> {
     let cleaned = strip_jsonc(raw);
     if cleaned.trim().is_empty() {
         return Ok(JsonMap::new());
     }
     let val: JsonValue = serde_json::from_str(&cleaned).map_err(|e| {
-        ZevanError::Validation(format!("解析配置文件 JSON 失败 ({}): {e}", path.display()))
+        ZevanError::Validation(format!(
+            "failed to parse config JSON ({}): {e}",
+            path.display()
+        ))
     })?;
     match val {
         JsonValue::Object(map) => Ok(map),
         _ => Err(ZevanError::Validation(format!(
-            "配置文件根节点必须为 JSON 对象 ({})",
+            "config root must be a JSON object ({})",
             path.display()
         ))),
     }
 }
 
-/// 从 JSON 服务项中提取 URL 字段
+/// Extracts the URL field from a JSON server entry.
 fn extract_json_entry_url(val: &JsonValue) -> Option<&str> {
     let obj = val.as_object()?;
     for field in ["url", "serverUrl", "httpUrl"] {
@@ -350,7 +259,7 @@ fn extract_json_entry_url(val: &JsonValue) -> Option<&str> {
         .and_then(JsonValue::as_str)
 }
 
-/// 按路径查找 JSON 服务容器
+/// Looks up a nested JSON server container by path segments.
 fn find_json_container<'a>(
     root: &'a JsonMap<String, JsonValue>,
     path: &[&str],
@@ -362,7 +271,7 @@ fn find_json_container<'a>(
     Some(cur)
 }
 
-/// 解析配置文本中的接入状态与旧服务
+/// Parses connection status and legacy server keys from raw config text.
 fn probe_text_entries(
     spec: &ClientSpec,
     path: &Path,
@@ -414,7 +323,7 @@ fn probe_text_entries(
     (zevan_configured, reusable)
 }
 
-/// 探测单个目标文件路径的接入状态
+/// Probes connection status for a single candidate config file path.
 fn probe_single_path(
     spec: &ClientSpec,
     path: &Path,
@@ -457,7 +366,7 @@ fn probe_single_path(
     }
 }
 
-/// 探测全部预设客户端接入状态
+/// Probes connection status for all preset MCP clients.
 pub(crate) fn probe_all_clients_status(
     snap: &ConfigSnapshot,
     env: &ClientEnv,
@@ -509,7 +418,7 @@ pub(crate) fn probe_all_clients_status(
     out
 }
 
-/// 构造客户端方言对应的 JSON 服务项
+/// Builds the JSON server entry matching a client's dialect.
 fn build_client_json_entry(dialect: JsonDialect, mcp_url: &str, token: &str) -> JsonValue {
     let bearer = format!("Bearer {token}");
     match dialect {
@@ -556,7 +465,7 @@ fn build_client_json_entry(dialect: JsonDialect, mcp_url: &str, token: &str) -> 
     }
 }
 
-/// 合并写入 JSON 格式客户端配置
+/// Merges gateway configuration into a JSON client config file.
 fn merge_json_client_config(
     spec: &ClientSpec,
     path: &Path,
@@ -570,7 +479,7 @@ fn merge_json_client_config(
         None => JsonMap::new(),
     };
 
-    // 逐层定位或创建服务容器对象
+    // Locate or create nested server container objects
     let container = ensure_json_container_mut(&mut root, spec.container_path, path)?;
 
     let mut archived = Vec::new();
@@ -596,7 +505,7 @@ fn merge_json_client_config(
     Ok((bytes, archived))
 }
 
-/// 定位或创建可变 JSON 服务容器
+/// Locates or creates a mutable nested JSON server container.
 fn ensure_json_container_mut<'a>(
     root: &'a mut JsonMap<String, JsonValue>,
     path: &[&str],
@@ -612,7 +521,7 @@ fn ensure_json_container_mut<'a>(
         }
         cur = entry.as_object_mut().ok_or_else(|| {
             ZevanError::Validation(format!(
-                "配置文件中 `{seg}` 字段不是 JSON 对象 ({})",
+                "config field `{seg}` is not a JSON object ({})",
                 file_path.display()
             ))
         })?;
@@ -620,7 +529,7 @@ fn ensure_json_container_mut<'a>(
     Ok(cur)
 }
 
-/// 合并写入 Codex TOML 配置
+/// Merges gateway configuration into a Codex TOML config file.
 fn merge_codex_toml_config(
     path: &Path,
     existing_raw: Option<&str>,
@@ -632,7 +541,10 @@ fn merge_codex_toml_config(
         Some(raw) if !raw.trim().is_empty() => {
             let without_bom = raw.strip_prefix('\u{feff}').unwrap_or(raw);
             without_bom.parse::<DocumentMut>().map_err(|e| {
-                ZevanError::Validation(format!("解析 Codex TOML 失败 ({}): {e}", path.display()))
+                ZevanError::Validation(format!(
+                    "failed to parse Codex TOML ({}): {e}",
+                    path.display()
+                ))
             })?
         }
         _ => DocumentMut::new(),
@@ -646,7 +558,7 @@ fn merge_codex_toml_config(
 
     let servers = doc["mcp_servers"].as_table_like_mut().ok_or_else(|| {
         ZevanError::Validation(format!(
-            "Codex 配置中 mcp_servers 字段不是有效表 ({})",
+            "Codex config `mcp_servers` is not a valid table ({})",
             path.display()
         ))
     })?;
@@ -682,17 +594,17 @@ fn merge_codex_toml_config(
     Ok((out.into_bytes(), archived))
 }
 
-/// 获取客户端配置快照根目录
+/// Returns the root directory for client config backup snapshots.
 fn client_backups_root(backups_dir: &Path) -> PathBuf {
     backups_dir.join("client-configs")
 }
 
-/// 获取快照索引文件路径
+/// Returns the path to the client snapshot index JSON file.
 fn snapshot_index_path(backups_dir: &Path) -> PathBuf {
     client_backups_root(backups_dir).join("index.json")
 }
 
-/// 读取快照索引列表
+/// Reads the client configuration snapshot index.
 fn read_snapshot_index(backups_dir: &Path) -> ZevanResult<Vec<ClientConfigSnapshot>> {
     let idx_path = snapshot_index_path(backups_dir);
     if !idx_path.exists() {
@@ -700,17 +612,17 @@ fn read_snapshot_index(backups_dir: &Path) -> ZevanResult<Vec<ClientConfigSnapsh
     }
     let bytes = fs::read(&idx_path)?;
     let text = std::str::from_utf8(&bytes)
-        .map_err(|e| ZevanError::Validation(format!("快照索引文件不是合法 UTF-8: {e}")))?;
+        .map_err(|e| ZevanError::Validation(format!("snapshot index is not valid UTF-8: {e}")))?;
     let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text).trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
     let items: Vec<ClientConfigSnapshot> = serde_json::from_str(trimmed)
-        .map_err(|e| ZevanError::Validation(format!("解析快照索引失败: {e}")))?;
+        .map_err(|e| ZevanError::Validation(format!("failed to parse snapshot index: {e}")))?;
     Ok(items)
 }
 
-/// 原子写入快照索引列表
+/// Atomically writes the client configuration snapshot index.
 fn write_snapshot_index(backups_dir: &Path, items: &[ClientConfigSnapshot]) -> ZevanResult<()> {
     let idx_path = snapshot_index_path(backups_dir);
     let mut serialized = serde_json::to_vec_pretty(items)?;
@@ -718,7 +630,7 @@ fn write_snapshot_index(backups_dir: &Path, items: &[ClientConfigSnapshot]) -> Z
     atomic_write(&idx_path, &serialized)
 }
 
-/// 归一化客户端与目标路径分组键
+/// Normalizes the `(client, target_path)` grouping key for snapshots.
 fn snapshot_target_key(client_id: &str, target_path: &str) -> String {
     let canonical_client = resolve_preset_client_id(client_id)
         .unwrap_or(client_id)
@@ -743,11 +655,13 @@ fn snapshot_target_key(client_id: &str, target_path: &str) -> String {
     format!("{canonical_client}\0{norm_path}")
 }
 
-/// 校验备份相对路径处于快照目录内
+/// Validates that a relative backup path stays within the snapshots directory.
 fn resolve_safe_backup_path(backups_dir: &Path, rel: &str) -> ZevanResult<PathBuf> {
     let trimmed = rel.trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
-        return Err(ZevanError::Validation("快照备份文件路径非法".into()));
+        return Err(ZevanError::Validation(
+            "invalid snapshot backup path".into(),
+        ));
     }
     let rel_path = Path::new(trimmed);
     if rel_path.is_absolute()
@@ -758,7 +672,9 @@ fn resolve_safe_backup_path(backups_dir: &Path, rel: &str) -> ZevanResult<PathBu
             )
         })
     {
-        return Err(ZevanError::Validation("快照备份文件路径非法".into()));
+        return Err(ZevanError::Validation(
+            "invalid snapshot backup path".into(),
+        ));
     }
     let root = client_backups_root(backups_dir);
     let candidate = root.join(rel_path);
@@ -766,13 +682,15 @@ fn resolve_safe_backup_path(backups_dir: &Path, rel: &str) -> ZevanResult<PathBu
         let canon_root = fs::canonicalize(&root)?;
         let canon_target = fs::canonicalize(&candidate)?;
         if !canon_target.starts_with(&canon_root) {
-            return Err(ZevanError::Validation("快照备份文件路径越界".into()));
+            return Err(ZevanError::Validation(
+                "snapshot backup path escapes backup root".into(),
+            ));
         }
     }
     Ok(candidate)
 }
 
-/// 安全删除未被引用的快照物理文件
+/// Removes an unreferenced physical snapshot backup file safely.
 fn remove_unreferenced_backup_file(
     backups_dir: &Path,
     rel_opt: Option<&str>,
@@ -792,7 +710,7 @@ fn remove_unreferenced_backup_file(
     }
 }
 
-/// 判断已有快照是否匹配目标状态
+/// Returns whether an existing snapshot matches the target state and hash.
 fn snapshot_matches_content(
     snap: &ClientConfigSnapshot,
     backups_dir: &Path,
@@ -817,7 +735,7 @@ fn snapshot_matches_content(
         .is_some_and(|p| p.is_file())
 }
 
-/// 按单目标滚动上限裁剪最旧快照
+/// Prunes the oldest snapshots for a target once the rolling cap is exceeded.
 fn prune_target_snapshots(
     items: &mut Vec<ClientConfigSnapshot>,
     target_key: &str,
@@ -855,7 +773,7 @@ fn prune_target_snapshots(
     evicted_files
 }
 
-/// 保存或复用同内容配置快照
+/// Persists a new snapshot backup or reuses an existing matching one.
 fn record_or_reuse_snapshot_backup(
     backups_dir: &Path,
     client_id: &str,
@@ -873,7 +791,7 @@ fn record_or_reuse_snapshot_backup(
     let _guard = SNAPSHOT_INDEX_LOCK.lock();
     let mut items = read_snapshot_index(backups_dir)?;
 
-    // 命中同目标同指纹快照时直接复用
+    // Reuse an existing snapshot when target and content hash match
     if let Some(existing) = items.iter().rev().find(|snap| {
         snapshot_target_key(&snap.client, &snap.target_path) == target_key
             && snapshot_matches_content(snap, backups_dir, existed_before, hash_before.as_deref())
@@ -919,13 +837,13 @@ fn record_or_reuse_snapshot_backup(
 }
 
 struct RemovalSimulation {
-    // 是否实际移除了目标键
+    // Whether the target key was actually removed
     changed: bool,
-    // 移除后的剩余文件字节
+    // Remaining file bytes after removal
     next_bytes: Option<Vec<u8>>,
 }
 
-/// 模拟移除新建文件中的 Zevan 条目
+/// Simulates removing the Zevan entry from a newly created client config file.
 fn simulate_remove_zevan_from_bytes(
     spec: &ClientSpec,
     target_path: &Path,
@@ -934,7 +852,7 @@ fn simulate_remove_zevan_from_bytes(
 ) -> ZevanResult<RemovalSimulation> {
     let text = std::str::from_utf8(bytes).map_err(|e| {
         ZevanError::Validation(format!(
-            "目标配置文件不是合法 UTF-8 ({}): {e}",
+            "target config file is not valid UTF-8 ({}): {e}",
             target_path.display()
         ))
     })?;
@@ -966,7 +884,7 @@ fn simulate_remove_zevan_from_bytes(
             let without_bom = text.strip_prefix('\u{feff}').unwrap_or(text);
             let mut doc = without_bom.parse::<DocumentMut>().map_err(|e| {
                 ZevanError::Validation(format!(
-                    "解析 Codex TOML 失败 ({}): {e}",
+                    "failed to parse Codex TOML ({}): {e}",
                     target_path.display()
                 ))
             })?;
@@ -1005,7 +923,7 @@ fn simulate_remove_zevan_from_bytes(
     }
 }
 
-/// 实时判断快照是否与磁盘一致
+/// Checks whether a snapshot currently matches the file on disk.
 fn compute_snapshot_matches_current(snap: &ClientConfigSnapshot, env: &ClientEnv) -> bool {
     let Some(spec) = find_supported_spec(&snap.client) else {
         return false;
@@ -1034,7 +952,7 @@ fn compute_snapshot_matches_current(snap: &ClientConfigSnapshot, env: &ClientEnv
         .is_ok_and(|sim| !sim.changed)
 }
 
-/// 安全截断并解码预览文本
+/// Safely truncates and decodes preview bytes into UTF-8 text.
 fn decode_preview_bytes(bytes: &[u8]) -> (Option<String>, usize, bool, bool) {
     let total = bytes.len();
     let truncated = total > SNAPSHOT_PREVIEW_MAX_BYTES;
@@ -1062,15 +980,15 @@ fn decode_preview_bytes(bytes: &[u8]) -> (Option<String>, usize, bool, bool) {
 }
 
 struct EvaluatedClientMerge {
-    // 合并后的目标字节
+    // Resulting file bytes after merge
     next_bytes: Vec<u8>,
-    // 本次归档旧服务
+    // Legacy server keys archived by this merge
     archived: Vec<String>,
-    // 合并前后字节是否一致
+    // Whether merged bytes match the existing file
     unchanged: bool,
 }
 
-/// 规范化待归档旧服务名称集合
+/// Normalizes the set of legacy upstream keys to archive.
 fn normalize_archive_set(archive_upstreams: &[String]) -> BTreeSet<String> {
     archive_upstreams
         .iter()
@@ -1079,12 +997,12 @@ fn normalize_archive_set(archive_upstreams: &[String]) -> BTreeSet<String> {
         .collect()
 }
 
-/// 校验并解码目标配置文件文本
+/// Validates and decodes optional config file bytes as UTF-8.
 fn decode_optional_utf8<'a>(bytes: Option<&'a [u8]>, path: &Path) -> ZevanResult<Option<&'a str>> {
     match bytes {
         Some(raw) => std::str::from_utf8(raw).map(Some).map_err(|e| {
             ZevanError::Validation(format!(
-                "目标配置文件不是合法 UTF-8 ({}): {e}",
+                "target config file is not valid UTF-8 ({}): {e}",
                 path.display()
             ))
         }),
@@ -1092,7 +1010,7 @@ fn decode_optional_utf8<'a>(bytes: Option<&'a [u8]>, path: &Path) -> ZevanResult
     }
 }
 
-/// 在内存中合并客户端配置并比对字节差异
+/// Evaluates a client config merge in memory and computes byte differences.
 fn evaluate_client_merge(
     spec: &ClientSpec,
     target_path: &Path,
@@ -1123,7 +1041,7 @@ fn evaluate_client_merge(
     })
 }
 
-/// 只读预检客户端一键接入变更状态
+/// Previews one-click client setup changes without writing to disk.
 pub(crate) fn preview_client_config(
     snap: &ConfigSnapshot,
     raw_client: &str,
@@ -1135,11 +1053,11 @@ pub(crate) fn preview_client_config(
 ) -> ZevanResult<PreviewClientResult> {
     let spec = find_supported_spec(raw_client).ok_or_else(|| {
         ZevanError::Validation(format!(
-            "客户端 `{raw_client}` 不支持一键写入，请改用配置片段"
+            "client `{raw_client}` does not support one-click write; use a config snippet instead"
         ))
     })?;
     let target_path = resolve_whitelisted_path(spec.id, target_path_opt, env)?;
-    let target_lock = acquire_target_file_lock(&target_path);
+    let target_lock = acquire_path_lock(&target_path);
     let _file_guard = target_lock.lock();
 
     let archive_set = normalize_archive_set(archive_upstreams);
@@ -1173,7 +1091,7 @@ pub(crate) fn preview_client_config(
     })
 }
 
-/// 执行客户端一键接入配置写入
+/// Applies one-click gateway setup to a client's config file.
 pub(crate) fn apply_client_config(
     backups_dir: &Path,
     raw_client: &str,
@@ -1195,7 +1113,7 @@ pub(crate) fn apply_client_config(
     )
 }
 
-/// 执行带写前校验钩子的一键接入写入
+/// Executes one-click client setup with a pre-recheck test hook.
 #[allow(clippy::too_many_arguments)]
 fn apply_client_config_with_hook<F>(
     backups_dir: &Path,
@@ -1212,11 +1130,11 @@ where
 {
     let spec = find_supported_spec(raw_client).ok_or_else(|| {
         ZevanError::Validation(format!(
-            "客户端 `{raw_client}` 不支持一键写入，请改用配置片段"
+            "client `{raw_client}` does not support one-click write; use a config snippet instead"
         ))
     })?;
     let target_path = resolve_whitelisted_path(spec.id, target_path_opt, env)?;
-    let target_lock = acquire_target_file_lock(&target_path);
+    let target_lock = acquire_path_lock(&target_path);
     let _file_guard = target_lock.lock();
 
     let archive_set = normalize_archive_set(archive_upstreams);
@@ -1235,7 +1153,7 @@ where
             &archive_set,
         )?;
 
-        // 合并后字节无变化时跳过写盘与快照
+        // Skip disk write and snapshot when merged bytes are unchanged
         if evaluated.unchanged {
             return Ok(ApplyClientResult {
                 client: spec.id.to_string(),
@@ -1247,7 +1165,7 @@ where
             });
         }
 
-        // 写前复核目标文件指纹
+        // Re-verify target file hash before snapshot
         before_recheck(attempt);
         let latest_before_snap = read_optional_file(&target_path)?;
         if latest_before_snap.as_deref().map(sha256_hex) != expected_hash {
@@ -1264,7 +1182,7 @@ where
             SnapshotKind::Apply,
         )?;
 
-        // 落盘前再次复核文件指纹
+        // Re-verify target file hash immediately before writing
         let latest_before_write = read_optional_file(&target_path)?;
         if latest_before_write.as_deref().map(sha256_hex) != expected_hash {
             continue;
@@ -1283,12 +1201,12 @@ where
     }
 
     Err(ZevanError::Conflict(format!(
-        "目标配置文件在写入期间被外部修改，已中止覆盖，请稍后重试 ({})",
+        "target config file changed externally during write; aborted ({})",
         target_path.display()
     )))
 }
 
-/// 列出客户端配置快照并计算当前匹配态
+/// Lists client configuration snapshots and evaluates current disk match state.
 pub(crate) fn list_client_snapshots(
     backups_dir: &Path,
     client_filter: Option<&str>,
@@ -1302,7 +1220,7 @@ pub(crate) fn list_client_snapshots(
         let canonical = resolve_preset_client_id(raw_client).unwrap_or(raw_client);
         items.retain(|it| it.client.eq_ignore_ascii_case(canonical));
     }
-    // 保留同毫秒写入顺序后整体倒序
+    // Reverse first to preserve same-millisecond order, then sort descending by timestamp
     items.reverse();
     items.sort_by_key(|item| std::cmp::Reverse(item.created_at));
     Ok(items
@@ -1317,7 +1235,7 @@ pub(crate) fn list_client_snapshots(
         .collect())
 }
 
-/// 读取快照备份与当前文件对比内容
+/// Reads snapshot backup content and current file content for diff preview.
 pub(crate) fn get_client_snapshot_content(
     backups_dir: &Path,
     snapshot_id: &str,
@@ -1328,11 +1246,16 @@ pub(crate) fn get_client_snapshot_content(
         read_snapshot_index(backups_dir)?
             .into_iter()
             .find(|s| s.id == snapshot_id)
-            .ok_or_else(|| ZevanError::NotFound(format!("未找到配置快照 `{snapshot_id}`")))?
+            .ok_or_else(|| {
+                ZevanError::NotFound(format!("config snapshot `{snapshot_id}` not found"))
+            })?
     };
 
     let spec = find_supported_spec(&snap.client).ok_or_else(|| {
-        ZevanError::Validation(format!("不支持查看客户端 `{}` 的快照", snap.client))
+        ZevanError::Validation(format!(
+            "unsupported client `{}` for snapshot view",
+            snap.client
+        ))
     })?;
     let target_path = resolve_whitelisted_path(spec.id, Some(&snap.target_path), env)?;
 
@@ -1340,11 +1263,11 @@ pub(crate) fn get_client_snapshot_content(
         let rel = snap
             .backup_file
             .as_deref()
-            .ok_or_else(|| ZevanError::Internal("快照缺少备份文件路径".into()))?;
+            .ok_or_else(|| ZevanError::Internal("snapshot is missing backup file path".into()))?;
         let backup_path = resolve_safe_backup_path(backups_dir, rel)?;
         if !backup_path.is_file() {
             return Err(ZevanError::NotFound(format!(
-                "快照备份文件缺失 ({})",
+                "snapshot backup file is missing ({})",
                 backup_path.display()
             )));
         }
@@ -1414,7 +1337,7 @@ pub(crate) fn get_client_snapshot_content(
     })
 }
 
-/// 删除单条快照记录及其备份文件
+/// Deletes a single snapshot record and its unreferenced backup file.
 pub(crate) fn delete_client_snapshot(
     backups_dir: &Path,
     snapshot_id: &str,
@@ -1424,7 +1347,9 @@ pub(crate) fn delete_client_snapshot(
     let pos = items
         .iter()
         .position(|s| s.id == snapshot_id)
-        .ok_or_else(|| ZevanError::NotFound(format!("未找到配置快照 `{snapshot_id}`")))?;
+        .ok_or_else(|| {
+            ZevanError::NotFound(format!("config snapshot `{snapshot_id}` not found"))
+        })?;
     let removed = items.remove(pos);
     write_snapshot_index(backups_dir, &items)?;
     remove_unreferenced_backup_file(backups_dir, removed.backup_file.as_deref(), &items);
@@ -1434,7 +1359,7 @@ pub(crate) fn delete_client_snapshot(
     })
 }
 
-/// 清空全部或指定客户端配置快照
+/// Clears all snapshots or those belonging to a specific client.
 pub(crate) fn clear_client_snapshots(
     backups_dir: &Path,
     client_filter: Option<&str>,
@@ -1471,7 +1396,7 @@ pub(crate) fn clear_client_snapshots(
     })
 }
 
-/// 从新建文件中移除 Zevan 条目
+/// Removes the Zevan entry from a file created during one-click setup.
 fn remove_zevan_from_created_file(
     spec: &ClientSpec,
     target_path: &Path,
@@ -1502,12 +1427,12 @@ fn remove_zevan_from_created_file(
         };
     }
     Err(ZevanError::Conflict(format!(
-        "目标配置文件在回退期间被外部修改，请稍后重试 ({})",
+        "target config file changed externally during restore; please retry ({})",
         target_path.display()
     )))
 }
 
-/// 移除嵌套 JSON 服务键并清理空容器
+/// Removes a nested JSON server key and prunes empty parent containers.
 fn remove_json_key_and_prune(
     root: &mut JsonMap<String, JsonValue>,
     container_path: &[&str],
@@ -1549,7 +1474,7 @@ fn remove_json_key_and_prune(
     }
 }
 
-/// 按快照记录执行安全回退
+/// Restores a client configuration file safely from a snapshot.
 pub(crate) fn restore_client_snapshot(
     backups_dir: &Path,
     snapshot_id: &str,
@@ -1560,17 +1485,22 @@ pub(crate) fn restore_client_snapshot(
         read_snapshot_index(backups_dir)?
             .into_iter()
             .find(|s| s.id == snapshot_id)
-            .ok_or_else(|| ZevanError::NotFound(format!("未找到配置快照 `{snapshot_id}`")))?
+            .ok_or_else(|| {
+                ZevanError::NotFound(format!("config snapshot `{snapshot_id}` not found"))
+            })?
     };
 
     let spec = find_supported_spec(&target_snap.client).ok_or_else(|| {
-        ZevanError::Validation(format!("不支持回退客户端 `{}` 的快照", target_snap.client))
+        ZevanError::Validation(format!(
+            "unsupported client `{}` for snapshot restore",
+            target_snap.client
+        ))
     })?;
     let target_path = resolve_whitelisted_path(spec.id, Some(&target_snap.target_path), env)?;
-    let target_lock = acquire_target_file_lock(&target_path);
+    let target_lock = acquire_path_lock(&target_path);
     let _file_guard = target_lock.lock();
 
-    // 与当前磁盘一致时跳过回退
+    // Skip restore when target file already matches the snapshot
     if compute_snapshot_matches_current(&target_snap, env) {
         return Ok(RestoreSnapshotResult {
             restored_id: target_snap.id,
@@ -1584,16 +1514,16 @@ pub(crate) fn restore_client_snapshot(
         });
     }
 
-    // 预先校验并读取备份内容
+    // Pre-validate and read backup bytes
     let orig_bytes = if target_snap.existed_before {
         let rel = target_snap
             .backup_file
             .as_deref()
-            .ok_or_else(|| ZevanError::Internal("快照缺少备份文件路径".into()))?;
+            .ok_or_else(|| ZevanError::Internal("snapshot is missing backup file path".into()))?;
         let backup_path = resolve_safe_backup_path(backups_dir, rel)?;
         if !backup_path.is_file() {
             return Err(ZevanError::NotFound(format!(
-                "快照备份文件缺失 ({})",
+                "snapshot backup file is missing ({})",
                 backup_path.display()
             )));
         }
@@ -1602,7 +1532,7 @@ pub(crate) fn restore_client_snapshot(
         None
     };
 
-    // 回退前按内容指纹去重留存保护快照
+    // Save or reuse a pre-restore protection snapshot deduplicated by content hash
     let current_bytes_opt = read_optional_file(&target_path)?;
     let (pre_snap, reused) = record_or_reuse_snapshot_backup(
         backups_dir,
@@ -1671,7 +1601,7 @@ mod tests {
         }
     }
 
-    /// 校验 JSON 合并归档与注释剥离
+    /// Verifies JSONC comment stripping, key preservation, legacy archiving, and exact restore.
     #[test]
     fn jsonc_merge_preserves_other_keys_archives_selected_and_restores() {
         let (_root, env, paths) = mk_temp_env("jsonc");
@@ -1687,7 +1617,7 @@ mod tests {
 "#;
         fs::write(&claude_path, orig).unwrap();
 
-        // 构造快照校验同名旧服务识别
+        // Build snapshot to verify matching legacy upstream detection
         let mut global = GlobalManifest::default();
         global
             .upstreams
@@ -1714,7 +1644,7 @@ mod tests {
         assert!(!claude.zevan_configured);
         assert_eq!(claude.reusable_old_mcps, vec!["github".to_string()]);
 
-        // 归档 github 并保留其余配置项
+        // Archive github while keeping remaining config keys intact
         let applied = apply_client_config(
             &paths.backups_dir,
             "claude-code",
@@ -1743,14 +1673,14 @@ mod tests {
             "Bearer zv_ent_test_token_1234"
         );
 
-        // 回退快照应按原字节精确还原
+        // Restoring the snapshot reproduces the original bytes exactly
         let restored = restore_client_snapshot(&paths.backups_dir, &applied_snap.id, &env).unwrap();
         assert!(!restored.removed_file);
         assert!(restored.pre_restore_snapshot_id.is_some());
         assert_eq!(fs::read_to_string(&claude_path).unwrap(), orig);
     }
 
-    /// 校验 Codex TOML 读写与回退
+    /// Verifies Codex TOML merge preserves comments and unrelated sections.
     #[test]
     fn codex_toml_preserves_comments_and_other_sections() {
         let (_root, env, paths) = mk_temp_env("codex");
@@ -1796,7 +1726,7 @@ command = "uvx"
         assert_eq!(fs::read_to_string(&codex_path).unwrap(), orig);
     }
 
-    /// 校验路径白名单与防越权写入
+    /// Verifies target path whitelist rejects arbitrary and traversal paths.
     #[test]
     fn target_path_whitelist_rejects_arbitrary_paths() {
         let (root, env, paths) = mk_temp_env("whitelist");
@@ -1814,7 +1744,7 @@ command = "uvx"
         assert!(matches!(err, ZevanError::Validation(_)));
         assert!(!Path::new(&evil).exists());
 
-        // 目录穿越同样被拦截
+        // Directory traversal paths are also rejected
         let traversal = format!("{}/../outside.json", display_path(&env.home_dir));
         let err2 = apply_client_config(
             &paths.backups_dir,
@@ -1829,14 +1759,14 @@ command = "uvx"
         assert!(matches!(err2, ZevanError::Validation(_)));
     }
 
-    /// 校验首次新建文件回退与备份隔离
+    /// Verifies restoring a newly created file deletes it when empty and preserves extra keys.
     #[test]
     fn restore_newly_created_file_deletes_empty_and_keeps_extra_keys() {
         let (_root, env, paths) = mk_temp_env("created");
         let zcode_path = env.home_dir.join(".zcode").join("cli").join("config.json");
         assert!(!zcode_path.exists());
 
-        // 首次写入新建文件
+        // First apply creates a new config file
         let applied1 = apply_client_config(
             &paths.backups_dir,
             "zcode",
@@ -1851,12 +1781,12 @@ command = "uvx"
         assert!(!applied1_snap.existed_before);
         assert!(zcode_path.exists());
 
-        // 若无其他配置则回退时删除新建文件
+        // Restoring deletes the newly created file when no other keys remain
         let res1 = restore_client_snapshot(&paths.backups_dir, &applied1_snap.id, &env).unwrap();
         assert!(res1.removed_file);
         assert!(!zcode_path.exists());
 
-        // 含其他键时回退仅移除 zevan 条目
+        // Restoring removes only the zevan entry when other keys exist
         let applied2 = apply_client_config(
             &paths.backups_dir,
             "zcode",
@@ -1885,7 +1815,7 @@ command = "uvx"
         assert_eq!(after["editor"], "vim");
         assert!(after.get("mcp").is_none());
 
-        // 校验与配置备份互不干扰
+        // Verify client snapshots do not interfere with config backup rotation
         let cfg = AppConfig::generate_default();
         for _ in 0..25 {
             save_versioned_json(&paths.config_file, &paths.backups_dir, "config", None, &cfg)
@@ -1896,7 +1826,7 @@ command = "uvx"
         assert!(snapshot_index_path(&paths.backups_dir).exists());
     }
 
-    /// 校验跳过自身入口与多路径探测
+    /// Verifies self gateway entries are skipped and multi-path candidates are probed.
     #[test]
     fn skips_self_gateway_entries_and_detects_trae_candidates() {
         let (_root, env, paths) = mk_temp_env("self-skip");
@@ -1952,13 +1882,13 @@ command = "uvx"
         );
         assert_eq!(trae.reusable_old_mcps, vec!["github".to_string()]);
 
-        // 校验第二梯队不支持一键写入
+        // Verify second-tier clients report unsupported for one-click apply
         for unsupported in ["dsh", "cline", "zed"] {
             let item = statuses.iter().find(|s| s.client == unsupported).unwrap();
             assert!(!item.supported);
         }
 
-        // 校验缺失备份文件时不写多余预恢复快照
+        // Verify missing backup files fail without creating extra pre-restore snapshots
         let missing_applied = apply_client_config(
             &paths.backups_dir,
             "trae",
@@ -1984,7 +1914,7 @@ command = "uvx"
         assert_eq!(before_count, after_count);
     }
 
-    /// 校验反复互切回退不膨胀与空回退跳过
+    /// Verifies repeated ping-pong restores keep snapshot count capped and skip no-ops.
     #[test]
     fn restore_ping_pong_stays_at_two_and_skips_already_matched() {
         let (_root, env, paths) = mk_temp_env("pingpong");
@@ -2013,7 +1943,7 @@ command = "uvx"
             1
         );
 
-        // 第 1 次回退 A：新建 B 的保护快照
+        // First restore to A creates a protection snapshot for B
         let r1 = restore_client_snapshot(&paths.backups_dir, &applied_snap.id, &env).unwrap();
         assert!(!r1.already_matched);
         assert!(!r1.reused_existing_backup);
@@ -2021,7 +1951,7 @@ command = "uvx"
         let snap_b_id = r1.pre_restore_snapshot_id.clone().unwrap();
         assert_eq!(fs::read_to_string(&claude_path).unwrap(), state_a);
 
-        // 连续互切 4 次并验证快照总数恒为 2
+        // Alternate 4 times and verify total snapshot count stays at 2
         let r2 = restore_client_snapshot(&paths.backups_dir, &snap_b_id, &env).unwrap();
         assert!(!r2.already_matched);
         assert!(r2.reused_existing_backup);
@@ -2049,7 +1979,7 @@ command = "uvx"
         assert!(snap_b.matches_current);
         assert!(!snap_a.matches_current);
 
-        // 已一致快照回退时直接跳过不写新备份
+        // Restoring an already-matched snapshot skips writing a new backup
         let noop = restore_client_snapshot(&paths.backups_dir, &snap_b_id, &env).unwrap();
         assert!(noop.already_matched);
         assert!(!noop.reused_existing_backup);
@@ -2063,7 +1993,7 @@ command = "uvx"
         );
     }
 
-    /// 校验单目标超过十份自动裁剪旧快照与备份
+    /// Verifies rolling cap prunes oldest snapshots and `.bak` files beyond 10 per target.
     #[test]
     fn rolling_cap_prunes_oldest_snapshots_and_bak_files() {
         let (_root, env, paths) = mk_temp_env("cap10");
@@ -2091,7 +2021,7 @@ command = "uvx"
         let snaps = list_client_snapshots(&paths.backups_dir, Some("cursor"), &env).unwrap();
         assert_eq!(snaps.len(), MAX_SNAPSHOTS_PER_TARGET);
 
-        // 校验最旧两份备份已删且保留最新十份
+        // Verify the oldest 2 backups were pruned while the latest 10 remain
         for rel in &created_baks[0..2] {
             assert!(!client_backups_root(&paths.backups_dir).join(rel).exists());
         }
@@ -2100,7 +2030,7 @@ command = "uvx"
         }
     }
 
-    /// 校验首次新建快照匹配态与预期回退预览
+    /// Verifies match status and expected restore preview for newly created snapshots.
     #[test]
     fn newly_created_snapshot_matches_current_and_restored_preview() {
         let (_root, env, paths) = mk_temp_env("new-preview");
@@ -2120,7 +2050,7 @@ command = "uvx"
         assert!(!applied_snap.existed_before);
         assert_eq!(applied_snap.sha256_before.as_deref(), Some(""));
 
-        // 仅含接入项时不匹配且预期删文件
+        // When only the gateway entry exists, snapshot does not match and preview expects file deletion
         let view1 =
             get_client_snapshot_content(&paths.backups_dir, &applied_snap.id, &env).unwrap();
         assert!(!view1.matches_current);
@@ -2128,7 +2058,7 @@ command = "uvx"
         assert!(view1.current_content.is_some());
         assert!(view1.restored_preview_content.is_none());
 
-        // 追加其他键后预期预览保留其余配置
+        // After adding another key, restore preview preserves the extra key
         let mut doc: JsonValue =
             serde_json::from_str(&fs::read_to_string(&zcode_path).unwrap()).unwrap();
         doc["editor"] = json!("zed");
@@ -2141,14 +2071,14 @@ command = "uvx"
         assert!(preview.contains("\"editor\": \"zed\""));
         assert!(!preview.contains("\"zevan\""));
 
-        // 移除接入项后视为与新建前状态一致
+        // After removing the gateway entry, file matches the pre-creation snapshot state
         fs::write(&zcode_path, "{\n  \"editor\": \"zed\"\n}\n").unwrap();
         let view3 =
             get_client_snapshot_content(&paths.backups_dir, &applied_snap.id, &env).unwrap();
         assert!(view3.matches_current);
     }
 
-    /// 校验单条删除与按客户端或全量清空隔离
+    /// Verifies single delete, client-scoped clear, and global clear leave client files untouched.
     #[test]
     fn delete_and_clear_snapshots_never_touch_client_configs() {
         let (_root, env, paths) = mk_temp_env("del-clear");
@@ -2201,7 +2131,7 @@ command = "uvx"
         let c2_snap = c2.snapshot.unwrap();
         let k1_snap = k1.snapshot.unwrap();
 
-        // 单条删除仅移除对应记录与物理 .bak
+        // Single delete removes only the matching index entry and physical .bak file
         let del1 = delete_client_snapshot(&paths.backups_dir, &c1_snap.id).unwrap();
         assert_eq!(del1.deleted_count, 1);
         assert!(
@@ -2214,7 +2144,7 @@ command = "uvx"
             Err(ZevanError::NotFound(_))
         ));
 
-        // 按客户端清空仅删除目标客户端快照
+        // Client-scoped clear removes only snapshots for that client
         let clr_claude = clear_client_snapshots(&paths.backups_dir, Some("claude-code")).unwrap();
         assert_eq!(clr_claude.deleted_count, 1);
         assert!(
@@ -2229,7 +2159,7 @@ command = "uvx"
             1
         );
 
-        // 全量清空剩余快照
+        // Global clear removes all remaining snapshots
         let clr_all = clear_client_snapshots(&paths.backups_dir, None).unwrap();
         assert_eq!(clr_all.deleted_count, 1);
         assert!(
@@ -2243,7 +2173,7 @@ command = "uvx"
                 .is_empty()
         );
 
-        // 客户端真实配置文件必须完好无损
+        // Actual client config files on disk must remain untouched
         assert_eq!(
             fs::read_to_string(&claude_path).unwrap(),
             claude_after_apply
@@ -2254,14 +2184,14 @@ command = "uvx"
         );
     }
 
-    /// 校验内容读取截断二进制降级与路径防穿越
+    /// Verifies snapshot content preview truncation, binary fallback, and path traversal rejection.
     #[test]
     fn snapshot_content_handles_truncation_binary_and_path_traversal() {
         let (_root, env, paths) = mk_temp_env("content-guard");
         let cursor_path = env.home_dir.join(".cursor").join("mcp.json");
         fs::create_dir_all(cursor_path.parent().unwrap()).unwrap();
 
-        // 构造超上限大文件验证安全截断
+        // Create an oversized file to verify safe preview truncation
         let padding = "x".repeat(SNAPSHOT_PREVIEW_MAX_BYTES + 4096);
         let huge_json = format!("{{\"note\":\"{padding}\",\"mcpServers\":{{}}}}\n");
         fs::write(&cursor_path, &huge_json).unwrap();
@@ -2283,7 +2213,7 @@ command = "uvx"
         assert!(view.snapshot_bytes > SNAPSHOT_PREVIEW_MAX_BYTES);
         assert!(view.snapshot_content.unwrap().len() <= SNAPSHOT_PREVIEW_MAX_BYTES);
 
-        // 构造二进制备份验证安全降级预览
+        // Create a binary backup to verify safe non-UTF8 preview fallback
         let bin_bak = client_backups_root(&paths.backups_dir)
             .join(applied_snap.backup_file.as_deref().unwrap());
         fs::write(&bin_bak, [0u8, 159, 146, 150]).unwrap();
@@ -2292,7 +2222,7 @@ command = "uvx"
         assert!(bin_view.binary);
         assert!(bin_view.snapshot_content.is_none());
 
-        // 构造含路径穿越的恶意索引条目验证拦截
+        // Inject a path-traversal index entry to verify rejection
         let idx_path = snapshot_index_path(&paths.backups_dir);
         let evil_idx = json!([{
             "id": "evil-snap",
@@ -2311,7 +2241,7 @@ command = "uvx"
         assert!(matches!(err, ZevanError::Validation(_)));
     }
 
-    /// 校验 JSON 保序与重复写入幂等
+    /// Verifies JSON key order preservation and idempotent reapply skipping.
     #[test]
     fn apply_preserves_json_key_order_and_skips_unchanged_reapply() {
         let (_root, env, paths) = mk_temp_env("key-order");
@@ -2365,7 +2295,7 @@ command = "uvx"
 
         let after = fs::read_to_string(&claude_path).unwrap();
 
-        // 顶层键顺序保持原样不按字母重排
+        // Top-level key order stays intact without alphabetical sorting
         let pos_theme = after.find("\"theme\"").unwrap();
         let pos_startups = after.find("\"numStartups\"").unwrap();
         let pos_servers = after.find("\"mcpServers\"").unwrap();
@@ -2374,14 +2304,14 @@ command = "uvx"
         assert!(pos_startups < pos_servers);
         assert!(pos_servers < pos_projects);
 
-        // 服务项保持原始顺序不变
+        // Existing server entries keep their original order
         let pos_zeta = after.find("\"zeta-image\"").unwrap();
         let pos_chrome = after.find("\"chrome-devtools\"").unwrap();
         let pos_zevan = after.find("\"zevan\"").unwrap();
         assert!(pos_zeta < pos_chrome);
         assert!(pos_chrome < pos_zevan);
 
-        // 校验无关服务内部字段序
+        // Verify field order inside untouched server entries
         let zeta_slice = &after[pos_zeta..pos_chrome];
         let m_type = zeta_slice.find("\"type\"").unwrap();
         let m_cmd = zeta_slice.find("\"command\"").unwrap();
@@ -2391,7 +2321,7 @@ command = "uvx"
         assert!(m_cmd < m_args);
         assert!(m_args < m_env);
 
-        // 校验新增服务可读字段序
+        // Verify readable field order inside the inserted zevan entry
         let zevan_slice = &after[pos_zevan..pos_projects];
         let r_type = zevan_slice.find("\"type\"").unwrap();
         let r_url = zevan_slice.find("\"url\"").unwrap();
@@ -2399,7 +2329,7 @@ command = "uvx"
         assert!(r_type < r_url);
         assert!(r_url < r_headers);
 
-        // 重复写入完全一致配置时跳过写盘与快照
+        // Reapplying identical config skips disk writes and snapshots
         let applied2 = apply_client_config(
             &paths.backups_dir,
             "claude-code",
@@ -2421,7 +2351,7 @@ command = "uvx"
         );
     }
 
-    /// 校验外部并发改写重试与冲突中止
+    /// Verifies retry on single concurrent external edit and abort on persistent conflicts.
     #[test]
     fn apply_retries_on_concurrent_external_edit_and_aborts_on_persistent_conflict() {
         let (_root, env, paths) = mk_temp_env("cas-retry");
@@ -2432,7 +2362,7 @@ command = "uvx"
         )
         .unwrap();
 
-        // 触发单次外部并发改写并验证合并
+        // Trigger a single external concurrent edit and verify merge succeeds
         let path_for_hook = claude_path.clone();
         let res = apply_client_config_with_hook(
             &paths.backups_dir,
@@ -2464,7 +2394,7 @@ command = "uvx"
             "http://127.0.0.1:18765/gateway"
         );
 
-        // 校验快照备份文件权限
+        // Verify private permissions on snapshot backup files
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -2476,7 +2406,7 @@ command = "uvx"
         #[cfg(not(unix))]
         let _ = snap;
 
-        // 触发持续并发冲突并校验报错
+        // Trigger persistent concurrent edits and verify conflict error
         let path_for_conflict = claude_path.clone();
         let err = apply_client_config_with_hook(
             &paths.backups_dir,
@@ -2504,7 +2434,7 @@ command = "uvx"
         assert!(preserved["mcpServers"]["zevan"].is_null());
     }
 
-    /// 校验同目标文件并发写入与回退串行化
+    /// Verifies concurrent apply and restore operations serialize per target file path.
     #[test]
     fn concurrent_apply_and_restore_serialize_per_target_path() {
         let (_root, env, paths) = mk_temp_env("concurrent-lock");
@@ -2558,7 +2488,7 @@ command = "uvx"
         assert_eq!(parsed["theme"], "dark");
     }
 
-    /// 校验只读预检各场景判定且不修改磁盘与快照
+    /// Verifies read-only preview evaluates all states without mutating disk or snapshots.
     #[test]
     fn preview_client_config_evaluates_all_states_without_mutating_disk_or_snapshots() {
         let (root, env, paths) = mk_temp_env("preview");
@@ -2583,7 +2513,7 @@ command = "uvx"
         let token_a = "zv_ent_preview_aaa1";
         let token_b = "zv_ent_preview_bbb2";
 
-        // 目标文件不存在时判定非最新且不写盘
+        // Missing target file reports not up-to-date without writing to disk
         let missing =
             preview_client_config(&snap, "claude-code", None, gateway_url, token_a, &[], &env)
                 .unwrap();
@@ -2596,7 +2526,7 @@ command = "uvx"
         assert!(!claude_path.exists());
         assert!(!client_backups_root(&paths.backups_dir).exists());
 
-        // 写入后逐字节一致且无待归档旧项时判定已是最新
+        // After apply with matching bytes and no archives, preview reports up-to-date
         let applied = apply_client_config(
             &paths.backups_dir,
             "claude-code",
@@ -2625,7 +2555,7 @@ command = "uvx"
         assert!(synced.up_to_date);
         assert!(synced.reusable_old_mcps.is_empty());
 
-        // 令牌或网关地址变化时判定非最新
+        // Changing token or gateway URL reports not up-to-date
         let diff_token =
             preview_client_config(&snap, "claude-code", None, gateway_url, token_b, &[], &env)
                 .unwrap();
@@ -2645,7 +2575,7 @@ command = "uvx"
         .unwrap();
         assert!(!diff_url.up_to_date);
 
-        // 验证多次预检后文件字节、修改时间与快照数量保持原样
+        // Verify file bytes, mtime, and snapshot count remain unchanged after previews
         assert_eq!(fs::read(&claude_path).unwrap(), bytes_before);
         assert_eq!(
             fs::metadata(&claude_path).unwrap().modified().unwrap(),
@@ -2658,7 +2588,7 @@ command = "uvx"
             snap_count_after_apply
         );
 
-        // 选中待归档旧散装服务时判定非最新
+        // Selecting legacy servers to archive reports not up-to-date
         let cursor_path = env.home_dir.join(".cursor").join("mcp.json");
         fs::create_dir_all(cursor_path.parent().unwrap()).unwrap();
         let cursor_json = serde_json::to_string_pretty(&json!({
@@ -2693,7 +2623,7 @@ command = "uvx"
         assert!(!with_archive.up_to_date);
         assert_eq!(with_archive.reusable_old_mcps, vec!["github".to_string()]);
 
-        // 取消勾选旧项后与磁盘逐字节一致时判定已是最新
+        // Unchecking archive targets when bytes match reports up-to-date
         let without_archive =
             preview_client_config(&snap, "cursor", None, gateway_url, token_a, &[], &env).unwrap();
         assert!(without_archive.up_to_date);
@@ -2702,7 +2632,7 @@ command = "uvx"
             vec!["github".to_string()]
         );
 
-        // 确认只读预检未改动磁盘文件与快照目录
+        // Verify read-only preview never modifies disk files or snapshots
         assert_eq!(fs::read_to_string(&cursor_path).unwrap(), cursor_json);
         assert_eq!(
             fs::metadata(&cursor_path).unwrap().modified().unwrap(),
@@ -2714,7 +2644,7 @@ command = "uvx"
                 .is_empty()
         );
 
-        // 校验白名单路径拦截对只读预检同样生效
+        // Verify target path whitelist guard also applies to read-only preview
         let evil = root
             .path()
             .join("outside.json")
@@ -2733,7 +2663,7 @@ command = "uvx"
         assert!(matches!(err, ZevanError::Validation(_)));
     }
 
-    /// 校验 Codex TOML 只读预检判定且不写盘
+    /// Verifies read-only preview for Codex TOML without mutating disk.
     #[test]
     fn preview_codex_toml_detects_up_to_date_and_archive_changes() {
         let (_root, env, paths) = mk_temp_env("preview-codex");
@@ -2797,7 +2727,7 @@ command = "uvx"
         assert_eq!(fs::read(&codex_path).unwrap(), bytes_after_apply);
     }
 
-    /// 构造固定初始配置文本用于客户端写入快照测试
+    /// Builds a deterministic initial config fixture for client setup snapshot tests.
     fn build_snapshot_fixture(spec: &SupportedClientConfigSpec) -> String {
         match spec.format {
             ConfigFormat::CodexToml => {
@@ -2834,7 +2764,7 @@ command = "uvx"
         }
     }
 
-    /// 为全部 16 个受支持客户端建立配置写入结果快照
+    /// Verifies apply output snapshots across all 16 supported clients.
     #[test]
     fn all_16_supported_clients_apply_snapshots() {
         assert_eq!(SUPPORTED_CLIENT_SPECS.len(), 16);
@@ -2847,7 +2777,7 @@ command = "uvx"
                 resolve_user_client_targets(spec.id, &env.home_dir, Some(&env.app_data_dir));
             assert!(
                 !targets.is_empty(),
-                "客户端 {} 应至少解析出一个默认目标路径",
+                "client {} must resolve at least one default target path",
                 spec.id
             );
             let target_path = &targets[0].1;

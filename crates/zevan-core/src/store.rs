@@ -1,4 +1,4 @@
-//! SQLite 持久化层，管理 `catalog`、`sessions`、`calls` 与 `rejected` 表
+//! SQLite persistence layer managing `catalog`, `sessions`, `calls`, and `rejected` tables.
 
 use std::{
     collections::HashMap,
@@ -33,7 +33,7 @@ const MAX_ERROR_BYTES: usize = 1024;
 pub(crate) const MAX_CALL_PAYLOAD_BYTES: usize = 32 * 1024;
 pub(crate) const DEFAULT_CALL_PAGE_SIZE: usize = 20;
 pub(crate) const MAX_CALL_PAGE_SIZE: usize = 100;
-/// 调用记录查询单次允许的最大绑定变量总数
+/// Maximum total bind parameters permitted in a single call log query.
 pub(crate) const MAX_CALL_FILTER_BIND_PARAMS: usize = 500;
 pub(crate) const CURRENT_DB_VERSION: usize = 3;
 pub(crate) const REJECTED_DETAIL_MAX_BYTES: usize = 128;
@@ -119,17 +119,17 @@ const _: () = assert!(DB_MIGRATIONS.len() == CURRENT_DB_VERSION);
 type CatalogCacheKey = (String, String, String);
 pub(crate) type SchemaTokenEstimator = fn(&Tool) -> usize;
 
-/// 内存缓存的上游目录与预计算 Schema Token
+/// In-memory cached upstream tool catalog with precomputed schema token counts.
 #[derive(Debug, Clone)]
 pub struct CachedCatalog {
-    /// 目录原始条目
+    /// Underlying catalog entry.
     pub entry: CatalogEntry,
-    /// 各工具 `inputSchema` 预计算 Token 数
+    /// Precomputed token count for each tool's `inputSchema`.
     pub schema_tokens: Vec<usize>,
 }
 
 impl CachedCatalog {
-    /// 从目录条目与预计算 Token 构造缓存条目
+    /// Constructs a cached catalog from an entry and precomputed schema token counts.
     fn from_entry(entry: CatalogEntry, schema_tokens: Vec<usize>) -> Self {
         Self {
             entry,
@@ -138,7 +138,7 @@ impl CachedCatalog {
     }
 }
 
-/// 内存聚合的单条拒绝请求计数条目
+/// Single in-memory aggregated rejected-request count entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RejectedAggregateEntry {
     pub kind: String,
@@ -155,19 +155,19 @@ struct RejectedBucket {
     last_ts: i64,
 }
 
-/// 被拒请求内存聚合器
+/// In-memory aggregator for rejected request counts.
 #[derive(Default)]
 pub(crate) struct RejectedAggregator {
     buckets: Mutex<HashMap<(String, String), RejectedBucket>>,
 }
 
 impl RejectedAggregator {
-    /// 记录一次被拒请求并按上限归并
+    /// Records a rejected request and aggregates it under the key cap.
     pub(crate) fn record(&self, kind: &str, detail: &str) {
         self.record_at(kind, detail, Utc::now().timestamp());
     }
 
-    /// 按给定时间戳记录被拒请求
+    /// Records a rejected request at a specific timestamp.
     pub(crate) fn record_at(&self, kind: &str, detail: &str, ts: i64) {
         let norm_detail = normalize_rejected_detail(kind, detail);
         let key = (kind.to_string(), norm_detail);
@@ -217,7 +217,7 @@ impl RejectedAggregator {
             b.last_ts = b.last_ts.max(ts);
             return;
         }
-        // 将单一溢出键折叠进全局 other 键以保持键数不超 256
+        // Collapse overflow into a single global `other` key to keep unique keys capped at 256
         let existing_other = map
             .keys()
             .find(|(_, d)| d == REJECTED_OVERFLOW_DETAIL)
@@ -240,7 +240,7 @@ impl RejectedAggregator {
         map.insert(global_other, merged);
     }
 
-    /// 取出全部待落盘聚合条目并清空聚合表
+    /// Drains all pending aggregated entries and clears the table.
     pub(crate) fn drain_entries(&self) -> Vec<RejectedAggregateEntry> {
         let mut map = self.buckets.lock();
         map.drain()
@@ -254,7 +254,7 @@ impl RejectedAggregator {
             .collect()
     }
 
-    /// 读取尚未落盘的聚合条目快照
+    /// Returns a snapshot of pending unpersisted aggregated entries.
     pub(crate) fn snapshot_entries(
         &self,
         kind_filter: Option<&str>,
@@ -272,7 +272,7 @@ impl RejectedAggregator {
             .collect()
     }
 
-    /// 清除匹配类型的待落盘聚合条目
+    /// Clears pending aggregated entries matching kind and optional detail.
     pub(crate) fn clear(&self, kind: &str, detail: Option<&str>) {
         let mut map = self.buckets.lock();
         match detail {
@@ -286,13 +286,13 @@ impl RejectedAggregator {
         }
     }
 
-    /// 返回当前内存中缓存的聚合键数量
+    /// Returns the current count of in-memory aggregated keys.
     pub(crate) fn len(&self) -> usize {
         self.buckets.lock().len()
     }
 }
 
-/// 归一化拒绝详情，Origin 与 Host 仅保留 scheme 与 host 并截断至 128 字节
+/// Normalizes rejected detail strings, keeping only scheme and host for Origin/Host up to 128 bytes.
 pub(crate) fn normalize_rejected_detail(kind: &str, raw: &str) -> String {
     let trimmed = raw.trim();
     if kind == "origin_or_host" {
@@ -303,21 +303,25 @@ pub(crate) fn normalize_rejected_detail(kind: &str, raw: &str) -> String {
 }
 
 fn normalize_origin_or_host_value(raw: &str) -> String {
-    let candidate = raw
-        .strip_prefix("拒绝跨源 Origin 请求:")
-        .or_else(|| raw.strip_prefix("拒绝非本机 Host 请求头:"))
-        .or_else(|| raw.strip_prefix("拒绝非本机 Authority:"))
-        .map(str::trim);
-    let Some(val) = candidate else {
+    const PREFIXES: &[&str] = &[
+        "Rejected cross-origin Origin request:",
+        "Rejected non-loopback Host header:",
+        "Rejected non-loopback Authority:",
+        "拒绝跨源 Origin 请求:",
+        "拒绝非本机 Host 请求头:",
+        "拒绝非本机 Authority:",
+    ];
+    let Some(val) = PREFIXES
+        .iter()
+        .find_map(|p| raw.strip_prefix(p))
+        .map(str::trim)
+    else {
         return extract_scheme_and_host(raw).unwrap_or_else(|| raw.to_string());
     };
     if val.is_empty() {
         return REJECTED_OVERFLOW_DETAIL.to_string();
     }
-    if let Some(norm) = extract_scheme_and_host(val) {
-        return norm;
-    }
-    extract_host_only(val)
+    extract_scheme_and_host(val).unwrap_or_else(|| extract_host_only(val))
 }
 
 fn extract_scheme_and_host(val: &str) -> Option<String> {
@@ -525,18 +529,18 @@ pub struct ToolStatRow {
     pub failed: i64,
 }
 
-/// 客户端最后活跃原始统计行
+/// Raw last-seen timestamp row aggregated per client and project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientLastSeenRow {
-    /// 客户端标识或名称
+    /// Client identifier or name.
     pub agent: String,
-    /// 项目作用域标识
+    /// Project scope identifier.
     pub project: String,
-    /// 最后活跃秒级时间戳
+    /// Last-active Unix timestamp in seconds.
     pub last_ts: i64,
 }
 
-/// 配置 SQLite 连接参数
+/// Applies standard SQLite connection pragmas.
 fn configure_connection(conn: &Connection, set_wal: bool) -> rusqlite::Result<()> {
     conn.pragma_update(None, "busy_timeout", 5000)?;
     if set_wal {
@@ -552,12 +556,12 @@ impl ZevanStore {
         Self::open_with_estimator(path, |_| 0)
     }
 
-    /// 打开存储并注入工具 Schema Token 估算器
+    /// Opens the store with a custom tool schema token estimator.
     pub fn open_with_estimator(
         path: &Path,
         schema_token_estimator: SchemaTokenEstimator,
     ) -> ZevanResult<Self> {
-        // 先只读探测已存在数据库版本，高于当前支持版本时保持只读打开
+        // Probe existing database user_version read-only first; keep read-only if newer than supported
         if path.exists() {
             let probe_conn = Connection::open_with_flags(
                 path,
@@ -568,7 +572,7 @@ impl ZevanStore {
             if existing_ver > CURRENT_DB_VERSION as i64 {
                 configure_connection(&probe_conn, false)?;
                 let notice = format!(
-                    "数据库版本 v{existing_ver} 高于当前程序支持版本 v{CURRENT_DB_VERSION}，已切换为只读模式并停止审计写入"
+                    "database version v{existing_ver} is newer than supported v{CURRENT_DB_VERSION}; opened read-only and audit writes paused"
                 );
                 tracing::warn!("{notice}");
                 return Ok(Self {
@@ -593,7 +597,7 @@ impl ZevanStore {
         configure_connection(&write_conn, true)?;
         Migrations::from_slice(DB_MIGRATIONS)
             .to_latest(&mut write_conn)
-            .map_err(|err| ZevanError::Storage(format!("数据库迁移失败: {err}")))?;
+            .map_err(|err| ZevanError::Storage(format!("database migration failed: {err}")))?;
 
         let read_conn = Connection::open_with_flags(
             path,
@@ -617,22 +621,22 @@ impl ZevanStore {
         })
     }
 
-    /// 判断数据库是否因版本过高处于只读模式
+    /// Returns whether the store opened in read-only mode due to a newer schema version.
     pub fn is_read_only(&self) -> bool {
         self.write_conn.is_none()
     }
 
-    /// 返回当前打开数据库的 `user_version`
+    /// Returns the `user_version` of the opened database.
     pub fn db_schema_version(&self) -> u32 {
         self.db_schema_version
     }
 
-    /// 返回只读降级提示信息
+    /// Returns the read-only downgrade notice message, if any.
     pub fn read_only_notice(&self) -> Option<&str> {
         self.read_only_notice.as_deref()
     }
 
-    /// 将启动前异常残留的未闭合会话标为 `server_restart`
+    /// Marks dangling open sessions from a prior unclean exit as `server_restart`.
     pub fn close_dangling_sessions(&self) -> ZevanResult<()> {
         let Some(ref lock) = self.write_conn else {
             return Ok(());
@@ -677,7 +681,7 @@ impl ZevanStore {
                     tools_json,
                 ],
             )?;
-            // 持库锁失效对应缓存条目并递增目录版本号
+            // Invalidate the matching catalog cache entry and bump catalog_rev while holding the DB lock
             let mut cache = self.catalog_cache.write();
             cache.remove(&(
                 entry.upstream.clone(),
@@ -691,24 +695,24 @@ impl ZevanStore {
         Ok(())
     }
 
-    /// 返回目录单调递增版本号
+    /// Returns the monotonically increasing catalog revision counter.
     pub fn catalog_rev(&self) -> u64 {
         self.catalog_rev.load(Ordering::Acquire)
     }
 
-    /// 返回测试期内目录缓存累计写入次数
+    /// Returns cumulative catalog upsert count for tests.
     #[cfg(test)]
     pub fn catalog_upsert_count(&self) -> u64 {
         self.catalog_upsert_count.load(Ordering::Relaxed)
     }
 
-    /// 返回测试期内目录表累计回源查询次数
+    /// Returns cumulative SQLite catalog fallback read count for tests.
     #[cfg(test)]
     pub fn catalog_db_read_count(&self) -> u64 {
         self.catalog_db_read_count.load(Ordering::Relaxed)
     }
 
-    /// 从数据库查询单个上游目录原始条目
+    /// Queries a single raw upstream catalog entry from SQLite.
     fn query_catalog_entry(
         &self,
         upstream: &str,
@@ -759,7 +763,7 @@ impl ZevanStore {
         }))
     }
 
-    /// 读取带内存缓存与预计算 Schema Token 的上游目录
+    /// Reads an upstream catalog through the in-memory cache with precomputed schema tokens.
     pub fn get_catalog_cached(
         &self,
         upstream: &str,
@@ -778,14 +782,14 @@ impl ZevanStore {
         let rev_before = self.catalog_rev.load(Ordering::Acquire);
         let entry = self.query_catalog_entry(upstream, project, fingerprint)?;
 
-        // 释放 SQLite 锁后再计算工具 Schema Token
+        // Compute tool schema token estimates after releasing the SQLite lock
         let estimator = self.schema_token_estimator;
         let cached = entry.map(|entry| {
             let schema_tokens = entry.tools.iter().map(estimator).collect();
             Arc::new(CachedCatalog::from_entry(entry, schema_tokens))
         });
 
-        // 若期间无并发目录写入则回填内存缓存
+        // Populate the in-memory cache only if no concurrent catalog write occurred
         let mut cache = self.catalog_cache.write();
         if self.catalog_rev.load(Ordering::Acquire) == rev_before {
             cache.insert(key, cached.clone());
@@ -804,7 +808,7 @@ impl ZevanStore {
             .map(|c| c.entry.clone()))
     }
 
-    /// 仅保留有效指纹的目录内存缓存条目，释放失效配置占用
+    /// Retains only catalog cache entries matching valid fingerprints, freeing stale entries.
     pub fn retain_catalog_cache<F>(&self, mut keep: F)
     where
         F: FnMut(&str, &str, &str) -> bool,
@@ -848,7 +852,7 @@ impl ZevanStore {
         Ok(())
     }
 
-    /// 查询各客户端与项目组合在 `calls` 与 `sessions` 的最后活跃时间
+    /// Queries latest activity timestamps per `(agent, project)` across `calls` and `sessions`.
     pub fn latest_client_last_seen(&self) -> ZevanResult<Vec<ClientLastSeenRow>> {
         self.flush_pending_calls_if_any();
         let conn = self.read_conn.lock();
@@ -900,7 +904,7 @@ impl ZevanStore {
         Ok(out)
     }
 
-    /// 列出见过的原始 `clientInfo.name`
+    /// Lists distinct observed raw `clientInfo.name` values.
     pub fn list_distinct_client_names(&self) -> ZevanResult<Vec<String>> {
         let conn = self.read_conn.lock();
         let mut stmt = conn.prepare(
@@ -914,7 +918,7 @@ impl ZevanStore {
         Ok(out)
     }
 
-    /// 将调用审计记录投入有界内存队列等待后台事务批量落库
+    /// Enqueues a call audit record into the bounded buffer for batched background persistence.
     pub(crate) fn enqueue_call(&self, rec: OwnedCallRecord) -> bool {
         if self.write_conn.is_none() {
             return false;
@@ -922,12 +926,12 @@ impl ZevanStore {
         self.call_audit_queue.enqueue(rec)
     }
 
-    /// 返回调用审计入队通知句柄
+    /// Returns the notification handle signaled when call audit records are enqueued.
     pub(crate) fn call_audit_notifier(&self) -> Arc<tokio::sync::Notify> {
         self.call_audit_queue.notifier()
     }
 
-    /// 将队列中待写调用审计记录在单事务内批量刷盘
+    /// Flushes all queued call audit records to SQLite in a single transaction.
     pub fn flush_call_audit(&self) -> ZevanResult<usize> {
         let batch = self.call_audit_queue.drain();
         if batch.is_empty() {
@@ -1038,8 +1042,8 @@ impl ZevanStore {
         Ok(out)
     }
 
-    /// 按筛选条件统计总数并执行 OFFSET/LIMIT 分页
-    /// 页码越界时自动收敛至末页或第 1 页
+    /// Queries total count and OFFSET/LIMIT page of call records matching the filter.
+    /// Clamps out-of-range page numbers to the last page or page 1.
     pub(crate) fn query_calls_page(&self, filter: &CallFilter) -> ZevanResult<CallPage> {
         self.flush_pending_calls_if_any();
         let compiled = CompiledCallWhere::from_filter(filter)?;
@@ -1108,7 +1112,7 @@ impl ZevanStore {
         })
     }
 
-    /// 按主键读取单条调用详情及脱敏截断载荷
+    /// Fetches a single call detail record and its redacted truncated payloads by ID.
     pub fn get_call_by_id(&self, id: i64) -> ZevanResult<Option<CallDetailRecord>> {
         self.flush_pending_calls_if_any();
         let conn = self.read_conn.lock();
@@ -1197,7 +1201,7 @@ impl ZevanStore {
         Ok(out)
     }
 
-    /// 统计上游各工具调用次数并排除指定项目
+    /// Aggregates per-tool call counts for an upstream while excluding specified projects.
     pub fn tool_stats_for_upstream_excluding(
         &self,
         upstream: &str,
@@ -1252,7 +1256,7 @@ impl ZevanStore {
         Ok(out)
     }
 
-    /// 统计近期各项目上游工具调用频次
+    /// Aggregates recent tool call frequencies per project and upstream.
     pub fn recent_project_tool_call_counts(
         &self,
         since_ts: i64,
@@ -1291,7 +1295,7 @@ impl ZevanStore {
         Ok(grouped)
     }
 
-    /// 将被拒请求写入内存聚合表，由后台周期或关停时批量落盘
+    /// Records a rejected request into the in-memory aggregator for periodic or shutdown flushing.
     pub fn record_rejected(&self, kind: &str, detail: &str) -> ZevanResult<()> {
         if self.write_conn.is_none() {
             return Ok(());
@@ -1300,7 +1304,7 @@ impl ZevanStore {
         Ok(())
     }
 
-    /// 刷写内存中已聚合的被拒请求计数并清空聚合表
+    /// Flushes in-memory aggregated rejected request counts to SQLite and clears the buffer.
     pub fn flush_rejected(&self) -> ZevanResult<usize> {
         let entries = self.rejected_aggregator.drain_entries();
         if entries.is_empty() {
@@ -1329,7 +1333,7 @@ impl ZevanStore {
         Ok(entries.len())
     }
 
-    /// 返回当前内存中待刷写的被拒请求聚合键数
+    /// Returns the count of pending in-memory rejected aggregation keys.
     pub fn pending_rejected_key_count(&self) -> usize {
         self.rejected_aggregator.len()
     }
@@ -1361,7 +1365,7 @@ impl ZevanStore {
             }
         }
 
-        // 合并内存中尚未刷盘的聚合计数
+        // Merge pending in-memory aggregated counts not yet flushed to SQLite
         for pending in self.rejected_aggregator.snapshot_entries(kind_filter) {
             merged
                 .entry((pending.kind, pending.detail))
@@ -1391,14 +1395,18 @@ impl ZevanStore {
         Ok(out)
     }
 
+    fn read_only_err(&self) -> ZevanError {
+        ZevanError::ConfigNewerVersion(
+            self.read_only_notice
+                .clone()
+                .unwrap_or_else(|| "database is in read-only mode".into()),
+        )
+    }
+
     pub fn clear_rejected(&self, kind: &str, detail: Option<&str>) -> ZevanResult<()> {
         self.rejected_aggregator.clear(kind, detail);
         let Some(ref lock) = self.write_conn else {
-            return Err(ZevanError::ConfigNewerVersion(
-                self.read_only_notice
-                    .clone()
-                    .unwrap_or_else(|| "数据库处于只读保护模式".into()),
-            ));
+            return Err(self.read_only_err());
         };
         let conn = lock.lock();
         if let Some(d) = detail {
@@ -1413,7 +1421,7 @@ impl ZevanStore {
         Ok(())
     }
 
-    /// 清理超过保留天数的调用记录与拦截日志
+    /// Prunes call audit records and rejected logs older than `retention_days`.
     pub fn prune_expired_records(&self, retention_days: u64) -> ZevanResult<usize> {
         if self.write_conn.is_none() {
             return Ok(0);
@@ -1428,7 +1436,7 @@ impl ZevanStore {
         Ok(removed_calls)
     }
 
-    /// 分批删除单表过期记录，每批独立事务
+    /// Deletes expired rows from a table in bounded-size per-batch transactions.
     fn prune_table_in_batches(&self, table: &str, cutoff: i64) -> ZevanResult<usize> {
         let Some(ref lock) = self.write_conn else {
             return Ok(0);
@@ -1456,15 +1464,11 @@ impl ZevanStore {
         Ok(total_deleted)
     }
 
-    /// 清空全部历史调用日志并返回删除条数
-    /// 不影响配置、会话、目录及拦截记录
+    /// Clears all historical call audit records and returns the number of deleted rows.
+    /// Leaves configuration, sessions, tool catalogs, and rejected records untouched.
     pub fn clear_all_calls(&self) -> ZevanResult<u64> {
         if self.write_conn.is_none() {
-            return Err(ZevanError::ConfigNewerVersion(
-                self.read_only_notice
-                    .clone()
-                    .unwrap_or_else(|| "数据库处于只读保护模式".into()),
-            ));
+            return Err(self.read_only_err());
         }
         let dropped = self.call_audit_queue.clear() as u64;
         let Some(ref lock) = self.write_conn else {
@@ -1475,7 +1479,7 @@ impl ZevanStore {
         Ok(deleted as u64 + dropped)
     }
 
-    /// 事务内迁移改名项目标识并清理新 ID 拦截记录
+    /// Migrates a renamed project ID atomically in a transaction and clears rejection records for the new ID.
     pub fn rename_project(&self, old_id: &str, new_id: &str) -> ZevanResult<()> {
         if old_id == new_id {
             return Ok(());
@@ -1484,15 +1488,11 @@ impl ZevanStore {
         self.rejected_aggregator
             .clear("unregistered_project", Some(new_id));
         let Some(ref lock) = self.write_conn else {
-            return Err(ZevanError::ConfigNewerVersion(
-                self.read_only_notice
-                    .clone()
-                    .unwrap_or_else(|| "数据库处于只读保护模式".into()),
-            ));
+            return Err(self.read_only_err());
         };
         let mut conn = lock.lock();
         let tx = conn.transaction()?;
-        // 先删除目标 ID 残留历史目录缓存
+        // Clear any residual catalog rows belonging to the target project ID first
         tx.execute("DELETE FROM catalog WHERE project = ?1", params![new_id])?;
         tx.execute(
             "UPDATE catalog SET project = ?2 WHERE project = ?1",
@@ -1511,7 +1511,7 @@ impl ZevanStore {
             params![new_id],
         )?;
         tx.commit()?;
-        // 清理受项目改名影响的目录缓存并递增版本号
+        // Invalidate cached catalog entries affected by the project rename and bump catalog_rev
         let mut cache = self.catalog_cache.write();
         cache.retain(|(_, scope, _), _| scope != old_id && scope != new_id);
         self.catalog_rev.fetch_add(1, Ordering::AcqRel);
@@ -1519,7 +1519,7 @@ impl ZevanStore {
     }
 }
 
-/// 按 UTF-8 字符边界安全截断字符串到 `max_bytes` 以内
+/// Safely truncates a string to at most `max_bytes` on a UTF-8 character boundary.
 pub(crate) fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> (String, bool) {
     if s.len() <= max_bytes {
         return (s.to_string(), false);
@@ -1541,7 +1541,7 @@ mod tests {
     use serde_json::json;
 
     impl<'a> NewCallRecord<'a> {
-        /// 构造测试用调用记录基线
+        /// Builds a baseline call record fixture for tests.
         pub(crate) fn for_test(status: CallStatus) -> Self {
             Self {
                 session_id: "",
@@ -1562,14 +1562,14 @@ mod tests {
         }
     }
 
-    /// 校验新建 calls 表结构与载荷读写
+    /// Verifies fresh `calls` table schema and payload roundtrip.
     #[test]
     fn fresh_calls_table_has_final_schema_and_roundtrips() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("zevan.db");
         let store = ZevanStore::open(&db_path).unwrap();
 
-        // 写入无载荷与含载荷记录
+        // Insert records with and without payloads
         store
             .record_call(&NewCallRecord {
                 session_id: "s-basic",
@@ -1673,7 +1673,7 @@ mod tests {
         mk("beta", "Codex", "github", CallStatus::Cancelled);
         mk("beta", "Team, Inc.", "github", CallStatus::Ok);
 
-        // 全局显式开关精确匹配空项目
+        // Explicit global toggle matches only empty project scope
         assert_eq!(
             store
                 .query_calls(&CallFilter {
@@ -1684,7 +1684,7 @@ mod tests {
                 .len(),
             2
         );
-        // 项目大小写不敏感精确匹配及与全局的显式并集
+        // Case-insensitive exact project matching and explicit union with global
         assert_eq!(
             store
                 .query_calls(&CallFilter {
@@ -1706,7 +1706,7 @@ mod tests {
                 .len(),
             3
         );
-        // 具名项目 `__global__` 不会误映射为全局空项目
+        // Named project `__global__` does not alias the empty global project
         assert_eq!(
             store
                 .query_calls(&CallFilter {
@@ -1717,7 +1717,7 @@ mod tests {
                 .len(),
             0
         );
-        // 客户端多选大小写不敏感精确匹配（含逗号令牌名不被二次拆词）
+        // Case-insensitive multi-select client matching preserves comma-containing token names
         assert_eq!(
             store
                 .query_calls(&CallFilter {
@@ -1738,7 +1738,7 @@ mod tests {
                 .len(),
             1
         );
-        // 服务名称多选大小写不敏感精确匹配
+        // Case-insensitive multi-select upstream name matching
         assert_eq!(
             store
                 .query_calls(&CallFilter {
@@ -1749,7 +1749,7 @@ mod tests {
                 .len(),
             2
         );
-        // 组合筛选：全局 + zcode + memory + ok
+        // Combined filter: global + zcode + memory + ok
         let combined = store
             .query_calls(&CallFilter {
                 include_global: true,
@@ -1762,7 +1762,7 @@ mod tests {
         assert_eq!(combined.len(), 1);
         assert_eq!(combined[0].agent, "ZCode");
 
-        // 超出绑定变量上限返回 Validation 错误
+        // Exceeding the bind parameter cap returns a Validation error
         let too_many_clients: Vec<String> = (0..=MAX_CALL_FILTER_BIND_PARAMS)
             .map(|idx| format!("client-{idx}"))
             .collect();
@@ -1774,7 +1774,7 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, ZevanError::Validation(_)));
 
-        // 将一条记录回拨至 48 小时前，验证 `since` 过滤
+        // Backdate one record by 48 hours to verify `since` filtering
         let now = Utc::now().timestamp();
         {
             let conn = store.write_conn.as_ref().unwrap().lock();
@@ -1861,7 +1861,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = ZevanStore::open(&dir.path().join("zevan.db")).unwrap();
 
-        // 空表请求高页码时自动收敛到第 1 页且 total=0
+        // Requesting a high page on an empty table clamps to page 1 with total=0
         let empty = store
             .query_calls_page(&CallFilter {
                 page: Some(5),
@@ -1875,7 +1875,7 @@ mod tests {
         assert_eq!(empty.total_pages, 0);
         assert!(empty.items.is_empty());
 
-        // 写入 23 条记录：15 条属 alpha，8 条属全局
+        // Insert 23 records: 15 for alpha and 8 for global
         for idx in 1..=23_usize {
             let (project, status) = if idx <= 15 {
                 let st = if idx <= 6 {
@@ -1901,7 +1901,7 @@ mod tests {
                 .unwrap();
         }
 
-        // 第 1 页默认 20 条，按 ts DESC, id DESC 排序
+        // Default page 1 returns 20 rows ordered by ts DESC, id DESC
         let p1 = store.query_calls_page(&CallFilter::default()).unwrap();
         assert_eq!(p1.total, 23);
         assert_eq!(p1.page, 1);
@@ -1911,7 +1911,7 @@ mod tests {
         assert_eq!(p1.items[0].tool, "t-23");
         assert_eq!(p1.items[19].tool, "t-04");
 
-        // 第 2 页剩余 3 条，无重叠无漏条
+        // Page 2 returns the remaining 3 rows with no overlap or gaps
         let p2 = store
             .query_calls_page(&CallFilter {
                 page: Some(2),
@@ -1926,7 +1926,7 @@ mod tests {
         assert_eq!(p2.items[0].tool, "t-03");
         assert_eq!(p2.items[2].tool, "t-01");
 
-        // 超出总页数时自动回落至末页
+        // Page numbers beyond total pages clamp to the last page
         let clamped = store
             .query_calls_page(&CallFilter {
                 page: Some(10),
@@ -1937,7 +1937,7 @@ mod tests {
         assert_eq!(clamped.page, 2);
         assert_eq!(clamped.items.len(), 3);
 
-        // 校验 alpha 失败记录按每页 4 条分 3 页
+        // Verify failed alpha records paginate as 3 pages of 4 items
         let filtered = store
             .query_calls_page(&CallFilter {
                 projects: vec!["alpha".into()],
@@ -1954,7 +1954,7 @@ mod tests {
         assert_eq!(filtered.items.len(), 1);
         assert_eq!(filtered.items[0].tool, "t-07");
 
-        // page=0 与超限 page_size=500 均被钳制在合法区间内
+        // Clamp page=0 and oversized page_size=500 into valid bounds
         let bounded = store
             .query_calls_page(&CallFilter {
                 page: Some(0),
@@ -1967,7 +1967,7 @@ mod tests {
         assert_eq!(bounded.items.len(), 23);
     }
 
-    /// 校验拦截与内置元工具落库筛选及统计隔离
+    /// Verifies blocked and built-in meta-tool calls filter cleanly and stay excluded from upstream metrics.
     #[test]
     fn blocked_and_builtin_calls_filter_and_exclude_from_upstream_metrics() {
         let dir = tempfile::tempdir().unwrap();
@@ -2022,7 +2022,7 @@ mod tests {
             Some("缺少参数"),
         );
 
-        // 校验拦截状态分页筛选
+        // Verify paginated filtering by blocked status
         let blocked_page = store
             .query_calls_page(&CallFilter {
                 status: Some("blocked".into()),
@@ -2032,7 +2032,7 @@ mod tests {
         assert_eq!(blocked_page.total, 2);
         assert!(blocked_page.items.iter().all(|c| c.status == "blocked"));
 
-        // 校验统计排除拦截与内置记录
+        // Verify upstream metrics exclude blocked and built-in call records
         let since = Utc::now().timestamp() - 60;
         let counts = store.count_calls_since(since).unwrap();
         assert_eq!(counts.total, 2);
@@ -2058,7 +2058,7 @@ mod tests {
         assert!(!freq.contains_key(&("alpha".into(), "zevan".into())));
     }
 
-    /// 校验落库调用错误按 1 KB 截断
+    /// Verifies persisted call error messages are truncated to 1 KiB.
     #[test]
     fn record_call_truncates_long_error_to_1kb() {
         let dir = tempfile::tempdir().unwrap();
@@ -2085,7 +2085,7 @@ mod tests {
         assert!(std::str::from_utf8(saved.as_bytes()).is_ok());
     }
 
-    /// 校验目录内存缓存命中、预计算 Schema Token 及写入/改名精准失效
+    /// Verifies catalog memory cache hits, precomputed schema tokens, and invalidation on writes/renames.
     #[test]
     fn catalog_memory_cache_hits_precomputes_tokens_and_invalidates_on_writes() {
         let dir = tempfile::tempdir().unwrap();
@@ -2116,7 +2116,7 @@ mod tests {
             .unwrap_or_default(),
         );
 
-        // 未命中结果同样走负缓存，第二次读取不回源 SQLite
+        // Cache misses also populate negative cache so subsequent reads skip SQLite
         assert_eq!(store.catalog_rev(), 0);
         assert!(
             store
@@ -2133,7 +2133,7 @@ mod tests {
         );
         assert_eq!(store.catalog_db_read_count(), 1);
 
-        // upsert_catalog 失效负缓存并递增 catalog_rev
+        // upsert_catalog invalidates negative cache and bumps catalog_rev
         let tool1 = Tool::new("read_file", "Read a file", schema_a);
         let expected_tok1 = estimate(&tool1);
         store
@@ -2156,7 +2156,7 @@ mod tests {
         assert_eq!(store.catalog_db_read_count(), 2);
         assert_eq!(hit1.schema_tokens, vec![expected_tok1]);
 
-        // 再次读取直接命中内存缓存并返回同一 Arc
+        // Repeated reads hit the memory cache and return the same Arc
         let hit2 = store
             .get_catalog_cached("fs", "old-proj", "fp1")
             .unwrap()
@@ -2164,7 +2164,7 @@ mod tests {
         assert_eq!(store.catalog_db_read_count(), 2);
         assert!(Arc::ptr_eq(&hit1, &hit2));
 
-        // 覆盖写入精准失效旧缓存并更新工具与预计算 Token
+        // Overwriting invalidates the old entry and updates tools and precomputed tokens
         let tool2 = Tool::new("search_docs", "Search docs", schema_b);
         let expected_tok2 = estimate(&tool2);
         store
@@ -2189,7 +2189,7 @@ mod tests {
         assert_eq!(hit3.entry.instructions.as_deref(), Some("v2"));
         assert_eq!(hit3.schema_tokens, vec![expected_tok2]);
 
-        // rename_project 失效旧新项目缓存并递增 catalog_rev
+        // rename_project invalidates old and new project cache entries and bumps catalog_rev
         assert!(
             store
                 .get_catalog_cached("fs", "new-proj", "fp1")
@@ -2212,7 +2212,7 @@ mod tests {
         assert_eq!(migrated.schema_tokens, vec![expected_tok2]);
     }
 
-    /// 校验 D4：四类 calls 筛选均命中索引且不发生全表扫描
+    /// Verifies all four call filter dimensions use NOCASE indexes without full table scans.
     #[test]
     fn d4_calls_queries_use_nocase_indexes_without_table_scan() {
         let dir = tempfile::tempdir().unwrap();
@@ -2332,14 +2332,14 @@ mod tests {
         }
     }
 
-    /// 校验 D4：读连接持锁或执行统计查询期间，写连接的审计写入不被阻塞
+    /// Verifies holding the read connection lock or running stats queries does not block audit writes.
     #[test]
     fn d4_dual_connection_read_lock_does_not_block_call_writes() {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(ZevanStore::open(&dir.path().join("zevan.db")).unwrap());
         let now = Utc::now().timestamp();
 
-        // 预写入 3,000 条 30 天内记录用于统计扫描
+        // Seed 3,000 records within 30 days for stats scanning
         {
             let mut conn = store.write_conn.as_ref().unwrap().lock();
             let tx = conn.transaction().unwrap();
@@ -2358,7 +2358,7 @@ mod tests {
             tx.commit().unwrap();
         }
 
-        // 模拟长耗时读连接持锁，同时在另一线程执行审计写入
+        // Hold the read connection lock on one thread while writing audit records on another
         let (locked_tx, locked_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let reader_store = Arc::clone(&store);
@@ -2400,7 +2400,7 @@ mod tests {
         assert_eq!(total_after.total, 3020);
     }
 
-    /// 校验 D4：过期记录清理超过单批 1000 条时分批删除且保留有效数据
+    /// Verifies pruning more than 1,000 expired rows deletes in batches while keeping fresh rows.
     #[test]
     fn d4_prune_expired_records_deletes_in_batches() {
         let dir = tempfile::tempdir().unwrap();
@@ -2450,7 +2450,7 @@ mod tests {
         assert_eq!(remaining_rejected[0].count, 5);
     }
 
-    /// 校验 D3：10,000 次被拒请求聚合写入，不按单次请求放大数据库行数
+    /// Verifies 10,000 rejected requests aggregate without amplifying database row count.
     #[test]
     fn d3_rejected_burst_10000_aggregates_without_row_amplification() {
         let dir = tempfile::tempdir().unwrap();
@@ -2499,7 +2499,7 @@ mod tests {
         );
         assert!(summary.iter().all(|s| !s.detail.contains("/path/")));
 
-        // 超过 256 个唯一键时自动并入 other，键数严格封顶 256 且不丢计数
+        // Keys beyond 256 collapse into `other`, keeping row count capped at 256 without losing counts
         for i in 0..400usize {
             store
                 .record_rejected(
@@ -2527,13 +2527,13 @@ mod tests {
             "overflow keys must fold into detail='other'"
         );
 
-        // 验证超长 origin 截断至 128 字节内
+        // Verify overly long origins truncate within 128 bytes
         let long_host = format!("https://{}.example/deep/path", "a".repeat(200));
         let norm = normalize_rejected_detail("origin_or_host", &long_host);
         assert!(norm.len() <= REJECTED_DETAIL_MAX_BYTES);
     }
 
-    /// 校验 T-06：无 user_version 的旧库 fixture 平滑升级到 v2 且历史数据无损
+    /// Verifies an unversioned legacy DB fixture upgrades smoothly through migrations without data loss.
     #[test]
     fn t06_db_migrations_validate_and_upgrade_unversioned_fixture_without_data_loss() {
         Migrations::from_slice(DB_MIGRATIONS).validate().unwrap();
@@ -2542,7 +2542,7 @@ mod tests {
         let db_path = dir.path().join("zevan.db");
         let now = Utc::now().timestamp();
 
-        // 构造模拟既有 v0.2.0-rc0 环境的无 user_version 旧库
+        // Build an unversioned legacy SQLite DB fixture simulating v0.2.0-rc0
         {
             let legacy = Connection::open(&db_path).unwrap();
             legacy
@@ -2665,7 +2665,7 @@ mod tests {
         assert_eq!(rej[0].last_ts, now);
     }
 
-    /// 校验 T-06：高于程序支持版本的数据库以只读模式打开并停止写入
+    /// Verifies a database with a newer `user_version` opens read-only and blocks writes.
     #[test]
     fn t06_db_newer_user_version_opens_read_only_and_stops_writes() {
         let dir = tempfile::tempdir().unwrap();
@@ -2694,12 +2694,12 @@ mod tests {
         assert_eq!(store.db_schema_version(), 99);
         assert!(store.read_only_notice().is_some());
 
-        // 只读查询正常返回已有记录
+        // Read-only queries continue returning existing records
         let calls = store.query_calls(&CallFilter::default()).unwrap();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].session_id, "s-future");
 
-        // 后台审计写入静默跳过不报错也不修改数据库
+        // Background audit writes silently no-op without errors or mutations
         store
             .record_call(&NewCallRecord {
                 session_id: "s-ignored",
@@ -2715,7 +2715,7 @@ mod tests {
         assert_eq!(store.flush_rejected().unwrap(), 0);
         assert_eq!(store.prune_expired_records(1).unwrap(), 0);
 
-        // 显式清空与改名返回版本保护错误
+        // Explicit clear and rename return schema version guard errors
         assert!(matches!(
             store.clear_all_calls(),
             Err(ZevanError::ConfigNewerVersion(_))
@@ -2725,7 +2725,7 @@ mod tests {
             Err(ZevanError::ConfigNewerVersion(_))
         ));
 
-        // 底层数据库版本号与记录条数完全未变
+        // Underlying DB user_version and row count remain completely unchanged
         let inspect = Connection::open_with_flags(
             &db_path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -2821,7 +2821,7 @@ mod tests {
         let store = ZevanStore::open(&dir.path().join("audit.db")).unwrap();
         assert!(store.enqueue_call(make("queued-a")));
         assert!(store.enqueue_call(make("queued-b")));
-        // 读路径自动触发待写刷盘保证读己之写
+        // Read paths automatically flush queued writes to preserve read-your-writes consistency
         let page = store.query_calls_page(&CallFilter::default()).unwrap();
         assert_eq!(page.total, 2);
         assert_eq!(store.flush_call_audit().unwrap(), 0);
@@ -2845,17 +2845,17 @@ mod tests {
         assert_eq!(
             sha256_hex(MIGRATION_V1),
             "af24d93d50703a33bc11d5a1c1a7eae6a9bb7fa7403357f0b40f3c62b41b09d4",
-            "MIGRATION_V1 已发布，严禁原地修改历史迁移 SQL"
+            "MIGRATION_V1 is already released and must not be modified in place"
         );
         assert_eq!(
             sha256_hex(MIGRATION_V2),
             "33db0836338000bd8622a9886f07732dbcb07f7ebb86fa0af32ff03af1c96141",
-            "MIGRATION_V2 已发布，严禁原地修改历史迁移 SQL"
+            "MIGRATION_V2 is already released and must not be modified in place"
         );
         assert_eq!(
             sha256_hex(MIGRATION_V3),
             "6d9df58029155b860699602040f6e7fe5650e03897ab0d6148107b5c0b310083",
-            "MIGRATION_V3 已发布，严禁原地修改历史迁移 SQL"
+            "MIGRATION_V3 is already released and must not be modified in place"
         );
     }
 }

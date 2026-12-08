@@ -1,9 +1,9 @@
-//! 只读 TOML 解析与 JSON 转换辅助
+//! Read-only TOML parsing and JSON conversion helpers.
 
 use serde_json::{Map as JsonMap, Number as JsonNumber, Value as JsonValue};
 use toml_edit::{Document, Item, TableLike, Value};
 
-/// 将单个 TOML 值节点转换为等价 JSON 值
+/// Converts a single TOML value node into an equivalent JSON value.
 fn toml_value_to_json(val: &Value) -> JsonValue {
     match val {
         Value::String(s) => JsonValue::String(s.value().clone()),
@@ -18,7 +18,7 @@ fn toml_value_to_json(val: &Value) -> JsonValue {
     }
 }
 
-/// 将 TOML 表节点转换为 JSON 对象
+/// Converts a TOML table node into a JSON object.
 fn toml_table_like_to_json(tbl: &dyn TableLike) -> JsonValue {
     let mut map = JsonMap::new();
     for (k, item) in tbl.iter() {
@@ -29,7 +29,7 @@ fn toml_table_like_to_json(tbl: &dyn TableLike) -> JsonValue {
     JsonValue::Object(map)
 }
 
-/// 将 TOML 项节点转换为 JSON 值
+/// Converts a TOML item node into a JSON value.
 fn toml_item_to_json(item: &Item) -> Option<JsonValue> {
     match item {
         Item::None => None,
@@ -41,7 +41,7 @@ fn toml_item_to_json(item: &Item) -> Option<JsonValue> {
     }
 }
 
-/// 解析 Codex TOML 文本并提取 `mcp_servers` 下的服务定义列表
+/// Parses Codex TOML text and extracts server definitions under `mcp_servers`.
 pub(crate) fn parse_codex_mcp_servers(raw: &str) -> Result<Vec<(String, JsonValue)>, String> {
     let doc = Document::parse(raw).map_err(|e| e.to_string())?;
     let Some(servers) = doc.get("mcp_servers").and_then(Item::as_table_like) else {

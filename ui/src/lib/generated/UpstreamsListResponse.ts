@@ -2,6 +2,6 @@
 import type { UpstreamSummary } from "./UpstreamSummary";
 
 /**
- * 上游列表接口响应
+ * Response for listing upstream services.
  */
 export type UpstreamsListResponse = { globalRevision: string, items: Array<UpstreamSummary>, };

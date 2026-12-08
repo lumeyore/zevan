@@ -88,7 +88,7 @@ describe('calls-page query builders, redaction segments and replay resolution', 
     expect(initialQs.get('page')).toBe('1');
     expect(initialQs.get('pageSize')).toBe('20');
 
-    // 45 条记录按每页 20 条共 3 页，页码依次展示 [1, 2, 3]
+    // 45 records at 20 per page yields 3 pages rendered as [1, 2, 3]
     const total = 45;
     const totalPages = Math.max(1, Math.ceil(total / DEFAULT_PAGE_SIZE));
     expect(totalPages).toBe(3);
@@ -96,7 +96,7 @@ describe('calls-page query builders, redaction segments and replay resolution', 
     expect((2 - 1) * DEFAULT_PAGE_SIZE + 1).toBe(21);
     expect((3 - 1) * DEFAULT_PAGE_SIZE + 1).toBe(41);
 
-    // 190 条记录按每页 20 条共 10 页，中间页自动折叠两侧省略号
+    // 190 records at 20 per page yields 10 pages with ellipses on both sides for middle pages
     expect(buildPaginationTokens(5, Math.ceil(190 / DEFAULT_PAGE_SIZE))).toEqual([
       1,
       'ellipsis-left',
@@ -126,7 +126,7 @@ describe('calls-page query builders, redaction segments and replay resolution', 
         cancelled: 0,
       }),
     ).toBe('failed');
-    // 首页全为 ok 时按后端跨页统计自动定位工具错误状态
+    // Auto-select tool error status using backend cross-page counts when page 1 is all ok
     expect(
       resolveDrilldownErrorStatus([{ status: 'ok' }], {
         all: 76,
@@ -205,7 +205,7 @@ describe('calls-page query builders, redaction segments and replay resolution', 
     expect(builtin.canOpenUpstream).toBe(false);
     expect(builtin.disabledReason).toContain('内置');
 
-    // 项目会话调用全局服务时自动回退至 global 作用域
+    // Project session calling a global service falls back to the global scope automatically
     const globalInProject = resolveCallUpstreamTarget(
       { project: 'acme-api', upstream: 'github-mcp' },
       upstreams,
@@ -232,7 +232,7 @@ describe('calls-page query builders, redaction segments and replay resolution', 
     expect(deletedTarget.canOpenUpstream).toBe(false);
     expect(deletedTarget.disabledReason).toContain('已删除');
 
-    // 服务索引尚未加载或加载失败时保守禁用重放与跳转
+    // Conservatively disable replay and navigation when service index is unloaded or failed
     const loadingTarget = resolveCallUpstreamTarget(
       { project: 'acme-api', upstream: 'github-mcp' },
       [],
@@ -349,7 +349,7 @@ describe('calls-page query builders, redaction segments and replay resolution', 
     const body = createMockElement({ tagName: 'BODY' });
     const listRowButton = createMockElement({ tagName: 'BUTTON', parent: body });
 
-    // 窄屏 AppDrawer 外层挂载 role="dialog"，内层子容器挂载 data-calls-inspector-drawer
+    // Narrow AppDrawer mounts role="dialog" on outer wrapper and data-calls-inspector-drawer on inner container
     const drawerDialog = createMockElement({ role: 'dialog', parent: body });
     const inspectorContainer = createMockElement({
       attrs: ['data-calls-inspector-drawer'],
@@ -369,7 +369,7 @@ describe('calls-page query builders, redaction segments and replay resolution', 
       parent: nestedDialogInDrawer,
     });
 
-    // 普通确认弹窗、命令面板与警告弹窗
+    // Standard confirmation dialogs, command palette, and alert dialogs
     const confirmDialog = createMockElement({ role: 'dialog', parent: body });
     const confirmDialogButton = createMockElement({ tagName: 'BUTTON', parent: confirmDialog });
     const alertDialog = createMockElement({ role: 'alertdialog', parent: body });
@@ -377,7 +377,7 @@ describe('calls-page query builders, redaction segments and replay resolution', 
     const listbox = createMockElement({ role: 'listbox', parent: body });
     const listboxOption = createMockElement({ tagName: 'DIV', parent: listbox });
 
-    // 焦点位于窄屏抽屉内按钮或抽屉面板本身时放行方向键切日志
+    // Allow arrow-key log switching when focus is on a button inside the narrow drawer or on the drawer itself
     expect(shouldBlockCallListArrowNavigation(drawerCloseButton as unknown as HTMLElement)).toBe(
       false,
     );
@@ -385,7 +385,7 @@ describe('calls-page query builders, redaction segments and replay resolution', 
     expect(shouldBlockCallListArrowNavigation(listRowButton as unknown as HTMLElement)).toBe(false);
     expect(shouldBlockCallListArrowNavigation(null)).toBe(false);
 
-    // 焦点位于普通模态弹窗、嵌套弹窗、抽屉内输入框或下拉列表时拦截方向键
+    // Block arrow keys when focus is inside modals, nested dialogs, drawer inputs, or dropdowns
     expect(shouldBlockCallListArrowNavigation(confirmDialogButton as unknown as HTMLElement)).toBe(
       true,
     );
@@ -494,13 +494,20 @@ describe('CallsPage handleEnterReplay annotations sequence guard', () => {
       await Promise.resolve();
     });
 
-    // 选中记录 A 并进入重放模式（发起 svc-a 的慢详情请求）
+    // Non-split time column uses rem width and truncation guard before selecting a row
     const rows = () => container.findAll((el) => el.tagName === 'TR');
+    expect(container.findFirst((el) => el.tagName === 'TH')?.className).toContain('w-[9.5rem]');
+    const firstTimeCell = rows()[1]?.findFirst((el) => el.tagName === 'TD');
+    expect(firstTimeCell?.className).toContain('overflow-hidden');
+    expect(firstTimeCell?.className).toContain('truncate');
+
+    // Select record A and enter replay mode (triggering slow detail fetch for svc-a)
     await act(async () => {
       rows()[1]?.click();
       await Promise.resolve();
       await Promise.resolve();
     });
+    expect(container.findFirst((el) => el.tagName === 'TH')?.className).toContain('w-[5rem]');
     const clickReplayEnter = () =>
       container
         .findFirst((el) => el.tagName === 'BUTTON' && el.textContent.includes('重新请求'))
@@ -510,7 +517,7 @@ describe('CallsPage handleEnterReplay annotations sequence guard', () => {
     });
     expect(upstreamDetailSpy).toHaveBeenCalledTimes(1);
 
-    // 切到记录 B 并进入重放模式
+    // Switch to record B and enter replay mode
     await act(async () => {
       rows()[2]?.click();
       await Promise.resolve();
@@ -521,7 +528,7 @@ describe('CallsPage handleEnterReplay annotations sequence guard', () => {
     });
     expect(upstreamDetailSpy).toHaveBeenCalledTimes(2);
 
-    // 记录 A 的慢详情此时返回 readOnlyHint: true，必须被序号守卫丢弃，不得污染记录 B
+    // Record A's slow detail arriving with readOnlyHint: true must be dropped by sequence guard without tainting record B
     await act(async () => {
       resolveDetailA({
         serviceId: 'global/svc-a',
@@ -573,7 +580,7 @@ describe('CallsPage handleEnterReplay annotations sequence guard', () => {
       await Promise.resolve();
     });
 
-    // 对记录 B 点击发起重新请求：由于未被污染为只读，必须弹出写操作确认框而不直接调用
+    // Clicking replay on record B must prompt write confirmation instead of executing directly since it is not read-only
     act(() => {
       container
         .findFirst((el) => el.tagName === 'BUTTON' && el.textContent.includes('发起重新请求'))

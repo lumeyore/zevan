@@ -1,24 +1,18 @@
 import {
   ArrowCounterClockwise,
-  ArrowLeft,
-  ArrowSquareOut,
   ArrowsClockwise,
   CaretLeft,
   CaretRight,
-  Code,
   MagnifyingGlass,
-  Play,
   Trash,
-  WarningCircle,
   X,
 } from '@phosphor-icons/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CallAuditInspector } from '@/components/call-audit-inspector';
 import { ClientAvatar, PRESET_CLIENT_OPTIONS } from '@/components/client-icon';
-import { REDACTED_MARKER, splitRedactedSegments } from '@/components/code-snippet';
+import { REDACTED_MARKER } from '@/components/code-snippet';
 import { ConfirmDialog } from '@/components/confirm-dialog';
-import { CopyStateIcon } from '@/components/copy-state-icon';
 import { DesktopSwitch } from '@/components/desktop-switch';
-import { CopyButton } from '@/components/motion/copy-button';
 import {
   Select,
   SelectContent,
@@ -31,7 +25,7 @@ import { MultiFilterCombobox, type MultiFilterOption } from '@/components/multi-
 import { formatPlaygroundOutput, validateArgsJson } from '@/components/tool-playground-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Input, Textarea } from '@/components/ui/input';
+import { Input } from '@/components/ui/input';
 import { AppDrawer } from '@/components/ui/overlays';
 import {
   type CallDetailRecord,
@@ -62,10 +56,11 @@ import {
   DEFAULT_CALLS_CACHE_KEY,
   DEFAULT_PAGE_SIZE,
   DEFAULT_RANGE_SEC,
-  formatBytesSize,
   formatCallCombinedToolName,
   formatCallTimeCompact,
   formatPayloadText,
+  getCallStatusLabel,
+  isBuiltinGatewayUpstream,
   isWriteReplayTool,
   normalizeClientQueryInput,
   normalizeUpstreamQueryInput,
@@ -75,8 +70,6 @@ import {
   resolveCallUpstreamTarget,
   resolveDrilldownErrorStatus,
   STATUS_DOT_CLASSES,
-  STATUS_LABELS,
-  STATUS_TEXT_CLASSES,
   STATUS_VARIANTS,
   shouldBlockCallListArrowNavigation,
 } from '@/lib/call-helpers';
@@ -87,6 +80,8 @@ import {
   getErrorMessage,
   normalizeVisibilityClientId,
 } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
+import { translate } from '@/lib/locale-store';
 import { clearPageCache, readPageCache, writePageCache } from '@/lib/page-cache';
 import { resolveProjectColorHex, resolveProjectTagStyle } from '@/lib/palette';
 import { useTheme } from '@/lib/theme';
@@ -95,17 +90,16 @@ import { cn } from '@/lib/utils';
 
 const KEYBOARD_NAV_DEBOUNCE_MS = 90;
 const KEYWORD_DEBOUNCE_MS = 260;
+const CALLS_TH_CLS = 'truncate whitespace-nowrap py-2 font-semibold';
 
-/** 渲染服务列名称与网关内置标签 */
-function renderCallUpstreamLabel(upstream?: string | null) {
+/** Render upstream name or localized built-in gateway badge. */
+function renderCallUpstreamLabel(upstream: string | null | undefined, builtinLabel: string) {
   const clean = (upstream || '').trim();
-  if (!clean) {
-    return <span className="text-[0.75rem] text-ink-3">—</span>;
-  }
-  if (clean === 'zevan') {
+  if (!clean) return <span className="text-[0.75rem] text-ink-3">—</span>;
+  if (isBuiltinGatewayUpstream(clean)) {
     return (
-      <span className="inline-flex items-center rounded-[6px] border border-indigo-500/25 bg-indigo-500/10 px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none text-indigo-700 dark:border-indigo-400/25 dark:bg-indigo-500/15 dark:text-indigo-300 select-none">
-        网关内置
+      <span className="inline-flex max-w-full items-center truncate rounded-[6px] border border-indigo-500/25 bg-indigo-500/10 px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none text-indigo-700 dark:border-indigo-400/25 dark:bg-indigo-500/15 dark:text-indigo-300 select-none">
+        {builtinLabel}
       </span>
     );
   }
@@ -141,12 +135,11 @@ export function CallsPage({
   onOpenUpstream,
 }: CallsPageProps) {
   const { resolved } = useTheme();
+  const { locale, t, plural } = useI18n();
   const isDark = resolved === 'dark';
-
   const [isWideScreen, setIsWideScreen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true,
   );
-
   const initialCache = !initialFilter
     ? readPageCache<CallsCacheEntry>(DEFAULT_CALLS_CACHE_KEY)
     : undefined;
@@ -159,7 +152,6 @@ export function CallsPage({
   );
   const upstreamsList = sharedUpstreams ?? fallbackUpstreams;
   const upstreamsLoaded = sharedUpstreams !== undefined || fallbackUpstreamsLoaded;
-
   const [items, setItems] = useState<CallRecord[]>(() => initialCache?.items ?? []);
   const [statusCounts, setStatusCounts] = useState<CallStatusCounts | null>(
     () => initialCache?.statusCounts ?? null,
@@ -169,7 +161,6 @@ export function CallsPage({
   const [pageSize, setPageSize] = useState<number>(
     () => initialCache?.pageSize ?? DEFAULT_PAGE_SIZE,
   );
-
   const [selectedProjects, setSelectedProjects] = useState<string[]>([]);
   const [selectedClients, setSelectedClients] = useState<string[]>([]);
   const [selectedUpstreams, setSelectedUpstreams] = useState<string[]>([]);
@@ -185,7 +176,7 @@ export function CallsPage({
   const [clearDialogOpen, setClearDialogOpen] = useState(false);
   const [clearing, setClearing] = useState(false);
 
-  // 审计详情与原地重新请求状态
+  // Audit detail and in-place replay state
   const [selectedSummary, setSelectedSummary] = useState<CallRecord | null>(null);
   const [detail, setDetail] = useState<CallDetailRecord | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -255,7 +246,7 @@ export function CallsPage({
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  // 拉取下拉多选辅助索引数据（仅未透传共享索引时回退拉取上游与项目列表）
+  // Fetch dropdown index data (fall back to fetching upstreams and projects only when not provided)
   const loadAuxMeta = useCallback(async () => {
     const seq = ++metaSeqRef.current;
     const [upsOutcome, tokRes, projRes] = await Promise.all([
@@ -274,7 +265,9 @@ export function CallsPage({
         setFallbackUpstreamsLoaded(true);
         setUpstreamsLoadError(null);
       } else {
-        setUpstreamsLoadError(getErrorMessage(upsOutcome.err, '加载服务索引失败'));
+        setUpstreamsLoadError(
+          getErrorMessage(upsOutcome.err, translate('calls.error.loadIndexFailed')),
+        );
       }
     }
     if (tokRes) {
@@ -357,7 +350,7 @@ export function CallsPage({
         if (mountedRef.current && seq === listSeqRef.current) {
           setPage(prevPage);
           setPageSize(prevPageSize);
-          appToast.error('查询调用日志失败', getErrorMessage(err));
+          appToast.error(translate('calls.error.queryFailed'), getErrorMessage(err));
         }
         return { items: [], statusCounts: null };
       } finally {
@@ -386,13 +379,13 @@ export function CallsPage({
     return map;
   }, [effectiveProjectList]);
 
-  // 组装三个多选组合框候选列表
   const projectOptions = useMemo<MultiFilterOption[]>(() => {
+    const globalLabel = t('common.global');
     const opts: MultiFilterOption[] = [
       {
         value: GLOBAL_PROJECT_SENTINEL,
-        label: '全局',
-        keywords: ['global', '全局', '__global__'],
+        label: globalLabel,
+        keywords: ['global', globalLabel, '__global__'],
       },
     ];
     for (const p of effectiveProjectList) {
@@ -407,7 +400,7 @@ export function CallsPage({
       });
     }
     return opts;
-  }, [effectiveProjectList, isDark]);
+  }, [effectiveProjectList, isDark, t]);
 
   const clientOptions = useMemo<MultiFilterOption[]>(() => {
     const opts: MultiFilterOption[] = PRESET_CLIENT_OPTIONS.map((preset) => ({
@@ -444,13 +437,14 @@ export function CallsPage({
         });
       }
     }
+    const builtinLabel = t('common.builtinGateway');
     opts.push({
       value: 'zevan',
-      label: '网关内置 (zevan)',
-      keywords: ['zevan', 'builtin', '网关内置', '内置'],
+      label: `${builtinLabel} (zevan)`,
+      keywords: ['zevan', 'builtin', builtinLabel],
     });
     return opts;
-  }, [upstreamsList]);
+  }, [upstreamsList, t]);
 
   const loadCallDetailById = useCallback(async (callId: number, seq: number) => {
     try {
@@ -459,7 +453,7 @@ export function CallsPage({
       setDetail(full);
     } catch (err: unknown) {
       if (!mountedRef.current || seq !== detailSeqRef.current) return;
-      setDetailError(getErrorMessage(err, '加载调用详情失败'));
+      setDetailError(getErrorMessage(err, translate('calls.error.loadDetailFailed')));
     } finally {
       if (mountedRef.current && seq === detailSeqRef.current) {
         setDetailLoading(false);
@@ -511,7 +505,7 @@ export function CallsPage({
     resetSessionCopied();
   }, [resetReplayState, resetSessionCopied]);
 
-  // 非输入态支持上下方向键连续切换记录并防抖拉取详情
+  // Support Up/Down arrow navigation across records with debounced detail fetches when not typing
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
@@ -539,7 +533,7 @@ export function CallsPage({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [items, selectedSummary, selectCallRecord]);
 
-  // 响应从 MCP 工具失败数直达的筛选，自动切至失败状态并展开首条报错
+  // Respond to drill-down filter from MCP tool failures by switching to error status and opening the first failure
   useEffect(() => {
     if (!initialFilter || initialFilter.seq === lastInitialFilterSeqRef.current) return;
     lastInitialFilterSeqRef.current = initialFilter.seq;
@@ -690,12 +684,17 @@ export function CallsPage({
       clearPageCache('calls:');
       setClearDialogOpen(false);
       closeCallInspector();
-      appToast.success(`已清除 ${res.deleted} 条调用日志`);
+      appToast.success(
+        plural(res.deleted, {
+          one: t('calls.toast.clearedOne'),
+          other: t('calls.toast.clearedOther'),
+        }),
+      );
       setPage(1);
       await fetchCalls({ page: 1 });
       onCleared?.();
     } catch (err: unknown) {
-      appToast.error('清除日志失败', getErrorMessage(err));
+      appToast.error(t('calls.error.clearFailed'), getErrorMessage(err));
     } finally {
       setClearing(false);
     }
@@ -705,40 +704,35 @@ export function CallsPage({
   const inspectorOpen = selectedSummary !== null;
   const isSplitInspectorActive = isWideScreen && inspectorOpen;
 
-  const formattedRequest = useMemo(() => {
-    if (!detail?.requestJson) return null;
-    return formatPayloadText(detail.requestJson);
-  }, [detail?.requestJson]);
-
-  const formattedResponse = useMemo(() => {
-    if (!detail?.responseJson) return null;
-    return formatPayloadText(detail.responseJson);
-  }, [detail?.responseJson]);
-
-  const upstreamTarget = useMemo(() => {
-    if (!activeCall) {
-      return {
-        canReplay: false,
-        canOpenUpstream: false,
-        scope: 'global',
-      };
-    }
-    return resolveCallUpstreamTarget(
-      activeCall,
-      upstreamsList,
-      upstreamsLoaded,
-      upstreamsLoadError,
-    );
-  }, [activeCall, upstreamsList, upstreamsLoaded, upstreamsLoadError]);
-
-  const replayValidation = useMemo(() => validateArgsJson(replayArgsText), [replayArgsText]);
-  const replayHasRedacted = useMemo(
-    () => replayArgsText.includes(REDACTED_MARKER),
-    [replayArgsText],
+  const formattedRequest = useMemo(
+    () => (detail?.requestJson ? formatPayloadText(detail.requestJson) : null),
+    [detail?.requestJson],
   );
+  const formattedResponse = useMemo(
+    () => (detail?.responseJson ? formatPayloadText(detail.responseJson) : null),
+    [detail?.responseJson],
+  );
+
+  const upstreamTarget = useMemo(
+    () =>
+      resolveCallUpstreamTarget(
+        activeCall,
+        upstreamsList,
+        upstreamsLoaded,
+        upstreamsLoadError,
+        locale,
+      ),
+    [activeCall, upstreamsList, upstreamsLoaded, upstreamsLoadError, locale],
+  );
+
+  const replayValidation = useMemo(
+    () => validateArgsJson(replayArgsText, locale),
+    [replayArgsText, locale],
+  );
+  const replayHasRedacted = replayArgsText.includes(REDACTED_MARKER);
   const replayFormattedOutput = useMemo(
-    () => (replayResult ? formatPlaygroundOutput(replayResult) : ''),
-    [replayResult],
+    () => (replayResult ? formatPlaygroundOutput(replayResult, locale) : ''),
+    [replayResult, locale],
   );
 
   const handleEnterReplay = () => {
@@ -794,7 +788,7 @@ export function CallsPage({
       if (!mountedRef.current || seq !== replaySeqRef.current) return;
       setReplayResult(res);
       if (res.ok) {
-        appToast.success(`原地重新请求完成 (${formatDuration(res.durationMs)})`);
+        appToast.success(t('calls.toast.replayDone', { duration: formatDuration(res.durationMs) }));
       }
     } catch (err: unknown) {
       if (!mountedRef.current || seq !== replaySeqRef.current) return;
@@ -803,7 +797,7 @@ export function CallsPage({
         isError: false,
         durationMs: 0,
         content: [],
-        error: getErrorMessage(err, '重新请求执行失败'),
+        error: getErrorMessage(err, t('calls.error.replayFailed')),
       });
     } finally {
       if (mountedRef.current && seq === replaySeqRef.current) {
@@ -812,416 +806,52 @@ export function CallsPage({
     }
   };
 
-  const renderPayloadCard = (opts: {
-    title: string;
-    bytes?: number | null;
-    truncated?: boolean;
-    payload: { text: string; language: string } | null;
-    emptyText: string;
-    copyNotice: string;
-    maxHeightClassName: string;
-    loadingHeightClassName: string;
-  }) => {
-    const segments = opts.payload ? splitRedactedSegments(opts.payload.text) : null;
-    return (
-      <div className="min-w-0 overflow-hidden rounded-[9px] border border-border bg-card">
-        <div className="flex min-w-0 items-center justify-between gap-2 border-b border-border/80 px-3 py-1.5">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="text-[0.75rem] font-semibold text-foreground">{opts.title}</span>
-            {opts.bytes != null && (
-              <span className="font-mono text-[0.6875rem] tabular-nums text-ink-3">
-                {formatBytesSize(opts.bytes)}
-              </span>
-            )}
-            {opts.truncated && (
-              <span className="rounded-[5px] border border-amber-500/30 bg-amber-500/12 px-1.5 py-[1px] text-[0.65625rem] font-medium leading-none text-amber-700 dark:border-amber-400/30 dark:bg-amber-400/14 dark:text-amber-300">
-                已截断
-              </span>
-            )}
-          </div>
-          {opts.payload && !detailLoading && (
-            <CopyButton
-              value={opts.payload.text}
-              showLabel
-              labels={{ copy: '复制', copied: '已复制' }}
-              onCopy={() => appToast.success(opts.copyNotice)}
-              className="h-6 rounded-[6px] border-border px-1.5 text-[0.6875rem]"
-            />
-          )}
-        </div>
-
-        {detailLoading ? (
-          <div className="p-3">
-            <div
-              className={cn(
-                'animate-pulse rounded-[6px] bg-card-subtle',
-                opts.loadingHeightClassName,
-              )}
-            />
-          </div>
-        ) : opts.payload ? (
-          <pre
-            className={cn(
-              'w-full overflow-y-auto px-3 py-2.5 font-mono text-[0.71875rem] leading-relaxed whitespace-pre-wrap break-all text-foreground/90 select-text',
-              opts.maxHeightClassName,
-            )}
-          >
-            {segments?.map((seg, idx) =>
-              seg.redacted ? (
-                <span
-                  // biome-ignore lint/suspicious/noArrayIndexKey: 静态顺序切片渲染
-                  key={`redact-${idx}`}
-                  className="inline-block rounded-[4px] border border-amber-500/35 bg-amber-500/12 px-1 py-[0.5px] font-semibold text-amber-700 dark:border-amber-400/35 dark:bg-amber-400/14 dark:text-amber-300"
-                >
-                  {seg.text}
-                </span>
-              ) : (
-                // biome-ignore lint/suspicious/noArrayIndexKey: 静态顺序切片渲染
-                <span key={`txt-${idx}`}>{seg.text}</span>
-              ),
-            )}
-          </pre>
-        ) : (
-          <div className="px-3 py-4 text-center text-[0.71875rem] text-ink-3">{opts.emptyText}</div>
-        )}
-      </div>
-    );
-  };
-
   const renderAuditInspectorContent = (inDrawer: boolean) => {
     if (!activeCall) return null;
-
-    const combinedTitle = formatCallCombinedToolName(activeCall.upstream, activeCall.tool);
-    const statusDotClass = STATUS_DOT_CLASSES[activeCall.status] || 'bg-ink-3';
-    const statusTextClass = STATUS_TEXT_CLASSES[activeCall.status] || 'text-ink-2';
-    const statusLabel = STATUS_LABELS[activeCall.status] || activeCall.status;
-    const scopeLabel = activeCall.project || '全局';
-    const replayBtnNode = (
-      <Button
-        type="button"
-        variant={replayMode ? 'default' : 'outline'}
-        size="xs"
-        disabled={!upstreamTarget.canReplay || detailLoading}
-        onClick={handleEnterReplay}
-        className="h-6.5 rounded-[6px] px-2 text-[0.71875rem]"
-      >
-        <ArrowCounterClockwise className="size-3" />
-        重新请求
-      </Button>
-    );
-
-    const viewServiceBtnNode = (
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        disabled={!upstreamTarget.canOpenUpstream || !onOpenUpstream}
-        onClick={() => {
-          if (onOpenUpstream && upstreamTarget.canOpenUpstream) {
-            onOpenUpstream(upstreamTarget.scope, activeCall.upstream);
-          }
-        }}
-        className="h-6.5 rounded-[6px] px-2 text-[0.71875rem] text-ink-2 hover:text-foreground"
-      >
-        <span>查看服务</span>
-        <ArrowSquareOut className="size-3" />
-      </Button>
-    );
-
     return (
-      <div className={cn('flex min-h-0 flex-col', inDrawer ? 'h-full' : 'gap-3')}>
-        {/* 审计面板头部：第 1 行完整工具名 + 第 2 行简洁元信息 + 操作栏 */}
-        <div className={cn('space-y-2 border-b border-border', inDrawer ? 'px-5 py-3.5' : 'pb-3')}>
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex min-w-0 flex-1 items-start gap-2 pt-0.5">
-              <span
-                aria-hidden="true"
-                className={cn('mt-[5px] size-2 shrink-0 rounded-full', statusDotClass)}
-              />
-              <h2 className="min-w-0 flex-1 break-all font-mono text-[0.84375rem] leading-snug font-semibold text-foreground select-text">
-                {combinedTitle}
-              </h2>
-            </div>
-
-            <button
-              type="button"
-              aria-label="收起回到全宽表"
-              title="收起回到全宽表"
-              onClick={closeCallInspector}
-              className="relative inline-flex size-6.5 shrink-0 items-center justify-center rounded-[6px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-1"
-            >
-              <X className="size-3.5" />
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[0.71875rem] leading-snug text-ink-3">
-            <span className={cn('font-medium', statusTextClass)}>{statusLabel}</span>
-            <span aria-hidden="true">·</span>
-            <span
-              title={formatDurationExactMs(activeCall.durationMs)}
-              className={cn('font-mono tabular-nums font-medium', statusTextClass)}
-            >
-              {formatDuration(activeCall.durationMs)}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="text-ink-2">{activeCall.agent || '未知客户端'}</span>
-            <span aria-hidden="true">·</span>
-            <span className={cn('text-ink-2', activeCall.project && 'font-mono')}>
-              {scopeLabel}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">{formatTime(activeCall.ts)}</span>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
-            <div className="flex items-center gap-1.5">
-              {upstreamTarget.disabledReason ? (
-                <Tooltip content={upstreamTarget.disabledReason} side="bottom" sideOffset={6}>
-                  <span className="inline-flex">{replayBtnNode}</span>
-                </Tooltip>
-              ) : (
-                replayBtnNode
-              )}
-
-              {!upstreamTarget.canOpenUpstream && upstreamTarget.disabledReason ? (
-                <Tooltip content={upstreamTarget.disabledReason} side="bottom" sideOffset={6}>
-                  <span className="inline-flex">{viewServiceBtnNode}</span>
-                </Tooltip>
-              ) : (
-                viewServiceBtnNode
-              )}
-
-              {!upstreamsLoaded && upstreamsLoadError && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  onClick={() => void loadAuxMeta()}
-                  className="h-6.5 rounded-[6px] px-2 text-[0.71875rem]"
-                >
-                  <ArrowsClockwise className="size-3" />
-                  重试加载服务索引
-                </Button>
-              )}
-            </div>
-
-            {activeCall.sessionId && (
-              <button
-                type="button"
-                onClick={() => void copySessionId(activeCall.sessionId, '已复制会话 ID')}
-                className={cn(
-                  'inline-flex h-6 items-center gap-1 rounded-[6px] px-1.5 text-[0.6875rem] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer',
-                  sessionCopied
-                    ? 'text-emerald-700 dark:text-emerald-300'
-                    : 'text-ink-3 hover:bg-surface-hover hover:text-foreground',
-                )}
-              >
-                <CopyStateIcon copied={sessionCopied} className="size-3" />
-                <span>{sessionCopied ? '已复制' : '复制会话 ID'}</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* 主体区域：切换快照审计只读态与原地重新请求态 */}
-        <div
-          data-drawer-no-drag={inDrawer ? true : undefined}
-          className={cn(
-            'space-y-3',
-            inDrawer ? 'flex-1 overflow-y-auto px-5 pt-4 pb-6' : 'min-w-0',
-          )}
-        >
-          {replayMode ? (
-            <div className="space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Badge variant="info" className="rounded-[6px]">
-                  原地重新请求 · 管理端独立通道
-                </Badge>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={resetReplayState}
-                  className="h-6 rounded-[6px] px-2 text-[0.6875rem] text-ink-2 hover:text-foreground"
-                >
-                  <ArrowLeft className="size-3" />
-                  返回快照详情
-                </Button>
-              </div>
-
-              {replayHasRedacted && (
-                <div className="flex items-start gap-2 rounded-[7px] border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-[0.71875rem] text-amber-800 dark:border-amber-400/35 dark:bg-amber-400/14 dark:text-amber-300">
-                  <WarningCircle weight="fill" className="mt-0.5 size-3.5 shrink-0" />
-                  <span>
-                    入参含 <code className="font-mono font-semibold">[REDACTED]</code>{' '}
-                    脱敏占位，请先补填真实值后再发起请求。
-                  </span>
-                </div>
-              )}
-
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2 text-[0.71875rem]">
-                  <span className="font-medium text-ink-2">
-                    请求入参 JSON（目标：
-                    {upstreamTarget.scope === 'global' ? '全局' : upstreamTarget.scope} /{' '}
-                    <code className="font-mono">{activeCall.upstream}</code>）
-                  </span>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    disabled={replayRunning || !replayValidation.valid}
-                    onClick={() => {
-                      if (replayValidation.valid) {
-                        setReplayArgsText(JSON.stringify(replayValidation.value, null, 2));
-                      }
-                    }}
-                    className="h-6 rounded-[6px] px-1.5 text-[0.65625rem]"
-                  >
-                    <Code className="size-3" />
-                    格式化
-                  </Button>
-                </div>
-
-                <Textarea
-                  aria-label="原地重新请求入参 JSON"
-                  value={replayArgsText}
-                  onChange={(e) => setReplayArgsText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                      e.preventDefault();
-                      handleRequestReplay();
-                    }
-                  }}
-                  rows={5}
-                  spellCheck={false}
-                  className={cn(
-                    'min-h-[6.5rem] max-h-48 resize-y rounded-[8px] bg-card font-mono text-[0.75rem] leading-relaxed',
-                    !replayValidation.valid && 'border-destructive/60',
-                  )}
-                />
-
-                {!replayValidation.valid && (
-                  <div className="inline-flex items-center gap-1 text-[0.6875rem] text-destructive">
-                    <WarningCircle weight="fill" className="size-3.5 shrink-0" />
-                    <span>{replayValidation.error}</span>
-                  </div>
-                )}
-              </div>
-
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-mono text-[0.6875rem] tabular-nums text-ink-3">
-                  {replayRunning
-                    ? '正在经由管理端隔离通道调用…'
-                    : replayResult
-                      ? `${replayResult.ok ? '✓ 重新请求完成' : '× 重新请求返回错误'} · ${formatDuration(replayResult.durationMs)}`
-                      : '按 Ctrl + Enter 快捷发送'}
-                </span>
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={replayRunning || !replayValidation.valid}
-                  onClick={handleRequestReplay}
-                  className="h-7 rounded-[7px] px-3 text-[0.75rem]"
-                >
-                  {replayRunning ? (
-                    <ArrowsClockwise className="size-3.5 animate-spin" />
-                  ) : (
-                    <Play weight="fill" className="size-3 translate-x-[0.5px]" />
-                  )}
-                  <span>{replayRunning ? '请求中…' : '发起重新请求'}</span>
-                </Button>
-              </div>
-
-              {replayResult && (
-                <div className="space-y-1.5 pt-1">
-                  <div className="flex items-center justify-between gap-2 text-[0.6875rem] text-ink-2">
-                    <span className="font-semibold">重新请求响应结果</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void copyReplayResult(replayFormattedOutput, '已复制重新请求结果')
-                      }
-                      className={cn(
-                        'inline-flex h-5.5 items-center gap-1 rounded-[5px] border px-1.5 text-[0.65625rem] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer',
-                        replayCopied
-                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                          : 'border-border bg-card text-ink-2 hover:text-foreground',
-                      )}
-                    >
-                      <CopyStateIcon copied={replayCopied} className="size-3" />
-                      <span>{replayCopied ? '已复制' : '复制 JSON'}</span>
-                    </button>
-                  </div>
-                  <pre
-                    className={cn(
-                      'max-h-60 w-full overflow-auto rounded-[8px] border px-3 py-2.5 font-mono text-[0.71875rem] leading-relaxed whitespace-pre-wrap break-all select-text',
-                      replayResult.ok
-                        ? 'border-emerald-500/35 bg-card text-emerald-800 dark:border-emerald-400/38 dark:text-emerald-300'
-                        : replayResult.isError
-                          ? 'border-amber-500/35 bg-amber-500/8 text-amber-900 dark:text-amber-200'
-                          : 'border-red-500/35 bg-red-500/8 text-red-700 dark:text-red-300',
-                    )}
-                  >
-                    {replayFormattedOutput}
-                  </pre>
-                </div>
-              )}
-            </div>
-          ) : (
-            <>
-              {detailError && (
-                <div className="flex items-start gap-2 rounded-[8px] border border-destructive/30 bg-destructive/6 px-3 py-2 text-[0.71875rem] text-destructive">
-                  <WarningCircle className="mt-0.5 size-3.5 shrink-0" />
-                  <span>{detailError}</span>
-                </div>
-              )}
-
-              {activeCall.error && (
-                <div className="rounded-[8px] border border-red-500/25 bg-red-500/8 px-3 py-2 text-[0.71875rem] leading-relaxed text-red-700 dark:text-red-300 break-words">
-                  <strong className="font-semibold">拦截 / 错误：</strong>
-                  <span className="font-mono">{activeCall.error}</span>
-                </div>
-              )}
-
-              {renderPayloadCard({
-                title: '请求入参',
-                bytes: detail?.requestBytes,
-                truncated: detail?.requestTruncated,
-                payload: formattedRequest,
-                emptyText: '该记录未采集入参',
-                copyNotice: '已复制请求入参',
-                maxHeightClassName: 'max-h-56',
-                loadingHeightClassName: 'h-16',
-              })}
-
-              {renderPayloadCard({
-                title: '响应结果',
-                bytes: detail?.responseBytes,
-                truncated: detail?.responseTruncated,
-                payload: formattedResponse,
-                emptyText: activeCall.error ? '本次调用未返回结构化结果' : '该记录未采集出参',
-                copyNotice: '已复制响应结果',
-                maxHeightClassName: 'max-h-64',
-                loadingHeightClassName: 'h-20',
-              })}
-            </>
-          )}
-        </div>
-      </div>
+      <CallAuditInspector
+        inDrawer={inDrawer}
+        activeCall={activeCall}
+        detail={detail}
+        detailLoading={detailLoading}
+        detailError={detailError}
+        formattedRequest={formattedRequest}
+        formattedResponse={formattedResponse}
+        upstreamTarget={upstreamTarget}
+        upstreamsLoaded={upstreamsLoaded}
+        upstreamsLoadError={upstreamsLoadError}
+        sessionCopied={sessionCopied}
+        replayMode={replayMode}
+        replayArgsText={replayArgsText}
+        replayValidation={replayValidation}
+        replayHasRedacted={replayHasRedacted}
+        replayRunning={replayRunning}
+        replayResult={replayResult}
+        replayFormattedOutput={replayFormattedOutput}
+        replayCopied={replayCopied}
+        onClose={closeCallInspector}
+        onEnterReplay={handleEnterReplay}
+        onResetReplay={resetReplayState}
+        onChangeReplayArgs={setReplayArgsText}
+        onRequestReplay={handleRequestReplay}
+        onReloadAuxMeta={() => void loadAuxMeta()}
+        onCopySessionId={(id, notice) => void copySessionId(id, notice)}
+        onCopyReplayResult={(text, notice) => void copyReplayResult(text, notice)}
+        onOpenUpstream={onOpenUpstream}
+      />
     );
   };
 
   return (
     <div className="space-y-4">
-      {/* 顶部两行对调过滤面板 */}
+      {/* Top two-row filter bar */}
       <div className="rounded-[11px] border border-border bg-card-subtle">
-        {/* 第一行：[项目] [客户端] [服务] [时间范围] [放大镜 · 搜索] */}
+        {/* Row 1: [Project] [Client] [Service] [Time Range] [Search] */}
         <div className="flex flex-wrap items-center gap-2 p-3">
           <MultiFilterCombobox
             variant="project"
-            placeholder="项目"
-            ariaLabel="按项目多选筛选"
+            placeholder={t('calls.filter.projectPlaceholder')}
+            ariaLabel={t('calls.filter.projectAria')}
             values={selectedProjects}
             options={projectOptions}
             draftValue={projectDraft}
@@ -1237,8 +867,8 @@ export function CallsPage({
 
           <MultiFilterCombobox
             variant="client"
-            placeholder="客户端"
-            ariaLabel="按客户端多选筛选"
+            placeholder={t('calls.filter.clientPlaceholder')}
+            ariaLabel={t('calls.filter.clientAria')}
             values={selectedClients}
             options={clientOptions}
             draftValue={clientDraft}
@@ -1254,8 +884,8 @@ export function CallsPage({
 
           <MultiFilterCombobox
             variant="upstream"
-            placeholder="服务"
-            ariaLabel="按服务多选筛选"
+            placeholder={t('calls.filter.upstreamPlaceholder')}
+            ariaLabel={t('calls.filter.upstreamAria')}
             values={selectedUpstreams}
             options={upstreamOptions}
             draftValue={upstreamDraft}
@@ -1277,15 +907,15 @@ export function CallsPage({
               void fetchCalls({ rangeSec: nextRange, page: 1 });
             }}
           >
-            <SelectTrigger className="h-8 w-32 shrink-0 rounded-[7px] bg-card px-2.5 text-[0.75rem]">
+            <SelectTrigger className="h-8 min-w-32 w-auto shrink-0 rounded-[7px] bg-card px-2.5 text-[0.75rem]">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="3600">最近 1 小时</SelectItem>
-              <SelectItem value="86400">最近 24 小时</SelectItem>
-              <SelectItem value="604800">最近 7 天</SelectItem>
-              <SelectItem value="2592000">最近 30 天</SelectItem>
-              <SelectItem value="0">全部时间</SelectItem>
+              <SelectItem value="3600">{t('calls.filter.range1h')}</SelectItem>
+              <SelectItem value="86400">{t('calls.filter.range24h')}</SelectItem>
+              <SelectItem value="604800">{t('calls.filter.range7d')}</SelectItem>
+              <SelectItem value="2592000">{t('calls.filter.range30d')}</SelectItem>
+              <SelectItem value="0">{t('calls.filter.rangeAll')}</SelectItem>
             </SelectContent>
           </Select>
 
@@ -1301,14 +931,14 @@ export function CallsPage({
                   void fetchCalls({ keyword, page: 1 });
                 }
               }}
-              placeholder="搜索工具、服务或报错…"
-              aria-label="搜索调用日志"
+              placeholder={t('calls.filter.searchPlaceholder')}
+              aria-label={t('calls.filter.searchAria')}
               className={cn('h-8 rounded-[7px] bg-card pl-8 text-[0.75rem]', keyword && 'pr-7')}
             />
             {keyword && (
               <button
                 type="button"
-                aria-label="清空日志搜索"
+                aria-label={t('calls.filter.clearSearchAria')}
                 onClick={() => {
                   clearTimeout(keywordDebounceTimerRef.current);
                   setKeyword('');
@@ -1331,38 +961,52 @@ export function CallsPage({
               className="h-8 shrink-0 rounded-[7px] px-2.5 text-[0.75rem] text-ink-2 hover:text-foreground"
             >
               <ArrowCounterClockwise className="size-3.5" />
-              重置
+              {t('calls.filter.reset')}
             </Button>
           )}
         </div>
 
-        {/* 第二行：带计数状态分段器 + 右侧自动刷新与清除日志 */}
         <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-border px-3 py-2.5">
           <div
             role="tablist"
-            aria-label="调用状态筛选"
+            aria-label={t('calls.filter.statusTabsAria')}
             className="inline-flex flex-wrap items-center gap-0.5 rounded-[7px] border border-border bg-card p-0.5 text-[0.75rem]"
           >
             {(
               [
-                { value: 'all', label: '全部', count: statusCounts?.all, danger: false },
-                { value: 'ok', label: '成功', count: statusCounts?.ok, danger: false },
+                {
+                  value: 'all',
+                  label: t('calls.status.tabAll'),
+                  count: statusCounts?.all,
+                  danger: false,
+                },
+                {
+                  value: 'ok',
+                  label: t('calls.status.tabOk'),
+                  count: statusCounts?.ok,
+                  danger: false,
+                },
                 {
                   value: 'tool_error',
-                  label: '工具错误',
+                  label: t('calls.status.toolError'),
                   count: statusCounts?.toolError,
                   danger: true,
                 },
-                { value: 'failed', label: '调用失败', count: statusCounts?.failed, danger: true },
+                {
+                  value: 'failed',
+                  label: t('calls.status.failed'),
+                  count: statusCounts?.failed,
+                  danger: true,
+                },
                 {
                   value: 'blocked',
-                  label: '已拦截',
+                  label: t('calls.status.blocked'),
                   count: statusCounts?.blocked,
                   danger: false,
                 },
                 {
                   value: 'cancelled',
-                  label: '已取消',
+                  label: t('calls.status.cancelled'),
                   count: statusCounts?.cancelled,
                   danger: false,
                 },
@@ -1411,9 +1055,11 @@ export function CallsPage({
                   setAutoRefresh(checked);
                   if (checked) void fetchCalls();
                 }}
-                ariaLabel="切换调用日志自动刷新"
+                ariaLabel={t('calls.filter.autoRefreshAria')}
               />
-              <span className="text-[0.75rem] font-medium text-ink-2 select-none">自动刷新</span>
+              <span className="text-[0.75rem] font-medium text-ink-2 select-none">
+                {t('calls.filter.autoRefreshLabel')}
+              </span>
             </div>
             {!autoRefresh && (
               <Button
@@ -1425,12 +1071,17 @@ export function CallsPage({
                 className="h-7 rounded-[7px] px-2 text-[0.71875rem]"
               >
                 <ArrowsClockwise className={cn('size-3', loading && 'animate-spin')} />
-                刷新
+                {t('calls.filter.refresh')}
               </Button>
             )}
 
             <span className="h-3.5 w-px bg-border" aria-hidden="true" />
-            <span className="text-[0.71875rem] tabular-nums text-ink-3">共 {total} 条</span>
+            <span className="text-[0.71875rem] tabular-nums text-ink-3">
+              {plural(total, {
+                one: t('calls.filter.totalRecordsOne'),
+                other: t('calls.filter.totalRecordsOther'),
+              })}
+            </span>
             <Button
               variant="destructive"
               size="sm"
@@ -1439,13 +1090,12 @@ export function CallsPage({
               className="h-7 rounded-[7px] px-2.5 text-[0.71875rem]"
             >
               <Trash className="size-3.5" />
-              清除日志
+              {t('calls.filter.clearLogs')}
             </Button>
           </div>
         </div>
       </div>
 
-      {/* 宽屏默认全宽 8 列表 -> 点击行展开无遮罩右栏极简审计面板 */}
       <div
         className={cn(
           'grid grid-cols-1 items-start gap-3',
@@ -1458,55 +1108,52 @@ export function CallsPage({
             <table
               className={cn(
                 'w-full table-fixed border-collapse text-left',
-                !isSplitInspectorActive && 'min-w-[680px]',
+                !isSplitInspectorActive && 'min-w-[780px]',
               )}
             >
               <thead>
                 <tr className="border-b border-border bg-card-subtle/70 text-[0.71875rem] font-semibold text-ink-3 select-none">
-                  <th
-                    className={cn(
-                      'py-2 pl-2.5 pr-2 font-semibold',
-                      isSplitInspectorActive ? 'w-[68px]' : 'w-[122px]',
-                    )}
-                  >
-                    时间
-                  </th>
-                  <th
-                    className={cn(
-                      'px-2 py-2 font-semibold',
-                      isSplitInspectorActive ? 'w-[64px]' : 'w-[86px]',
-                    )}
-                  >
-                    项目
-                  </th>
-                  <th
-                    className={cn(
-                      'px-2 py-2 font-semibold',
-                      isSplitInspectorActive ? 'w-[44px]' : 'w-[138px]',
-                    )}
-                  >
-                    {isSplitInspectorActive ? '端' : '客户端'}
-                  </th>
-                  {!isSplitInspectorActive && (
-                    <th className="w-[104px] px-2 py-2 font-semibold">服务</th>
-                  )}
-                  <th className="px-2 py-2 font-semibold">
-                    {isSplitInspectorActive ? '服务 / 工具名' : '工具名'}
-                  </th>
-                  <th
-                    className={cn(
-                      'py-2 font-semibold text-right',
-                      isSplitInspectorActive ? 'w-[82px] pl-2 pr-2.5' : 'w-[74px] px-2',
-                    )}
-                  >
-                    耗时
-                  </th>
-                  {!isSplitInspectorActive && (
-                    <>
-                      <th className="w-[88px] px-2 py-2 font-semibold">状态</th>
-                      <th className="w-[16%] py-2 pl-2 pr-2.5 font-semibold">错误摘要</th>
-                    </>
-                  )}
+                  {(
+                    [
+                      [
+                        t('calls.table.colTime'),
+                        cn('pl-2.5 pr-2', isSplitInspectorActive ? 'w-[5rem]' : 'w-[9.5rem]'),
+                      ],
+                      [
+                        t('calls.table.colProject'),
+                        cn('px-2', isSplitInspectorActive ? 'w-[68px]' : 'w-[92px]'),
+                      ],
+                      [
+                        isSplitInspectorActive
+                          ? t('calls.table.colClientShort')
+                          : t('calls.table.colClient'),
+                        cn('px-2', isSplitInspectorActive ? 'w-[48px]' : 'w-[140px]'),
+                      ],
+                      ...(!isSplitInspectorActive
+                        ? [[t('calls.table.colService'), 'w-[112px] px-2'] as const]
+                        : []),
+                      [
+                        isSplitInspectorActive
+                          ? t('calls.table.colServiceTool')
+                          : t('calls.table.colTool'),
+                        'px-2',
+                      ],
+                      [
+                        t('calls.table.colDuration'),
+                        cn('w-[84px] text-right', isSplitInspectorActive ? 'pl-2 pr-2.5' : 'px-2'),
+                      ],
+                      ...(!isSplitInspectorActive
+                        ? ([
+                            [t('calls.table.colStatus'), 'w-[132px] px-2'],
+                            [t('calls.table.colError'), 'w-[16%] pl-2 pr-2.5'],
+                          ] as const)
+                        : []),
+                    ] as const
+                  ).map(([label, cls]) => (
+                    <th key={label} title={label} className={cn(CALLS_TH_CLS, cls)}>
+                      {label}
+                    </th>
+                  ))}
                 </tr>
               </thead>
 
@@ -1522,7 +1169,7 @@ export function CallsPage({
                       colSpan={isSplitInspectorActive ? 5 : 8}
                       className="py-12 text-center text-[0.78125rem] text-ink-3"
                     >
-                      {loading ? '加载调用记录中…' : '暂无匹配的调用记录'}
+                      {loading ? t('calls.table.loading') : t('calls.table.empty')}
                     </td>
                   </tr>
                 ) : (
@@ -1533,7 +1180,7 @@ export function CallsPage({
                       : c.tool;
                     const fullTimeText = formatTime(c.ts);
                     const dotClass = STATUS_DOT_CLASSES[c.status] || 'bg-ink-3';
-                    const statusLabel = STATUS_LABELS[c.status] || c.status;
+                    const statusLabel = getCallStatusLabel(c.status);
                     const exactMs = formatDurationExactMs(c.durationMs);
                     const durationTitle = isSplitInspectorActive
                       ? exactMs
@@ -1561,7 +1208,7 @@ export function CallsPage({
                       >
                         <td
                           title={fullTimeText}
-                          className="py-2 pl-2.5 pr-2 align-middle font-mono text-[0.71875rem] tabular-nums text-ink-2 whitespace-nowrap"
+                          className="overflow-hidden truncate py-2 pl-2.5 pr-2 align-middle font-mono text-[0.71875rem] tabular-nums text-ink-2 whitespace-nowrap"
                         >
                           {isSplitInspectorActive ? formatCallTimeCompact(c.ts) : fullTimeText}
                         </td>
@@ -1594,7 +1241,7 @@ export function CallsPage({
                               })()
                             ) : (
                               <span className="inline-block max-w-full truncate rounded-[5px] bg-secondary px-1.5 py-[1px] text-[0.6875rem] font-medium text-ink-2">
-                                全局
+                                {t('common.global')}
                               </span>
                             )}
                           </div>
@@ -1605,13 +1252,17 @@ export function CallsPage({
                             {c.agent ? (
                               isSplitInspectorActive ? (
                                 <Tooltip
-                                  content={`${c.agent}（点击按客户端筛选）`}
+                                  content={t('calls.table.clientClickFilterTip', {
+                                    agent: c.agent,
+                                  })}
                                   side="top"
                                   sideOffset={6}
                                 >
                                   <button
                                     type="button"
-                                    aria-label={`添加客户端 ${c.agent} 筛选`}
+                                    aria-label={t('calls.table.clientAddFilterAria', {
+                                      agent: c.agent,
+                                    })}
                                     onClick={(e) =>
                                       handleQuickAddClientFilter(e, c.clientKind || c.agent || '')
                                     }
@@ -1632,7 +1283,7 @@ export function CallsPage({
                                     handleQuickAddClientFilter(e, c.clientKind || c.agent || '')
                                   }
                                   className="inline-flex max-w-full items-center gap-1 rounded-[6px] bg-secondary/80 py-[2px] pr-1.5 pl-[3px] text-[0.6875rem] font-medium text-foreground transition-colors hover:bg-secondary cursor-pointer"
-                                  title={`添加客户端 ${c.agent} 筛选`}
+                                  title={t('calls.table.clientAddFilterAria', { agent: c.agent })}
                                 >
                                   <ClientAvatar
                                     name={c.agent}
@@ -1652,7 +1303,7 @@ export function CallsPage({
                         {!isSplitInspectorActive && (
                           <td className="px-2 py-2 align-middle">
                             <div className="flex min-w-0 items-center">
-                              {renderCallUpstreamLabel(c.upstream)}
+                              {renderCallUpstreamLabel(c.upstream, t('common.builtinGateway'))}
                             </div>
                           </td>
                         )}
@@ -1693,8 +1344,13 @@ export function CallsPage({
                         {!isSplitInspectorActive && (
                           <>
                             <td className="px-2 py-2 align-middle">
-                              <Badge variant={STATUS_VARIANTS[c.status] || 'secondary'} dot>
-                                {statusLabel}
+                              <Badge
+                                variant={STATUS_VARIANTS[c.status] || 'secondary'}
+                                dot
+                                title={statusLabel}
+                                className="max-w-full"
+                              >
+                                <span className="min-w-0 truncate">{statusLabel}</span>
                               </Badge>
                             </td>
                             <td className="py-2 pl-2 pr-2.5 align-middle">
@@ -1715,16 +1371,21 @@ export function CallsPage({
             </table>
           </div>
 
-          {/* 表格底部分页栏 */}
+          {/* Table footer pagination bar */}
           <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-b-[11px] border-t border-border bg-card-subtle/60 px-3.5 py-2.5">
             <div className="flex items-center gap-2 text-[0.75rem] tabular-nums text-ink-3">
               {total > 0 ? (
                 <span>
-                  共 <strong className="font-medium text-foreground">{total}</strong> 条 · 当前{' '}
-                  {rangeStart}–{rangeEnd} · 第 {safePage} / {totalPages} 页
+                  {t('calls.table.paginationSummary', {
+                    total,
+                    start: rangeStart,
+                    end: rangeEnd,
+                    page: safePage,
+                    totalPages,
+                  })}
                 </span>
               ) : (
-                <span>共 0 条 · 第 1 / 1 页</span>
+                <span>{t('calls.table.paginationEmpty')}</span>
               )}
             </div>
 
@@ -1734,24 +1395,24 @@ export function CallsPage({
                 disabled={loading}
                 onValueChange={handlePageSizeChange}
               >
-                <SelectTrigger className="h-7 w-[104px] rounded-[7px] border-border bg-card px-2 text-[0.75rem] tabular-nums">
+                <SelectTrigger className="h-7 min-w-[104px] w-auto whitespace-nowrap rounded-[7px] border-border bg-card px-2 text-[0.75rem] tabular-nums">
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent className="min-w-[6.5rem]">
+                <SelectContent className="min-w-[7.5rem]">
                   {PAGE_SIZE_OPTIONS.map((size) => (
                     <SelectItem
                       key={size}
                       value={String(size)}
                       className="h-7 text-[0.75rem] tabular-nums"
                     >
-                      {`${size} 条/页`}
+                      {t('calls.table.perPage', { size })}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
 
               <nav
-                aria-label="调用日志分页"
+                aria-label={t('calls.table.paginationAria')}
                 className="flex shrink-0 flex-nowrap items-center gap-1"
               >
                 <Button
@@ -1760,10 +1421,10 @@ export function CallsPage({
                   size="xs"
                   disabled={loading || safePage <= 1}
                   onClick={() => handlePageChange(safePage - 1)}
-                  className="h-7 rounded-[7px] border-border bg-card px-2 text-[0.75rem] text-ink-2 hover:text-foreground"
+                  className="h-7 shrink-0 whitespace-nowrap rounded-[7px] border-border bg-card px-2 text-[0.75rem] text-ink-2 hover:text-foreground"
                 >
                   <CaretLeft className="size-3.5" />
-                  上一页
+                  {t('calls.table.prevPage')}
                 </Button>
 
                 {paginationTokens.map((token) =>
@@ -1772,7 +1433,7 @@ export function CallsPage({
                       key={token}
                       type="button"
                       disabled={loading}
-                      aria-label={`第 ${token} 页`}
+                      aria-label={t('calls.table.pageAria', { page: token })}
                       aria-current={token === safePage ? 'page' : undefined}
                       onClick={() => handlePageChange(token)}
                       className={cn(
@@ -1801,9 +1462,9 @@ export function CallsPage({
                   size="xs"
                   disabled={loading || safePage >= totalPages}
                   onClick={() => handlePageChange(safePage + 1)}
-                  className="h-7 rounded-[7px] border-border bg-card px-2 text-[0.75rem] text-ink-2 hover:text-foreground"
+                  className="h-7 shrink-0 whitespace-nowrap rounded-[7px] border-border bg-card px-2 text-[0.75rem] text-ink-2 hover:text-foreground"
                 >
-                  下一页
+                  {t('calls.table.nextPage')}
                   <CaretRight className="size-3.5" />
                 </Button>
               </nav>
@@ -1811,10 +1472,9 @@ export function CallsPage({
           </div>
         </section>
 
-        {/* 宽屏右侧无遮罩审计分栏 */}
         {isSplitInspectorActive && activeCall && (
           <aside
-            aria-label="调用审计详情面板"
+            aria-label={t('calls.inspector.panelAria')}
             className="sticky top-0 min-w-0 rounded-[11px] border border-border-strong bg-card-subtle p-4"
           >
             {renderAuditInspectorContent(false)}
@@ -1822,15 +1482,14 @@ export function CallsPage({
         )}
       </div>
 
-      {/* 窄屏自动回退抽屉 */}
       <AppDrawer
         open={!isWideScreen && inspectorOpen}
         onOpenChange={(open) => {
           if (!open) closeCallInspector();
         }}
         side="right"
-        ariaLabel="调用详情"
-        labels={{ close: '关闭' }}
+        ariaLabel={t('calls.inspector.drawerAria')}
+        labels={{ close: t('common.close') }}
         className="w-[min(520px,calc(100%-24px))]"
       >
         <div data-calls-inspector-drawer="" className="flex min-h-0 flex-1 flex-col">
@@ -1838,27 +1497,27 @@ export function CallsPage({
         </div>
       </AppDrawer>
 
-      {/* 清除调用日志二次确认弹窗 */}
       <ConfirmDialog
         open={clearDialogOpen}
         onOpenChange={setClearDialogOpen}
-        title="确认清除全部调用日志"
-        description="将清空全部历史调用日志，此操作不可恢复，不影响现有 MCP 配置与连接。"
-        confirmText="确认清除"
-        busyText="清除中…"
+        title={t('calls.confirm.clearTitle')}
+        description={t('calls.confirm.clearDesc')}
+        confirmText={t('calls.confirm.clearConfirm')}
+        busyText={t('calls.confirm.clearBusy')}
         busy={clearing}
         onConfirm={handleConfirmClear}
       />
 
-      {/* 写操作原地重新请求二次确认 */}
       <ConfirmDialog
         open={confirmWriteReplayOpen}
         onOpenChange={setConfirmWriteReplayOpen}
-        title={`重新执行工具「${activeCall ? formatCallCombinedToolName(activeCall.upstream, activeCall.tool) : ''}」`}
-        description="该工具可能修改外部数据或状态，确认使用当前入参发起真实调用？"
-        confirmText="确认发起"
+        title={t('calls.confirm.writeReplayTitle', {
+          tool: activeCall ? formatCallCombinedToolName(activeCall.upstream, activeCall.tool) : '',
+        })}
+        description={t('calls.confirm.writeReplayDesc')}
+        confirmText={t('calls.confirm.writeReplayConfirm')}
         destructive={false}
-        busyText="请求中…"
+        busyText={t('calls.inspector.sending')}
         busy={replayRunning}
         onConfirm={async () => {
           setConfirmWriteReplayOpen(false);

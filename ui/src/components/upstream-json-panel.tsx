@@ -15,11 +15,9 @@ import { FieldLabel } from '@/components/upstream-sheet-fields';
 import type { UpstreamSheetController } from '@/components/use-upstream-sheet-controller';
 import type { UpstreamDetail } from '@/lib/api';
 import { useDismiss } from '@/lib/hooks/use-dismiss';
+import { useI18n } from '@/lib/i18n';
 import { copyWithToast, readClipboardText } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-
-export const JSON_ADD_PLACEHOLDER =
-  '粘贴 mcpServers JSON 或裸服务配置，或点击右上角「示例 ▾」插入模板';
 
 export const JSON_EXAMPLE_TEMPLATES = {
   stdio: JSON.stringify(
@@ -56,7 +54,7 @@ export const JSON_EXAMPLE_TEMPLATES = {
 
 const JSON_TOOLBAR_BTN = 'h-6 rounded-[6px] px-1.5 text-[0.6875rem]';
 
-/** 渲染上游抽屉的 JSON 编辑与脱敏预览面板 */
+/** Render JSON editor and redacted preview panel inside the upstream drawer */
 export function UpstreamJsonPanel({
   ctrl,
   detail,
@@ -64,6 +62,7 @@ export function UpstreamJsonPanel({
   ctrl: UpstreamSheetController;
   detail: UpstreamDetail | null;
 }) {
+  const { t } = useI18n();
   const [exampleOpen, setExampleOpen] = useState(false);
   const exampleMenuRef = useRef<HTMLDivElement | null>(null);
   useDismiss(exampleOpen, () => setExampleOpen(false), exampleMenuRef);
@@ -78,7 +77,7 @@ export function UpstreamJsonPanel({
     !ctrl.jsonBlockingError;
 
   const handleReadClipboardForJson = async () => {
-    const raw = await readClipboardText('请直接 Ctrl+V 粘贴');
+    const raw = await readClipboardText(t('upstreamsForm.json.pasteHint'));
     if (raw) ctrl.applyFormattedJsonString(raw);
   };
 
@@ -89,12 +88,14 @@ export function UpstreamJsonPanel({
           <div className="flex items-start gap-2 text-amber-800 dark:text-amber-200">
             <WarningCircle weight="fill" className="mt-0.5 size-4 shrink-0 text-amber-500" />
             <span>
-              检测到 {ctrl.jsonAnalysis.candidates.length} 个服务，请点选 1 个导入当前配置：
+              {t('upstreamsForm.json.multiPrompt', {
+                count: ctrl.jsonAnalysis.candidates.length,
+              })}
             </span>
           </div>
           <div
             role="radiogroup"
-            aria-label="选择要导入的单个服务"
+            aria-label={t('upstreamsForm.json.multiGroupAria')}
             className="flex flex-wrap items-center gap-1.5 pt-0.5"
           >
             {ctrl.jsonAnalysis.candidates.map((cand) => {
@@ -132,7 +133,7 @@ export function UpstreamJsonPanel({
           <FieldLabel
             label="JSON"
             required={!ctrl.isJsonLockedOriginal}
-            tip="兼容 mcpServers 包裹对象、带名对象及裸 command/url 对象；修改与表单实时同步"
+            tip={t('upstreamsForm.json.fieldTip')}
           />
 
           {ctrl.isEdit ? (
@@ -150,7 +151,9 @@ export function UpstreamJsonPanel({
                   ) : (
                     <Eye className="size-3.5" />
                   )}
-                  {ctrl.showSecrets ? '遮罩预览' : '显示明文编辑'}
+                  {ctrl.showSecrets
+                    ? t('upstreamsForm.json.maskPreview')
+                    : t('upstreamsForm.json.editPlaintext')}
                 </Button>
               )}
               <Button
@@ -160,13 +163,15 @@ export function UpstreamJsonPanel({
                 onClick={() =>
                   void copyWithToast(
                     isMaskedReadonly ? ctrl.redactedPreview.jsonText : ctrl.jsonText,
-                    isMaskedReadonly ? '已复制脱敏 JSON' : '已复制 JSON 配置',
+                    isMaskedReadonly
+                      ? t('upstreamsForm.json.copiedRedacted')
+                      : t('upstreamsForm.json.copiedPlain'),
                   )
                 }
                 className={JSON_TOOLBAR_BTN}
               >
                 <Copy className="size-3.5" />
-                复制
+                {t('common.copy')}
               </Button>
             </div>
           ) : (
@@ -179,7 +184,7 @@ export function UpstreamJsonPanel({
                 className={JSON_TOOLBAR_BTN}
               >
                 <FileText className="size-3.5" />
-                粘贴
+                {t('upstreamsForm.kv.pasteBtn')}
               </Button>
               <Button
                 type="button"
@@ -190,7 +195,7 @@ export function UpstreamJsonPanel({
                 className={JSON_TOOLBAR_BTN}
               >
                 <Code className="size-3.5" />
-                格式化
+                {t('upstreams.playground.format')}
               </Button>
               <div ref={exampleMenuRef} className="relative">
                 <Button
@@ -202,7 +207,7 @@ export function UpstreamJsonPanel({
                   onClick={() => setExampleOpen((prev) => !prev)}
                   className={JSON_TOOLBAR_BTN}
                 >
-                  <span>示例</span>
+                  <span>{t('upstreamsForm.json.examplesBtn')}</span>
                   <CaretDown weight="bold" className="size-2.5" />
                 </Button>
                 {exampleOpen && (
@@ -212,8 +217,8 @@ export function UpstreamJsonPanel({
                   >
                     {(
                       [
-                        ['stdio', 'STDIO 示例'],
-                        ['http', 'HTTP 示例'],
+                        ['stdio', t('upstreamsForm.json.exampleStdio')],
+                        ['http', t('upstreamsForm.json.exampleHttp')],
                       ] as const
                     ).map(([kind, label]) => (
                       <button
@@ -241,7 +246,7 @@ export function UpstreamJsonPanel({
                 className={JSON_TOOLBAR_BTN}
               >
                 <Trash className="size-3.5" />
-                清空
+                {t('upstreams.logs.clear')}
               </Button>
             </div>
           )}
@@ -251,7 +256,7 @@ export function UpstreamJsonPanel({
           <div className="space-y-1.5">
             {ctrl.redactPreviewHasError ? (
               <div className="rounded-[8px] border border-destructive/40 bg-card-subtle px-3 py-4 text-[0.75rem] leading-relaxed text-ink-2">
-                当前配置存在校验错误，请点击右上角「显示明文编辑」修正。
+                {t('upstreamsForm.json.maskedErrorBanner')}
               </div>
             ) : (
               <>
@@ -259,7 +264,7 @@ export function UpstreamJsonPanel({
                   {ctrl.redactedPreview.jsonText}
                 </pre>
                 <p data-testid="json-masked-status" className="text-[0.6875rem] text-ink-3">
-                  凭据已脱敏（只读），点击右上角「显示明文编辑」后可修改
+                  {t('upstreamsForm.json.maskedReadonlyNote')}
                 </p>
               </>
             )}
@@ -272,7 +277,7 @@ export function UpstreamJsonPanel({
             error={Boolean(ctrl.effectiveJsonError)}
             onChange={(e) => ctrl.handleJsonInputChange(e.target.value)}
             onPaste={ctrl.handleJsonPaste}
-            placeholder={JSON_ADD_PLACEHOLDER}
+            placeholder={t('upstreamsForm.json.placeholder')}
             className="min-h-[17.5rem] resize-y rounded-[8px] bg-card font-mono text-[0.75rem] leading-relaxed"
           />
         )}
@@ -281,15 +286,21 @@ export function UpstreamJsonPanel({
           <FieldError message={ctrl.effectiveJsonError} />
         ) : (
           ctrl.jsonText.trim() !== '' &&
-          !isMaskedReadonly && (
-            <p className="text-[0.6875rem] text-ink-3">
-              已识别为{' '}
-              <span className="font-mono font-medium text-foreground">
-                {ctrl.form.transport.toUpperCase()}
-              </span>{' '}
-              服务
-            </p>
-          )
+          !isMaskedReadonly &&
+          (() => {
+            const [before, after = ''] = t('upstreamsForm.json.recognizedService', {
+              transport: '\u0000',
+            }).split('\u0000');
+            return (
+              <p className="text-[0.6875rem] text-ink-3">
+                {before}
+                <span className="font-mono font-medium text-foreground">
+                  {ctrl.form.transport.toUpperCase()}
+                </span>
+                {after}
+              </p>
+            );
+          })()
         )}
       </div>
     </div>

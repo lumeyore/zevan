@@ -1,4 +1,4 @@
-//! 上游子进程标准错误非阻塞写盘、4 MiB 轮转与尾部对齐读取
+//! Non-blocking disk logging, 4 MiB rotation, and UTF-8 aligned tail reading for upstream stderr.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -20,12 +20,12 @@ use crate::{
 
 const MAX_STDERR_TAIL_LINES: usize = 300;
 const STDERR_WRITER_QUEUE_CAPACITY: usize = 256;
-/// 单个上游标准错误日志文件大小上限 4 MiB
+/// Maximum file size in bytes for a single upstream stderr log file (4 MiB).
 pub(crate) const MAX_UPSTREAM_LOG_BYTES: u64 = 4 * 1024 * 1024;
-/// 读取上游日志尾部的固定窗口大小 64 KiB
+/// Fixed tail-read window size in bytes for upstream log files (64 KiB).
 pub(crate) const LOG_TAIL_WINDOW_BYTES: u64 = 64 * 1024;
 
-/// 单个上游日志路径共享的文件句柄与已写入字节数
+/// Shared file handle and written byte count for a single upstream log path.
 #[derive(Default)]
 struct UpstreamLogState {
     file: Option<fs::File>,
@@ -38,7 +38,7 @@ static UPSTREAM_LOG_REGISTRY: OnceLock<
     Mutex<HashMap<UpstreamLogKey, Weak<Mutex<UpstreamLogState>>>>,
 > = OnceLock::new();
 
-/// 获取指定 `(scope, name, log_path)` 对应的进程内共享写入锁
+/// Returns the process-wide mutex guarding writes to `(scope, name, log_path)`.
 fn acquire_upstream_log_state(
     scope: &str,
     name: &str,
@@ -56,7 +56,7 @@ fn acquire_upstream_log_state(
     state
 }
 
-/// 在持锁状态下截断运行中或静默上游的磁盘日志与轮转历史文件
+/// Truncates the active disk log and rotated backup file for an upstream under lock.
 pub(crate) fn truncate_upstream_log(
     paths: &DataPaths,
     scope: &str,
@@ -86,14 +86,14 @@ pub(crate) fn truncate_upstream_log(
     Ok(())
 }
 
-/// 生成单个上游日志轮转历史文件路径
+/// Returns the path of the single rotated backup log file (`.log.1`).
 fn rotated_upstream_log_path(log_path: &Path) -> PathBuf {
     let mut os = log_path.as_os_str().to_os_string();
     os.push(".1");
     PathBuf::from(os)
 }
 
-/// 写入单行已脱敏日志并在达到大小上限时轮转为单份历史文件
+/// Appends a redacted log line and rotates to a single backup file upon reaching the size cap.
 fn append_stderr_log_line(
     log_state: &Mutex<UpstreamLogState>,
     log_path: &Path,
@@ -131,7 +131,7 @@ fn append_stderr_log_line(
             && err.kind() != std::io::ErrorKind::NotFound
         {
             tracing::warn!(
-                "清理旧上游轮转日志失败: file={}, err={err}",
+                "failed to remove old rotated upstream log: file={}, err={err}",
                 rotated_path
                     .file_name()
                     .and_then(|n| n.to_str())
@@ -149,7 +149,7 @@ fn append_stderr_log_line(
             }
             Err(err) => {
                 tracing::warn!(
-                    "轮转上游日志失败，回退截断原文件: file={}, err={err}",
+                    "failed to rotate upstream log; falling back to truncating file: file={}, err={err}",
                     log_path
                         .file_name()
                         .and_then(|n| n.to_str())
@@ -178,7 +178,7 @@ fn append_stderr_log_line(
     }
 }
 
-/// 将单行写入内存标准错误尾部缓冲
+/// Pushes a single line into the in-memory stderr tail ring buffer.
 fn push_stderr_tail(tail: &Mutex<VecDeque<String>>, line: String) {
     let mut buf = tail.lock();
     if buf.len() >= MAX_STDERR_TAIL_LINES {
@@ -187,7 +187,7 @@ fn push_stderr_tail(tail: &Mutex<VecDeque<String>>, line: String) {
     buf.push_back(line);
 }
 
-/// 收集子进程标准错误并脱敏写入内存尾部与轮转日志文件
+/// Collects child stderr and writes redacted lines to the tail buffer and rotating disk log.
 #[cfg(test)]
 fn spawn_stderr_collector(
     stderr: ChildStderr,
@@ -197,7 +197,7 @@ fn spawn_stderr_collector(
     spawn_stderr_collector_with_ring(stderr, tail, log_path, None);
 }
 
-/// 收集子进程标准错误并经阻塞写线程写入轮转文件与内存尾部
+/// Collects child stderr through a blocking writer thread into the rotating log, ring store, and tail buffer.
 pub(crate) fn spawn_stderr_collector_with_ring(
     stderr: ChildStderr,
     tail: Arc<Mutex<VecDeque<String>>>,
@@ -247,12 +247,12 @@ pub(crate) fn spawn_stderr_collector_with_ring(
     });
 }
 
-/// 读取内存标准错误尾部快照
+/// Returns a cloned snapshot of the in-memory stderr tail buffer.
 pub(crate) fn snapshot_tail(tail: &Arc<Mutex<VecDeque<String>>>) -> Vec<String> {
     tail.lock().iter().cloned().collect()
 }
 
-/// 对齐 UTF-8 字符边界并解码字节窗口，跳过截断续字节
+/// Aligns a byte slice to UTF-8 character boundaries, skipping truncated continuation bytes.
 fn decode_utf8_aligned(bytes: &[u8], skip_leading_continuations: bool) -> String {
     let mut slice = bytes;
     if skip_leading_continuations {
@@ -292,7 +292,7 @@ fn decode_utf8_aligned(bytes: &[u8], skip_leading_continuations: bool) -> String
     out
 }
 
-/// 按固定尾部字节窗口读取单个日志文件的末尾行
+/// Reads trailing lines from a log file using a fixed tail byte window.
 fn read_file_tail_lines(path: &Path, max_lines: usize, window_bytes: u64) -> Vec<String> {
     if max_lines == 0 || window_bytes == 0 {
         return Vec::new();
@@ -331,7 +331,7 @@ fn read_file_tail_lines(path: &Path, max_lines: usize, window_bytes: u64) -> Vec
     all[start..].iter().map(|s| (*s).to_string()).collect()
 }
 
-/// 读取指定作用域上游日志文件的末尾 N 行
+/// Reads the last `N` lines of the scoped upstream stderr log file.
 pub(crate) fn read_upstream_log_tail(
     paths: &DataPaths,
     scope: &str,
@@ -364,7 +364,7 @@ mod tests {
 
     use super::*;
 
-    /// 校验子进程标准错误写盘与内存尾部均已脱敏
+    /// Verifies child stderr collector redacts secrets before writing to disk and memory tail.
     #[tokio::test]
     async fn stderr_collector_redacts_secrets_before_writing_disk_and_tail() {
         let dir = tempfile::tempdir().unwrap();
@@ -403,7 +403,7 @@ mod tests {
         }
     }
 
-    /// 校验上游日志文件达到 4 MiB 时轮转为 `.log.1` 且最多保留 1 份历史
+    /// Verifies upstream log files rotate to `.log.1` at 4 MiB and keep at most one backup.
     #[test]
     fn stderr_log_rotates_at_4mib_and_keeps_single_backup() {
         let dir = tempfile::tempdir().unwrap();
@@ -446,7 +446,7 @@ mod tests {
         assert!(rotated_tail.iter().all(|l| l.contains("batch-2-")));
     }
 
-    /// 校验 64 KiB 尾部窗口读取大文件并安全对齐多字节 UTF-8 字符边界
+    /// Verifies 64 KiB tail window reads large files while aligning multi-byte UTF-8 boundaries safely.
     #[test]
     fn read_upstream_log_tail_uses_fixed_window_and_aligns_multibyte_utf8() {
         let sample = "中文🚀é尾行\n第二行正常".as_bytes();
@@ -489,7 +489,7 @@ mod tests {
         );
     }
 
-    /// 校验并发写同路径日志轮转与 rename 失败回退截断
+    /// Verifies concurrent writers handle log rotation and truncate cleanly when rename fails.
     #[test]
     fn stderr_log_concurrent_writers_and_rename_failure_truncate_fallback() {
         let dir = tempfile::tempdir().unwrap();

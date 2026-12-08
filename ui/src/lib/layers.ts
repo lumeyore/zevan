@@ -68,7 +68,7 @@ export function inOtherLayer(layer: Layer, target: Node, { traps = true } = {}) 
   );
 }
 
-/** 返回当前是否存在已打开的浮层或模态层 */
+/** Return whether any overlay or modal layer is currently open */
 export function hasOpenLayer(): boolean {
   return stack.length > 0;
 }

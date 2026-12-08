@@ -1,4 +1,4 @@
-//! 托管 HTTP 与 STDIO 生命周期、并发合并唤醒、日志缓冲、端口冲突、启动打断与自动重启守卫集成测试
+//! Integration tests for managed HTTP/STDIO lifecycle, singleflight wake, log buffers, port conflicts, cancellation, and auto-restart guards.
 
 use std::{collections::BTreeMap, fs, path::Path, sync::Arc, time::Duration};
 
@@ -20,7 +20,7 @@ use crate::harness::{
     write_managed_http_node_script, write_stdio_mcp_script,
 };
 
-/// 写入每次启动递增记录次数并打印 stderr 日志的 STDIO MCP 脚本
+/// Writes a STDIO MCP script that increments a start counter file and logs to stderr.
 fn write_stdio_counter_script(path: &Path) {
     write_stdio_mcp_script(
         path,
@@ -73,7 +73,7 @@ async fn req012_managed_http_and_stdio_lifecycle_singleflight_logs_and_port_conf
 
     let h = TestGatewayHarness::start(global, vec![]).await;
 
-    // 健康接口版本号与 Cargo 包版本一致
+    // Health endpoint version matches Cargo package version
     let health: Value = h
         .http
         .get(format!("{}/health", h.base_url))
@@ -85,7 +85,7 @@ async fn req012_managed_http_and_stdio_lifecycle_singleflight_logs_and_port_conf
         .unwrap();
     assert_eq!(health["version"], env!("CARGO_PKG_VERSION"));
 
-    // 托管运行方式预检 API
+    // Managed runtime preflight API
     let (st, preflight) = h
         .admin_json(
             reqwest::Method::POST,
@@ -117,7 +117,7 @@ async fn req012_managed_http_and_stdio_lifecycle_singleflight_logs_and_port_conf
             .contains("node")
     );
 
-    // 手动启动托管 HTTP 服务并校验目录缓存、运行状态与 ${serviceDataDir}
+    // Manually start managed HTTP service and verify catalog cache, status, and ${serviceDataDir}
     let (st, start_res) = h
         .admin_json(
             reqwest::Method::POST,
@@ -136,7 +136,7 @@ async fn req012_managed_http_and_stdio_lifecycle_singleflight_logs_and_port_conf
     let starts_file = managed_data_dir.join("starts.count");
     assert_eq!(fs::read_to_string(&starts_file).unwrap().trim(), "1");
 
-    // 日志环形缓冲读取、筛选、脱敏与清空
+    // Log ring buffer reading, filtering, redaction, and clearing
     let (all_logs, joined) = wait_until(
         Duration::from_secs(3),
         Duration::from_millis(25),
@@ -166,7 +166,7 @@ async fn req012_managed_http_and_stdio_lifecycle_singleflight_logs_and_port_conf
     assert!(!all_logs["entries"].as_array().unwrap().is_empty());
     assert!(!joined.contains("sk-secret-demo-1234567890"));
 
-    // 运行时内存接口鉴权与快照结构校验
+    // Runtime memory endpoint authentication and response snapshot shape
     let mem_url = format!("{}/api/v1/runtime/memory", h.base_url);
     assert_eq!(
         h.http.get(&mem_url).send().await.unwrap().status(),
@@ -222,7 +222,7 @@ async fn req012_managed_http_and_stdio_lifecycle_singleflight_logs_and_port_conf
         0
     );
 
-    // 休眠托管 HTTP 与启动/休眠 STDIO 服务
+    // Sleep managed HTTP and start/sleep STDIO service
     let (st, sleep_res) = h
         .admin_json(
             reqwest::Method::POST,
@@ -259,7 +259,7 @@ async fn req012_managed_http_and_stdio_lifecycle_singleflight_logs_and_port_conf
         .join("stdio_starts.count");
     assert_eq!(fs::read_to_string(&stdio_counter).unwrap().trim(), "1");
 
-    // 休眠态 tools/list 命中缓存绝不唤醒托管 HTTP 或 STDIO 服务
+    // tools/list during sleep hits cache without waking managed HTTP or STDIO services
     let mut ev_rx = h.gw.state.subscribe_events();
     let (client, _) = connect_recording_agent(&h.gateway_url(None), &h.entry_token, "Claude Code")
         .await
@@ -274,7 +274,7 @@ async fn req012_managed_http_and_stdio_lifecycle_singleflight_logs_and_port_conf
     assert_eq!(fs::read_to_string(&starts_file).unwrap().trim(), "1");
     assert_eq!(fs::read_to_string(&stdio_counter).unwrap().trim(), "1");
 
-    // 4 路并发 tools/call 合并唤醒：仅启动 1 次并广播 UpstreamWaking 事件
+    // 4 concurrent tools/call requests coalesce into 1 wake and broadcast UpstreamWaking
     let mut join_set = tokio::task::JoinSet::new();
     for idx in 0..4 {
         let peer = client.peer().clone();
@@ -306,7 +306,7 @@ async fn req012_managed_http_and_stdio_lifecycle_singleflight_logs_and_port_conf
     }
     assert!(saw_waking, "must broadcast UpstreamWaking event on wake");
 
-    // 休眠 STDIO 在 tools/call 时按需唤醒，全部休眠 API 一次休眠全部运行中服务
+    // Sleeping STDIO wakes on demand for tools/call; sleep-all sleeps every running service
     assert!(
         call_tool_text(client.peer(), "local-stdio__stdio_ping", None)
             .await
@@ -318,7 +318,7 @@ async fn req012_managed_http_and_stdio_lifecycle_singleflight_logs_and_port_conf
     assert_eq!(st, StatusCode::OK);
     assert!(sleep_all["sleptCount"].as_u64().unwrap() >= 2);
 
-    // 端口冲突预检：外部占用目标端口时不强杀外部进程并置为 failed
+    // Port conflict precheck: external listener is never killed and service transitions to failed
     let blocker = TcpListener::bind(("127.0.0.1", managed_port))
         .await
         .unwrap();
@@ -330,7 +330,7 @@ async fn req012_managed_http_and_stdio_lifecycle_singleflight_logs_and_port_conf
         )
         .await;
     assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(conflict_err["error"].as_str().unwrap().contains("占用"));
+    assert!(conflict_err["error"].as_str().unwrap().contains("occupied"));
     let detail = h.admin_get("/upstreams/global/local-managed").await;
     assert_eq!(detail["status"], "failed");
     assert_eq!(detail["lifecycle"]["state"], "failed");
@@ -381,7 +381,7 @@ async fn wave4a_p0_02_p1_04_starting_cancel_stop_all_no_orphan_and_restart_stale
         CancellationToken::new(),
     ));
 
-    // 启动迟迟不就绪的服务，并发打断 Starting、reconcile 与 stop_all_async，确认无孤儿残留
+    // Interrupt a slow-starting service via sleep, reconcile, and stop_all_async without leaving orphan processes
     let mgr_start = mgr.clone();
     let def_start = slow_def.clone();
     let start_task = tokio::spawn(async move {
@@ -423,7 +423,7 @@ async fn wave4a_p0_02_p1_04_starting_cancel_stop_all_no_orphan_and_restart_stale
     )
     .await;
 
-    // P1-04: autoRestart 退避期状态为 Starting，退避期间禁用后直接中止复活并转 Stopped
+    // autoRestart stays Starting during backoff; disabling during backoff aborts restart and transitions to Stopped
     let crash_port = reserve_free_port().await;
     let crash_script = dir.path().join("crash_once.mjs");
     fs::write(

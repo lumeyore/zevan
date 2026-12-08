@@ -1,40 +1,34 @@
 import { clearFlightSlotText, hasFlightSlot, setFlightSlotText } from '@/lib/flight-slot';
 import { formatDuration, formatDurationExactMs } from '@/lib/format';
+import { translate } from '@/lib/locale-store';
 import { hexToRgb, isHexColor, rgbToHex, withHexAlpha } from '@/lib/palette';
-
 export interface Point {
-  // 横坐标像素值
   x: number;
-  // 纵坐标像素值
   y: number;
 }
-
 export interface HubGeometry {
-  // 圆心横坐标
   cx: number;
-  // 圆心纵坐标
   cy: number;
-  // 中心圆半径
   r: number;
 }
 
 export interface HubWaveSpec {
-  // 当前波纹半径
+  // Current ripple radius
   radius: number;
-  // 当前描边线宽
+  // Current stroke width
   lineWidth: number;
-  // 当前不透明度
+  // Current opacity
   alpha: number;
 }
 
 export interface HubRippleSnapshot {
-  // 是否处于波纹有效期内
+  // Whether within the active ripple window
   active: boolean;
-  // 单圈波纹参数
+  // Single-ring ripple parameters
   wave: HubWaveSpec | null;
-  // 中心圆缩放倍率
+  // Center hub scale factor
   hubScale: number;
-  // 是否附加中心圆轻描边反馈
+  // Whether to render subtle center hub rim feedback
   hubShadowActive: boolean;
 }
 
@@ -53,32 +47,32 @@ export const TOPOLOGY_NODE_GAP_MAX_PX = 12;
 export const TOPOLOGY_NODE_GAP_MIN_PX = 6;
 
 export interface TopologyWirePalette {
-  // 是否深色主题
+  // Whether dark theme is active
   isDark: boolean;
-  // 默认静止浅灰实线色
+  // Default resting solid light-gray edge color
   neutral: string;
-  // 空态或未绑定浅灰虚线色
+  // Dashed light-gray color for empty or unbound edges
   idle: string;
-  // 非关联或禁用淡化浅灰色
+  // Muted light-gray color for unrelated or disabled edges
   dim: string;
 }
 
 export interface TopologyWireStyle {
-  // 连线描边色
+  // Edge stroke color
   color: string;
-  // 连线不透明度
+  // Edge opacity
   alpha: number;
-  // 连线宽度
+  // Edge stroke width
   width: number;
-  // 是否虚线
+  // Whether edge is dashed
   dashed: boolean;
 }
 
 /**
- * 将节点原色与画布底色混合为不透明柔化实色
- * @param colorHex 节点六位十六进制原色
- * @param isDark 是否深色主题
- * @returns 不透明柔化十六进制色值
+ * Blend a node accent color into the canvas background as an opaque muted color
+ * @param colorHex 6-digit hex accent color
+ * @param isDark Whether dark theme is active
+ * @returns Opaque muted hex color string
  */
 export function resolveSoftHighlightColor(colorHex: string, isDark: boolean): string {
   if (!isHexColor(colorHex)) {
@@ -96,9 +90,9 @@ export function resolveSoftHighlightColor(colorHex: string, isDark: boolean): st
 }
 
 /**
- * 获取当前主题下的中性浅灰连线调色板
- * @param isDark 是否深色主题
- * @returns 中性连线色值集合
+ * Return the neutral light-gray edge palette for the active theme
+ * @param isDark Whether dark theme is active
+ * @returns Neutral edge color set
  */
 export function getTopologyWirePalette(isDark: boolean): TopologyWirePalette {
   return {
@@ -110,9 +104,9 @@ export function getTopologyWirePalette(isDark: boolean): TopologyWirePalette {
 }
 
 /**
- * 解析拓扑连线在静止态与悬停透视态下的样式参数
- * @param params 悬停状态、可达性与调色板参数
- * @returns 统一的连线绘制样式
+ * Resolve topology edge stroke parameters for resting and hover-focus states
+ * @param params Hover state, reachability, and palette options
+ * @returns Unified edge stroke style
  */
 export function resolveTopologyWireStyle(params: {
   hasHover: boolean;
@@ -162,22 +156,22 @@ export function resolveTopologyWireStyle(params: {
 }
 
 /**
- * 钳制数值在闭区间内
- * @param value 输入数值
- * @param min 下界
- * @param max 上界
- * @returns 钳制结果
+ * Clamp a numeric value within a closed interval
+ * @param value Input value
+ * @param min Lower bound
+ * @param max Upper bound
+ * @returns Clamped value
  */
 export function clampNum(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
 }
 
 /**
- * 计算区间归一化进度
- * @param t 当前时刻
- * @param t0 起始时刻
- * @param t1 结束时刻
- * @returns 零到一之间的进度值
+ * Compute normalized progress within an interval
+ * @param t Current time
+ * @param t0 Start time
+ * @param t1 End time
+ * @returns Progress in [0, 1]
  */
 export function rangeProgress(t: number, t0: number, t1: number): number {
   if (t1 <= t0) return t >= t1 ? 1 : 0;
@@ -185,23 +179,23 @@ export function rangeProgress(t: number, t0: number, t1: number): number {
 }
 
 /**
- * 执行线性插值
- * @param a 起始值
- * @param b 结束值
- * @param p 插值比例
- * @returns 插值结果
+ * Linearly interpolate between two numbers
+ * @param a Start value
+ * @param b End value
+ * @param p Interpolation factor
+ * @returns Interpolated value
  */
 export function lerpNum(a: number, b: number, p: number): number {
   return a + (b - a) * p;
 }
 
 /**
- * 生成三次贝塞尔缓动求值函数
- * @param x1 控制点一横坐标
- * @param y1 控制点一纵坐标
- * @param x2 控制点二横坐标
- * @param y2 控制点二纵坐标
- * @returns 缓动映射函数
+ * Create a cubic Bezier easing evaluator
+ * @param x1 Control point 1 X coordinate
+ * @param y1 Control point 1 Y coordinate
+ * @param x2 Control point 2 X coordinate
+ * @param y2 Control point 2 Y coordinate
+ * @returns Easing mapping function
  */
 function createCubicBezier(x1: number, y1: number, x2: number, y2: number): (x: number) => number {
   return (x: number): number => {
@@ -221,14 +215,14 @@ function createCubicBezier(x1: number, y1: number, x2: number, y2: number): (x: 
 }
 
 /**
- * 计算强缓出曲线进度
+ * Strong ease-out curve evaluator
  */
 export const easeOutStrong = createCubicBezier(0.23, 1, 0.32, 1);
 
 /**
- * 计算对称平滑缓动进度
- * @param t 原始进度
- * @returns 平滑后的进度
+ * Compute symmetric smoothstep easing progress
+ * @param t Raw progress
+ * @returns Smoothed progress
  */
 export function smoothEase(t: number): number {
   const c = clampNum(t, 0, 1);
@@ -236,10 +230,10 @@ export function smoothEase(t: number): number {
 }
 
 /**
- * 计算中心路由节点在指定秒数下的单圈小幅度波纹快照参数
- * @param hub 中心圆几何信息
- * @param localSec 相对波纹起点的秒数
- * @returns 单圈波纹与轻脉冲参数快照
+ * Compute single-ring ripple snapshot parameters for the center hub at elapsed seconds
+ * @param hub Center hub geometry
+ * @param localSec Seconds elapsed since ripple start
+ * @returns Single-ring ripple and pulse snapshot
  */
 export function computeHubRippleSnapshot(hub: HubGeometry, localSec: number): HubRippleSnapshot {
   if (localSec < 0 || localSec > HUB_RIPPLE_WINDOW_SEC) {
@@ -272,13 +266,13 @@ export function computeHubRippleSnapshot(hub: HubGeometry, localSec: number): Hu
 }
 
 /**
- * 绘制中心路由单圈小幅度扩散波纹
- * @param ctx 画布二维绘图上下文
- * @param hub 中心圆几何坐标与半径
- * @param localSec 相对波纹起点的秒数
- * @param color 十六进制主题色值
- * @param hubEl 中心圆 DOM 节点
- * @param reducedMotion 是否开启减弱动画降级
+ * Draw a subtle expanding single-ring ripple around the center hub
+ * @param ctx 2D canvas rendering context
+ * @param hub Center hub coordinates and radius
+ * @param localSec Seconds elapsed since ripple start
+ * @param color Hex accent color
+ * @param hubEl Center hub DOM element
+ * @param reducedMotion Whether reduced-motion fallback is enabled
  */
 export function drawHubRipples(
   ctx: CanvasRenderingContext2D,
@@ -291,7 +285,7 @@ export function drawHubRipples(
   if (localSec < 0 || localSec > HUB_RIPPLE_WINDOW_SEC) return;
 
   if (reducedMotion) {
-    // 减弱动画模式绘制单圈静态细环
+    // Draw a single static hairline ring in reduced-motion mode
     ctx.save();
     ctx.beginPath();
     ctx.arc(hub.cx, hub.cy, hub.r + 8, 0, Math.PI * 2);
@@ -329,11 +323,11 @@ export function drawHubRipples(
 }
 
 /**
- * 计算右侧可见连接端口几何中点并钳制在画布安全垂直区间内
- * @param portYs 右侧可见端口纵坐标数组
- * @param canvasHeight 画布总高度
- * @param verticalMargin 上下最小安全边距
- * @returns 中心圆目标纵坐标
+ * Compute the geometric vertical midpoint of visible right ports clamped inside canvas margins
+ * @param portYs Visible right-port Y coordinates
+ * @param canvasHeight Total canvas height
+ * @param verticalMargin Minimum top/bottom safe margin
+ * @returns Target center hub Y coordinate
  */
 export function computeSymmetricHubCenterY(
   portYs: readonly number[],
@@ -360,9 +354,9 @@ export function computeSymmetricHubCenterY(
 }
 
 /**
- * 计算拓扑节点列动态垂直间隔
- * @param itemCount 当前列可见卡片数量
- * @returns 钳位后的间隔像素值
+ * Compute dynamic vertical gap for a topology node column
+ * @param itemCount Visible card count in the column
+ * @returns Clamped vertical gap in pixels
  */
 export function computeTopologyNodeGap(itemCount: number): number {
   if (!Number.isFinite(itemCount) || itemCount <= 0) {
@@ -377,12 +371,12 @@ export function computeTopologyNodeGap(itemCount: number): number {
 }
 
 /**
- * 按画布实际尺寸计算不被边缘裁切的背景同心圆半径列表
- * @param hubRadius 中心圆半径
- * @param halfHeight 画布半高
- * @param halfWidth 画布半宽
- * @param margin 距画布边界最小留白像素
- * @returns 不越界的同心圆半径数组
+ * Compute background concentric ring radii that fit within canvas bounds without clipping
+ * @param hubRadius Center hub radius
+ * @param halfHeight Half of canvas height
+ * @param halfWidth Half of canvas width
+ * @param margin Minimum clearance to canvas border in pixels
+ * @returns In-bounds concentric ring radii
  */
 export function computeConcentricRingRadii(
   hubRadius: number,
@@ -405,12 +399,12 @@ export function computeConcentricRingRadii(
 }
 
 /**
- * 绘制画布背景同心刻度圆环
- * @param ctx 画布二维绘图上下文
- * @param cx 圆心横坐标
- * @param cy 圆心纵坐标
- * @param strokeStyle 圆环颜色字符串
- * @param radii 同心环半径列表
+ * Draw background concentric scale rings on the canvas
+ * @param ctx 2D canvas rendering context
+ * @param cx Center X coordinate
+ * @param cy Center Y coordinate
+ * @param strokeStyle Ring stroke color
+ * @param radii Concentric ring radii
  */
 export function drawConcentricRings(
   ctx: CanvasRenderingContext2D,
@@ -431,13 +425,13 @@ export function drawConcentricRings(
 }
 
 /**
- * 采样三次贝塞尔曲线为离散点列
- * @param p0 起点
- * @param p1 控制点一
- * @param p2 控制点二
- * @param p3 终点
- * @param steps 采样分段数
- * @returns 离散坐标点数组
+ * Sample a cubic Bezier curve into discrete points
+ * @param p0 Start point
+ * @param p1 Control point 1
+ * @param p2 Control point 2
+ * @param p3 End point
+ * @param steps Sampling segment count
+ * @returns Discrete point array
  */
 export function sampleCubic(p0: Point, p1: Point, p2: Point, p3: Point, steps = 44): Point[] {
   const pts: Point[] = [];
@@ -453,13 +447,13 @@ export function sampleCubic(p0: Point, p1: Point, p2: Point, p3: Point, steps = 
 }
 
 /**
- * 构建左右严格对称水平切线 S 曲线点列
- * @param x0 起点横坐标
- * @param y0 起点纵坐标
- * @param x1 终点横坐标
- * @param y1 终点纵坐标
- * @param curvature 水平控制臂比例，默认 0.5 严格对称
- * @returns 采样后的曲线点列
+ * Build discrete points for a symmetric horizontal-tangent S-curve
+ * @param x0 Start X coordinate
+ * @param y0 Start Y coordinate
+ * @param x1 End X coordinate
+ * @param y1 End Y coordinate
+ * @param curvature Horizontal handle ratio, defaulting to 0.5 for symmetry
+ * @returns Sampled curve points
  */
 export function buildLinkCurve(
   x0: number,
@@ -478,9 +472,9 @@ export function buildLinkCurve(
 }
 
 /**
- * 计算折线总弧长
- * @param pts 折线点列
- * @returns 像素总长度
+ * Compute total arc length of a polyline
+ * @param pts Polyline points
+ * @returns Total length in pixels
  */
 export function polyLen(pts: Point[]): number {
   let total = 0;
@@ -491,10 +485,10 @@ export function polyLen(pts: Point[]): number {
 }
 
 /**
- * 按指定弧长距离采样折线上的坐标点
- * @param pts 折线点列
- * @param dist 目标弧长距离
- * @returns 对应位置的坐标点
+ * Sample coordinates on a polyline at a target arc-length distance
+ * @param pts Polyline points
+ * @param dist Target arc-length distance
+ * @returns Interpolated point coordinates
  */
 export function polyAt(pts: Point[], dist: number): Point {
   let acc = 0;
@@ -513,10 +507,10 @@ export function polyAt(pts: Point[], dist: number): Point {
 }
 
 /**
- * 按单次均匀描边绘制静默连线或高亮实色连线
- * @param ctx 画布二维绘图上下文
- * @param pts 曲线点列
- * @param options 线型与透明度参数
+ * Stroke a resting or highlighted topology edge in a single uniform pass
+ * @param ctx 2D canvas rendering context
+ * @param pts Curve points
+ * @param options Line style and opacity options
  */
 export function strokeTopologyWire(
   ctx: CanvasRenderingContext2D,
@@ -551,20 +545,20 @@ export function strokeTopologyWire(
 }
 
 export interface CometTailGeometry {
-  // 彗星头部弧长位置
+  // Comet head arc-length position
   headDist: number;
-  // 彗星尾部起点弧长位置
+  // Comet tail start arc-length position
   startDist: number;
-  // 有效尾迹长度
+  // Effective trail length
   tailLen: number;
 }
 
 /**
- * 计算曲线流光彗星的头尾弧长区间
- * @param total 曲线总弧长
- * @param progress 零到一的行进进度
- * @param slim 是否使用紧凑尾迹
- * @returns 头尾弧长参数
+ * Compute head and tail arc-length interval for a curve comet
+ * @param total Total curve arc length
+ * @param progress Travel progress in [0, 1]
+ * @param slim Whether to use a compact trail
+ * @returns Head and tail arc-length parameters
  */
 export function computeCometTailGeometry(
   total: number,
@@ -585,13 +579,13 @@ export function computeCometTailGeometry(
 }
 
 /**
- * 在曲线上绘制原版渐变拖尾彗星与高亮核心头点
- * @param ctx 画布二维绘图上下文
- * @param pts 曲线点列
- * @param progress 零到一的行进进度
- * @param color 彗星主色十六进制值
- * @param reverse 是否沿曲线反向行进
- * @param slim 是否使用紧凑尾迹
+ * Draw a gradient-tailed comet with a bright core head along a curve
+ * @param ctx 2D canvas rendering context
+ * @param pts Curve points
+ * @param progress Travel progress in [0, 1]
+ * @param color Comet hex accent color
+ * @param reverse Whether to travel in reverse along the curve
+ * @param slim Whether to use a compact trail
  */
 export function drawTopologyComet(
   ctx: CanvasRenderingContext2D,
@@ -654,7 +648,7 @@ export const DEFAULT_FLIGHT_TIMING = {
   tBack2: 480,
 } as const;
 
-/** 生成上游服务在画布中的唯一作用域键 */
+/** Build the unique canvas scope key for an upstream service */
 export function getServerKey(srv: {
   scopedId?: string | null;
   scope: string;
@@ -664,13 +658,13 @@ export function getServerKey(srv: {
   return srv.scopedId || `${srv.scope}/${srv.rawName || srv.id}`;
 }
 
-/** 剥离事件 ID 中的 `@<project>` 后缀以匹配聚合节点 */
+/** Strip the `@<project>` suffix from an event ID to match aggregated client nodes */
 export function stripClientScope(clientId: string): string {
   const idx = clientId.indexOf('@');
   return idx >= 0 ? clientId.slice(0, idx) : clientId;
 }
 
-/** 从 `<client>@<project>` 事件 ID 中提取项目作用域标识 */
+/** Extract the project scope identifier from a `<client>@<project>` event ID */
 export function extractClientScopeProject(clientId?: string | null): string | null {
   if (!clientId) return null;
   const idx = clientId.indexOf('@');
@@ -680,45 +674,45 @@ export function extractClientScopeProject(clientId?: string | null): string | nu
 }
 
 export interface FlightJobBase {
-  // 任务唯一标识
+  // Unique task identifier
   id: string;
-  // 客户端节点标识
+  // Client node identifier
   clientId: string;
-  // 客户端展示名称
+  // Client display name
   clientName: string;
-  // 客户端主题十六进制色值
+  // Client hex accent color
   clientColorHex: string;
-  // 上游服务原始名称
+  // Raw upstream service name
   serverLabel: string | null;
-  // 目标工具名称
+  // Target tool name
   toolName: string;
-  // 动画起点时间戳
+  // Animation start timestamp
   start: number;
-  // 进站耗时毫秒
+  // Inbound leg duration in ms
   tIn: number;
-  // 中心微顿耗时毫秒
+  // Center hub dwell duration in ms
   tHub: number;
-  // 出站耗时毫秒
+  // Outbound leg duration in ms
   tOut: number;
-  // 最短执行脉冲毫秒
+  // Minimum execution pulse duration in ms
   minExec: number;
-  // 回程首段耗时毫秒
+  // Return leg first-half duration in ms
   tBack1: number;
-  // 中心回执微顿毫秒
+  // Center hub return dwell duration in ms
   tBackHub: number;
-  // 回程末段耗时毫秒
+  // Return leg final-half duration in ms
   tBack2: number;
-  // 是否被策略拦截
+  // Whether blocked by policy
   blocked: boolean;
-  // 是否预览回放
+  // Whether this is a preview replay
   preview: boolean;
-  // 调用是否已完成
+  // Whether the call has completed
   finished: boolean;
-  // 调用是否成功
+  // Whether the call succeeded
   ok: boolean;
-  // 调用总耗时毫秒
+  // Total call duration in ms
   durationMs: number;
-  // 完成时刻相对起点偏移毫秒
+  // Completion offset from start in ms
   finishedElapsed: number | null;
 }
 
@@ -741,7 +735,7 @@ export type FlightBeatEvaluation =
     }
   | { kind: 'ripple-tail'; elapsed: number; hubInSec: number | null; hubBackSec: number | null };
 
-/** 推进超时未回执任务并计算当前帧所处 7 拍阶段 */
+/** Advance timed-out pending tasks and compute the current 7-beat phase for this frame */
 export function evaluateFlightBeat(
   job: FlightJobBase,
   now: number,
@@ -846,41 +840,41 @@ export function evaluateFlightBeat(
 }
 
 export interface FlightNodeBinding {
-  // 进站曲线点列
+  // Inbound curve points
   inPts: Point[] | null;
-  // 出站曲线点列
+  // Outbound curve points
   outPts: Point[] | null;
-  // 关联节点连接断开标记
+  // Disconnected node link flag
   disconnected?: boolean;
-  // 客户端卡片节点
+  // Client card DOM element
   clientCard?: HTMLElement;
-  // 客户端接线点节点
+  // Client port dot DOM element
   clientPort?: HTMLElement;
-  // 客户端耗时文本节点
+  // Client duration text DOM element
   clientStat?: HTMLElement;
-  // 客户端耗时默认原值
+  // Client default duration text
   baseClientStatText?: string;
-  // 客户端耗时默认悬浮提示
+  // Client default duration tooltip
   baseClientStatTitle?: string;
-  // 服务端卡片节点
+  // Service card DOM element
   serverCard?: HTMLElement;
-  // 服务端接线点节点
+  // Service port dot DOM element
   serverPort?: HTMLElement;
-  // 服务端工具标签节点
+  // Service tool label DOM element
   serverChip?: HTMLElement;
-  // 服务端耗时文本节点
+  // Service duration text DOM element
   serverStat?: HTMLElement;
-  // 服务端工具标签默认原值
+  // Service default tool label text
   baseChipText: string;
-  // 服务端执行态工具标签文本
+  // Service active-execution tool label text
   activeChipLabel: string;
-  // 服务端耗时默认原值
+  // Service default duration text
   baseStatText?: string;
-  // 服务端耗时默认悬浮提示
+  // Service default duration tooltip
   baseStatTitle?: string;
-  // 服务端高亮十六进制色值
+  // Service highlight hex color
   serverColorHex: string;
-  // 展开分组外框高亮回调
+  // Expanded project group container highlight callback
   highlightGroupWrap?: (color: string) => void;
 }
 
@@ -892,9 +886,9 @@ export interface RenderTopologyFlightsParams<T extends FlightJobBase> {
   hubCircle?: HTMLElement | null;
   hubTag?: HTMLElement | null;
   footLog?: HTMLElement | null;
-  // 底栏日志默认还原文本
+  // Default footer log text to restore
   baseFootText?: string;
-  // 底栏日志默认悬浮提示
+  // Default footer log tooltip to restore
   baseFootTitle?: string;
   isDark: boolean;
   errColor: string;
@@ -903,7 +897,7 @@ export interface RenderTopologyFlightsParams<T extends FlightJobBase> {
   resolveBinding: (job: T) => FlightNodeBinding;
 }
 
-/** 渲染双画布共享的 7 拍光束状态机、节点反馈与中心浮标 */
+/** Render the shared 7-beat beam state machine, node feedback, and hub badge across both canvases */
 export function renderTopologyFlights<T extends FlightJobBase>(
   params: RenderTopologyFlightsParams<T>,
 ): { showTag: boolean; tagText: string; tagColor: string } {
@@ -956,7 +950,7 @@ export function renderTopologyFlights<T extends FlightJobBase>(
     }
   };
 
-  // 倒序清理已结束或断开任务并还原节点文本
+  // Clean up finished or disconnected tasks in reverse order and restore node text
   const activeEntries: Array<{
     job: T;
     beat: Exclude<FlightBeatEvaluation, { kind: 'expired' }>;
@@ -1017,7 +1011,7 @@ export function renderTopologyFlights<T extends FlightJobBase>(
     return { job, beat, binding, cCol, sCol, cWireCol, sWireCol, hasActivePath };
   });
 
-  // 绘制全部活跃调用的端到端高亮连线与端口反馈
+  // Draw end-to-end highlighted edges and port feedback for all active calls
   for (const entry of preparedEntries) {
     if (!entry.hasActivePath) continue;
     const { job, binding, sCol, cWireCol, sWireCol } = entry;
@@ -1044,44 +1038,62 @@ export function renderTopologyFlights<T extends FlightJobBase>(
   let tagText = '';
   let tagColor = defaultTagColor;
 
-  // 在完整高亮连线上叠加彗星粒子、中心波纹与状态文本
+  const setClientStat = (binding: FlightNodeBinding, text: string, title = '') => {
+    if (!binding.clientStat) return;
+    setFlightSlotText(binding.clientStat, text);
+    binding.clientStat.title = title;
+  };
+  const setFoot = (text: string, exactMs?: string) => {
+    if (!footLog) return;
+    setFlightSlotText(footLog, text);
+    footLog.title = exactMs
+      ? translate('overview.topology.exactDuration', { summary: text, ms: exactMs })
+      : text;
+  };
+  const requestingLabel = translate('overview.ripple.requestingStat');
+  const blockedStatLabel = translate('overview.ripple.blockedStat');
+
   for (const entry of preparedEntries) {
     const { job, beat, binding, cCol, sCol } = entry;
-    const prefix = job.preview ? '[路由预览] ' : '';
+    const prefix = job.preview ? translate('overview.ripple.previewPrefix') : '';
+    const srvPrefix = job.serverLabel ? `${job.serverLabel}__` : '';
+    const fullTool = `${srvPrefix}${job.toolName}`;
 
     if (beat.kind === 'reduced') {
       drawHubRipples(ctx, hub, 0.12, job.blocked ? errColor : sCol, hubCircle, true);
       showTag = true;
       tagText = job.blocked
-        ? `✕ 已拦截 ${job.toolName}`
+        ? translate('overview.ripple.blockedTag', { tool: job.toolName })
         : job.finished
           ? `${job.ok ? '✓' : '✕'} ${formatDuration(job.durationMs)}`
           : `${job.serverLabel || 'gateway'} · ${job.toolName}`;
       tagColor = job.blocked ? errColor : sCol;
-      if (binding.clientStat) {
-        if (job.blocked) {
-          setFlightSlotText(binding.clientStat, '已拦截');
-          binding.clientStat.title = '';
-        } else if (job.finished) {
-          setFlightSlotText(binding.clientStat, formatDuration(job.durationMs));
-          binding.clientStat.title = formatDurationExactMs(job.durationMs) ?? '';
-        } else {
-          setFlightSlotText(binding.clientStat, '请求中…');
-          binding.clientStat.title = '';
-        }
+      if (job.blocked) {
+        setClientStat(binding, blockedStatLabel);
+      } else if (job.finished) {
+        setClientStat(
+          binding,
+          formatDuration(job.durationMs),
+          formatDurationExactMs(job.durationMs) ?? '',
+        );
+      } else {
+        setClientStat(binding, requestingLabel);
       }
-      if (footLog) {
-        const srvPrefix = job.serverLabel ? `${job.serverLabel}__` : '';
-        const logText = job.blocked
-          ? `${prefix}✕ 网关拦截 ${job.toolName}`
-          : job.finished
-            ? `${prefix}${job.ok ? '✓' : '✕'} ${job.clientName} 收到 ${srvPrefix}${job.toolName} (${formatDuration(job.durationMs)})`
-            : `${prefix}${job.clientName} → ${srvPrefix}${job.toolName}`;
-        const exactMs =
-          !job.blocked && job.finished ? formatDurationExactMs(job.durationMs) : undefined;
-        setFlightSlotText(footLog, logText);
-        footLog.title = exactMs ? `${logText} · 精确耗时 ${exactMs}` : logText;
-      }
+      const logText = job.blocked
+        ? translate('overview.ripple.blockedLog', { prefix, tool: job.toolName })
+        : job.finished
+          ? translate('overview.ripple.receivedLog', {
+              prefix,
+              mark: job.ok ? '✓' : '✕',
+              client: job.clientName,
+              tool: fullTool,
+              duration: formatDuration(job.durationMs),
+            })
+          : `${prefix}${job.clientName} → ${fullTool}`;
+      setFoot(
+        logText,
+        !job.blocked && job.finished ? formatDurationExactMs(job.durationMs) : undefined,
+      );
       continue;
     }
 
@@ -1092,66 +1104,39 @@ export function renderTopologyFlights<T extends FlightJobBase>(
       drawHubRipples(ctx, hub, beat.hubBackSec, sCol, hubCircle, false);
     }
 
-    const srvPrefix = job.serverLabel ? `${job.serverLabel}__` : '';
-
     if (beat.kind === 'in') {
       if (binding.inPts) drawTopologyComet(ctx, binding.inPts, beat.progress, cCol, false);
-      if (binding.clientStat) {
-        setFlightSlotText(binding.clientStat, '请求中…');
-        binding.clientStat.title = '';
-      }
-      if (footLog) {
-        const text = `${prefix}${job.clientName} → /gateway`;
-        setFlightSlotText(footLog, text);
-        footLog.title = text;
-      }
+      setClientStat(binding, requestingLabel);
+      setFoot(`${prefix}${job.clientName} → /gateway`);
     } else if (beat.kind === 'hub') {
-      if (binding.clientStat) {
-        setFlightSlotText(binding.clientStat, '请求中…');
-        binding.clientStat.title = '';
-      }
+      setClientStat(binding, requestingLabel);
       showTag = true;
       tagText = job.blocked
-        ? `拦截 · ${job.toolName}`
+        ? translate('overview.ripple.hubBlockedTag', { tool: job.toolName })
         : job.serverLabel
           ? `${job.serverLabel} · ${job.toolName}`
           : job.toolName;
       tagColor = cCol;
-      if (footLog) {
-        const text = job.blocked
-          ? `${prefix}✕ 网关拦截 ${srvPrefix}${job.toolName}`
-          : `${prefix}Zevan 路由 → ${srvPrefix}${job.toolName}`;
-        setFlightSlotText(footLog, text);
-        footLog.title = text;
-      }
+      setFoot(
+        job.blocked
+          ? translate('overview.ripple.blockedLog', { prefix, tool: fullTool })
+          : translate('overview.ripple.routingLog', { prefix, tool: fullTool }),
+      );
     } else if (beat.kind === 'blocked') {
       showTag = true;
-      tagText = `✕ 已拦截 ${job.toolName}`;
+      tagText = translate('overview.ripple.blockedTag', { tool: job.toolName });
       tagColor = errColor;
-      if (binding.clientStat) {
-        setFlightSlotText(binding.clientStat, '已拦截');
-        binding.clientStat.title = '';
-      }
+      setClientStat(binding, blockedStatLabel);
     } else if (beat.kind === 'out') {
       if (binding.outPts) drawTopologyComet(ctx, binding.outPts, beat.progress, sCol, false);
-      if (binding.clientStat) {
-        setFlightSlotText(binding.clientStat, '请求中…');
-        binding.clientStat.title = '';
-      }
+      setClientStat(binding, requestingLabel);
       showTag = true;
       tagText = job.serverLabel ? `${job.serverLabel} · ${job.toolName}` : job.toolName;
       tagColor = sCol;
-      if (footLog) {
-        const text = `${prefix}Zevan 路由 → ${srvPrefix}${job.toolName}`;
-        setFlightSlotText(footLog, text);
-        footLog.title = text;
-      }
+      setFoot(translate('overview.ripple.routingLog', { prefix, tool: fullTool }));
     } else if (beat.kind === 'exec') {
       const formattedLive = formatDuration(beat.liveMs);
-      if (binding.clientStat) {
-        setFlightSlotText(binding.clientStat, '请求中…');
-        binding.clientStat.title = '';
-      }
+      setClientStat(binding, requestingLabel);
       if (binding.serverChip) {
         setFlightSlotText(binding.serverChip, `▶ ${binding.activeChipLabel}`);
         binding.serverChip.style.backgroundColor = withHexAlpha(sCol, isDark ? '38' : '22');
@@ -1162,17 +1147,17 @@ export function renderTopologyFlights<T extends FlightJobBase>(
         setFlightSlotText(binding.serverStat, formattedLive);
         binding.serverStat.title = formatDurationExactMs(beat.liveMs) ?? '';
       }
-      if (footLog) {
-        const text = `${prefix}${job.serverLabel || 'gateway'} 执行 ${job.toolName} · ${formattedLive}`;
-        setFlightSlotText(footLog, text);
-        footLog.title = text;
-      }
+      setFoot(
+        translate('overview.ripple.executingLog', {
+          prefix,
+          server: job.serverLabel || 'gateway',
+          tool: job.toolName,
+          duration: formattedLive,
+        }),
+      );
     } else if (beat.kind === 'back1') {
       if (binding.outPts) drawTopologyComet(ctx, binding.outPts, beat.progress, sCol, true);
-      if (binding.clientStat) {
-        setFlightSlotText(binding.clientStat, '请求中…');
-        binding.clientStat.title = '';
-      }
+      setClientStat(binding, requestingLabel);
       if (binding.serverChip) {
         setFlightSlotText(
           binding.serverChip,
@@ -1187,10 +1172,7 @@ export function renderTopologyFlights<T extends FlightJobBase>(
         binding.serverStat.title = formatDurationExactMs(job.durationMs) ?? '';
       }
     } else if (beat.kind === 'back-hub') {
-      if (binding.clientStat) {
-        setFlightSlotText(binding.clientStat, '请求中…');
-        binding.clientStat.title = '';
-      }
+      setClientStat(binding, requestingLabel);
       showTag = true;
       tagText = `${job.ok ? '✓' : '✕'} ${formatDuration(job.durationMs)}`;
       tagColor = sCol;
@@ -1198,15 +1180,17 @@ export function renderTopologyFlights<T extends FlightJobBase>(
       const formattedDuration = formatDuration(job.durationMs);
       const exactDuration = formatDurationExactMs(job.durationMs);
       if (binding.inPts) drawTopologyComet(ctx, binding.inPts, beat.progress, cCol, true);
-      if (binding.clientStat) {
-        setFlightSlotText(binding.clientStat, formattedDuration);
-        binding.clientStat.title = exactDuration ?? '';
-      }
-      if (footLog) {
-        const text = `${prefix}${job.ok ? '✓' : '✕'} ${job.clientName} 收到 ${srvPrefix}${job.toolName} (${formattedDuration})`;
-        setFlightSlotText(footLog, text);
-        footLog.title = exactDuration ? `${text} · 精确耗时 ${exactDuration}` : text;
-      }
+      setClientStat(binding, formattedDuration, exactDuration ?? '');
+      setFoot(
+        translate('overview.ripple.receivedLog', {
+          prefix,
+          mark: job.ok ? '✓' : '✕',
+          client: job.clientName,
+          tool: fullTool,
+          duration: formattedDuration,
+        }),
+        exactDuration,
+      );
     }
   }
 

@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Zevan · 端口冲突诊断</title>
+    <title>Zevan · Port Conflict Diagnostics</title>
     <script>
       (() => {
         const media = window.matchMedia('(prefers-color-scheme: dark)');
@@ -26,11 +26,11 @@
 
       :root {
         --zv-font-sans:
-          "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC",
-          -apple-system, BlinkMacSystemFont, sans-serif;
+          "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial,
+          "Noto Sans", sans-serif;
         --zv-font-mono:
           "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Consolas,
-          "Microsoft YaHei UI", monospace;
+          monospace;
         --zv-stage: #f6f7f8;
         --zv-card: #ffffff;
         --zv-card-elevated: #ffffff;
@@ -55,6 +55,30 @@
           0 16px 36px -14px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(17, 18, 20, 0.08);
         --zv-tip-shadow:
           0 8px 22px -6px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(17, 18, 20, 0.08);
+      }
+
+      html[lang="zh-CN"] {
+        --zv-font-sans:
+          "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC",
+          -apple-system, BlinkMacSystemFont, sans-serif;
+      }
+
+      html[lang="zh-TW"] {
+        --zv-font-sans:
+          "Microsoft JhengHei UI", "Microsoft JhengHei", "PingFang TC", "Noto Sans CJK TC",
+          -apple-system, BlinkMacSystemFont, sans-serif;
+      }
+
+      html[lang="ja"] {
+        --zv-font-sans:
+          "Yu Gothic UI", "Meiryo", "Hiragino Sans", "Noto Sans CJK JP",
+          -apple-system, BlinkMacSystemFont, sans-serif;
+      }
+
+      html[lang="ko"] {
+        --zv-font-sans:
+          "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans CJK KR",
+          -apple-system, BlinkMacSystemFont, sans-serif;
       }
 
       html.dark {
@@ -108,7 +132,7 @@
 
       .port-win {
         width: 100%;
-        max-width: 420px;
+        max-width: 464px;
         background: var(--zv-card-elevated);
         border: 1px solid var(--zv-border-strong);
         border-radius: 12px;
@@ -171,9 +195,10 @@
       }
 
       .head-title {
-        font-size: 14.5px;
+        font-size: 14px;
         font-weight: 650;
         color: var(--zv-fg);
+        min-width: 0;
       }
 
       .zv-badge {
@@ -309,7 +334,8 @@
       .info-tip {
         bottom: calc(100% + 6px);
         left: -6px;
-        width: 288px;
+        width: 280px;
+        max-width: calc(100vw - 64px);
         transform: translateY(3px);
       }
 
@@ -379,6 +405,7 @@
         line-height: 1.35;
         color: var(--zv-danger);
         display: none;
+        word-break: break-word;
       }
 
       .err-line.visible {
@@ -389,7 +416,8 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 10px;
+        flex-wrap: wrap;
+        gap: 8px;
         padding: 11px 20px;
         background: var(--zv-card-subtle);
         border-top: 1px solid var(--zv-border);
@@ -400,7 +428,9 @@
       .foot-right {
         display: flex;
         align-items: center;
+        flex-wrap: wrap;
         gap: 7px;
+        margin-left: auto;
       }
 
       .zv-btn {
@@ -499,26 +529,24 @@
                   />
                 </svg>
               </span>
-              <strong class="head-title" id="conflictTitle">
-                端口 <span class="mono" id="conflictPort">18765</span> 已被占用
-              </strong>
+              <strong class="head-title" id="conflictTitle"></strong>
             </div>
-            <span class="zv-badge danger">冲突</span>
+            <span class="zv-badge danger" id="conflictBadge"></span>
           </div>
 
           <div class="proc-wrap">
             <div class="proc-bar" id="procBar">
               <div class="proc-left">
-                <span class="proc-label">占用进程</span>
-                <strong class="proc-name mono trunc" id="procName">正在检测…</strong>
+                <span class="proc-label" id="procLabel"></span>
+                <strong class="proc-name mono trunc" id="procName"></strong>
                 <span class="zv-badge mono pid-badge" id="procPidBadge" style="display: none"></span>
               </div>
               <button
                 type="button"
                 class="zv-btn icon ghost"
                 id="copyProcBtn"
-                aria-label="复制占用进程信息"
-                title="复制进程信息"
+                aria-label="Copy process details"
+                title="Copy process details"
                 disabled
               >
                 <svg
@@ -556,12 +584,13 @@
 
           <div class="port-section">
             <div class="label-row">
-              <label class="field-label" for="portCustomInput">改用新端口</label>
+              <label class="field-label" id="newPortLabel" for="portCustomInput"></label>
               <span class="info-anchor">
                 <button
                   type="button"
                   class="info-btn"
-                  aria-label="查看新端口保存说明"
+                  id="portInfoBtn"
+                  aria-label="Port save details"
                   aria-describedby="portInfoTip"
                 >
                   <svg
@@ -579,9 +608,7 @@
                     <circle cx="12" cy="8.2" r="0.7" fill="currentColor" stroke="none" />
                   </svg>
                 </button>
-                <span class="tooltip-card info-tip" id="portInfoTip" role="tooltip">
-                  保存后更新 <code class="mono">~/.zevan/config.json</code> 监听地址；已接入客户端需同步更新端口
-                </span>
+                <span class="tooltip-card info-tip" id="portInfoTip" role="tooltip"></span>
               </span>
             </div>
 
@@ -594,7 +621,7 @@
                 inputmode="numeric"
                 autocomplete="off"
                 spellcheck="false"
-                placeholder="输入新端口号"
+                placeholder=""
               />
             </div>
 
@@ -603,10 +630,10 @@
         </div>
 
         <div class="win-foot">
-          <button type="button" class="zv-btn ghost" id="portQuitBtn">退出</button>
+          <button type="button" class="zv-btn ghost" id="portQuitBtn"></button>
           <div class="foot-right">
-            <button type="button" class="zv-btn" id="portRetryBtn">重试</button>
-            <button type="button" class="zv-btn primary" id="portSaveBtn">新端口启动</button>
+            <button type="button" class="zv-btn" id="portRetryBtn"></button>
+            <button type="button" class="zv-btn primary" id="portSaveBtn"></button>
           </div>
         </div>
       </section>
@@ -616,15 +643,315 @@
       (() => {
         'use strict';
 
-        const invoke = (cmd, args) => {
-          const core = window.__TAURI__ && window.__TAURI__.core;
-          if (!core || typeof core.invoke !== 'function') {
-            return Promise.reject(new Error('桌面通信通道尚未就绪'));
-          }
-          return core.invoke(cmd, args);
+        const MESSAGES = {
+          en: {
+            windowTitle: 'Zevan · Port Conflict Diagnostics',
+            titlePrefix: 'Port ',
+            titleSuffix: ' is already in use',
+            badge: 'Conflict',
+            procLabel: 'Process',
+            detecting: 'Detecting…',
+            restrictedProc: 'System or restricted process',
+            copyAria: 'Copy occupying process details',
+            copyTitle: 'Copy process details',
+            cmdPrefix: 'Command: ',
+            cmdRestricted: 'Restricted permissions; unable to read full command line',
+            newPortLabel: 'Use a new port',
+            infoAria: 'Port configuration details',
+            infoBefore: 'Updates the listen address in ',
+            infoAfter: '; connected clients must also update their port.',
+            placeholder: 'Enter a new port (1024–65535)',
+            quit: 'Quit',
+            retry: 'Retry',
+            save: 'Start on new port',
+            ipcNotReady: 'Desktop IPC bridge is not ready yet',
+            errInvalidPort: 'Please enter a valid port number between 1024 and 65535.',
+            errSamePort: (p) => `Port ${p} is already in use; please enter another port.`,
+            errPortInUse: (p) => `Port ${p} is already in use by another process.`,
+            errStillInUse: (p, pid) =>
+              pid
+                ? `Port ${p} is still in use (PID ${pid}). Free it and retry, or choose a new port.`
+                : `Port ${p} is still in use. Free it and retry, or choose a new port.`,
+            errBindFailed: (p, detail) => `Unable to bind port ${p}: ${detail}`,
+            errStartFailed: (detail) => `Failed to start gateway: ${detail}`,
+            errQuitting: 'Application is quitting.',
+          },
+          'zh-CN': {
+            windowTitle: 'Zevan · 端口冲突诊断',
+            titlePrefix: '端口 ',
+            titleSuffix: ' 已被占用',
+            badge: '冲突',
+            procLabel: '占用进程',
+            detecting: '正在检测…',
+            restrictedProc: '系统或其他权限受限进程',
+            copyAria: '复制占用进程信息',
+            copyTitle: '复制进程信息',
+            cmdPrefix: '命令行：',
+            cmdRestricted: '权限受限，无法读取完整命令行路径',
+            newPortLabel: '改用新端口',
+            infoAria: '查看新端口保存说明',
+            infoBefore: '保存后更新 ',
+            infoAfter: ' 监听地址；已接入客户端需同步更新端口。',
+            placeholder: '输入新端口号',
+            quit: '退出',
+            retry: '重试',
+            save: '新端口启动',
+            ipcNotReady: '桌面通信通道尚未就绪',
+            errInvalidPort: '请输入 1024–65535 之间的有效端口号',
+            errSamePort: (p) => `端口 ${p} 当前已被占用，请输入其他有效端口`,
+            errPortInUse: (p) => `端口 ${p} 已被其他进程占用，请输入其他有效端口`,
+            errStillInUse: (p, pid) =>
+              pid
+                ? `端口 ${p} 仍被占用（PID ${pid}），请释放后重试或改用新端口`
+                : `端口 ${p} 仍被占用，请释放后重试或改用新端口`,
+            errBindFailed: (p, detail) => `无法绑定端口 ${p}：${detail}`,
+            errStartFailed: (detail) => `启动网关失败：${detail}`,
+            errQuitting: '应用正在退出',
+          },
+          'zh-TW': {
+            windowTitle: 'Zevan · 連接埠衝突診斷',
+            titlePrefix: '連接埠 ',
+            titleSuffix: ' 已被佔用',
+            badge: '衝突',
+            procLabel: '佔用程序',
+            detecting: '正在偵測…',
+            restrictedProc: '系統或其他權限受限處理程序',
+            copyAria: '複製佔用處理程序資訊',
+            copyTitle: '複製處理程序資訊',
+            cmdPrefix: '命令列：',
+            cmdRestricted: '權限受限，無法讀取完整命令列路徑',
+            newPortLabel: '改用新連接埠',
+            infoAria: '查看新連接埠儲存說明',
+            infoBefore: '儲存後更新 ',
+            infoAfter: ' 監聽位址；已連線的用戶端須同步更新連接埠。',
+            placeholder: '輸入新連接埠號',
+            quit: '結束',
+            retry: '重試',
+            save: '以新連接埠啟動',
+            ipcNotReady: '桌面通訊通道尚未就緒',
+            errInvalidPort: '請輸入 1024–65535 之間的有效連接埠號',
+            errSamePort: (p) => `連接埠 ${p} 目前已被佔用，請輸入其他有效連接埠`,
+            errPortInUse: (p) => `連接埠 ${p} 已被其他處理程序佔用，請輸入其他有效連接埠`,
+            errStillInUse: (p, pid) =>
+              pid
+                ? `連接埠 ${p} 仍被佔用（PID ${pid}），請釋放後重試或改用新連接埠`
+                : `連接埠 ${p} 仍被佔用，請釋放後重試或改用新連接埠`,
+            errBindFailed: (p, detail) => `無法繫結連接埠 ${p}：${detail}`,
+            errStartFailed: (detail) => `啟動閘道失敗：${detail}`,
+            errQuitting: '應用程式正在結束',
+          },
+          ja: {
+            windowTitle: 'Zevan · ポート競合の診断',
+            titlePrefix: 'ポート ',
+            titleSuffix: ' は使用中です',
+            badge: '競合',
+            procLabel: '使用プロセス',
+            detecting: '検出中…',
+            restrictedProc: 'システムまたは権限が制限されたプロセス',
+            copyAria: '使用プロセスの情報をコピー',
+            copyTitle: 'プロセス情報をコピー',
+            cmdPrefix: 'コマンド: ',
+            cmdRestricted: '権限が不足しているため完全なコマンドラインを取得できません',
+            newPortLabel: '別のポートを使用',
+            infoAria: 'ポート保存の詳細',
+            infoBefore: '保存すると ',
+            infoAfter: ' のリッスンアドレスが更新されます。接続済みクライアント側も更新してください。',
+            placeholder: '新しいポート番号 (1024–65535)',
+            quit: '終了',
+            retry: '再試行',
+            save: '新ポートで起動',
+            ipcNotReady: 'デスクトップ通信チャネルの準備ができていません',
+            errInvalidPort: '1024〜65535 の有効なポート番号を入力してください',
+            errSamePort: (p) => `ポート ${p} は現在使用中です。別のポートを入力してください`,
+            errPortInUse: (p) => `ポート ${p} は他のプロセスで使用中です。別のポートを入力してください`,
+            errStillInUse: (p, pid) =>
+              pid
+                ? `ポート ${p} はまだ使用中です (PID ${pid})。解放して再試行するか別のポートを指定してください`
+                : `ポート ${p} はまだ使用中です。解放して再試行するか別のポートを指定してください`,
+            errBindFailed: (p, detail) => `ポート ${p} にバインドできません: ${detail}`,
+            errStartFailed: (detail) => `ゲートウェイの起動に失敗しました: ${detail}`,
+            errQuitting: 'アプリを終了しています',
+          },
+          ko: {
+            windowTitle: 'Zevan · 포트 충돌 진단',
+            titlePrefix: '포트 ',
+            titleSuffix: ' 이(가) 이미 사용 중입니다',
+            badge: '충돌',
+            procLabel: '점유 프로세스',
+            detecting: '감지 중…',
+            restrictedProc: '시스템 또는 권한이 제한된 프로세스',
+            copyAria: '점유 프로세스 정보 복사',
+            copyTitle: '프로세스 정보 복사',
+            cmdPrefix: '명령줄: ',
+            cmdRestricted: '권한이 제한되어 전체 명령줄을 읽을 수 없습니다',
+            newPortLabel: '새 포트 사용',
+            infoAria: '포트 저장 안내',
+            infoBefore: '저장 시 ',
+            infoAfter: ' 의 수신 주소가 갱신됩니다. 연결된 클라이언트 포트도 함께 변경하세요.',
+            placeholder: '새 포트 번호 입력 (1024–65535)',
+            quit: '종료',
+            retry: '다시 시도',
+            save: '새 포트로 시작',
+            ipcNotReady: '데스크톱 통신 채널이 아직 준비되지 않았습니다',
+            errInvalidPort: '1024–65535 사이의 올바른 포트 번호를 입력하세요',
+            errSamePort: (p) => `포트 ${p}은(는) 현재 사용 중입니다. 다른 포트를 입력하세요`,
+            errPortInUse: (p) => `포트 ${p}은(는) 다른 프로세스에서 사용 중입니다`,
+            errStillInUse: (p, pid) =>
+              pid
+                ? `포트 ${p}이(가) 여전히 사용 중입니다 (PID ${pid}). 해제 후 다시 시도하거나 새 포트를 사용하세요`
+                : `포트 ${p}이(가) 여전히 사용 중입니다. 해제 후 다시 시도하거나 새 포트를 사용하세요`,
+            errBindFailed: (p, detail) => `포트 ${p} 바인딩 실패: ${detail}`,
+            errStartFailed: (detail) => `게이트웨이 시작 실패: ${detail}`,
+            errQuitting: '앱을 종료하는 중입니다',
+          },
+          de: {
+            windowTitle: 'Zevan · Portkonflikt-Diagnose',
+            titlePrefix: 'Port ',
+            titleSuffix: ' wird bereits verwendet',
+            badge: 'Konflikt',
+            procLabel: 'Prozess',
+            detecting: 'Wird erkannt…',
+            restrictedProc: 'System- oder eingeschränkter Prozess',
+            copyAria: 'Prozessdetails kopieren',
+            copyTitle: 'Prozessdetails kopieren',
+            cmdPrefix: 'Befehl: ',
+            cmdRestricted: 'Eingeschränkte Rechte; vollständige Befehlszeile nicht lesbar',
+            newPortLabel: 'Neuen Port verwenden',
+            infoAria: 'Hinweise zur Port-Speicherung',
+            infoBefore: 'Aktualisiert die Listen-Adresse in ',
+            infoAfter: '; verbundene Clients müssen den Port ebenfalls anpassen.',
+            placeholder: 'Neuen Port eingeben (1024–65535)',
+            quit: 'Beenden',
+            retry: 'Erneut prüfen',
+            save: 'Mit neuem Port starten',
+            ipcNotReady: 'Desktop-IPC-Kanal ist noch nicht bereit',
+            errInvalidPort: 'Bitte einen gültigen Port zwischen 1024 und 65535 eingeben.',
+            errSamePort: (p) => `Port ${p} ist bereits belegt; bitte einen anderen Port wählen.`,
+            errPortInUse: (p) => `Port ${p} wird bereits von einem anderen Prozess belegt.`,
+            errStillInUse: (p, pid) =>
+              pid
+                ? `Port ${p} ist weiterhin belegt (PID ${pid}). Bitte freigeben oder neuen Port wählen.`
+                : `Port ${p} ist weiterhin belegt. Bitte freigeben oder neuen Port wählen.`,
+            errBindFailed: (p, detail) => `Port ${p} konnte nicht gebunden werden: ${detail}`,
+            errStartFailed: (detail) => `Gateway konnte nicht gestartet werden: ${detail}`,
+            errQuitting: 'Anwendung wird beendet.',
+          },
+          fr: {
+            windowTitle: 'Zevan · Diagnostic de conflit de port',
+            titlePrefix: 'Le port ',
+            titleSuffix: ' est déjà utilisé',
+            badge: 'Conflit',
+            procLabel: 'Processus',
+            detecting: 'Détection…',
+            restrictedProc: 'Processus système ou à accès restreint',
+            copyAria: 'Copier les informations du processus',
+            copyTitle: 'Copier les infos du processus',
+            cmdPrefix: 'Commande : ',
+            cmdRestricted: 'Permissions restreintes ; impossible de lire la ligne de commande',
+            newPortLabel: 'Utiliser un autre port',
+            infoAria: 'Détails sur le changement de port',
+            infoBefore: 'Met à jour l’adresse d’écoute dans ',
+            infoAfter: ' ; les clients connectés devront aussi changer de port.',
+            placeholder: 'Nouveau port (1024–65535)',
+            quit: 'Quitter',
+            retry: 'Réessayer',
+            save: 'Démarrer sur ce port',
+            ipcNotReady: 'Le canal IPC du bureau n’est pas encore prêt',
+            errInvalidPort: 'Veuillez saisir un port valide entre 1024 et 65535.',
+            errSamePort: (p) => `Le port ${p} est déjà utilisé ; saisissez un autre port.`,
+            errPortInUse: (p) => `Le port ${p} est déjà utilisé par un autre processus.`,
+            errStillInUse: (p, pid) =>
+              pid
+                ? `Le port ${p} est toujours utilisé (PID ${pid}). Libérez-le ou choisissez un autre port.`
+                : `Le port ${p} est toujours utilisé. Libérez-le ou choisissez un autre port.`,
+            errBindFailed: (p, detail) => `Impossible de lier le port ${p} : ${detail}`,
+            errStartFailed: (detail) => `Échec du démarrage de la passerelle : ${detail}`,
+            errQuitting: 'Fermeture de l’application en cours.',
+          },
+          es: {
+            windowTitle: 'Zevan · Diagnóstico de conflicto de puerto',
+            titlePrefix: 'El puerto ',
+            titleSuffix: ' ya está en uso',
+            badge: 'Conflicto',
+            procLabel: 'Proceso',
+            detecting: 'Detectando…',
+            restrictedProc: 'Proceso del sistema o con permisos restringidos',
+            copyAria: 'Copiar información del proceso',
+            copyTitle: 'Copiar info del proceso',
+            cmdPrefix: 'Comando: ',
+            cmdRestricted: 'Permisos restringidos; no se puede leer la línea de comandos',
+            newPortLabel: 'Usar un puerto nuevo',
+            infoAria: 'Detalles sobre el cambio de puerto',
+            infoBefore: 'Actualiza la dirección de escucha en ',
+            infoAfter: '; los clientes conectados también deben actualizar el puerto.',
+            placeholder: 'Nuevo puerto (1024–65535)',
+            quit: 'Salir',
+            retry: 'Reintentar',
+            save: 'Iniciar en nuevo puerto',
+            ipcNotReady: 'El canal IPC de escritorio aún no está listo',
+            errInvalidPort: 'Introduce un puerto válido entre 1024 y 65535.',
+            errSamePort: (p) => `El puerto ${p} ya está en uso; introduce otro puerto.`,
+            errPortInUse: (p) => `El puerto ${p} ya está ocupado por otro proceso.`,
+            errStillInUse: (p, pid) =>
+              pid
+                ? `El puerto ${p} sigue en uso (PID ${pid}). Libéralo o elige otro puerto.`
+                : `El puerto ${p} sigue en uso. Libéralo o elige otro puerto.`,
+            errBindFailed: (p, detail) => `No se pudo enlazar el puerto ${p}: ${detail}`,
+            errStartFailed: (detail) => `Error al iniciar la pasarela: ${detail}`,
+            errQuitting: 'La aplicación se está cerrando.',
+          },
         };
 
-        const elPort = document.getElementById('conflictPort');
+        function parseLocaleSubtags(raw) {
+          if (!raw || typeof raw !== 'string') return [];
+          const trimmed = raw.trim();
+          if (!trimmed) return [];
+          const base = (trimmed.split(/[.@]/)[0] || '').trim().replace(/_/g, '-').toLowerCase();
+          if (!base || base === 'c' || base === 'posix') return [];
+          return base.split('-').filter(Boolean);
+        }
+
+        function normalizeClientLocale(raw) {
+          const tags = parseLocaleSubtags(raw);
+          const primary = tags[0];
+          if (primary === 'zh') {
+            return tags.slice(1).some((t) => t === 'hant' || t === 'tw' || t === 'hk' || t === 'mo')
+              ? 'zh-TW'
+              : 'zh-CN';
+          }
+          if (primary === 'ja') return 'ja';
+          if (primary === 'ko') return 'ko';
+          if (primary === 'de') return 'de';
+          if (primary === 'fr') return 'fr';
+          if (primary === 'es') return 'es';
+          return 'en';
+        }
+
+        function detectInitialLocale() {
+          const candidates = [];
+          if (Array.isArray(navigator.languages)) {
+            for (const item of navigator.languages) {
+              if (typeof item === 'string' && item.trim()) candidates.push(item);
+            }
+          }
+          if (typeof navigator.language === 'string' && navigator.language.trim()) {
+            candidates.push(navigator.language);
+          }
+          for (const raw of candidates) {
+            const primary = parseLocaleSubtags(raw)[0];
+            if (primary && /^(zh|ja|ko|de|fr|es|en)$/.test(primary)) {
+              return normalizeClientLocale(raw);
+            }
+          }
+          return 'en';
+        }
+
+        let currentLang = detectInitialLocale();
+        const tr = () => MESSAGES[currentLang] || MESSAGES.en;
+
+        const elTitle = document.getElementById('conflictTitle');
+        const elBadge = document.getElementById('conflictBadge');
+        const elProcLabel = document.getElementById('procLabel');
         const elHost = document.getElementById('listenHostPrefix');
         const elProcName = document.getElementById('procName');
         const elPidBadge = document.getElementById('procPidBadge');
@@ -632,6 +959,9 @@
         const elCopyBtn = document.getElementById('copyProcBtn');
         const elCopyIcon = document.getElementById('copyIcon');
         const elCheckIcon = document.getElementById('checkIcon');
+        const elNewPortLabel = document.getElementById('newPortLabel');
+        const elInfoBtn = document.getElementById('portInfoBtn');
+        const elInfoTip = document.getElementById('portInfoTip');
         const elInput = document.getElementById('portCustomInput');
         const elErr = document.getElementById('portErrTxt');
         const elQuit = document.getElementById('portQuitBtn');
@@ -639,9 +969,90 @@
         const elSave = document.getElementById('portSaveBtn');
 
         let currentConflictPort = 18765;
+        let lastConflictInfo = null;
         let conflictReady = false;
         let busy = false;
         let copyTimer = null;
+
+        function renderTitle(port) {
+          const t = tr();
+          elTitle.textContent = '';
+          elTitle.append(document.createTextNode(t.titlePrefix));
+          const span = document.createElement('span');
+          span.className = 'mono';
+          span.textContent = String(port);
+          elTitle.append(span);
+          elTitle.append(document.createTextNode(t.titleSuffix));
+        }
+
+        function applyLocale(lang) {
+          currentLang = MESSAGES[lang] ? lang : normalizeClientLocale(lang);
+          const t = tr();
+          document.documentElement.lang = currentLang;
+          document.title = t.windowTitle;
+          renderTitle(currentConflictPort);
+          elBadge.textContent = t.badge;
+          elProcLabel.textContent = t.procLabel;
+          if (!conflictReady) {
+            elProcName.textContent = t.detecting;
+          }
+          elCopyBtn.setAttribute('aria-label', t.copyAria);
+          elCopyBtn.title = t.copyTitle;
+          elNewPortLabel.textContent = t.newPortLabel;
+          elInfoBtn.setAttribute('aria-label', t.infoAria);
+          elInfoTip.textContent = '';
+          elInfoTip.append(document.createTextNode(t.infoBefore));
+          const code = document.createElement('code');
+          code.className = 'mono';
+          code.textContent = '~/.zevan/config.json';
+          elInfoTip.append(code);
+          elInfoTip.append(document.createTextNode(t.infoAfter));
+          elInput.placeholder = t.placeholder;
+          elQuit.textContent = t.quit;
+          elRetry.textContent = t.retry;
+          elSave.textContent = t.save;
+          if (lastConflictInfo) {
+            renderProcessInfo(lastConflictInfo);
+          }
+        }
+
+        function formatBackendError(raw) {
+          const text = typeof raw === 'string' ? raw : raw && raw.message ? raw.message : String(raw);
+          const t = tr();
+          const m = /^\[([A-Z0-9_]+)(?::([^\]]+))?\]\s*(.*)$/.exec(text.trim());
+          if (!m) return text;
+          const code = m[1];
+          const arg = m[2] || '';
+          const detail = m[3] || text;
+          switch (code) {
+            case 'PORT_INVALID':
+              return t.errInvalidPort;
+            case 'PORT_SAME':
+              return t.errSamePort(arg || currentConflictPort);
+            case 'PORT_IN_USE':
+              return t.errPortInUse(arg || currentConflictPort);
+            case 'PORT_STILL_IN_USE': {
+              const [portPart, pidPart] = arg.split(':');
+              return t.errStillInUse(portPart || currentConflictPort, pidPart || '');
+            }
+            case 'PORT_BIND_FAILED':
+              return t.errBindFailed(arg || currentConflictPort, detail);
+            case 'GATEWAY_START_FAILED':
+              return t.errStartFailed(detail);
+            case 'APP_QUITTING':
+              return t.errQuitting;
+            default:
+              return detail;
+          }
+        }
+
+        const invoke = (cmd, args) => {
+          const core = window.__TAURI__ && window.__TAURI__.core;
+          if (!core || typeof core.invoke !== 'function') {
+            return Promise.reject(new Error(tr().ipcNotReady));
+          }
+          return core.invoke(cmd, args);
+        };
 
         function setBusy(next) {
           busy = next;
@@ -664,16 +1075,12 @@
           elInput.classList.add('error');
         }
 
-        function renderConflictState(data) {
-          if (!data) return;
-          conflictReady = true;
-          elCopyBtn.disabled = busy;
-          currentConflictPort = data.port;
-          elPort.textContent = String(data.port);
-          elHost.textContent = `${data.host} :`;
-
+        function renderProcessInfo(data) {
+          const t = tr();
           const proc = data.process || {};
-          const name = proc.processName || '系统或其他权限受限进程';
+          const name = proc.restricted
+            ? t.restrictedProc
+            : proc.processName || t.restrictedProc;
           elProcName.textContent = name;
           elProcName.classList.toggle('restricted', Boolean(proc.restricted));
           elProcName.classList.toggle('mono', !proc.restricted);
@@ -687,13 +1094,30 @@
           }
 
           if (proc.commandLine) {
-            elCmdTip.textContent = `命令行：${proc.commandLine}`;
+            elCmdTip.textContent = `${t.cmdPrefix}${proc.commandLine}`;
           } else if (proc.restricted) {
-            elCmdTip.textContent = '权限受限，无法读取完整命令行路径';
+            elCmdTip.textContent = t.cmdRestricted;
           } else {
             elCmdTip.textContent = typeof proc.pid === 'number' ? `${name} (PID ${proc.pid})` : name;
           }
         }
+
+        function renderConflictState(data) {
+          if (!data) return;
+          conflictReady = true;
+          lastConflictInfo = data;
+          elCopyBtn.disabled = busy;
+          currentConflictPort = data.port;
+          elHost.textContent = `${data.host} :`;
+          if (data.resolvedLanguage) {
+            applyLocale(data.resolvedLanguage);
+          } else {
+            renderTitle(currentConflictPort);
+            renderProcessInfo(data);
+          }
+        }
+
+        applyLocale(currentLang);
 
         elInput.addEventListener('input', () => {
           if (elErr.classList.contains('visible')) {
@@ -730,12 +1154,12 @@
             if (res && !res.started) {
               if (res.info) renderConflictState(res.info);
               if (res.error) {
-                elErr.textContent = res.error;
+                elErr.textContent = formatBackendError(res.error);
                 elErr.classList.add('visible');
               }
             }
           } catch (err) {
-            elErr.textContent = String(err);
+            elErr.textContent = formatBackendError(err);
             elErr.classList.add('visible');
           } finally {
             setBusy(false);
@@ -744,20 +1168,21 @@
 
         async function submitNewPort() {
           if (busy) return;
+          const t = tr();
           const raw = elInput.value.trim();
           if (!/^\d+$/.test(raw)) {
-            showError('请输入 1024–65535 之间的有效端口号');
+            showError(t.errInvalidPort);
             elInput.focus();
             return;
           }
           const num = Number(raw);
           if (!Number.isInteger(num) || num < 1024 || num > 65535) {
-            showError('请输入 1024–65535 之间的有效端口号');
+            showError(t.errInvalidPort);
             elInput.focus();
             return;
           }
           if (num === currentConflictPort) {
-            showError(`端口 ${currentConflictPort} 当前已被占用，请输入其他有效端口`);
+            showError(t.errSamePort(currentConflictPort));
             elInput.focus();
             return;
           }
@@ -767,7 +1192,7 @@
           try {
             await invoke('save_new_gateway_port', { rawPort: raw });
           } catch (err) {
-            showError(typeof err === 'string' ? err : err && err.message ? err.message : String(err));
+            showError(formatBackendError(err));
             elInput.focus();
           } finally {
             setBusy(false);
@@ -788,7 +1213,7 @@
             elInput.focus();
           })
           .catch((err) => {
-            showError(String(err));
+            showError(formatBackendError(err));
           });
       })();
     </script>

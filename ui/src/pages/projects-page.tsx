@@ -23,6 +23,8 @@ import {
   type UpstreamSummary,
 } from '@/lib/api';
 import { getErrorMessage } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
+import { translate } from '@/lib/locale-store';
 import { readPageCache, writePageCache } from '@/lib/page-cache';
 import { resolveProjectTagStyle } from '@/lib/palette';
 import {
@@ -64,6 +66,7 @@ export function ProjectsPage({
   onOpenUpstream,
   onChanged,
 }: ProjectsPageProps) {
+  const { t, plural } = useI18n();
   const { resolved } = useTheme();
   const isDark = resolved === 'dark';
   const cachedList = readPageCache<{
@@ -110,7 +113,7 @@ export function ProjectsPage({
       if (!listMountedRef.current || seq !== listSeqRef.current) return;
       const msg = getErrorMessage(err);
       setListError(msg);
-      appToast.error('加载项目列表失败', msg);
+      appToast.error(translate('projects.list.loadFailed'), msg);
     }
   }, []);
 
@@ -157,10 +160,12 @@ export function ProjectsPage({
     <div className="min-w-0">
       {listError && !listLoaded ? (
         <section className="flex flex-col items-center justify-center gap-2.5 rounded-[11px] border border-border bg-card py-12 text-center">
-          <p className="text-[0.8125rem] font-medium text-foreground">加载项目列表失败</p>
+          <p className="text-[0.8125rem] font-medium text-foreground">
+            {t('projects.list.loadFailed')}
+          </p>
           <p className="text-[0.75rem] text-ink-3">{listError}</p>
           <Button size="sm" variant="outline" onClick={() => void loadList()}>
-            重试
+            {t('common.retry')}
           </Button>
         </section>
       ) : !listLoaded ? (
@@ -168,7 +173,7 @@ export function ProjectsPage({
           data-testid="projects-list-skeleton"
           role="status"
           aria-busy="true"
-          aria-label="正在加载项目列表"
+          aria-label={t('projects.list.loadingAria')}
           className="grid grid-cols-1 gap-3 lg:grid-cols-2"
         >
           {[0, 1, 2, 3].map((idx) => (
@@ -193,20 +198,25 @@ export function ProjectsPage({
         </div>
       ) : projects.length === 0 ? (
         <section className="flex flex-col items-center justify-center gap-3 rounded-[11px] border border-border bg-card-subtle/40 px-6 py-14 text-center">
-          <p className="text-[0.875rem] font-semibold text-foreground">暂无项目</p>
+          <p className="text-[0.875rem] font-semibold text-foreground">
+            {t('projects.list.emptyTitle')}
+          </p>
           <p className="max-w-[24rem] text-[0.75rem] leading-relaxed text-ink-3">
-            按目录隔离项目专属 MCP
+            {t('projects.list.emptyDesc')}
           </p>
           <Button size="sm" onClick={() => setCreateOpen(true)}>
             <Plus weight="bold" className="size-3.5" />
-            添加项目
+            {t('projects.list.add')}
           </Button>
         </section>
       ) : (
         <>
           <div className="mb-3 flex items-center justify-between gap-3">
             <span className="text-[0.75rem] tabular-nums text-ink-3">
-              共 {projects.length} 个项目
+              {plural(projects.length, {
+                one: t('projects.list.countOne'),
+                other: t('projects.list.countOther'),
+              })}
             </span>
             <Button
               type="button"
@@ -215,7 +225,7 @@ export function ProjectsPage({
               className="h-7 rounded-[7px] px-2.5 text-[0.71875rem]"
             >
               <Plus weight="bold" className="size-3" />
-              添加项目
+              {t('projects.list.add')}
             </Button>
           </div>
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
@@ -240,7 +250,7 @@ export function ProjectsPage({
                       className="flex h-full min-w-0 flex-col justify-between gap-3 rounded-[11px] border border-border bg-card p-4 text-left transition-colors hover:border-border-strong hover:bg-card-subtle/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer"
                     >
                       <div className="min-w-0 space-y-1.5">
-                        {/* 标题行：色点 + 名称 + 可选 ID + 活跃会话指示 */}
+                        {/* Title row: color dot + name + optional ID + active session indicator */}
                         <div className="flex min-w-0 items-center justify-between gap-2">
                           <div className="flex min-w-0 items-center gap-2">
                             <span
@@ -265,12 +275,15 @@ export function ProjectsPage({
                           </div>
                           {p.onlineSessions > 0 && (
                             <Badge variant="success" dot className="shrink-0 tabular-nums">
-                              {p.onlineSessions} 活跃会话
+                              {plural(p.onlineSessions, {
+                                one: t('projects.list.activeSessionsOne'),
+                                other: t('projects.list.activeSessionsOther'),
+                              })}
                             </Badge>
                           )}
                         </div>
 
-                        {/* 根目录路径与可选备注 */}
+                        {/* Root directory path and optional note */}
                         <div
                           title={p.root}
                           className="truncate font-mono text-[0.71875rem] text-ink-2"
@@ -287,7 +300,7 @@ export function ProjectsPage({
                         )}
                       </div>
 
-                      {/* 专属服务状态芯片或柔和空提示 */}
+                      {/* Dedicated service status chips or subtle empty hint */}
                       <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2.5">
                         {exclusiveUpstreams.length > 0 ? (
                           exclusiveUpstreams.map((u) => {
@@ -324,7 +337,7 @@ export function ProjectsPage({
                           })
                         ) : (
                           <span className="text-[0.71875rem] text-ink-3">
-                            未配置服务 · 点击进入添加项目专属 MCP
+                            {t('projects.list.noServicesHint')}
                           </span>
                         )}
                       </div>
@@ -334,26 +347,31 @@ export function ProjectsPage({
                     <ContextMenuLabel>{p.name}</ContextMenuLabel>
                     <ContextMenuItem onSelect={() => onSelectProject(p.id)}>
                       <Folders className="size-3.5" />
-                      打开项目详情
+                      {t('projects.list.menuOpenDetail')}
                     </ContextMenuItem>
                     <ContextMenuItem onSelect={() => setEditingSummary(p)}>
                       <PencilSimple className="size-3.5" />
-                      编辑项目信息
+                      {t('projects.list.menuEdit')}
                     </ContextMenuItem>
                     <ContextMenuItem onSelect={() => setQuickSnippetProject(p)}>
                       <Code className="size-3.5" />
-                      独立接入配置
+                      {t('projects.list.menuIsolatedAccess')}
                     </ContextMenuItem>
                     <ContextMenuItem
-                      onSelect={() => void copyWithToast(p.entryUrl, `已复制 ${p.id} 独立接入地址`)}
+                      onSelect={() =>
+                        void copyWithToast(
+                          p.entryUrl,
+                          t('projects.list.copiedIsolatedUrl', { id: p.id }),
+                        )
+                      }
                     >
                       <Copy className="size-3.5" />
-                      复制独立接入 URL
+                      {t('projects.list.menuCopyIsolatedUrl')}
                     </ContextMenuItem>
                     <ContextMenuSeparator />
                     <ContextMenuItem tone="destructive" onSelect={() => setDeletingSummary(p)}>
                       <Trash className="size-3.5" />
-                      删除项目
+                      {t('projects.list.menuDelete')}
                     </ContextMenuItem>
                   </ContextMenuContent>
                 </ContextMenu>
@@ -363,7 +381,7 @@ export function ProjectsPage({
         </>
       )}
 
-      {/* 独立接入配置弹窗 */}
+      {/* Isolated project access config dialog */}
       <ProjectIsolatedAccessDialog
         open={Boolean(quickSnippetProject)}
         onOpenChange={(o) => !o && setQuickSnippetProject(null)}
@@ -373,7 +391,7 @@ export function ProjectsPage({
         hasEnabledUpstreams={quickSnippetHasEnabledUpstreams}
       />
 
-      {/* 新建项目弹窗 */}
+      {/* Create project dialog */}
       <AddProjectDialog
         open={createOpen}
         onOpenChange={setCreateOpen}
@@ -384,7 +402,7 @@ export function ProjectsPage({
         }}
       />
 
-      {/* 列表右键编辑项目弹窗 */}
+      {/* List context-menu edit project dialog */}
       <ProjectEditDialog
         open={Boolean(editingSummary)}
         onOpenChange={(o) => !o && setEditingSummary(null)}
@@ -400,16 +418,16 @@ export function ProjectsPage({
         }}
       />
 
-      {/* 列表右键删除项目二次确认 */}
+      {/* List context-menu delete project confirmation */}
       <ConfirmDialog
         open={Boolean(deletingSummary)}
         onOpenChange={(o) => {
           if (!o && !deletingListProject) setDeletingSummary(null);
         }}
-        title={`确认删除项目 ${deletingSummary?.id || ''}`}
-        description="删除后将关闭关联实例，旧配置自动备份。"
-        confirmText="确认删除"
-        busyText="删除中…"
+        title={t('projects.delete.title', { id: deletingSummary?.id || '' })}
+        description={t('projects.delete.desc')}
+        confirmText={t('projects.delete.confirm')}
+        busyText={t('projects.delete.busy')}
         busy={deletingListProject}
         onConfirm={async () => {
           if (!deletingSummary || deletingListProject) return;
@@ -417,12 +435,12 @@ export function ProjectsPage({
           setDeletingListProject(true);
           try {
             await deleteProject(target.id, target.revision);
-            appToast.success(`已删除项目 ${target.id}`);
+            appToast.success(t('projects.delete.deleted', { id: target.id }));
             setDeletingSummary(null);
             await loadList();
             onChanged?.();
           } catch (err: unknown) {
-            appToast.error('删除项目失败', getErrorMessage(err));
+            appToast.error(t('projects.delete.failed'), getErrorMessage(err));
           } finally {
             setDeletingListProject(false);
           }

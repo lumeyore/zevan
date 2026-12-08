@@ -8,48 +8,51 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/overlays';
+import { useI18n } from '@/lib/i18n';
 
 interface ConfirmDialogProps {
-  // 弹窗开启状态
+  // Dialog open state
   open: boolean;
-  // 状态变更回调
+  // Open state change callback
   onOpenChange: (open: boolean) => void;
-  // 弹窗标题文本
+  // Dialog title text
   title: React.ReactNode;
-  // 弹窗说明文本
+  // Dialog description text
   description: React.ReactNode;
-  // 确认按钮文案
+  // Confirm button label
   confirmText: string;
-  // 取消按钮文案
+  // Cancel button label
   cancelText?: string;
-  // 提交中按钮文案
+  // Submitting button label
   busyText?: string;
-  // 提交执行中状态
+  // Pending submission state
   busy?: boolean;
-  // 高危按钮样式标记
+  // Destructive button style flag
   destructive?: boolean;
-  // 确认提交回调
+  // Confirm submission callback
   onConfirm: () => void | Promise<void>;
 }
 
-/** 渲染二次确认弹窗 */
+/** Renders a confirmation dialog with localized defaults. */
 export function ConfirmDialog({
   open,
   onOpenChange,
   title,
   description,
   confirmText,
-  cancelText = '取消',
-  busyText = '处理中…',
+  cancelText,
+  busyText,
   busy = false,
   destructive = true,
   onConfirm,
 }: ConfirmDialogProps) {
+  const { t } = useI18n();
+  const resolvedCancelText = cancelText ?? t('common.cancel');
+  const resolvedBusyText = busyText ?? t('common.processing');
   return (
     <Dialog
       open={open}
       onOpenChange={(nextOpen) => {
-        // 提交中禁止关闭弹窗
         if (!nextOpen && busy) return;
         onOpenChange(nextOpen);
       }}
@@ -61,7 +64,7 @@ export function ConfirmDialog({
         </DialogHeader>
         <DialogFooter className="pt-3">
           <Button variant="outline" size="sm" disabled={busy} onClick={() => onOpenChange(false)}>
-            {cancelText}
+            {resolvedCancelText}
           </Button>
           <Button
             variant={destructive ? 'destructive' : 'default'}
@@ -69,7 +72,7 @@ export function ConfirmDialog({
             disabled={busy}
             onClick={() => void onConfirm()}
           >
-            {busy ? busyText : confirmText}
+            {busy ? resolvedBusyText : confirmText}
           </Button>
         </DialogFooter>
       </DialogContent>

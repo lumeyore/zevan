@@ -27,7 +27,8 @@ import {
 import type { UpstreamSavedContext } from '@/components/use-upstream-sheet-actions';
 import { useUpstreamSheetController } from '@/components/use-upstream-sheet-controller';
 import type { UpstreamDetail } from '@/lib/api';
-import { CACHE_PROTECTION_FOOTER_HINT, useCacheProtectionState } from '@/lib/cache-protection';
+import { getCacheProtectionFooterHint, useCacheProtectionState } from '@/lib/cache-protection';
+import { useI18n } from '@/lib/i18n';
 import { useTheme } from '@/lib/theme';
 import { cn } from '@/lib/utils';
 
@@ -50,11 +51,13 @@ export function UpstreamSheet({
   projects,
   onSaved,
 }: UpstreamSheetProps) {
+  const { t } = useI18n();
   const { resolved } = useTheme();
   const isDark = resolved === 'dark';
   const { freezeSessionTools } = useCacheProtectionState();
   const iconButtonRef = useRef<HTMLButtonElement | null>(null);
   const ctrl = useUpstreamSheetController({ open, onOpenChange, detail, defaultScope, onSaved });
+  const closeLabel = t('common.close');
 
   return (
     <>
@@ -65,11 +68,15 @@ export function UpstreamSheet({
           else onOpenChange(true);
         }}
         side="right"
-        ariaLabel={ctrl.isEdit ? `编辑服务 ${detail?.name}` : '添加 MCP 服务'}
-        labels={{ close: '关闭' }}
+        ariaLabel={
+          ctrl.isEdit
+            ? t('upstreamsForm.sheet.editAria', { name: detail?.name ?? '' })
+            : t('upstreams.page.addService')
+        }
+        labels={{ close: closeLabel }}
         className="w-[min(500px,calc(100%-24px))]"
       >
-        {/* 抽屉顶栏与贴底线下划线 Tab */}
+        {/* Drawer header and underline tabs */}
         <div className="shrink-0 border-b border-border px-5 pt-3.5">
           <div className="flex items-center justify-between gap-3 pb-2.5">
             <div className="flex min-w-0 items-center gap-2.5">
@@ -86,17 +93,19 @@ export function UpstreamSheet({
                 onClick={() => ctrl.setIconPickerOpen((prev) => !prev)}
               />
               <h2 className="truncate text-[0.90625rem] font-semibold text-foreground">
-                {ctrl.isEdit ? `${detail?.definition.title || detail?.name}` : '添加 MCP 服务'}
+                {ctrl.isEdit
+                  ? `${detail?.definition.title || detail?.name}`
+                  : t('upstreams.page.addService')}
               </h2>
               {ctrl.isEdit && detail && (
                 <Badge variant="secondary">
-                  {detail.scope === 'global' ? '全局' : detail.scope}
+                  {detail.scope === 'global' ? t('common.global') : detail.scope}
                 </Badge>
               )}
             </div>
             <button
               type="button"
-              aria-label="关闭"
+              aria-label={closeLabel}
               onClick={ctrl.requestClose}
               className="grid size-7 shrink-0 place-items-center rounded-[7px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground cursor-pointer"
             >
@@ -105,7 +114,11 @@ export function UpstreamSheet({
           </div>
 
           <div className="flex items-center justify-between gap-2">
-            <div role="tablist" aria-label="MCP 配置模式" className="flex items-center gap-4">
+            <div
+              role="tablist"
+              aria-label={t('upstreamsForm.sheet.configModeAria')}
+              className="flex items-center gap-4"
+            >
               {(['form', 'json'] as const).map((tabKey) => {
                 const active = ctrl.mode === tabKey;
                 return (
@@ -126,7 +139,11 @@ export function UpstreamSheet({
                     {tabKey === 'json' && (
                       <span className="font-mono text-[0.6875rem] opacity-80">{'{ }'}</span>
                     )}
-                    <span>{tabKey === 'form' ? '表单配置' : 'JSON 配置'}</span>
+                    <span>
+                      {tabKey === 'form'
+                        ? t('upstreamsForm.sheet.tabForm')
+                        : t('upstreamsForm.sheet.tabJson')}
+                    </span>
                   </button>
                 );
               })}
@@ -143,13 +160,13 @@ export function UpstreamSheet({
                 )}
               >
                 <Sparkle className="size-3.5" />
-                <span>智能粘贴</span>
+                <span>{t('upstreamsForm.sheet.smartPaste')}</span>
               </button>
             )}
           </div>
         </div>
 
-        {/* 主体内容滚动区 */}
+        {/* Scrollable body */}
         <div
           className="min-w-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden px-5 pt-3.5 pb-6"
           data-drawer-no-drag
@@ -162,15 +179,15 @@ export function UpstreamSheet({
             <div data-testid="add-scope-name-row" className="grid grid-cols-2 gap-3">
               <div className="min-w-0 space-y-1.5">
                 <FieldLabel
-                  label="作用域"
-                  tip="全局始终可见；项目级通过默认 /gateway 按目录自动挂载或经独立入口暴露"
+                  label={t('upstreamsForm.sheet.scopeLabel')}
+                  tip={t('upstreamsForm.sheet.scopeTip')}
                 />
                 <Select value={ctrl.scope} onValueChange={ctrl.setScope}>
                   <SelectTrigger>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="global">全局</SelectItem>
+                    <SelectItem value="global">{t('common.global')}</SelectItem>
                     {projects.map((p) => (
                       <SelectItem key={p} value={p}>
                         {p}
@@ -183,12 +200,12 @@ export function UpstreamSheet({
               <div className="min-w-0 space-y-1.5">
                 <div className="flex items-center justify-between gap-1">
                   <FieldLabel
-                    label="服务名称"
+                    label={t('upstreamsForm.sheet.serviceNameLabel')}
                     required={ctrl.mode === 'form'}
                     tip={
                       ctrl.mode === 'json'
-                        ? '工具名前缀（名称__工具名），限小写字母、数字和连字符（1–16 字符）；留空时优先读取 JSON 中的服务名称'
-                        : '工具名前缀（名称__工具名），限小写字母、数字和连字符（1–16 字符）'
+                        ? t('upstreamsForm.sheet.serviceNameTipJson')
+                        : t('upstreamsForm.sheet.serviceNameTipForm')
                     }
                   />
                   {ctrl.mode === 'form' && !ctrl.aliasExpanded && (
@@ -199,7 +216,7 @@ export function UpstreamSheet({
                       className="inline-flex h-5 items-center gap-0.5 rounded-[5px] px-1 text-[0.6875rem] font-medium text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground cursor-pointer"
                     >
                       <Plus className="size-3" />
-                      <span>显示别名</span>
+                      <span>{t('upstreamsForm.form.displayAlias')}</span>
                     </button>
                   )}
                 </div>
@@ -225,10 +242,10 @@ export function UpstreamSheet({
           {ctrl.actions.testResult && <UpstreamTestResultCard result={ctrl.actions.testResult} />}
         </div>
 
-        {/* 底部操作栏 */}
+        {/* Footer action bar */}
         <div className="shrink-0 border-t border-border bg-card-subtle px-5 py-3">
           {freezeSessionTools && (
-            <p className="mb-2 text-[0.6875rem] text-ink-3">{CACHE_PROTECTION_FOOTER_HINT}</p>
+            <p className="mb-2 text-[0.6875rem] text-ink-3">{getCacheProtectionFooterHint()}</p>
           )}
           <div className="flex items-center justify-between gap-2">
             <div>
@@ -239,7 +256,7 @@ export function UpstreamSheet({
                   onClick={() => ctrl.actions.setConfirmDeleteOpen(true)}
                 >
                   <Trash className="size-3.5" />
-                  删除服务
+                  {t('upstreamsForm.sheet.deleteServiceBtn')}
                 </Button>
               )}
             </div>
@@ -249,22 +266,22 @@ export function UpstreamSheet({
                 size="sm"
                 disabled={ctrl.isSubmitDisabledByJson}
                 state={ctrl.actions.testBtnState}
-                loadingText="测试中"
-                successText="连接通过"
-                errorText="连接失败"
+                loadingText={t('upstreams.page.testingBtn')}
+                successText={t('upstreams.page.connectedBtn')}
+                errorText={t('upstreams.page.failedBtn')}
                 icon={<Lightning weight="regular" className="size-3.5" />}
                 onClick={() => void ctrl.actions.handleTestConnection()}
               >
-                测试连接
+                {t('upstreams.tools.testConnection')}
               </StatefulButton>
               <StatefulButton
                 variant="primary"
                 size="sm"
                 disabled={ctrl.isSubmitDisabledByJson}
                 state={ctrl.actions.saveBtnState}
-                loadingText="保存中"
-                successText="已保存"
-                errorText="保存失败"
+                loadingText={t('upstreams.override.saving')}
+                successText={t('upstreams.override.saved')}
+                errorText={t('upstreamsForm.sheet.saveFailedBtn')}
                 onClick={() => void ctrl.actions.handleSave()}
                 className="px-3.5"
               >
@@ -273,11 +290,11 @@ export function UpstreamSheet({
                     <span
                       aria-hidden="true"
                       data-testid="sheet-dirty-dot"
-                      title="有未保存的配置修改"
+                      title={t('upstreamsForm.sheet.dirtyDotTip')}
                       className="size-1.5 shrink-0 rounded-full bg-amber-400 dark:bg-amber-500"
                     />
                   )}
-                  <span>保存配置</span>
+                  <span>{t('upstreamsForm.sheet.saveConfigBtn')}</span>
                 </span>
               </StatefulButton>
             </div>
@@ -297,10 +314,10 @@ export function UpstreamSheet({
       <ConfirmDialog
         open={ctrl.confirmDiscardOpen}
         onOpenChange={ctrl.setConfirmDiscardOpen}
-        title="放弃未保存的配置修改？"
-        description="关闭后当前编辑内容将不会保存。"
-        cancelText="继续编辑"
-        confirmText="放弃修改"
+        title={t('upstreamsForm.sheet.discardTitle')}
+        description={t('upstreamsForm.sheet.discardDesc')}
+        cancelText={t('upstreamsForm.sheet.keepEditingBtn')}
+        confirmText={t('upstreamsForm.sheet.discardConfirmBtn')}
         destructive
         onConfirm={() => {
           ctrl.setConfirmDiscardOpen(false);
@@ -311,10 +328,10 @@ export function UpstreamSheet({
       <ConfirmDialog
         open={ctrl.actions.confirmDeleteOpen}
         onOpenChange={ctrl.actions.setConfirmDeleteOpen}
-        title={`确认删除 ${detail?.name}`}
-        description="删除后将停止运行中的实例，旧配置自动备份。"
-        confirmText="确认删除"
-        busyText="删除中…"
+        title={t('upstreamsForm.sheet.deleteTitle', { name: detail?.name ?? '' })}
+        description={t('upstreamsForm.sheet.deleteDesc')}
+        confirmText={t('upstreamsForm.sheet.deleteConfirmBtn')}
+        busyText={t('upstreamsForm.sheet.deletingBtn')}
         busy={ctrl.actions.deleting}
         onConfirm={ctrl.actions.handleDelete}
       />

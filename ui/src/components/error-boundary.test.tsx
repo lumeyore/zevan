@@ -55,7 +55,7 @@ describe('AppErrorBoundary and SectionErrorBoundary', () => {
     expect(fallbackHtml).toContain('topology layout failed');
     expect(fallbackHtml).toContain('重试');
 
-    // 模拟点击重试或切换路由后恢复正常子树渲染
+    // Simulate clicking retry or switching routes to recover normal subtree rendering
     let nextState = instance.state;
     instance.setState = ((updater: unknown) => {
       nextState =
@@ -71,7 +71,7 @@ describe('AppErrorBoundary and SectionErrorBoundary', () => {
       '<div>recovered</div>',
     );
 
-    // 验证 resetKey 变化自动清除异常状态
+    // Verify resetKey change automatically clears error state
     const switched = new SectionErrorBoundary({
       title: '路由拓扑视图',
       resetKey: 'upstreams',

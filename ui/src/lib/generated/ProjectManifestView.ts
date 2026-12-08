@@ -2,6 +2,6 @@
 import type { UpstreamDef } from "./UpstreamDef";
 
 /**
- * 项目详情中的清单视图
+ * Manifest view embedded in project detail responses.
  */
 export type ProjectManifestView = { name: string, root: string, description: string | null, note: string | null, color: string | null, disabledTools: Array<string>, upstreams: { [key in string]: UpstreamDef }, };

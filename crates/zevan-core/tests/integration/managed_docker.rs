@@ -1,4 +1,4 @@
-//! Mock Docker Engine 托管容器重建、Attach 保护、秒退日志与 Compose 内存聚合集成测试
+//! Integration tests for mock Docker Engine container rebuild, attach protection, fast-crash logs, and Compose memory aggregation.
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
@@ -68,7 +68,7 @@ async fn wave4a_p0_03_p1_02_p1_03_mock_docker_recreate_attach_protect_and_early_
         )
     };
 
-    // 1. 首次托管启动：写入 zevan.managed + zevan.spec_hash + NetworkMode + Cmd
+    // First managed start: writes zevan.managed, zevan.spec_hash, NetworkMode, and Cmd
     let def_v1 = make_managed_docker_def("ghcr.io/demo/mcp:v1", "one");
     mgr.ensure_running("global", "dk", &def_v1, None, None, || {})
         .await
@@ -96,7 +96,7 @@ async fn wave4a_p0_03_p1_02_p1_03_mock_docker_recreate_attach_protect_and_early_
         Some(64 * 1024 * 1024)
     );
 
-    // 2. 休眠传递 stopGraceSec=30，同配置再次唤醒复用不重建
+    // Sleep forwards stopGraceSec=30; re-waking with unchanged config reuses the container without recreating
     assert!(mgr.sleep_service("global", "dk", false).await);
     assert_eq!(
         mock_state.lock().stop_calls.last(),
@@ -111,7 +111,7 @@ async fn wave4a_p0_03_p1_02_p1_03_mock_docker_recreate_attach_protect_and_early_
         assert!(st.remove_calls.is_empty());
     }
 
-    // 3. P0-03 修改镜像与 Cmd 后触发 stop -> remove -> create -> start
+    // Changing image and Cmd triggers stop -> remove -> create -> start
     let def_v2 = make_managed_docker_def("ghcr.io/demo/mcp:v2", "two");
     mgr.ensure_running("global", "dk", &def_v2, None, None, || {})
         .await
@@ -136,7 +136,7 @@ async fn wave4a_p0_03_p1_02_p1_03_mock_docker_recreate_attach_protect_and_early_
         );
     }
 
-    // 4. P0-03 非 Zevan 托管同名容器拒绝删除重建
+    // Refuse to remove or recreate a same-name container not managed by Zevan
     mock_state.lock().containers.insert(
         "external-named".into(),
         MockDockerContainer {
@@ -159,7 +159,7 @@ async fn wave4a_p0_03_p1_02_p1_03_mock_docker_recreate_attach_protect_and_early_
         .ensure_running("global", "dk-ext", &def_conflict, None, None, || {})
         .await
         .unwrap_err();
-    assert!(err.contains("并非由 Zevan 创建托管"));
+    assert!(err.contains("not managed by Zevan"));
     assert!(
         !mock_state
             .lock()
@@ -167,7 +167,7 @@ async fn wave4a_p0_03_p1_02_p1_03_mock_docker_recreate_attach_protect_and_early_
             .contains(&"external-named".into())
     );
 
-    // 5. P1-02 Attach 模式探活失败绝不 stop/remove 外部容器并采集诊断日志
+    // Attach mode probe failure never stops or removes the external container and captures diagnostic logs
     let dead_port = reserve_free_port().await;
     mock_state.lock().containers.insert(
         "user-running-box".into(),
@@ -218,7 +218,7 @@ async fn wave4a_p0_03_p1_02_p1_03_mock_docker_recreate_attach_protect_and_early_
             .any(|e| e.line.contains("ATTACH_CONTAINER_DIAG_LINE"))
     );
 
-    // 6. P1-02 容器启动秒退立即中断探活并写入崩溃日志
+    // Fast container crash aborts readiness polling immediately and records crash logs
     let crash_port = reserve_free_port().await;
     let crash_dk_def = make_docker_def(
         crash_port,

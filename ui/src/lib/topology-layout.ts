@@ -8,7 +8,7 @@ import {
   type Point,
 } from '@/lib/route-ripples';
 
-/** 清理已过期飞行任务并返回剩余数量 */
+/** Prune expired flight tasks and return the remaining count */
 export function pruneExpiredFlightJobs<T extends FlightJobBase>(
   jobs: T[],
   now: number,
@@ -30,7 +30,7 @@ export interface StyledDomTracker {
   hub: boolean;
 }
 
-/** 创建帧内已写入内联样式的 DOM 节点追踪集合 */
+/** Create a tracking set for DOM elements modified with inline styles during a frame */
 export function createStyledDomTracker(): StyledDomTracker {
   return {
     cards: new Set(),
@@ -41,7 +41,7 @@ export function createStyledDomTracker(): StyledDomTracker {
   };
 }
 
-/** 仅重置上一帧实际写入过高亮样式的 DOM 节点 */
+/** Reset only the DOM elements that received highlight styles in the previous frame */
 export function resetStyledDomNodes(
   tracker: StyledDomTracker,
   hubCircle: HTMLElement | null,
@@ -83,7 +83,7 @@ export interface ProjectLayoutCache {
   serverOutCurves: Map<string, Point[]>;
 }
 
-/** 批量读取项目画布几何坐标并预采样连线曲线 */
+/** Batch-read project canvas geometry and pre-sample edge curves */
 export function measureProjectCanvasLayout(params: {
   vp: HTMLElement | null;
   canvas: HTMLCanvasElement | null;
@@ -190,7 +190,7 @@ export interface RouteTopologyLayoutCache {
   appliedLeftShift: number;
 }
 
-/** 严格按先读后写顺序测量全局拓扑几何坐标、同步锚点样式并缓存曲线 */
+/** Measure global topology geometry strictly read-then-write, sync anchor styles, and cache curves */
 export function measureRouteTopologyLayout(params: {
   vp: HTMLElement | null;
   canvas: HTMLCanvasElement | null;
@@ -229,7 +229,7 @@ export function measureRouteTopologyLayout(params: {
     return null;
   }
 
-  // 批量读取阶段：先完成全部几何读取，避免写入后二次触发布局回流
+  // Batch read phase: finish all geometric reads before writes to avoid layout thrashing
   const rect = vp.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) {
     return null;
@@ -307,7 +307,7 @@ export function measureRouteTopologyLayout(params: {
     }
   }
 
-  // 计算中心锚点与左列位移
+  // Compute center anchor and left column offset
   const targetHubY =
     rightPortYs.length > 0
       ? computeSymmetricHubCenterY(rightPortYs, rect.height, 52)
@@ -369,7 +369,7 @@ export function measureRouteTopologyLayout(params: {
     groupOutCurves.set(pid, buildLinkCurve(hR.x, hR.y, pt.x, pt.y));
   });
 
-  // 批量写入阶段：仅在目标值变化时写回 DOM 样式与画布像素尺寸
+  // Batch write phase: update DOM styles and canvas backing dimensions only when values change
   for (const write of portTopWrites) {
     if (write.el.style.top !== write.topPx) {
       write.el.style.top = write.topPx;

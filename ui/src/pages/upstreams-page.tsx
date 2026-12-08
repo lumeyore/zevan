@@ -1,39 +1,17 @@
-import {
-  ArrowsClockwise,
-  CaretDown,
-  CheckCircle,
-  Copy,
-  Lightning,
-  MagnifyingGlass,
-  PencilSimple,
-  Plus,
-  WarningCircle,
-} from '@phosphor-icons/react';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { CheckCircle, Lightning, PencilSimple, Plus, WarningCircle } from '@phosphor-icons/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { DesktopSwitch } from '@/components/desktop-switch';
 import { InfoTooltip } from '@/components/info-tooltip';
 import { type ButtonState, StatefulButton } from '@/components/motion/button/stateful';
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuLabel,
-  ContextMenuSeparator,
-  ContextMenuTrigger,
-} from '@/components/motion/context-menu';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/motion/tabs';
 import { ServiceLogsPanel } from '@/components/service-logs-panel';
 import { ToolOverrideDialog } from '@/components/tool-override-dialog';
 import { ToolPlaygroundCard } from '@/components/tool-playground-dialog';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { getPopoverMotionProps } from '@/components/ui/overlays';
 import {
   IconPickerDialog,
   resolveUpstreamIconMeta,
-  UpstreamIcon,
   UpstreamIconButton,
 } from '@/components/upstream-icon';
 import {
@@ -41,7 +19,8 @@ import {
   UpstreamInstancesList,
 } from '@/components/upstream-runtime-panel';
 import { type UpstreamSavedContext, UpstreamSheet } from '@/components/upstream-sheet';
-import { UpstreamStatusBadge, UpstreamVisibilityBadge } from '@/components/upstream-status-badge';
+import { UpstreamSidebarList } from '@/components/upstream-sidebar-list';
+import { UpstreamStatusBadge } from '@/components/upstream-status-badge';
 import {
   resolveToolAnnotationBadges,
   type ToolAnnotationBadge,
@@ -81,10 +60,12 @@ import {
   getErrorMessage,
   SERVICE_TOKEN_WARN_THRESHOLD,
 } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
+import { translate } from '@/lib/locale-store';
 import { readPageCache, writePageCache } from '@/lib/page-cache';
-import { resolveProjectColorHex, resolveProjectTagStyle } from '@/lib/palette';
+import { resolveProjectTagStyle } from '@/lib/palette';
 import { useTheme } from '@/lib/theme';
-import { appToast, copyWithToast, notifyRecheckOfflineResult, useCopyFeedback } from '@/lib/toast';
+import { appToast, notifyRecheckOfflineResult, useCopyFeedback } from '@/lib/toast';
 import {
   groupUpstreamsByScope,
   type UpstreamScopeGroup,
@@ -92,9 +73,7 @@ import {
 } from '@/lib/upstream-groups';
 import {
   aggregateRecheckOfflineResults,
-  getUpstreamStatusMeta,
   resolveRuntimeStatusLabel,
-  resolveUpstreamHealth,
   summarizeScopedOfflineUpstreams,
   summarizeUpstreamHealthCounts,
 } from '@/lib/upstream-health';
@@ -130,7 +109,7 @@ interface LatestUpstreamMeta {
 }
 
 /**
- * 匹配工具名 `*` 通配规则，对齐 `naming::wildcard_match`
+ * Match tool name `*` wildcard patterns aligned with `naming::wildcard_match`
  */
 function wildcardMatch(pattern: string, text: string): boolean {
   if (pattern === '*') return true;
@@ -139,10 +118,10 @@ function wildcardMatch(pattern: string, text: string): boolean {
 }
 
 /**
- * 根据工具启用映射生成后端 `tools.allow` 与 `tools.deny` 过滤规则
- * - 全启用输出空 `allow` 与 `deny`，保持默认全放行
- * - 全停用置 `deny` 为 `['*']`，不回退全暴露
- * - 部分启用写 `allow` 并移除命中启用项的 `deny` 规则
+ * Build backend `tools.allow` and `tools.deny` filter rules from tool enablement map
+ * - All enabled: emit empty `allow` and `deny` to preserve default allow-all
+ * - All disabled: set `deny` to `['*']` instead of falling back to expose-all
+ * - Partial enablement: populate `allow` and strip matching entries from `deny`
  */
 function buildToolFilterRules(
   allToolNames: string[],
@@ -226,7 +205,7 @@ export function UpstreamsPage({
   onClearFocus,
   onChanged,
 }: UpstreamsPageProps) {
-  const reduce = useReducedMotion();
+  const { locale, t, plural } = useI18n();
   const { resolved } = useTheme();
   const isDark = resolved === 'dark';
 
@@ -254,7 +233,6 @@ export function UpstreamsPage({
   >(() => sharedProjects ?? cachedList?.projects ?? []);
   const [scopeFilter, setScopeFilter] = useState<string>('all');
   const [managedFilter, setManagedFilter] = useState<'all' | 'managed' | 'unmanaged'>('all');
-  const [managedMenuOpen, setManagedMenuOpen] = useState(false);
   const [query, setQuery] = useState('');
 
   const [selectedKey, setSelectedKey] = useState<string | null>(() => initialKey);
@@ -262,7 +240,6 @@ export function UpstreamsPage({
     () => initialDetailEntry?.detail ?? null,
   );
   const [detailTab, setDetailTab] = useState<'tools' | 'instances' | 'logs'>('tools');
-  const managedMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [checkedTools, setCheckedTools] = useState<Record<string, boolean>>(() =>
     initialDetailEntry ? buildCheckedMapFromDetail(initialDetailEntry.detail) : {},
@@ -299,7 +276,7 @@ export function UpstreamsPage({
     reset: resetEndpointCopied,
   } = useCopyFeedback();
 
-  // 工具开关自动保存控制：绑定快照并串行落盘
+  // Auto-save controller for tool toggles: binds snapshots and flushes serially
   const mountedRef = useRef(true);
   const selectedKeyRef = useRef<string | null>(initialKey);
   const recheckingOfflineRef = useRef(false);
@@ -329,25 +306,6 @@ export function UpstreamsPage({
   const onClearFocusRef = useRef(onClearFocus);
   onClearFocusRef.current = onClearFocus;
 
-  // 点击外部或按 Escape 关闭左侧托管来源筛选菜单
-  useEffect(() => {
-    if (!managedMenuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (managedMenuRef.current && !managedMenuRef.current.contains(e.target as Node)) {
-        setManagedMenuOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setManagedMenuOpen(false);
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [managedMenuOpen]);
-
   const clearAutoProbeTimers = useCallback(() => {
     for (const timer of autoProbeTimersRef.current) {
       clearTimeout(timer);
@@ -374,7 +332,10 @@ export function UpstreamsPage({
   }, [selectedDetail?.scope, selectedDetail?.name, resetEndpointCopied]);
 
   const handleCopyEndpoint = async (endpoint: string, revealed: boolean) => {
-    await copyEndpoint(endpoint, revealed ? '已复制明文端点' : '已复制脱敏端点');
+    await copyEndpoint(
+      endpoint,
+      revealed ? t('upstreams.page.copiedPlainEndpoint') : t('upstreams.page.copiedMaskedEndpoint'),
+    );
   };
 
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -404,7 +365,7 @@ export function UpstreamsPage({
     } catch (err: unknown) {
       if (mountedRef.current && seq === listSeqRef.current) {
         setListLoaded(true);
-        appToast.error('加载服务列表失败', getErrorMessage(err));
+        appToast.error(translate('upstreams.page.loadListFailed'), getErrorMessage(err));
       }
       return null;
     }
@@ -431,7 +392,7 @@ export function UpstreamsPage({
       writeUpstreamDetailCache(key, detail, overridesRes);
       setSelectedDetail(detail);
       setServiceOverrides(overridesRes);
-      // 上游仍有未落盘开关变更时保留最新乐观状态
+      // Preserve latest optimistic toggle state while upstream still has unflushed changes
       const hasLocalEdits =
         pendingToolSaveRef.current?.key === key || inFlightToolKeyRef.current === key;
       if (!hasLocalEdits) {
@@ -439,7 +400,7 @@ export function UpstreamsPage({
       }
     } catch (err: unknown) {
       if (mountedRef.current && seq === detailSeqRef.current && selectedKeyRef.current === key) {
-        appToast.error('加载服务详情失败', getErrorMessage(err));
+        appToast.error(translate('upstreams.page.loadDetailFailed'), getErrorMessage(err));
       }
     }
   }, []);
@@ -459,9 +420,9 @@ export function UpstreamsPage({
   );
 
   /**
-   * 立即刷出尚未落盘的工具启用状态修改
-   * - 用快照绑定的 `scope`、`name` 与 `revision` 写回原上游
-   * - 串行 Promise 链提交并在排队期合并同上游修改
+   * Flush pending tool enablement changes to disk immediately
+   * - Writes back to the original upstream using snapshot-bound `scope`, `name`, and `revision`
+   * - Serializes via Promise chain and coalesces queued edits for the same upstream
    */
   const flushPendingToolSave = useCallback((): Promise<void> => {
     clearTimeout(toolDebounceTimerRef.current);
@@ -477,7 +438,7 @@ export function UpstreamsPage({
 
     const run = async () => {
       let targetMap = job.targetCheckedMap;
-      // 合并排队期间同一上游新增的待保存修改
+      // Merge additional pending edits queued for the same upstream while flushing
       if (pendingToolSaveRef.current?.key === job.key) {
         clearTimeout(toolDebounceTimerRef.current);
         toolDebounceTimerRef.current = undefined;
@@ -566,7 +527,7 @@ export function UpstreamsPage({
             } else {
               setToolSyncState('saved');
               if (isFreezeSessionToolsEnabled()) {
-                appToast.toolMutationSuccess('工具启用状态已保存');
+                appToast.toolMutationSuccess(translate('upstreams.page.toolsSavedToast'));
               }
               clearTimeout(toolSavedBannerTimerRef.current);
               toolSavedBannerTimerRef.current = setTimeout(() => {
@@ -574,14 +535,14 @@ export function UpstreamsPage({
               }, 1600);
             }
           }
-          // 刷新总览与侧栏统计，跳过本页冗余重载
+          // Refresh overview and sidebar stats without reloading this page
           skipAutoReloadRef.current += 1;
           onChangedRef.current?.();
         }
       } catch (err: unknown) {
-        appToast.error('保存工具启用状态失败', getErrorMessage(err));
+        appToast.error(translate('upstreams.page.toolsSaveFailed'), getErrorMessage(err));
         if (mountedRef.current && selectedKeyRef.current === job.key) {
-          // 无更新待发修改时回滚本地开关并同步服务端
+          // Roll back local toggles and resync with server when no newer pending edits exist
           if (pendingToolSaveRef.current?.key !== job.key) {
             setCheckedTools(effectiveServerMap);
             setToolSyncState('idle');
@@ -602,7 +563,7 @@ export function UpstreamsPage({
     return toolSaveChainRef.current;
   }, [loadDetail]);
 
-  // 组件卸载前刷出未落盘的工具启用状态变更
+  // Flush pending tool enablement edits before unmounting
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -722,8 +683,8 @@ export function UpstreamsPage({
   }, [items, scopeFilter, managedFilter, query]);
 
   const groupedFiltered = useMemo(
-    () => groupUpstreamsByScope(filtered, scopeFilter, projectMetaMap, projects),
-    [filtered, scopeFilter, projectMetaMap, projects],
+    () => groupUpstreamsByScope(filtered, scopeFilter, projectMetaMap, projects, locale),
+    [filtered, scopeFilter, projectMetaMap, projects, locale],
   );
 
   const activeSummary = useMemo(() => {
@@ -734,7 +695,7 @@ export function UpstreamsPage({
   const activeSummaryScope = activeSummary?.scope;
   const activeSummaryName = activeSummary?.name;
 
-  // 作用域筛选切换导致当前选中项不在筛选结果时自动对齐首项详情
+  // Auto-select first filtered service when scope filter excludes the active selection
   useEffect(() => {
     if (!activeSummaryScope || !activeSummaryName) return;
     const activeKey = `${activeSummaryScope}/${activeSummaryName}`;
@@ -775,7 +736,9 @@ export function UpstreamsPage({
       await refreshAfterMutation(selectedDetail?.scope, selectedDetail?.name);
       notifyRecheckOfflineResult(aggregateRecheckOfflineResults(results));
     } catch (err: unknown) {
-      if (mountedRef.current) appToast.error('重检离线服务失败', getErrorMessage(err));
+      if (mountedRef.current) {
+        appToast.error(t('upstreams.page.recheckOfflineFailed'), getErrorMessage(err));
+      }
     } finally {
       recheckingOfflineRef.current = false;
       if (mountedRef.current) setRecheckingOffline(false);
@@ -785,7 +748,7 @@ export function UpstreamsPage({
   const handleSelectItem = (u: UpstreamSummary) => {
     const k = `${u.scope}/${u.name}`;
     if (k !== selectedKey) {
-      // 切换上游前刷出原上游未落盘的工具启用状态
+      // Flush pending tool enablement edits for the previous upstream before switching
       void flushPendingToolSave();
       clearTimeout(toolSavedBannerTimerRef.current);
       setToolSyncState('idle');
@@ -811,7 +774,7 @@ export function UpstreamsPage({
       setSheetOpen(true);
     } catch (err: unknown) {
       if (mountedRef.current && seq === editFetchSeqRef.current) {
-        appToast.error('加载服务配置失败', getErrorMessage(err));
+        appToast.error(t('upstreams.page.loadConfigFailed'), getErrorMessage(err));
       }
     }
   };
@@ -837,12 +800,25 @@ export function UpstreamsPage({
       if (res.ok) {
         if (stillSelected) setTestBtnState('success');
         appToast.success(
-          `${name} 握手通过 (${formatDuration(res.durationMs)})`,
-          `已缓存 ${res.tools.length} 项工具`,
+          t('upstreams.page.testPassedTitle', {
+            name,
+            duration: formatDuration(res.durationMs),
+          }),
+          plural(
+            res.tools.length,
+            {
+              one: t('upstreams.page.testPassedCachedOne'),
+              other: t('upstreams.page.testPassedCachedOther'),
+            },
+            { count: res.tools.length },
+          ),
         );
       } else {
         if (stillSelected) setTestBtnState('error');
-        appToast.error(`${name} 连接失败`, formatConnectionError(res.error).summary);
+        appToast.error(
+          t('upstreams.page.testFailedTitle', { name }),
+          formatConnectionError(res.error).summary,
+        );
       }
       await refreshAfterMutation(scope, name);
     } catch (err: unknown) {
@@ -850,7 +826,7 @@ export function UpstreamsPage({
       if (selectedKeyRef.current === targetKey && seq === testSeqRef.current) {
         setTestBtnState('error');
       }
-      appToast.error('测试连接异常', getErrorMessage(err));
+      appToast.error(t('upstreams.page.testErrorToast'), getErrorMessage(err));
     } finally {
       if (mountedRef.current && isTargetSelected && seq === testSeqRef.current) {
         testBtnTimerRef.current = setTimeout(() => {
@@ -904,9 +880,11 @@ export function UpstreamsPage({
       const isRemote = nextDefinition.transport === 'http' || nextDefinition.transport === 'sse';
       const autoProbing = res?.autoProbing ?? (nextEnabled && isRemote);
       if (autoProbing) {
-        appToast.toolMutationSuccess('已启用该服务，正在后台探测工具目录…');
+        appToast.toolMutationSuccess(t('upstreams.page.enabledProbing'));
       } else {
-        appToast.toolMutationSuccess(nextEnabled ? '已启用该服务' : '已停用该服务');
+        appToast.toolMutationSuccess(
+          nextEnabled ? t('upstreams.page.enabledToast') : t('upstreams.page.disabledToast'),
+        );
       }
       await refreshAfterMutation(targetScope, targetName);
       if (autoProbing) {
@@ -914,7 +892,7 @@ export function UpstreamsPage({
       }
     } catch (err: unknown) {
       if (mountedRef.current) {
-        appToast.error('切换启停失败', getErrorMessage(err));
+        appToast.error(t('upstreams.page.toggleFailed'), getErrorMessage(err));
       }
     } finally {
       togglingEnabledRef.current = false;
@@ -924,7 +902,7 @@ export function UpstreamsPage({
     }
   };
 
-  // 保存服务客户端可见性规则
+  // Save client visibility rules for the selected service
   const handleSaveVisibility = async (nextAgents: { only: string[] }) => {
     if (!selectedDetail || savingVisibilityRef.current) return;
     const snapshotDetail = selectedDetail;
@@ -939,13 +917,20 @@ export function UpstreamsPage({
       if (!mountedRef.current) return;
       const summary =
         nextAgents.only.length > 0
-          ? `仅 ${nextAgents.only.length} 端可见`
-          : '已恢复对全部客户端可见';
-      appToast.toolMutationSuccess('已更新客户端可见性', summary);
+          ? plural(
+              nextAgents.only.length,
+              {
+                one: t('upstreams.visibility.onlyCountOne'),
+                other: t('upstreams.visibility.onlyCountOther'),
+              },
+              { count: nextAgents.only.length },
+            )
+          : t('upstreams.visibility.restoredAll');
+      appToast.toolMutationSuccess(t('upstreams.visibility.updatedToast'), summary);
       await refreshAfterMutation(targetScope, targetName);
     } catch (err: unknown) {
       if (mountedRef.current) {
-        appToast.error('更新客户端可见性失败', getErrorMessage(err));
+        appToast.error(t('upstreams.visibility.updateFailedToast'), getErrorMessage(err));
       }
       throw err;
     } finally {
@@ -953,7 +938,7 @@ export function UpstreamsPage({
     }
   };
 
-  // 持久化更新详情头部服务图标
+  // Persist service icon change from detail header
   const handleSaveIcon = async (nextIcon: string | undefined) => {
     if (!selectedDetail || savingIconRef.current || savingIcon) return;
     const snapshotDetail = selectedDetail;
@@ -1000,14 +985,14 @@ export function UpstreamsPage({
       const meta = resolveUpstreamIconMeta(nextIcon);
       appToast.success(
         nextIcon
-          ? `已将 ${targetName} 图标更新为「${meta.name}」`
-          : `已将 ${targetName} 恢复为默认图标`,
+          ? t('upstreams.page.iconUpdated', { name: targetName, icon: meta.name })
+          : t('upstreams.page.iconReset', { name: targetName }),
       );
       skipAutoReloadRef.current += 1;
       onChanged?.();
     } catch (err: unknown) {
       if (mountedRef.current) {
-        appToast.error('更新服务图标失败', getErrorMessage(err));
+        appToast.error(t('upstreams.page.iconUpdateFailed'), getErrorMessage(err));
       }
     } finally {
       savingIconRef.current = false;
@@ -1033,7 +1018,7 @@ export function UpstreamsPage({
       clearTimeout(toolDebounceTimerRef.current);
       toolDebounceTimerRef.current = undefined;
 
-      // 状态与落盘一致且无在途请求时跳过保存
+      // Skip saving when state matches persisted config and no request is in flight
       if (
         inFlightToolKeyRef.current !== key &&
         areToolMapsEqual(allToolNames, serverCheckedMap, nextMap)
@@ -1128,11 +1113,11 @@ export function UpstreamsPage({
     try {
       await stopUpstreamInstance({ key });
       if (!mountedRef.current) return;
-      appToast.success(`已停止实例 ${key}`);
+      appToast.success(t('upstreams.page.stoppedInstance', { key }));
       await refreshAfterMutation(selectedDetail?.scope, selectedDetail?.name);
     } catch (err: unknown) {
       if (mountedRef.current) {
-        appToast.error('停止实例失败', getErrorMessage(err));
+        appToast.error(t('upstreams.page.stopInstanceFailed'), getErrorMessage(err));
       }
     } finally {
       if (mountedRef.current) {
@@ -1161,20 +1146,25 @@ export function UpstreamsPage({
       if (!mountedRef.current) return;
       if (action === 'start') {
         await startUpstream(targetScope, targetName);
-        appToast.success(`已启动 ${targetDisplayName}`);
+        appToast.success(t('upstreams.page.startedService', { name: targetDisplayName }));
       } else if (action === 'sleep') {
         await sleepUpstream(targetScope, targetName);
-        appToast.success(`已休眠 ${targetDisplayName}`);
+        appToast.success(t('upstreams.page.sleptService', { name: targetDisplayName }));
       } else {
         await restartUpstream(targetScope, targetName);
-        appToast.success(`已重启 ${targetDisplayName}`);
+        appToast.success(t('upstreams.page.restartedService', { name: targetDisplayName }));
       }
       if (!mountedRef.current) return;
       await refreshAfterMutation(targetScope, targetName);
     } catch (err: unknown) {
       if (mountedRef.current) {
-        const label = action === 'start' ? '启动' : action === 'sleep' ? '休眠' : '重启';
-        appToast.error(`${label}服务失败`, getErrorMessage(err));
+        const failTitle =
+          action === 'start'
+            ? t('upstreams.page.startFailed')
+            : action === 'sleep'
+              ? t('upstreams.page.sleepFailed')
+              : t('upstreams.page.restartFailed');
+        appToast.error(failTitle, getErrorMessage(err));
       }
     } finally {
       lifecycleBusyKeysRef.current.delete(serviceBusyKey);
@@ -1199,7 +1189,16 @@ export function UpstreamsPage({
       const res = await cleanOrphanedOverrides(targetScope, targetName, serviceOverrides?.revision);
       if (!mountedRef.current) return;
       setConfirmCleanOrphanedOpen(false);
-      appToast.success(`已清理 ${res.removed} 条失效自定义配置`);
+      appToast.success(
+        plural(
+          res.removed,
+          {
+            one: t('upstreams.page.cleanedOrphanedOne'),
+            other: t('upstreams.page.cleanedOrphanedOther'),
+          },
+          { count: res.removed },
+        ),
+      );
       if (onChanged) {
         onChanged();
       } else if (selectedKeyRef.current === key) {
@@ -1207,7 +1206,7 @@ export function UpstreamsPage({
       }
     } catch (err: unknown) {
       if (mountedRef.current) {
-        appToast.error('清理失效自定义失败', getErrorMessage(err));
+        appToast.error(t('upstreams.page.cleanOrphanedFailed'), getErrorMessage(err));
       }
     } finally {
       if (mountedRef.current) {
@@ -1226,7 +1225,7 @@ export function UpstreamsPage({
     return selectedDetail.tools.filter((t) => Boolean(checkedTools[t.originalName])).length;
   }, [selectedDetail?.tools, checkedTools]);
 
-  // 实时累加当前有效暴露工具的 Token 估算值（项目服务扣除 projectDisabled 工具）
+  // Sum estimated tokens of currently exposed tools live (deducting projectDisabled tools for project services)
   const liveServiceTokens = useMemo(() => {
     if (!selectedDetail) return 0;
     if (!selectedDetail.tools.length) {
@@ -1263,20 +1262,22 @@ export function UpstreamsPage({
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
-      {/* 满铺一体化左右主从分栏，仅以 1px 竖线分隔 */}
+      {/* Full-bleed integrated master-detail split layout separated by a 1px vertical divider */}
       {!listLoaded ? (
         <div
           aria-busy="true"
           className="flex flex-1 items-center justify-center text-[0.75rem] text-ink-3"
         >
-          加载服务列表…
+          {t('upstreams.page.loadingList')}
         </div>
       ) : items.length === 0 ? (
         <div className="flex flex-1 items-center justify-center p-6">
           <div className="w-full max-w-[26rem] rounded-[12px] border border-border bg-card-subtle px-7 py-9 text-center">
-            <h3 className="text-[0.9375rem] font-semibold text-foreground">暂无 MCP 服务</h3>
+            <h3 className="text-[0.9375rem] font-semibold text-foreground">
+              {t('upstreams.page.emptyTitle')}
+            </h3>
             <p className="mt-1.5 mb-5 text-pretty text-[0.78125rem] text-ink-2">
-              支持 STDIO、HTTP 与 SSE 服务。
+              {t('upstreams.page.emptyDesc')}
             </p>
             <Button
               size="sm"
@@ -1286,412 +1287,42 @@ export function UpstreamsPage({
               }}
             >
               <Plus weight="bold" className="size-3.5" />
-              添加 MCP 服务
+              {t('upstreams.page.addService')}
             </Button>
           </div>
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-          {/* 左侧满铺服务列表栏：顶部筛选 + 中间独立滚动 + 底部状态汇总 */}
-          <aside className="flex w-full shrink-0 flex-col border-b border-border bg-card-subtle/35 md:w-[17rem] md:border-r md:border-b-0">
-            <div className="shrink-0 space-y-2 border-b border-border px-3 py-2.5 select-none">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-1.5 text-[0.78125rem]">
-                  <span className="font-semibold text-foreground">托管服务</span>
-                  <span className="inline-flex items-center rounded-[6px] border border-border bg-card px-1.5 py-[1px] text-[0.6875rem] font-medium tabular-nums text-ink-2">
-                    {filtered.length}
-                  </span>
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {/* REQ-012 极简托管来源筛选入口，零额外纵向占位 */}
-                  <div ref={managedMenuRef} className="relative">
-                    <button
-                      type="button"
-                      aria-expanded={managedMenuOpen}
-                      aria-haspopup="menu"
-                      onClick={() => setManagedMenuOpen((v) => !v)}
-                      className={cn(
-                        'inline-flex h-6.5 items-center gap-1 rounded-[7px] border px-2 text-[0.6875rem] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer select-none',
-                        managedFilter !== 'all'
-                          ? 'border-border-strong bg-card text-foreground'
-                          : 'border-border bg-card/80 text-ink-2 hover:border-border-strong hover:text-foreground',
-                      )}
-                    >
-                      <span>
-                        {managedFilter === 'managed'
-                          ? '已托管'
-                          : managedFilter === 'unmanaged'
-                            ? '未托管'
-                            : '全部来源'}
-                      </span>
-                      <CaretDown
-                        weight="bold"
-                        className={cn(
-                          'size-2.5 text-ink-3 transition-transform',
-                          managedMenuOpen && 'rotate-180',
-                        )}
-                      />
-                    </button>
-                    <AnimatePresence>
-                      {managedMenuOpen && (
-                        <motion.div
-                          key="managed-filter-menu"
-                          role="menu"
-                          aria-label="托管来源筛选"
-                          {...getPopoverMotionProps(reduce)}
-                          className="absolute right-0 top-[calc(100%+4px)] z-40 w-[132px] origin-top-right rounded-[10px] border border-border-strong bg-popover p-1 text-popover-foreground shadow-[0_10px_28px_-8px_rgba(15,23,42,0.2)] dark:shadow-[0_12px_32px_-8px_rgba(0,0,0,0.65)]"
-                        >
-                          {(
-                            [
-                              { value: 'all', label: '全部来源', count: items.length },
-                              { value: 'managed', label: '已托管', count: managedUpstreamCount },
-                              {
-                                value: 'unmanaged',
-                                label: '未托管',
-                                count: items.length - managedUpstreamCount,
-                              },
-                            ] as const
-                          ).map((opt) => {
-                            const active = managedFilter === opt.value;
-                            return (
-                              <button
-                                key={opt.value}
-                                type="button"
-                                role="menuitem"
-                                onClick={() => {
-                                  setManagedFilter(opt.value);
-                                  setManagedMenuOpen(false);
-                                }}
-                                className={cn(
-                                  'flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1 text-[0.71875rem] transition-colors focus-visible:outline-none focus-visible:bg-surface-hover cursor-pointer',
-                                  active
-                                    ? 'bg-card-subtle font-semibold text-foreground'
-                                    : 'text-ink-2 hover:bg-surface-hover hover:text-foreground',
-                                )}
-                              >
-                                <span>{opt.label}</span>
-                                <span className="tabular-nums text-ink-3">{opt.count}</span>
-                              </button>
-                            );
-                          })}
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-                  </div>
-                  <Button
-                    size="xs"
-                    onClick={() => {
-                      setEditingDetail(null);
-                      setSheetOpen(true);
-                    }}
-                    className="h-6.5 shrink-0 rounded-[7px] px-2 text-[0.71875rem]"
-                  >
-                    <Plus weight="bold" className="size-3" />
-                    添加
-                  </Button>
-                </div>
-              </div>
+          <UpstreamSidebarList
+            items={items}
+            filtered={filtered}
+            groupedFiltered={groupedFiltered}
+            activeSummary={activeSummary}
+            projectScopes={projectScopes}
+            projectMetaMap={projectMetaMap}
+            scopeFilter={scopeFilter}
+            isProjectScopeActive={isProjectScopeActive}
+            managedFilter={managedFilter}
+            managedUpstreamCount={managedUpstreamCount}
+            globalUpstreamCount={globalUpstreamCount}
+            projectUpstreamCount={projectUpstreamCount}
+            query={query}
+            offlineScopeSummary={offlineScopeSummary}
+            recheckingOffline={recheckingOffline}
+            healthSummary={healthSummary}
+            onScopeFilterChange={setScopeFilter}
+            onManagedFilterChange={setManagedFilter}
+            onQueryChange={setQuery}
+            onAddService={() => {
+              setEditingDetail(null);
+              setSheetOpen(true);
+            }}
+            onRecheckOffline={() => void handleRecheckOffline()}
+            onSelectItem={handleSelectItem}
+            onEditItem={(scope, name) => void handleOpenEditFromContextMenu(scope, name)}
+            onTestItem={(scope, name) => void handleTest(scope, name)}
+          />
 
-              <div className="relative">
-                <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-ink-3" />
-                <Input
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="搜索服务名称或命令..."
-                  className="h-7.5 w-full rounded-[7px] bg-card pl-8 text-[0.75rem]"
-                />
-              </div>
-
-              <div
-                role="tablist"
-                aria-label="左侧服务作用域筛选"
-                className="grid grid-cols-3 gap-0.5 rounded-[8px] border border-border bg-card p-0.5 text-[0.71875rem]"
-              >
-                {(
-                  [
-                    ['all', '全部', items.length, scopeFilter === 'all'],
-                    ['global', '全局', globalUpstreamCount, scopeFilter === 'global'],
-                    ['project', '项目', projectUpstreamCount, isProjectScopeActive],
-                  ] as const
-                ).map(([value, label, count, active]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setScopeFilter(value)}
-                    className={cn(
-                      'rounded-[6px] py-1 text-center transition-colors cursor-pointer tabular-nums',
-                      active
-                        ? 'bg-card-subtle font-semibold text-foreground shadow-[var(--nav-shadow)]'
-                        : 'font-medium text-ink-2 hover:text-foreground',
-                    )}
-                  >
-                    {label} ({count})
-                  </button>
-                ))}
-              </div>
-
-              {isProjectScopeActive && projectScopes.length > 1 && (
-                <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setScopeFilter('project')}
-                    className={cn(
-                      'rounded-[6px] border px-1.5 py-0.5 text-[0.6875rem] transition-colors cursor-pointer',
-                      scopeFilter === 'project'
-                        ? 'border-border-strong bg-card font-semibold text-foreground'
-                        : 'border-transparent text-ink-2 hover:bg-card/70 hover:text-foreground',
-                    )}
-                  >
-                    全部项目
-                  </button>
-                  {projectScopes.map((sc) => (
-                    <button
-                      key={sc}
-                      type="button"
-                      onClick={() => setScopeFilter(sc)}
-                      className={cn(
-                        'inline-flex items-center gap-1 rounded-[6px] border px-1.5 py-0.5 text-[0.6875rem] transition-colors cursor-pointer',
-                        scopeFilter === sc
-                          ? 'border-border-strong bg-card font-semibold text-foreground'
-                          : 'border-transparent text-ink-2 hover:bg-card/70 hover:text-foreground',
-                      )}
-                    >
-                      <span
-                        className="size-1.5 shrink-0 rounded-full"
-                        style={{
-                          backgroundColor: resolveProjectColorHex(projectMetaMap.get(sc)?.color),
-                        }}
-                      />
-                      <span className="max-w-[7rem] truncate">
-                        {projectMetaMap.get(sc)?.name || sc}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {/* 内嵌小圆角离线轻提醒条：与左侧离线状态点严格 1:1 对应 */}
-              {(offlineScopeSummary.offlineCount > 0 || recheckingOffline) && (
-                <div className="flex h-[30px] items-center justify-between gap-2 rounded-[7px] border border-orange-500/30 bg-orange-500/[0.08] pr-1.5 pl-2.5 text-[0.71875rem] dark:border-orange-400/25 dark:bg-orange-400/[0.10]">
-                  <span className="inline-flex min-w-0 items-center gap-1.5 truncate font-medium tabular-nums text-[#ea580c] dark:text-orange-300">
-                    <span
-                      aria-hidden="true"
-                      className="size-1.5 shrink-0 rounded-full bg-[#ea580c]"
-                    />
-                    <span className="truncate">{offlineScopeSummary.offlineCount} 项离线</span>
-                  </span>
-                  {(offlineScopeSummary.recheckableRemoteCount > 0 || recheckingOffline) && (
-                    <button
-                      type="button"
-                      disabled={recheckingOffline}
-                      onClick={() => void handleRecheckOffline()}
-                      className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[5px] border border-orange-500/35 bg-card px-2 text-[0.6875rem] font-medium text-[#ea580c] transition-colors hover:bg-surface-hover disabled:opacity-50 dark:border-orange-400/35 dark:text-orange-200 cursor-pointer"
-                    >
-                      <ArrowsClockwise
-                        className={cn('size-3', recheckingOffline && 'animate-spin')}
-                      />
-                      <span>{recheckingOffline ? '重检中…' : '重检'}</span>
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="flex flex-1 flex-col gap-2 overflow-y-auto px-1.5 pt-2 pb-3.5">
-              {filtered.length === 0 ? (
-                <div className="flex flex-1 flex-col items-center justify-center gap-2 px-3 py-8 text-center text-[0.75rem] text-ink-3">
-                  <span>当前筛选条件下暂无服务</span>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={() => {
-                      setScopeFilter('all');
-                      setManagedFilter('all');
-                      setQuery('');
-                    }}
-                    className="rounded-[6px]"
-                  >
-                    重置筛选
-                  </Button>
-                </div>
-              ) : (
-                groupedFiltered.map((group, groupIndex) => (
-                  <div
-                    key={group.key}
-                    data-scope-group={group.scope}
-                    className={cn(
-                      'flex flex-col gap-0.5',
-                      group.showHeader && groupIndex > 0 && 'border-t border-border/70 pt-2',
-                    )}
-                  >
-                    {group.showHeader && (
-                      <div className="flex items-center justify-between gap-2 px-2 pt-0.5 pb-1 select-none">
-                        <span
-                          className={cn(
-                            'inline-flex min-w-0 items-center gap-1.5 text-[0.6875rem] font-semibold',
-                            group.isProject ? 'text-ink-2' : 'text-ink-3',
-                          )}
-                        >
-                          {group.isProject && (
-                            <span
-                              aria-hidden="true"
-                              className="size-1.5 shrink-0 rounded-full"
-                              style={{ backgroundColor: group.colorHex }}
-                            />
-                          )}
-                          <span className="truncate">{group.label}</span>
-                        </span>
-                        <span className="shrink-0 text-[0.6875rem] tabular-nums text-ink-3">
-                          {group.items.length}
-                        </span>
-                      </div>
-                    )}
-
-                    {group.items.map((u) => {
-                      const key = `${u.scope}/${u.name}`;
-                      const isSelected = Boolean(
-                        activeSummary && `${activeSummary.scope}/${activeSummary.name}` === key,
-                      );
-                      const endpoint = formatUpstreamEndpoint({
-                        transport: u.transport,
-                        command: u.definition.command,
-                        args: u.definition.args,
-                        url: u.definition.url,
-                      });
-                      const health = resolveUpstreamHealth(u);
-                      const statusMeta = getUpstreamStatusMeta(
-                        u.enabled ? u.status : 'disabled',
-                        u.transport,
-                        u.managed,
-                      );
-
-                      return (
-                        <ContextMenu key={key}>
-                          <ContextMenuTrigger>
-                            <button
-                              type="button"
-                              aria-current={isSelected ? 'true' : undefined}
-                              onClick={() => handleSelectItem(u)}
-                              className={cn(
-                                'relative flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left transition-colors cursor-pointer',
-                                isSelected
-                                  ? 'bg-[#ECEEF2] dark:bg-[#242730]'
-                                  : 'hover:bg-surface-hover/70 dark:hover:bg-white/[0.045]',
-                              )}
-                            >
-                              <span className="shrink-0">
-                                <UpstreamIcon
-                                  icon={u.icon ?? u.definition.icon}
-                                  size="sm"
-                                  className={
-                                    isSelected
-                                      ? 'border-border-strong bg-card text-foreground dark:bg-white/[0.08]'
-                                      : undefined
-                                  }
-                                />
-                              </span>
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="truncate text-[0.78125rem] font-semibold text-foreground">
-                                    {u.title || u.name}
-                                  </span>
-                                  {Boolean(u.managed || u.definition.managed?.enabled) && (
-                                    <span className="shrink-0 rounded-[4px] border border-border bg-card-subtle px-1 py-0 text-[0.59375rem] font-medium text-ink-2">
-                                      托管
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="mt-0.5 flex items-center justify-between gap-1.5">
-                                  {health === 'disabled' ? (
-                                    <span className="truncate text-[0.6875rem] text-ink-3">
-                                      已停用
-                                    </span>
-                                  ) : health === 'unprobed' ? (
-                                    <span className="truncate text-[0.6875rem] text-ink-3">
-                                      待连接
-                                    </span>
-                                  ) : (
-                                    <span
-                                      title={formatTokensTooltip(u.estimatedTokens ?? 0)}
-                                      className="truncate text-[0.6875rem] tabular-nums text-ink-3"
-                                    >
-                                      {u.exposedTools} 工具 ·{' '}
-                                      <span
-                                        className={cn(
-                                          u.enabled &&
-                                            (u.estimatedTokens ?? 0) >=
-                                              SERVICE_TOKEN_WARN_THRESHOLD &&
-                                            'font-medium text-amber-700 dark:text-amber-300',
-                                        )}
-                                      >
-                                        {formatTokensK(u.estimatedTokens ?? 0)}
-                                      </span>
-                                    </span>
-                                  )}
-                                  <UpstreamVisibilityBadge
-                                    agents={u.agents ?? u.definition?.agents}
-                                    compact
-                                    selected={isSelected}
-                                  />
-                                </div>
-                              </div>
-                              <span
-                                role="img"
-                                title={statusMeta.label}
-                                aria-label={statusMeta.label}
-                                className={cn(
-                                  'size-[7px] shrink-0 rounded-full',
-                                  statusMeta.dotClass,
-                                )}
-                              />
-                            </button>
-                          </ContextMenuTrigger>
-                          <ContextMenuContent>
-                            <ContextMenuLabel>{u.title || u.name}</ContextMenuLabel>
-                            <ContextMenuItem
-                              onSelect={() => void handleOpenEditFromContextMenu(u.scope, u.name)}
-                            >
-                              <PencilSimple className="size-3.5" />
-                              编辑配置
-                            </ContextMenuItem>
-                            <ContextMenuItem onSelect={() => void handleTest(u.scope, u.name)}>
-                              <Lightning weight="regular" className="size-3.5" />
-                              测试连接
-                            </ContextMenuItem>
-                            <ContextMenuSeparator />
-                            <ContextMenuItem
-                              disabled={!endpoint}
-                              onSelect={() => void copyWithToast(endpoint, '已复制脱敏端点')}
-                            >
-                              <Copy className="size-3.5" />
-                              复制端点
-                            </ContextMenuItem>
-                          </ContextMenuContent>
-                        </ContextMenu>
-                      );
-                    })}
-                  </div>
-                ))
-              )}
-            </div>
-
-            <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border bg-card-subtle/60 px-3 py-2 text-[0.71875rem] tabular-nums text-ink-3">
-              <span>运行 {healthSummary.running}</span>
-              <span>就绪 {healthSummary.ready}</span>
-              <span
-                className={cn(
-                  healthSummary.offline > 0 && 'font-medium text-[#ea580c] dark:text-orange-400',
-                )}
-              >
-                离线 {healthSummary.offline}
-              </span>
-            </div>
-          </aside>
-
-          {/* 右侧详情单一滚动区与右下角悬浮试运行卡 */}
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-card">
             <div
               className={cn(
@@ -1701,11 +1332,10 @@ export function UpstreamsPage({
             >
               {filtered.length === 0 ? (
                 <div className="flex h-64 items-center justify-center rounded-[10px] border border-border bg-card-subtle/40 text-[0.78125rem] text-ink-3">
-                  当前筛选范围内无匹配服务
+                  {t('upstreams.page.noMatchingDetail')}
                 </div>
               ) : selectedDetail ? (
                 <div className="@container flex min-w-0 flex-col gap-4">
-                  {/* 详情头部与可选用途说明 */}
                   <div className="min-w-0 space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="flex min-w-0 items-center gap-3">
@@ -1713,7 +1343,9 @@ export function UpstreamsPage({
                           icon={selectedDetail.definition.icon}
                           size="lg"
                           disabled={savingIcon}
-                          ariaLabel={`更换 ${selectedDetail.name} 图标`}
+                          ariaLabel={t('upstreams.page.changeIconAria', {
+                            name: selectedDetail.name,
+                          })}
                           onClick={() => setIconPickerOpen(true)}
                         />
                         <div className="min-w-0">
@@ -1735,7 +1367,7 @@ export function UpstreamsPage({
                             </span>
                             {selectedDetail.scope === 'global' ? (
                               <span className="inline-flex h-6 items-center rounded-[6px] border border-border bg-card px-2 text-[0.6875rem] font-medium text-ink-2">
-                                全局
+                                {t('common.global')}
                               </span>
                             ) : (
                               (() => {
@@ -1781,9 +1413,12 @@ export function UpstreamsPage({
                                 {formatTokensK(liveServiceTokens)}
                               </span>
                               <InfoTooltip
-                                ariaLabel="服务上下文估算说明"
+                                ariaLabel={t('upstreams.page.contextTooltipAria')}
                                 side="bottom"
-                                content={formatTokensTooltip(liveServiceTokens, '当前已启用工具约')}
+                                content={formatTokensTooltip(
+                                  liveServiceTokens,
+                                  t('upstreams.page.contextTooltipPrefix'),
+                                )}
                               />
                             </span>
                           </div>
@@ -1795,13 +1430,13 @@ export function UpstreamsPage({
                           variant="outline"
                           size="sm"
                           state={testBtnState}
-                          loadingText="测试中"
-                          successText="连接通过"
-                          errorText="连接失败"
+                          loadingText={t('upstreams.page.testingBtn')}
+                          successText={t('upstreams.page.connectedBtn')}
+                          errorText={t('upstreams.page.failedBtn')}
                           icon={<Lightning weight="regular" className="size-3.5" />}
                           onClick={() => void handleTest(selectedDetail.scope, selectedDetail.name)}
                         >
-                          测试连接
+                          {t('upstreams.tools.testConnection')}
                         </StatefulButton>
                         <Button
                           variant="outline"
@@ -1825,7 +1460,7 @@ export function UpstreamsPage({
                           }}
                         >
                           <PencilSimple className="size-3.5" />
-                          编辑配置
+                          {t('upstreams.page.editConfig')}
                         </Button>
                         <DesktopSwitch
                           checked={selectedDetail.definition.enabled !== false}
@@ -1841,7 +1476,7 @@ export function UpstreamsPage({
                             }
                             void handleToggleEnabled(checked);
                           }}
-                          ariaLabel="切换服务启用状态"
+                          ariaLabel={t('upstreams.page.toggleEnabledAria')}
                         />
                       </div>
                     </div>
@@ -1853,7 +1488,6 @@ export function UpstreamsPage({
                     )}
                   </div>
 
-                  {/* 连接状态提示条，合并失败态与本次测试结果 */}
                   {(() => {
                     const currentKey = `${selectedDetail.scope}/${selectedDetail.name}`;
                     const activeOutcome =
@@ -1868,14 +1502,21 @@ export function UpstreamsPage({
                               className="mt-0.5 size-4 shrink-0 text-emerald-500"
                             />
                             <div className="min-w-0 flex-1 font-medium break-words [overflow-wrap:anywhere]">
-                              连接通过 ·{' '}
+                              {t('upstreams.page.bannerConnected')}
                               <span
                                 title={formatDurationExactMs(activeOutcome.durationMs)}
                                 className="tabular-nums"
                               >
                                 {formatDuration(activeOutcome.durationMs)}
-                              </span>{' '}
-                              · {activeOutcome.tools.length} 项工具
+                              </span>
+                              {plural(
+                                activeOutcome.tools.length,
+                                {
+                                  one: t('upstreams.page.bannerToolsOne'),
+                                  other: t('upstreams.page.bannerToolsOther'),
+                                },
+                                { count: activeOutcome.tools.length },
+                              )}
                             </div>
                           </div>
                         </div>
@@ -1941,7 +1582,6 @@ export function UpstreamsPage({
                     onLifecycleAction={(action) => void handleLifecycleAction(action)}
                   />
 
-                  {/* 内嵌功能页签：工具列表 / 运行实例 / 运行日志 */}
                   <Tabs
                     value={detailTab}
                     onValueChange={(v) => setDetailTab(v as 'tools' | 'instances' | 'logs')}
@@ -1952,17 +1592,21 @@ export function UpstreamsPage({
                         value="tools"
                         className="min-h-0 py-2 text-[0.78125rem] tabular-nums"
                       >
-                        工具列表 (
-                        {totalToolsCount === 0 ? '0' : `${enabledToolsCount}/${totalToolsCount}`})
+                        {t('upstreams.page.tabTools', {
+                          summary:
+                            totalToolsCount === 0 ? '0' : `${enabledToolsCount}/${totalToolsCount}`,
+                        })}
                       </TabsTrigger>
                       <TabsTrigger
                         value="instances"
                         className="min-h-0 py-2 text-[0.78125rem] tabular-nums"
                       >
-                        运行中实例 ({selectedDetail.instances.length})
+                        {t('upstreams.page.tabInstances', {
+                          count: selectedDetail.instances.length,
+                        })}
                       </TabsTrigger>
                       <TabsTrigger value="logs" className="min-h-0 py-2 text-[0.78125rem]">
-                        运行日志
+                        {t('upstreams.page.tabLogs')}
                       </TabsTrigger>
                     </TabsList>
 
@@ -2026,7 +1670,7 @@ export function UpstreamsPage({
               )}
             </div>
 
-            {/* 右下角非阻塞单工具试运行悬浮卡片 */}
+            {/* Bottom-right non-blocking single-tool playground card */}
             {selectedDetail && filtered.length > 0 && (
               <ToolPlaygroundCard
                 open={playgroundTool !== null}
@@ -2059,7 +1703,7 @@ export function UpstreamsPage({
         </div>
       )}
 
-      {/* 右侧抽屉：新建或编辑服务配置 */}
+      {/* Right drawer: create or edit service config */}
       <UpstreamSheet
         open={sheetOpen}
         onOpenChange={setSheetOpen}
@@ -2117,7 +1761,7 @@ export function UpstreamsPage({
         }}
       />
 
-      {/* 详情页直接更换服务图标弹窗 */}
+      {/* Inline service icon picker dialog on detail page */}
       {selectedDetail && (
         <IconPickerDialog
           open={iconPickerOpen}
@@ -2129,7 +1773,7 @@ export function UpstreamsPage({
         />
       )}
 
-      {/* 单工具自定义居中轻弹窗 */}
+      {/* Centered single-tool customization dialog */}
       {selectedDetail && (
         <ToolOverrideDialog
           open={overrideTool !== null}
@@ -2152,26 +1796,36 @@ export function UpstreamsPage({
         />
       )}
 
-      {/* 清理失效自定义二次确认 */}
       <ConfirmDialog
         open={confirmCleanOrphanedOpen}
         onOpenChange={setConfirmCleanOrphanedOpen}
-        title="确认清理失效自定义"
-        description={`将移除 ${selectedDetail?.name || ''} 中 ${serviceOverrides?.orphanedCount ?? 0} 条对应上游工具已不存在的自定义配置。`}
-        confirmText="确认清理"
-        busyText="清理中…"
+        title={t('upstreams.page.confirmCleanTitle')}
+        description={plural(
+          serviceOverrides?.orphanedCount ?? 0,
+          {
+            one: t('upstreams.page.confirmCleanDescOne'),
+            other: t('upstreams.page.confirmCleanDescOther'),
+          },
+          {
+            name: selectedDetail?.name || '',
+            count: serviceOverrides?.orphanedCount ?? 0,
+          },
+        )}
+        confirmText={t('upstreams.page.confirmCleanBtn')}
+        busyText={t('upstreams.page.cleaningBtn')}
         busy={cleaningOrphaned}
         onConfirm={handleCleanOrphanedOverrides}
       />
 
-      {/* 停用运行中服务二次确认 */}
       <ConfirmDialog
         open={confirmDisableRunning}
         onOpenChange={setConfirmDisableRunning}
-        title={`停用运行中的服务「${selectedDetail?.definition.title || selectedDetail?.name || ''}」`}
-        description="停用将中止当前运行实例并从接入客户端的工具列表中移除该服务。"
-        confirmText="确认停用"
-        busyText="停用中…"
+        title={t('upstreams.page.confirmDisableTitle', {
+          name: selectedDetail?.definition.title || selectedDetail?.name || '',
+        })}
+        description={t('upstreams.page.confirmDisableDesc')}
+        confirmText={t('upstreams.tools.confirmDisableBtn')}
+        busyText={t('upstreams.page.disablingBtn')}
         busy={togglingEnabled}
         onConfirm={async () => {
           setConfirmDisableRunning(false);

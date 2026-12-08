@@ -1,4 +1,4 @@
-//! 客户端一键写入接入与配置快照管理接口
+//! One-click client setup and configuration snapshot management endpoints.
 
 use std::sync::Arc;
 
@@ -26,16 +26,16 @@ use super::dto;
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ApplyClientPayload {
-    // 入口令牌标识
+    // Entry token identifier
     #[cfg_attr(test, ts(optional = nullable))]
     token_id: Option<String>,
-    // 入口令牌名称
+    // Entry token name
     #[cfg_attr(test, ts(optional = nullable))]
     token_name: Option<String>,
-    // 目标配置文件路径
+    // Target client config file path
     #[cfg_attr(test, ts(optional = nullable))]
     target_path: Option<String>,
-    // 需归档旧服务键名列表
+    // Legacy server keys to archive
     #[serde(default)]
     #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
     archive_upstreams: Vec<String>,
@@ -44,19 +44,19 @@ pub(super) struct ApplyClientPayload {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct SnapshotsQuery {
-    // 可选客户端筛选
+    // Optional client filter
     client: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct SnapshotContentQuery {
-    // 返回未脱敏明文内容开关
+    // Return unredacted plaintext content when true
     #[serde(default)]
     include_secrets: bool,
 }
 
-/// 按查询开关对快照内容视图文本执行脱敏
+/// Redacts snapshot content view fields according to the query toggle.
 fn apply_snapshot_content_redaction(
     view: &mut crate::client_setup::SnapshotContentView,
     include_secrets: bool,
@@ -78,7 +78,7 @@ fn apply_snapshot_content_redaction(
         .map(zevan_import::redact_config_text);
 }
 
-/// 在阻塞线程池执行客户端配置文件与快照磁盘操作
+/// Runs blocking client config and snapshot disk I/O on the blocking thread pool.
 async fn run_client_io<T, F>(f: F) -> ZevanResult<T>
 where
     T: Send + 'static,
@@ -86,10 +86,10 @@ where
 {
     tokio::task::spawn_blocking(f)
         .await
-        .map_err(|err| ZevanError::Internal(format!("客户端配置任务异常中止: {err}")))?
+        .map_err(|err| ZevanError::Internal(format!("client config task aborted: {err}")))?
 }
 
-/// 探测全部预设客户端接入状态
+/// Probes connection status for all preset MCP clients.
 pub(super) async fn get_clients_status(
     State(state): State<Arc<GatewayState>>,
 ) -> ZevanResult<impl IntoResponse> {
@@ -106,7 +106,7 @@ pub(super) async fn get_clients_status(
     }))
 }
 
-/// 解析客户端操作使用的入口令牌
+/// Resolves the entry token used for a client setup operation.
 fn resolve_client_entry_token<'a>(
     snap: &'a ConfigSnapshot,
     payload: &ApplyClientPayload,
@@ -123,17 +123,17 @@ fn resolve_client_entry_token<'a>(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
         })
-        .ok_or_else(|| ZevanError::Validation("请指定要写入的入口令牌".into()))?;
+        .ok_or_else(|| ZevanError::Validation("entry token must be specified".into()))?;
 
     snap.config
         .data
         .entry_tokens
         .iter()
         .find(|t| t.name.trim().eq_ignore_ascii_case(lookup_name))
-        .ok_or_else(|| ZevanError::NotFound(format!("未找到入口令牌 `{lookup_name}`")))
+        .ok_or_else(|| ZevanError::NotFound(format!("entry token `{lookup_name}` not found")))
 }
 
-/// 只读预检指定客户端一键接入状态
+/// Previews one-click client setup changes without writing to disk.
 pub(super) async fn preview_client(
     State(state): State<Arc<GatewayState>>,
     Path(client): Path<String>,
@@ -169,7 +169,7 @@ pub(super) async fn preview_client(
     }))
 }
 
-/// 执行指定客户端配置一键写入
+/// Applies one-click gateway configuration to the target client.
 pub(super) async fn apply_client(
     State(state): State<Arc<GatewayState>>,
     Path(client): Path<String>,
@@ -206,7 +206,7 @@ pub(super) async fn apply_client(
     }))
 }
 
-/// 查询客户端配置备份快照列表
+/// Lists client configuration backup snapshots.
 pub(super) async fn get_client_snapshots(
     State(state): State<Arc<GatewayState>>,
     Query(query): Query<SnapshotsQuery>,
@@ -221,7 +221,7 @@ pub(super) async fn get_client_snapshots(
     Ok(Json(dto::ClientSnapshotsListResponse { items }))
 }
 
-/// 读取单条快照内容与当前文件对比数据
+/// Reads a single snapshot and compares it against the current client file.
 pub(super) async fn get_snapshot_content(
     State(state): State<Arc<GatewayState>>,
     Path(id): Path<String>,
@@ -239,7 +239,7 @@ pub(super) async fn get_snapshot_content(
     Ok(Json(view))
 }
 
-/// 删除单条客户端配置快照
+/// Deletes a single client configuration snapshot.
 pub(super) async fn delete_snapshot(
     State(state): State<Arc<GatewayState>>,
     Path(id): Path<String>,
@@ -253,7 +253,7 @@ pub(super) async fn delete_snapshot(
     }))
 }
 
-/// 清空全部或指定客户端配置快照
+/// Clears all snapshots or those belonging to a specific client.
 pub(super) async fn clear_snapshots(
     State(state): State<Arc<GatewayState>>,
     Query(query): Query<SnapshotsQuery>,
@@ -269,7 +269,7 @@ pub(super) async fn clear_snapshots(
     }))
 }
 
-/// 按快照标识执行客户端配置回退
+/// Restores a client configuration file from a snapshot.
 pub(super) async fn restore_snapshot(
     State(state): State<Arc<GatewayState>>,
     Path(id): Path<String>,
@@ -304,7 +304,7 @@ mod tests {
 
     use crate::{api::admin_api_routes, config::DataPaths, state::GatewayState};
 
-    /// 校验快照管理路由的读写删除契约
+    /// Verifies 404 handling and delete/clear contracts on snapshot admin routes.
     #[tokio::test]
     async fn snapshot_admin_routes_enforce_404_and_delete_clear_contract() {
         let dir = tempfile::tempdir().unwrap();
@@ -312,7 +312,7 @@ mod tests {
         let state = GatewayState::initialize_with_executable(paths, None).expect("init state");
         let app = admin_api_routes().with_state(state.clone());
 
-        // 写入一条模拟索引记录供路由删除验证
+        // Seed a mock snapshot index entry for route deletion checks
         let idx_path = state
             .paths
             .backups_dir
@@ -347,7 +347,7 @@ mod tests {
         ]);
         std::fs::write(&idx_path, serde_json::to_vec(&seed).expect("encode")).expect("write");
 
-        // 不存在快照返回 404
+        // Non-existent snapshot returns 404
         let miss_req = Request::builder()
             .method(Method::GET)
             .uri("/clients/snapshots/not-found/content")
@@ -356,7 +356,7 @@ mod tests {
         let miss_resp = app.clone().oneshot(miss_req).await.expect("resp");
         assert_eq!(miss_resp.status(), StatusCode::NOT_FOUND);
 
-        // 单条删除应返回删除计数 1
+        // Single delete reports deleted count 1
         let del_req = Request::builder()
             .method(Method::DELETE)
             .uri("/clients/snapshots/snap-api-1")
@@ -373,7 +373,7 @@ mod tests {
         assert_eq!(del_body["deletedCount"], 1);
         assert_eq!(del_body["id"], "snap-api-1");
 
-        // 按客户端清空应返回删除计数 1
+        // Client-scoped clear reports deleted count 1
         let clr_req = Request::builder()
             .method(Method::DELETE)
             .uri("/clients/snapshots?client=zcode")
@@ -390,7 +390,7 @@ mod tests {
         assert_eq!(clr_body["deletedCount"], 1);
     }
 
-    /// 校验客户端只读预检路由参数与白名单守卫
+    /// Verifies token and path-whitelist guards on the client preview route.
     #[tokio::test]
     async fn preview_client_route_enforces_token_and_whitelist_guards() {
         use crate::config::{AppConfig, EntryToken, save_versioned_json};
@@ -411,7 +411,7 @@ mod tests {
         let state = GatewayState::initialize_with_executable(paths, None).expect("init state");
         let app = admin_api_routes().with_state(state);
 
-        // 缺少令牌参数返回 400
+        // Missing token parameter returns 400
         let missing_tok_req = Request::builder()
             .method(Method::POST)
             .uri("/clients/cursor/preview")
@@ -421,7 +421,7 @@ mod tests {
         let missing_tok_resp = app.clone().oneshot(missing_tok_req).await.expect("resp");
         assert_eq!(missing_tok_resp.status(), StatusCode::BAD_REQUEST);
 
-        // 未知令牌返回 404
+        // Unknown token returns 404
         let unknown_tok_req = Request::builder()
             .method(Method::POST)
             .uri("/clients/cursor/preview")
@@ -431,7 +431,7 @@ mod tests {
         let unknown_tok_resp = app.clone().oneshot(unknown_tok_req).await.expect("resp");
         assert_eq!(unknown_tok_resp.status(), StatusCode::NOT_FOUND);
 
-        // 非白名单路径返回 400
+        // Path outside whitelist returns 400
         let outside_path = dir
             .path()
             .join("outside.json")
@@ -452,7 +452,7 @@ mod tests {
         let evil_resp = app.clone().oneshot(evil_req).await.expect("resp");
         assert_eq!(evil_resp.status(), StatusCode::BAD_REQUEST);
 
-        // 不支持一键写入的客户端返回 400
+        // Client without one-click apply support returns 400
         let unsupported_req = Request::builder()
             .method(Method::POST)
             .uri("/clients/dsh/preview")
@@ -463,7 +463,7 @@ mod tests {
         assert_eq!(unsupported_resp.status(), StatusCode::BAD_REQUEST);
     }
 
-    /// 校验快照内容默认脱敏且 includeSecrets 为真时保留明文
+    /// Verifies snapshot content redacts secrets by default and preserves plaintext when includeSecrets is true.
     #[test]
     fn snapshot_content_redacts_by_default_and_preserves_plaintext_when_requested() {
         let dir = tempfile::tempdir().unwrap();

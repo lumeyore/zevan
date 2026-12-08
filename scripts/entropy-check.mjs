@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * Zevan 熵基线与依赖方向门禁脚本，零第三方依赖
+ * Zevan entropy baseline and dependency-direction gate script (zero dependencies)
  *
- * 用法
+ * Usage
  * - `node scripts/entropy-check.mjs`
- * - `node scripts/entropy-check.mjs --require-dist`（要求存在 ui/dist JS 构建产物）
- * - `node scripts/entropy-check.mjs --json`（输出当前实测指标 JSON）
+ * - `node scripts/entropy-check.mjs --require-dist` (require ui/dist JS build outputs)
+ * - `node scripts/entropy-check.mjs --json` (print current measured metrics as JSON)
  */
 
 import fs from 'node:fs';
@@ -36,7 +36,7 @@ function toRelPosix(repoRoot, absPath) {
 }
 
 /**
- * 截取 Rust 文件 `#[cfg(test)] mod tests` 之前的生产代码文本
+ * Slice Rust production source preceding `#[cfg(test)] mod tests`
  */
 export function sliceRustProd(content) {
   const lines = content.split(/\r?\n/);
@@ -101,7 +101,7 @@ function resolveDistScriptPath(distDir, rawSrc, repoRoot) {
 }
 
 /**
- * 统计仓库当前的全部熵指标
+ * Collect all current repository entropy metrics
  */
 export function collectMetrics(repoRoot, options = {}) {
   const baseline = options.baseline ?? null;
@@ -266,12 +266,12 @@ export function collectMetrics(repoRoot, options = {}) {
 }
 
 /**
- * 校验模块间依赖方向约束
+ * Verify inter-module dependency direction constraints
  */
 export function checkDependencyDirections(repoRoot) {
   const violations = [];
 
-  // 1. store.rs 与 store/ 下文件只允许引用 crate::error 与自身模块 crate::store
+  // 1. store.rs and files under store/ may only reference crate::error and crate::store
   const storeFiles = [];
   const storePath = path.join(repoRoot, 'crates', 'zevan-core', 'src', 'store.rs');
   if (fs.existsSync(storePath)) {
@@ -291,12 +291,12 @@ export function checkDependencyDirections(repoRoot) {
       const modName = `crate::${m[1]}`;
       if (!allowedStoreRefs.has(modName) && !seen.has(full)) {
         seen.add(full);
-        violations.push(`依赖方向违规: ${rel} 不得引用 ${full}`);
+        violations.push(`Dependency direction violation: ${rel} must not reference ${full}`);
       }
     }
   }
 
-  // 2. state/ 下的子系统之间不得互相引用，目录子系统内部文件可互相引用
+  // 2. Subsystems under state/ must not reference each other; files within a directory subsystem may
   const stateDir = path.join(repoRoot, 'crates', 'zevan-core', 'src', 'state');
   if (fs.existsSync(stateDir) && fs.statSync(stateDir).isDirectory()) {
     const dirEntries = fs
@@ -329,19 +329,19 @@ export function checkDependencyDirections(repoRoot) {
             `\\b(?:(?:super::)+|crate::state::)\\{[^}]*\\b${other}\\b[^}]*\\}`,
           );
           if (directRe.test(code) || bracedRe.test(code)) {
-            violations.push(`依赖方向违规: ${rel} 不得引用同级子系统 ${other}`);
+            violations.push(`Dependency direction violation: ${rel} must not reference sibling subsystem ${other}`);
           }
         }
       }
     }
   }
 
-  // 3. zevan-import 不得依赖或引用 zevan-core
+  // 3. zevan-import must not depend on or reference zevan-core
   const importManifest = path.join(repoRoot, 'crates', 'zevan-import', 'Cargo.toml');
   if (fs.existsSync(importManifest)) {
     const text = fs.readFileSync(importManifest, 'utf8');
     if (/(?:^|\W)zevan-core(?:\W|$)/.test(text)) {
-      violations.push('依赖方向违规: crates/zevan-import/Cargo.toml 不得依赖 zevan-core');
+      violations.push('Dependency direction violation: crates/zevan-import/Cargo.toml must not depend on zevan-core');
     }
   }
   const importRsFiles = walkFiles(path.join(repoRoot, 'crates', 'zevan-import', 'src'), (p) =>
@@ -351,7 +351,7 @@ export function checkDependencyDirections(repoRoot) {
     const rel = toRelPosix(repoRoot, abs);
     const { code } = splitRustText(fs.readFileSync(abs, 'utf8'));
     if (/\bzevan_core\b/.test(code)) {
-      violations.push(`依赖方向违规: ${rel} 不得引用 zevan_core`);
+      violations.push(`Dependency direction violation: ${rel} must not reference zevan_core`);
     }
   }
 
@@ -359,7 +359,7 @@ export function checkDependencyDirections(repoRoot) {
 }
 
 /**
- * 对比当前实测指标与基线，返回失败列表与棘轮提示列表
+ * Compare measured metrics against baseline and return failures and ratchet hints
  */
 export function evaluateBaseline(metrics, baseline, options = {}) {
   const { requireDist = false } = options;
@@ -368,9 +368,9 @@ export function evaluateBaseline(metrics, baseline, options = {}) {
 
   const checkScalar = (name, current, limit) => {
     if (current > limit) {
-      failures.push(`指标超限: ${name} 当前 ${current} > 基线 ${limit}`);
+      failures.push(`Metric exceeded: ${name} is ${current} > baseline ${limit}`);
     } else if (current < limit) {
-      ratchets.push(`可下调基线: ${name} 当前 ${current} < 基线 ${limit}`);
+      ratchets.push(`Ratchet opportunity: ${name} is ${current} < baseline ${limit}`);
     }
   };
 
@@ -383,7 +383,7 @@ export function evaluateBaseline(metrics, baseline, options = {}) {
 
   if (metrics.jsChunkKB === null) {
     if (requireDist) {
-      failures.push('缺少前端构建产物 ui/dist/**/*.js，无法校验 jsChunkKB');
+      failures.push('Missing frontend build artifacts ui/dist/**/*.js; cannot verify jsChunkKB');
     }
   } else {
     checkScalar('jsChunkKB', metrics.jsChunkKB, baseline.jsChunkKB);
@@ -394,8 +394,8 @@ export function evaluateBaseline(metrics, baseline, options = {}) {
       if (requireDist) {
         failures.push(
           metrics.jsChunkKB === null
-            ? '缺少前端入口构建产物，无法校验 jsEntryKB'
-            : '无法从 ui/dist/index.html 定位前端入口脚本，无法校验 jsEntryKB',
+            ? 'Missing frontend entry build artifact; cannot verify jsEntryKB'
+            : 'Unable to locate frontend entry script from ui/dist/index.html; cannot verify jsEntryKB',
         );
       }
     } else {
@@ -406,24 +406,24 @@ export function evaluateBaseline(metrics, baseline, options = {}) {
   const checkLineLimits = (kind, keyName, maxName, allMap, limitsMap, defaultMax) => {
     for (const rel of Object.keys(limitsMap)) {
       if (!Object.hasOwn(allMap, rel)) {
-        failures.push(`基线残留已删除${kind}文件: ${keyName}["${rel}"]`);
+        failures.push(`Stale baseline entry for deleted ${kind} file: ${keyName}["${rel}"]`);
       }
     }
     for (const [rel, lines] of Object.entries(allMap)) {
       if (Object.hasOwn(limitsMap, rel)) {
         if (lines > limitsMap[rel]) {
-          failures.push(`热点${kind}文件超限: ${rel} 当前 ${lines} 行 > 基线 ${limitsMap[rel]} 行`);
+          failures.push(`Hotspot ${kind} file exceeded: ${rel} has ${lines} lines > baseline ${limitsMap[rel]}`);
         } else if (lines < limitsMap[rel]) {
-          ratchets.push(`可下调基线: ${keyName}["${rel}"] 当前 ${lines} < 基线 ${limitsMap[rel]}`);
+          ratchets.push(`Ratchet opportunity: ${keyName}["${rel}"] is ${lines} < baseline ${limitsMap[rel]}`);
         }
       } else if (lines > defaultMax) {
-        failures.push(`新增/非热点${kind}文件超限: ${rel} 当前 ${lines} 行 > ${maxName} (${defaultMax})`);
+        failures.push(`New/non-hotspot ${kind} file exceeded: ${rel} has ${lines} lines > ${maxName} (${defaultMax})`);
       }
     }
   };
 
   checkLineLimits(
-    ' Rust ',
+    'Rust',
     'rsProdLines',
     'newFileMax',
     metrics.allRsProdLines,
@@ -431,7 +431,7 @@ export function evaluateBaseline(metrics, baseline, options = {}) {
     baseline.newFileMax,
   );
   checkLineLimits(
-    ' TS ',
+    'TS',
     'tsProdLines',
     'newFileMax',
     metrics.allTsProdLines,
@@ -440,7 +440,7 @@ export function evaluateBaseline(metrics, baseline, options = {}) {
   );
   if (typeof baseline.newTestFileMax === 'number' || baseline.testFileLines) {
     checkLineLimits(
-      '测试',
+      'test',
       'testFileLines',
       'newTestFileMax',
       metrics.allTestFileLines ?? {},
@@ -461,7 +461,7 @@ function parseCliArgs(argv) {
     } else if (arg === '--json') {
       printJson = true;
     } else {
-      throw new Error(`未知参数: ${arg}`);
+      throw new Error(`Unknown argument: ${arg}`);
     }
   }
   return { requireDist, printJson };
@@ -501,7 +501,7 @@ function runCli(argv) {
   }
 
   if (!fs.existsSync(baselinePath)) {
-    console.error(`缺少熵基线文件: ${DEFAULT_BASELINE_REL}`);
+    console.error(`Missing entropy baseline file: ${DEFAULT_BASELINE_REL}`);
     return 2;
   }
 
@@ -513,7 +513,7 @@ function runCli(argv) {
   const depViolations = checkDependencyDirections(repoRoot);
   const allFailures = [...failures, ...depViolations];
 
-  console.log('=== Zevan 熵基线与依赖方向检查 ===');
+  console.log('=== Zevan Entropy Baseline & Dependency Direction Check ===');
   console.log(
     `jsonMacroProd=${metrics.jsonMacroProd}/${baseline.jsonMacroProd}  pubMod=${metrics.pubMod}/${baseline.pubMod}  allowAttr=${metrics.allowAttr}/${baseline.allowAttr}  lucideImports=${metrics.lucideImports}/${baseline.lucideImports}`,
   );
@@ -526,17 +526,17 @@ function runCli(argv) {
   );
 
   if (ratchets.length > 0) {
-    console.log('\n[棘轮提示] 以下指标已下降，建议在同一改动中下调 scripts/entropy-baseline.json：');
+    console.log('\n[Ratchet Hint] Metrics decreased; consider tightening scripts/entropy-baseline.json in the same change:');
     for (const r of ratchets) console.log(`  - ${r}`);
   }
 
   if (allFailures.length > 0) {
-    console.log(`\n✗ 检查未通过，共 ${allFailures.length} 项失败：`);
+    console.log(`\n✗ Check failed with ${allFailures.length} failure(s):`);
     for (const f of allFailures) console.log(`  - ${f}`);
     return 1;
   }
 
-  console.log('\n✓ 熵基线与依赖方向检查通过。');
+  console.log('\n✓ Entropy baseline and dependency direction checks passed.');
   return 0;
 }
 

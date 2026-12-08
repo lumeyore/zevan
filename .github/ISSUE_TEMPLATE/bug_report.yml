@@ -1,27 +1,29 @@
-name: Bug 报告
-description: 报告可复现的错误或异常行为
+name: Bug Report / Bug 报告
+description: Report a reproducible bug or unexpected behavior / 报告可复现的错误或异常行为
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        感谢反馈。提交前请先搜索是否已有相同 Issue。
-        安全漏洞请不要在此提交，请通过仓库 Security 页面私密报告。
-        粘贴配置或日志前，请删除令牌、`Authorization` 请求头、密钥与本机路径中的个人信息。
+        Thanks for reporting. Please search existing issues before opening a new one.
+        Do not submit security vulnerabilities here; report them privately via the repository Security tab.
+        Before pasting configs or logs, remove tokens, `Authorization` headers, secrets, and personal paths.
+
+        感谢反馈。提交前请先搜索是否已有相同 Issue；安全漏洞请通过仓库 Security 页面私密报告；粘贴配置或日志前请删除令牌、`Authorization` 请求头、密钥与本机路径中的个人信息。
 
   - type: input
     id: version
     attributes:
-      label: Zevan 版本
-      description: 版本号或提交哈希
-      placeholder: 0.2.0
+      label: Zevan Version / Zevan 版本
+      description: Release version or commit hash / 版本号或提交哈希
+      placeholder: 0.2.1
     validations:
       required: true
 
   - type: dropdown
     id: os
     attributes:
-      label: 操作系统
+      label: Operating System / 操作系统
       options:
         - Windows
         - macOS
@@ -32,44 +34,44 @@ body:
   - type: dropdown
     id: mode
     attributes:
-      label: 运行方式
+      label: Run Mode / 运行方式
       options:
-        - 桌面端（zevan-desktop）
-        - 命令行（zevan）
+        - Desktop app (zevan-desktop) / 桌面端
+        - CLI (zevan) / 命令行
     validations:
       required: true
 
   - type: input
     id: client
     attributes:
-      label: AI 客户端与接入方式
-      description: 客户端名称、版本，以及使用 `/gateway` 自动路由还是 `/gateway?project=<id>`
-      placeholder: Claude Code 2.x，/gateway 自动路由
+      label: AI Client & Endpoint / AI 客户端与接入方式
+      description: Client name, version, and whether you use `/gateway` auto-routing or `/gateway?project=<id>` / 客户端名称、版本，以及 `/gateway` 自动路由或 `/gateway?project=<id>`
+      placeholder: Claude Code 2.x, /gateway auto-routing
     validations:
       required: true
 
   - type: textarea
     id: steps
     attributes:
-      label: 复现步骤
-      description: 尽量提供最小复现步骤
+      label: Steps to Reproduce / 复现步骤
+      description: Provide minimal steps to reproduce the issue / 尽量提供最小复现步骤
       placeholder: |
-        1. 添加一个 stdio 上游……
-        2. 在客户端调用工具……
-        3. 出现错误……
+        1. Add a stdio upstream...
+        2. Call a tool from the client...
+        3. Observe the error...
     validations:
       required: true
 
   - type: textarea
     id: expected
     attributes:
-      label: 预期行为与实际行为
+      label: Expected vs. Actual Behavior / 预期行为与实际行为
     validations:
       required: true
 
   - type: textarea
     id: logs
     attributes:
-      label: 相关日志
-      description: 日志默认位于数据目录 `~/.zevan/logs/`，请先脱敏
+      label: Relevant Logs / 相关日志
+      description: Logs default to `~/.zevan/logs/`; redact secrets before pasting / 日志默认位于 `~/.zevan/logs/`，粘贴前请先脱敏
       render: text

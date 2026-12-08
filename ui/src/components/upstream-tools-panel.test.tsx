@@ -91,7 +91,7 @@ describe('UpstreamToolsPanel breathing layout and custom terminology', () => {
   it('omits truncated description, failure badges, and failed filter in collapsed rows', () => {
     const html = renderToolsPanel();
 
-    // 折叠态第二行展示 Token 与 7 天调用次数，不塞截断描述
+    // Collapsed second row displays token count and 7-day call count without truncated description
     expect(html).toContain('search_docs');
     expect(html).toContain('~3.6k');
     expect(html).toContain('7天 111 次');
@@ -99,19 +99,19 @@ describe('UpstreamToolsPanel breathing layout and custom terminology', () => {
     expect(html).not.toContain('Custom full description for searching workspace docs');
     expect(html).not.toContain('List all available tags in the workspace.');
 
-    // 移除失败数与「有失败」筛选，仅保留全部/高开销/零调用
+    // Remove failure count and "has failures" filter, keeping only all / high-cost / zero-calls
     expect(html).not.toContain('4 失败');
     expect(html).not.toContain('有失败');
     expect(html).toContain('全部');
     expect(html).toContain('高开销');
     expect(html).toContain('零调用');
 
-    // 按钮与徽章改用「自定义」口径，消除「覆写」
+    // Buttons and badges use "Customize" wording instead of "Override"
     expect(html).toContain('自定义');
     expect(html).toContain('已自定义');
     expect(html).not.toContain('覆写');
 
-    // 彻底移除局部 max-h-[480px] 双滚动条容器
+    // Ensure nested max-h-[480px] double-scroll container is removed
     expect(html).not.toContain('max-h-[480px]');
   });
 
@@ -220,7 +220,7 @@ describe('UpstreamEndpointRuntimeBar flat layout', () => {
     expect(html).toContain('HTTP 直连');
     expect(html).toContain('30s');
     expect(html).toContain('复制');
-    // 消除折行孤立竖线分隔符与双层套框
+    // Ensure wrapped orphan vertical dividers and double-framed boxes are removed
     expect(html).not.toContain('h-3.5 w-px');
     expect(html).not.toContain('rounded-[9px] border border-border bg-card');
   });

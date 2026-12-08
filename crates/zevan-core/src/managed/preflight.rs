@@ -1,4 +1,4 @@
-//! 四路托管运行方式命令装配、端口占用检测与只读环境预检
+//! Managed runtime command assembly, local port availability checks, and read-only preflight diagnostics.
 
 use std::{
     collections::BTreeMap,
@@ -25,7 +25,7 @@ use crate::{
     redact::{redact_args_with, redact_secret_map},
 };
 
-/// 托管命令装配与环境预检结果
+/// Command assembly preview and environment preflight result.
 #[derive(Debug, Clone, Default, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -57,7 +57,7 @@ pub(crate) struct ManagedPreflightResult {
     pub error: Option<String>,
 }
 
-/// 装配后的托管进程或容器执行计划
+/// Assembled execution plan for a managed process or container.
 #[derive(Debug, Clone)]
 pub(crate) struct AssembledManagedPlan {
     pub runtime: ManagedRuntimeKind,
@@ -87,7 +87,7 @@ pub(crate) struct AssembledManagedPlan {
     pub warnings: Vec<String>,
 }
 
-/// 在参数列表前按顺序插入前置参数项
+/// Prepends fixed prefix arguments ahead of an existing argument vector.
 fn prepend_args<const N: usize>(prefix: [String; N], rest: Vec<String>) -> Vec<String> {
     let mut out = Vec::with_capacity(N + rest.len());
     out.extend(prefix);
@@ -95,7 +95,7 @@ fn prepend_args<const N: usize>(prefix: [String; N], rest: Vec<String>) -> Vec<S
     out
 }
 
-/// 生成默认 Docker 容器名称
+/// Generates the default deterministic Docker container name for a service.
 pub(crate) fn default_docker_container_name(scope: &str, name: &str) -> String {
     let sanitize = |s: &str| -> String {
         s.chars()
@@ -111,7 +111,7 @@ pub(crate) fn default_docker_container_name(scope: &str, name: &str) -> String {
     format!("zevan-{}-{}", sanitize(scope), sanitize(name))
 }
 
-/// 组装带安全引号的命令行预览文本
+/// Formats a shell-safe command line preview string.
 fn format_shell_preview(program: &str, args: &[String]) -> String {
     let quote = |token: &str| -> String {
         if token.is_empty()
@@ -132,7 +132,7 @@ fn format_shell_preview(program: &str, args: &[String]) -> String {
     parts.join(" ")
 }
 
-/// 判断是否为显式 Python 运行器命令
+/// Returns whether the command invokes an explicit Python runner.
 fn is_explicit_python_runner(cmd: &str) -> bool {
     let lower = Path::new(cmd)
         .file_stem()
@@ -145,7 +145,7 @@ fn is_explicit_python_runner(cmd: &str) -> bool {
     )
 }
 
-/// 判断是否为显式 Node 运行器命令
+/// Returns whether the command invokes an explicit Node.js runner.
 fn is_explicit_node_runner(cmd: &str) -> bool {
     let lower = Path::new(cmd)
         .file_stem()
@@ -158,7 +158,7 @@ fn is_explicit_node_runner(cmd: &str) -> bool {
     )
 }
 
-/// 判断是否为 Python 脚本文件路径
+/// Returns whether the command points to a Python script path.
 fn is_python_script_path(cmd: &str) -> bool {
     Path::new(cmd)
         .extension()
@@ -166,7 +166,7 @@ fn is_python_script_path(cmd: &str) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("py"))
 }
 
-/// 判断是否为 Node 脚本文件路径
+/// Returns whether the command points to a Node.js script path.
 fn is_node_script_path(cmd: &str) -> bool {
     Path::new(cmd)
         .extension()
@@ -178,7 +178,7 @@ fn is_node_script_path(cmd: &str) -> bool {
         })
 }
 
-/// 查找可执行文件绝对路径
+/// Resolves an executable's absolute path via PATH or direct lookup.
 fn resolve_executable_path(cmd: &str) -> Option<PathBuf> {
     let trimmed = cmd.trim();
     if trimmed.is_empty() {
@@ -191,7 +191,7 @@ fn resolve_executable_path(cmd: &str) -> Option<PathBuf> {
     which::which(trimmed).ok()
 }
 
-/// 提取本机回环地址的目标监听端口
+/// Extracts the target loopback port from a readiness or upstream URL.
 pub(crate) fn extract_local_target_port(url_str: &str, ready_url: Option<&str>) -> Option<u16> {
     for raw in [ready_url, Some(url_str)].into_iter().flatten() {
         if let Ok(parsed) = Url::parse(raw.trim())
@@ -208,7 +208,7 @@ pub(crate) fn extract_local_target_port(url_str: &str, ready_url: Option<&str>) 
     None
 }
 
-/// 检测本机回环端口是否空闲，不干扰外部进程
+/// Checks whether a local loopback port is free without disturbing external processes.
 pub(crate) async fn check_local_port_available(port: u16) -> bool {
     let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
     if tokio::time::timeout(Duration::from_millis(120), TcpStream::connect(addr))
@@ -220,7 +220,7 @@ pub(crate) async fn check_local_port_available(port: u16) -> bool {
     TcpListener::bind(addr).await.is_ok()
 }
 
-/// 装配四路托管运行时的命令、环境与预览信息
+/// Assembles command, environment, and preview metadata for a managed runtime.
 pub(crate) fn assemble_managed_command(
     paths: &DataPaths,
     scope: &str,
@@ -232,7 +232,7 @@ pub(crate) fn assemble_managed_command(
     assemble_managed_command_with_mode(paths, scope, name, def, project_id, project_root, false)
 }
 
-/// 按运行或只读预检模式装配四路托管运行时的命令与环境
+/// Assembles command and environment in either execution or read-only preview mode.
 pub(crate) fn assemble_managed_command_with_mode(
     paths: &DataPaths,
     scope: &str,
@@ -245,7 +245,7 @@ pub(crate) fn assemble_managed_command_with_mode(
     let managed = def
         .managed
         .as_ref()
-        .ok_or_else(|| format!("上游 `{name}` 未配置 managed 托管块"))?;
+        .ok_or_else(|| format!("upstream `{name}` has no `managed` configuration"))?;
     let service_data_dir = paths.service_data_dir(scope, name);
     let service_data_dir_str = service_data_dir.to_string_lossy().replace('\\', "/");
 
@@ -304,13 +304,13 @@ pub(crate) fn assemble_managed_command_with_mode(
         let (exec, final_args) = match managed.runtime {
             ManagedRuntimeKind::Binary => {
                 if expanded_cmd.is_empty() {
-                    return Err("binary 运行方式必须填写 command".into());
+                    return Err("binary runtime requires `command`".into());
                 }
                 (expanded_cmd, expanded_args)
             }
             ManagedRuntimeKind::Python => {
                 if expanded_cmd.is_empty() {
-                    return Err("python 运行方式必须填写 command".into());
+                    return Err("python runtime requires `command`".into());
                 }
                 if is_python_script_path(&expanded_cmd) {
                     if resolve_executable_path("python").is_some() {
@@ -350,7 +350,7 @@ pub(crate) fn assemble_managed_command_with_mode(
             }
             ManagedRuntimeKind::Node => {
                 if expanded_cmd.is_empty() {
-                    return Err("node 运行方式必须填写 command".into());
+                    return Err("node runtime requires `command`".into());
                 }
                 if is_node_script_path(&expanded_cmd) {
                     ("node".into(), prepend_args([expanded_cmd], expanded_args))
@@ -404,7 +404,7 @@ pub(crate) fn assemble_managed_command_with_mode(
     let docker = managed
         .docker
         .as_ref()
-        .ok_or_else(|| "docker 运行方式必须填写 docker 子配置".to_string())?;
+        .ok_or_else(|| "docker runtime requires `docker` configuration".to_string())?;
 
     if docker.mode == DockerManagedMode::Compose {
         let compose_files: Vec<String> = docker
@@ -568,7 +568,7 @@ pub(crate) fn assemble_managed_command_with_mode(
     };
 
     if docker.mode == DockerManagedMode::Managed && docker_volumes.is_empty() {
-        warnings.push("未配置容器数据卷挂载，建议将 ${serviceDataDir} 挂载至容器持久化路径".into());
+        warnings.push("no container volume mounts configured; consider mounting ${serviceDataDir} for persistence".into());
     }
 
     Ok(AssembledManagedPlan {
@@ -600,7 +600,7 @@ pub(crate) fn assemble_managed_command_with_mode(
     })
 }
 
-/// 执行托管运行方式环境预检并返回只读命令预览与诊断
+/// Runs read-only environment preflight diagnostics and command preview for a managed upstream.
 pub(crate) async fn preflight_managed_upstream(
     paths: &DataPaths,
     scope: &str,
@@ -640,7 +640,7 @@ pub(crate) async fn preflight_managed_upstream(
         None => None,
     };
     if let (Some(port), Some(false)) = (plan.target_port, port_available) {
-        warnings.push(format!("目标端口 {port} 当前已被占用"));
+        warnings.push(format!("target port {port} is currently in use"));
     }
 
     let mut res = ManagedPreflightResult {
@@ -659,7 +659,7 @@ pub(crate) async fn preflight_managed_upstream(
             res.available = plan.resolved_executable.is_some();
             if !res.available {
                 res.error = Some(format!(
-                    "未在系统 PATH 中找到运行器或可执行文件 `{}`",
+                    "runner or executable `{}` not found in system PATH",
                     plan.executable.as_deref().unwrap_or("")
                 ));
             }
@@ -701,9 +701,9 @@ pub(crate) async fn preflight_managed_upstream(
                     let any_running = existing.iter().any(|c| c.running);
                     res.container_exists = Some(!existing.is_empty());
                     if any_running && port_available == Some(false) {
-                        res.warnings.retain(|w| !w.contains("当前已被占用"));
+                        res.warnings.retain(|w| !w.contains("is currently in use"));
                         res.warnings.push(format!(
-                            "Compose 项目 `{}` 已有运行中容器，唤醒时将自动幂等接管",
+                            "Compose project `{}` already has running containers and will be adopted idempotently on wake",
                             spec.project
                         ));
                     }
@@ -735,12 +735,12 @@ pub(crate) async fn preflight_managed_upstream(
                     match plan.docker_mode {
                         Some(DockerManagedMode::Attach) if inspect.is_none() => {
                             res.error = Some(format!(
-                                "Docker attach 目标容器 `{}` 不存在",
+                                "Docker attach target container `{}` not found",
                                 res.container_name.as_deref().unwrap_or("")
                             ));
                         }
                         Some(DockerManagedMode::Managed) if plan.docker_image.is_none() => {
-                            res.error = Some("Docker managed 模式必须指定 image".into());
+                            res.error = Some("Docker managed mode requires `image`".into());
                         }
                         _ => res.available = true,
                     }
@@ -882,7 +882,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = DataPaths::from_root(dir.path().to_path_buf());
 
-        // P1-05 Python 脚本路径经解释器启动而非直接当作可执行文件
+        // Python script paths launch through the Python interpreter rather than directly
         let py_script = UpstreamDef {
             transport: TransportKind::Http,
             url: Some("http://127.0.0.1:19861/mcp".into()),
@@ -900,7 +900,7 @@ mod tests {
         assert_ne!(py_plan.executable.as_deref(), Some("./scripts/server.py"));
         assert!(py_plan.args.contains(&"./scripts/server.py".to_string()));
 
-        // P1-05 Node 脚本路径经 node 启动
+        // Node script paths launch through node
         let js_script = UpstreamDef {
             transport: TransportKind::Http,
             url: Some("http://127.0.0.1:19862/mcp".into()),
@@ -921,7 +921,7 @@ mod tests {
             Some("./dist/index.mjs")
         );
 
-        // P0-04 Docker 预览中 --network 位于镜像前、extraArgs 位于镜像后
+        // Docker preview places --network before the image and extraArgs after it
         let docker_def = UpstreamDef {
             transport: TransportKind::Http,
             url: Some("http://127.0.0.1:19863/mcp".into()),
@@ -967,7 +967,7 @@ mod tests {
 
     #[test]
     fn compose_config_backward_compat_validation_and_plan_assembly() {
-        // 旧版无 compose 字段的 managed/attach 配置保持 100% 兼容反序列化
+        // Legacy managed/attach configs without compose fields deserialize with full backward compatibility
         let legacy_json = r#"{
             "transport": "http",
             "url": "http://127.0.0.1:18080/mcp",
@@ -992,7 +992,7 @@ mod tests {
         assert!(legacy_dk.compose_services.is_empty());
         assert!(legacy_def.validate("legacy-dk", true).is_ok());
 
-        // Compose 配置序列化、校验、模板展开与 up/stop 预览
+        // Verify Compose serialization, validation, template expansion, and up/stop previews
         let dir = tempfile::tempdir().unwrap();
         let proj_dir = dir.path().join("alpha-stack");
         std::fs::create_dir_all(&proj_dir).unwrap();
@@ -1054,7 +1054,7 @@ mod tests {
         assert!(stop_preview.contains("stop -t 12 mcp"));
         assert!(!stop_preview.contains("down"));
 
-        // 缺少 composeFiles 或含前导连字符标识被校验拒绝
+        // Missing composeFiles or leading-hyphen identifiers are rejected by validation
         let mut empty_files = compose_def.clone();
         empty_files
             .managed

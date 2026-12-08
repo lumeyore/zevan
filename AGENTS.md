@@ -1,25 +1,27 @@
 # AGENTS.md
 
-完整贡献规范与开发环境见 [`docs/CONTRIBUTING.md`](./docs/CONTRIBUTING.md)，冲突时以它为准。交付前按改动范围执行 [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) 中的检查并保持零警告零失败，提交前自查与 PR 评审使用 `.agents/skills/zevan-code-review/`。
+Full contribution guidelines and development setup live in [`docs/CONTRIBUTING.md`](./docs/CONTRIBUTING.md), which takes precedence on conflict. Before finishing, run the checks in [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) relevant to your changes along with `node scripts/preflight-scan.mjs` and `node scripts/entropy-check.mjs`, keeping zero warnings and zero failures. Use `.agents/skills/zevan-code-review/` for pre-submit self-review and PR audits.
 
-## 安全与受保护契约
+## Security and Protected Contracts
 
-修改下列任一语义前，先向用户说明影响范围与兼容方案并获确认，禁止未经确认修改契约后顺手改绿测试；提交 PR 前按 `docs/CONTRIBUTING.md` 先开 Issue 讨论，完整定义见其「架构与安全边界」。
+Before changing any semantics below, explain the impact and compatibility plan to the user and obtain confirmation; never alter a contract and adjust tests to pass without approval. Before opening a PR, discuss contract changes in an issue first as defined in `docs/CONTRIBUTING.md` under "Architecture and Security Boundaries".
 
-- **路由与元工具**：`/gateway` 默认自动路由，`/gateway?project=<id>` 显式隔离单项目，内置元工具 `zevan__use_project` 与 `zevan__call_tool` 保持兼容。
-- **网络与令牌**：仅监听 `127.0.0.1` 并保留 `host_and_origin_guard`；入口令牌仅访问 `/gateway`，管理令牌仅访问 `/api/v1/*` 且只走请求头，不得出现在 URL query、日志或错误响应中。
-- **脱敏与协议隔离**：调用载荷与默认备份导出必须脱敏；`note`、`color` 等纯展示字段不得进入任何 MCP 协议响应。
-- **本地持久化与外部兼容**：`~/.zevan` 配置与 `zevan.db` 变更必须追加迁移并递增版本号，禁止原地改写已发布的 `MIGRATION_V*` 或既有迁移函数；不写降级分支，旧版本程序遇到更高版本数据时只读打开并拒绝写回；真正可选的字段保留缺省值。外部对端兼容保持不变，包括 MCP 多版本协议、旧版 HTTP+SSE 上游、各客户端配置解析与 Windows `.cmd` 启动。
-- **信息洁净**：源码、测试与文档不得出现个人标识、内网地址、内部域名或真实凭据；示例与测试的路径和令牌统一使用临时目录与明显虚构的占位值，例如 `demo`、`test-secret-*`。
+- **Routing and meta-tools**: `/gateway` defaults to automatic routing, `/gateway?project=<id>` explicitly isolates a single project, and the built-in meta-tools `zevan__use_project` and `zevan__call_tool` remain compatible.
+- **Networking and tokens**: Listen only on `127.0.0.1` and preserve `host_and_origin_guard`. Entry tokens only access `/gateway`; admin tokens only access `/api/v1/*` via request headers and must never appear in URL query parameters, logs, or error responses.
+- **Redaction and protocol isolation**: Call payloads and default backup exports must be redacted. Display-only fields such as `note` and `color` must never enter any MCP protocol response.
+- **Local persistence and external compatibility**: Schema changes to `~/.zevan` configs and `zevan.db` must append a migration and increment the version; never edit released `MIGRATION_V*` statements or existing migration functions in place. Do not add downgrade branches; older binaries must open newer data read-only and refuse writes. Keep genuinely optional fields defaulted. Preserve external peer compatibility, including multiple MCP protocol versions, legacy HTTP+SSE upstreams, client config parsers, and Windows `.cmd` launching.
+- **Repository hygiene**: Source code, tests, and documentation must never contain personal identifiers, private network addresses, internal domains, or real credentials. Use temporary directories and clearly synthetic placeholders such as `demo` and `test-secret-*` in examples and tests.
 
-## 编码与测试判断
+## Coding and Testing Standards
 
-- **按内聚职责拆分**：大改动触及既有超长文件时按内聚子职责增量拆分，禁止为卡过 `scripts/entropy-check.mjs` 行数上限而制造只透传参数的浅层包装文件。
-- **测试复用、禁止弱化**：行为变更须同步增改测试，优先复用公共夹具与表驱动用例，避免复制整套启动样板；禁止靠删除、跳过或放宽既有业务与安全断言来缩短文件或让测试通过。
+- **English comments**: Comments in source code, tests, scripts, and project configuration files must be written in concise English. Do not leave commented-out code.
+- **Layered dependencies**: Preserve one-way dependencies across crates (`zevan-desktop -> zevan-core -> zevan-import`) and frontend layers (`App -> pages -> components -> lib`). Keep `crates/zevan-import` strictly read-only, keep `store.rs` and `store/` isolated from other business modules, and keep sibling subsystems under `state/` isolated.
+- **Cohesive splitting**: When large changes touch existing oversized files, split incrementally along cohesive sub-responsibilities. Never create shallow pass-through wrapper files just to pass line limits in `scripts/entropy-check.mjs`.
+- **Reusable tests without weakening**: Add or update tests alongside behavior changes, reusing shared fixtures and table-driven cases instead of duplicating startup boilerplate. Never delete, skip, or relax existing business or security assertions to shorten files or make tests pass.
 
-## 工作约束
+## Working Constraints
 
-1. **Git 操作由用户决定**：未经明确指示，不执行 `git commit`、`git merge`、`git push`、打标签或创建 PR；完成后把改动留在工作区，如实汇报改动清单与命令的实际输出。
-2. **隔离用户数据与运行实例**：调试与测试须用 `--data-dir` 或 `ZEVAN_HOME` 指向仓库外临时目录，禁止读写用户的 `~/.zevan`。不停止、强杀或重启本机运行中的 `zevan-desktop` 进程；Windows 下 `target/` 被其占用时，改用 `--target-dir <临时目录>` 编译和测试，结束后删除该临时目录。
-3. **内嵌前端构建边界**：仅改后端无需构建前端；启动内嵌管理台、桌面端或打包前须先运行 `pnpm --dir ui run build`，否则 `/ui/` 会因仅嵌入 `ui/dist/.gitkeep` 而静默返回 404。
-4. **改动范围收敛**：只改与当前任务相关的文件，不顺手重构、批量格式化或重写无关注释；不在仓库遗留草稿、分析笔记、临时脚本，也不交付前端构建附带的无关图标差异。
+1. **Git operations belong to the user**: Never run `git commit`, `git merge`, `git push`, tagging, or PR creation unless explicitly instructed. Leave edits in the working tree and report the changed files and actual command outputs.
+2. **Isolate user data and running instances**: Point debugging and tests to a temporary directory outside the repository via `--data-dir` or `ZEVAN_HOME`; never read or write the user's `~/.zevan`. Never stop, kill, or restart a running `zevan-desktop` process. On Windows, if `target/` is locked by a running instance, use `--target-dir <temp-dir>` for builds and tests, then remove that temporary directory afterward.
+3. **Embedded frontend build boundary**: Backend-only changes do not require rebuilding the frontend. Before launching the embedded admin UI, desktop app, or packaging, run `pnpm --dir ui run build`, otherwise `/ui/` silently returns 404 because only `ui/dist/.gitkeep` is embedded.
+4. **Keep changes focused**: Modify only files relevant to the current task. Avoid drive-by refactoring, bulk formatting, or rewriting unrelated comments. Leave no drafts, scratch notes, or temporary scripts in the repository, and exclude unrelated brand icon diffs generated by frontend builds.

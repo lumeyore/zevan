@@ -4,6 +4,6 @@ import type { ImportCandidate } from "./ImportCandidate";
 import type { ScannedFileReport } from "./ScannedFileReport";
 
 /**
- * 完整扫描结果
+ * Complete scan output.
  */
 export type ScanResult = { files: Array<ScannedFileReport>, candidates: Array<ImportCandidate>, conflicts: Array<ConflictGroup>, };

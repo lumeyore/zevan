@@ -1,4 +1,4 @@
-//! 探活调度器门面与单飞并发协调，不依赖同级状态子模块
+//! Probe scheduler facade and singleflight concurrency coordinator without sibling state dependencies.
 
 mod runner;
 mod tracker;
@@ -34,17 +34,17 @@ pub use tracker::{
 
 use tracker::AutoProbeTokenTable;
 
-/// 远程探测并发上限
+/// Maximum concurrent remote upstream probes.
 pub(crate) const STARTUP_PROBE_CONCURRENCY: usize = 5;
 
-/// 在锁外批量取消令牌集合
+/// Cancels a batch of cancellation tokens outside any lock.
 fn cancel_tokens(tokens: Vec<CancellationToken>) {
     for ct in tokens {
         ct.cancel();
     }
 }
 
-/// 探活调度器，每项方法最多持有一把同步锁，令牌取消在锁外执行
+/// Remote probe scheduler holding at most one sync lock per method and cancelling tokens lock-free.
 pub(crate) struct ProbeScheduler {
     project_activation_probe_enabled: AtomicBool,
     auto_probe_locks: Mutex<HashMap<ScopedUpstreamKey, Arc<AsyncMutex<()>>>>,
@@ -55,7 +55,7 @@ pub(crate) struct ProbeScheduler {
 }
 
 impl ProbeScheduler {
-    /// 构造默认远程探活调度器
+    /// Constructs a default remote probe scheduler.
     pub(crate) fn new() -> Self {
         Self {
             project_activation_probe_enabled: AtomicBool::new(true),
@@ -69,34 +69,34 @@ impl ProbeScheduler {
         }
     }
 
-    /// 设置项目激活探测开关
+    /// Enables or disables automatic probing upon project activation.
     pub(crate) fn set_project_activation_probe_enabled(&self, enabled: bool) {
         self.project_activation_probe_enabled
             .store(enabled, Ordering::Relaxed);
     }
 
-    /// 读取项目激活探测开关状态
+    /// Returns whether automatic project activation probing is enabled.
     pub(crate) fn is_project_activation_probe_enabled(&self) -> bool {
         self.project_activation_probe_enabled
             .load(Ordering::Relaxed)
     }
 
-    /// 获取远程探测全局并发信号量句柄
+    /// Returns a handle to the global remote probe concurrency semaphore.
     pub(crate) fn semaphore(&self) -> Arc<Semaphore> {
         self.remote_probe_sem.clone()
     }
 
-    /// 唤醒离线复检调度循环
+    /// Wakes the background offline recheck loop.
     pub(crate) fn notify_offline_recheck(&self) {
         self.offline_recheck_notify.notify_one();
     }
 
-    /// 等待离线复检唤醒信号
+    /// Waits for an offline recheck wakeup notification.
     pub(crate) async fn wait_offline_recheck_notify(&self) {
         self.offline_recheck_notify.notified().await;
     }
 
-    /// 获取或创建单个 `(scope, name)` 的探测串行异步锁
+    /// Gets or creates the per-upstream async serialization lock.
     pub(crate) fn get_or_create_probe_lock(&self, key: &ScopedUpstreamKey) -> Arc<AsyncMutex<()>> {
         let mut locks = self.auto_probe_locks.lock();
         locks
@@ -105,7 +105,7 @@ impl ProbeScheduler {
             .clone()
     }
 
-    /// 为单个上游签发自动探测取消令牌，锁外取消被覆盖的旧令牌
+    /// Issues a new auto-probe cancellation token and cancels any replaced token outside the lock.
     pub(crate) fn issue_auto_probe_token(
         &self,
         key: ScopedUpstreamKey,
@@ -119,14 +119,14 @@ impl ProbeScheduler {
         (token_id, child_ct)
     }
 
-    /// 按序号释放自动探测令牌
+    /// Releases an auto-probe token only if its sequence ID still matches.
     pub(crate) fn release_auto_probe_token(&self, key: &ScopedUpstreamKey, token_id: u64) {
         self.auto_probe_tokens
             .lock()
             .release_if_current(key, token_id);
     }
 
-    /// 取消单个上游的自动探活与离线退避记录
+    /// Cancels auto-probes and clears offline backoff state for a single upstream.
     pub(crate) fn cancel_upstream_probes(&self, scope: &str, name: &str) {
         let key = (scope.to_string(), name.to_string());
         let auto_ct = self.auto_probe_tokens.lock().remove_key(&key);
@@ -146,7 +146,7 @@ impl ProbeScheduler {
         self.notify_offline_recheck();
     }
 
-    /// 取消指定作用域的全部自动探活与离线退避记录
+    /// Cancels all auto-probes and clears offline backoff state for a scope.
     pub(crate) fn cancel_scope_probes(&self, target_scope: &str) {
         let auto_tokens = self.auto_probe_tokens.lock().remove_scope(target_scope);
         cancel_tokens(auto_tokens);
@@ -161,7 +161,7 @@ impl ProbeScheduler {
         self.notify_offline_recheck();
     }
 
-    /// 读取离线复检单次超时上限
+    /// Returns the per-probe timeout cap for offline rechecks.
     pub(crate) fn probe_timeout_cap(&self) -> Duration {
         self.offline_recheck_tracker
             .lock()
@@ -170,12 +170,12 @@ impl ProbeScheduler {
             .max(Duration::from_millis(200))
     }
 
-    /// 更新离线复检退避策略
+    /// Updates the offline recheck backoff policy.
     pub(crate) fn set_backoff(&self, backoff: OfflineRecheckBackoff) {
         self.offline_recheck_tracker.lock().set_backoff(backoff);
     }
 
-    /// 同步离线集合并收集到期复检任务
+    /// Syncs the active offline upstream set and collects due recheck tasks.
     pub(crate) fn sync_and_collect_due(
         &self,
         active_offline: &HashMap<ScopedUpstreamKey, String>,
@@ -194,7 +194,7 @@ impl ProbeScheduler {
         (due, earliest)
     }
 
-    /// 标记指定上游复检已恢复并清除退避记录
+    /// Marks an upstream as recovered and clears its backoff entry.
     pub(crate) fn mark_recovered(&self, key: &ScopedUpstreamKey) {
         let prev_ct = self
             .offline_recheck_tracker
@@ -205,21 +205,21 @@ impl ProbeScheduler {
         }
     }
 
-    /// 标记指定上游复检仍失败并推进退避步数
+    /// Advances backoff for an upstream whose recheck still failed.
     pub(crate) fn mark_still_failed(&self, key: &ScopedUpstreamKey, epoch: u64) {
         self.offline_recheck_tracker
             .lock()
             .on_recheck_still_failed(key, epoch, Instant::now());
     }
 
-    /// 标记指定上游本次复检跳过，保持步数不变
+    /// Releases the in-flight flag for a skipped recheck without advancing backoff.
     pub(crate) fn mark_skipped(&self, key: &ScopedUpstreamKey, epoch: u64) {
         self.offline_recheck_tracker
             .lock()
             .on_recheck_skipped(key, epoch, Instant::now());
     }
 
-    /// 重置单个上游的退避记录
+    /// Resets the backoff entry for a single upstream.
     pub(crate) fn reset_key(&self, scope: &str, name: &str, current_offline_fp: Option<String>) {
         let prev_ct = self.offline_recheck_tracker.lock().reset_key(
             scope,
@@ -232,7 +232,7 @@ impl ProbeScheduler {
         }
     }
 
-    /// 批量重置目标列表的退避记录并返回当前超时上限
+    /// Resets backoff entries for a batch of targets and returns the active probe timeout cap.
     pub(crate) fn reset_targets_and_timeout(&self, targets: &[RemoteProbeTarget]) -> Duration {
         let (to_cancel, timeout_cap) = {
             let mut tracker = self.offline_recheck_tracker.lock();

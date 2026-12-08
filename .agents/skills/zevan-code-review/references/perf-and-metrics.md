@@ -1,80 +1,80 @@
-# 后端性能与度量真实性审查清单
+# Backend Performance and Metric Accuracy Checklist
 
-本文档覆盖 Zevan 后端热路径开销、常驻内存与连接池复用、SQLite 查询、后台轮询以及性能度量与优化证据的真实性核查。改动触及 MCP 转发热路径、缓存、存储层、进程或内存监控、后台轮询或性能优化时加载。
-
----
-
-## 1. 后端热路径与异步 I/O
-
-重点核查 `crates/zevan-core/src/mcp_server.rs`、`crates/zevan-core/src/naming.rs`、`crates/zevan-core/src/redact.rs` 与 `crates/zevan-core/src/state/` 中的请求转发链路：
-
-- **禁止热路径大载荷多重克隆**：核查 `call_tool`、`tools/list` 等高频入口，禁止对大 JSON 请求体、工具 schema 集合或响应载荷做无谓 `.clone()`、重复序列化或反复解析。
-- **禁止热路径逐词堆分配脱敏**：脱敏处理须按需遍历或原地裁剪，禁止在每次调用转发时对整段参数和结果按字符或词元拆出大量临时 `String`。
-- **禁止在 Tokio 异步 worker 上直接同步写盘**：严禁在异步处理函数中直接调用阻塞的 SQLite 写入、同步日志落盘或同步文件操作阻塞执行器线程；耗时持久化须经受控阻塞池或有界后台通道异步批量刷盘。
-- **不得绕过惰性视图缓存**：核查 `SessionView` 与 `SessionViewBuilderCache` 的复用路径，禁止无会话请求、内联路由或资源透传分支绕过缓存急切重建全套工具映射。
-- **预计算高频只读值与静态查找**：目录指纹 `catalog_fp`、配置摘要等高频只读值须在配置变更时预计算缓存，禁止在每次请求或轮询中重复计算哈希；固定键名或状态匹配优先采用 O(1) 静态查找表或 `match`，避免热路径反复构造正则或线性扫描。
+This document covers Zevan backend hot-path overhead, resident memory and connection pool reuse, SQLite query efficiency, background polling, and verification of performance metrics and optimization claims. Load it when changes touch MCP forwarding hot paths, caches, storage, process or memory monitoring, background polling, or performance optimizations.
 
 ---
 
-## 2. 常驻内存、连接池与 SQLite
+## 1. Backend Hot Paths and Async I/O
 
-重点核查 `crates/zevan-core/src/state/`、`crates/zevan-core/src/managed/`、`crates/zevan-core/src/upstream.rs`、`crates/zevan-core/src/store.rs` 与 `crates/zevan-core/src/store/calls.rs`：
+Focus on request forwarding paths in `crates/zevan-core/src/mcp_server.rs`, `crates/zevan-core/src/naming.rs`, `crates/zevan-core/src/redact.rs`, and `crates/zevan-core/src/state/`:
 
-- **动态容器显式驱逐与容量封顶**：
-  - 按上游或会话维度增长的内存容器，包括目录缓存、单飞锁 `auto_probe_locks`、探活令牌表 `AutoProbeTokenTable`、`state/session_registry/` 会话表与 `ServiceLogStore`，必须在配置重载、删除上游或会话断开时显式驱逐无主条目。
-  - 内存日志与缓存必须设置单服务条数或字节上限，例如 `DEFAULT_SERVICE_LOG_CAPACITY` 与 `MAX_LOG_LINE_BYTES`，防止网关常驻运行后 RSS 线性增长。
-- **共享 `reqwest::Client` 连接复用**：
-  - HTTP 与旧版 HTTP+SSE 上游转发、启动探活及离线退避复检必须复用进程级共享 `reqwest::Client`。
-  - 禁止在热路径、单次探测或轮询回调里重复 `Client::builder().build()`，避免丢失 TCP 连接池与 TLS 会话复用并持续累积句柄与内存。
-- **SQLite 索引覆盖与查询收敛**：
-  - 核查调用历史分页、时间范围筛选、项目与状态过滤及统计汇总 SQL，确认 `WHERE` 与 `ORDER BY` 命中已有索引，避免在大表上触发全表扫描或临时排序。
-  - 同一次分页或概览查询禁止重复执行等价 `COUNT(*)`，禁止在循环中按上游或项目逐条查库制造 N+1 查询。
+- **No redundant large-payload cloning on hot paths**: inspect high-frequency entrypoints such as `call_tool` and `tools/list`; avoid gratuitous `.clone()`, repeated serialization, or repeated parsing of large JSON bodies, tool schema collections, or response payloads.
+- **No per-token heap allocation during redaction**: redact via targeted traversal or in-place trimming; do not split entire request arguments and results into per-character or per-token temporary `String` allocations on every forwarded call.
+- **No blocking disk I/O on Tokio async workers**: never run blocking SQLite writes, synchronous log flushes, or synchronous filesystem calls directly inside async handlers; route costly persistence through a bounded blocking pool or bounded async batch channel.
+- **Do not bypass lazy view caches**: verify reuse of `SessionView` and `SessionViewBuilderCache`; stateless requests, inline routing, and resource passthrough paths must not bypass caching and eagerly rebuild full tool maps.
+- **Precompute hot read-only values and use static lookups**: precompute values like `catalog_fp` and config digests on config reload instead of hashing on every request or poll; prefer O(1) static lookup tables or `match` over repeated regex construction or linear scans on hot paths.
 
 ---
 
-## 3. 后台轮询与锁外系统调用
+## 2. Resident Memory, Connection Pooling, and SQLite
 
-重点核查 `apps/zevan-desktop/src/main.rs`、`crates/zevan-core/src/process_memory.rs` 与 `crates/zevan-core/src/state/probe_scheduler/`：
+Focus on `crates/zevan-core/src/state/`, `crates/zevan-core/src/managed/`, `crates/zevan-core/src/upstream.rs`, `crates/zevan-core/src/store.rs`, and `crates/zevan-core/src/store/calls.rs`:
 
-- **后台刷新节流与事件过滤**：
-  - 桌面端托盘状态监听、离线复检循环与管理面实时推送须过滤无关事件并设置最小刷新间隔。
-  - 禁止低频配置变更或单次工具调用触发高频全量概览聚合查询，或向广播通道制造无节流事件风暴。
-- **系统调用与探测移出锁作用域**：
-  - 进程内存采样、目录存在性探测、文件读取与外部命令探测严禁放在写锁或高频共享读锁内部执行。
-  - 先在短作用域内克隆所需 PID、路径或配置快照并立即释锁，在锁外完成系统调用后再按需写回。
-- **高频采样带 TTL 与过期驱逐**：
-  - 进程内存等外部状态采样须保留短 TTL 缓存并在写入时清理失效 PID 条目，防范短时并发拉取放大系统调用开销。
-
----
-
-## 4. 度量真实性与优化证据校验
-
-涉及监控指标、资源占用展示或宣称提速、降内存、减体积的改动，按以下口径核查真实性：
-
-- **内存口径对齐任务管理器**：
-  - Windows 进程内存采样须在 `crates/zevan-core/src/process_memory.rs` 优先读取 `PROCESS_MEMORY_COUNTERS_EX2` 的 `PrivateWorkingSetSize` 对齐任务管理器口径，Linux 优先取 `RssAnon` 并在缺失时回退 `VmRSS`，不得将共享工作集混作独占占用。
-  - 涉及 `K32EmptyWorkingSet` 或 `trim_current_process_working_set` 等工作集修剪时，禁止仅拿修剪后的瞬间工作集读数宣称真实降内存，须同步核对 Commit 占用及正常交互后的物理驻留回弹。
-- **进程树聚合与跨命名空间边界**：
-  - 本地托管与 `stdio` 子进程内存监控须按 Windows `JobObject` 或 Unix `ProcessGroup` 聚合全部子孙进程及并发多实例，不得只采直接子进程单 PID 而漏计 `npx`、`uvx`、`node` 派生进程。
-  - Windows 或 WSL2 环境下严禁把 `crates/zevan-core/src/docker.rs` 管理的 Docker 容器内部 Linux PID 传入宿主机 `OpenProcess`，避免跨命名空间误采宿主机同名进程导致数据失真。
-- **计时区间完整覆盖阻塞链路**：
-  - 调用耗时 `duration_ms` 等延迟指标须完整覆盖真实请求与阻塞链路，禁止在同步写库、结果脱敏或反序列化之前提前截断计时制造虚假低延迟。
-- **性能宣称可复现对照**：
-  - 宣称降低内存、缩短响应耗时或减小包体的改动，核查验证证据是否基于同配置 `release` 二进制与 `ui/dist` 生产构建，是否明确区分冷启动与热态读数及采样窗口。
-  - 禁止用 `debug` 构建读数、单次偶然采样或修改度量口径后的不可比数字作为优化结论。
+- **Explicit eviction and hard bounds on dynamic containers**:
+  - In-memory maps keyed by upstream or session—catalog caches, single-flight locks `auto_probe_locks`, probe token table `AutoProbeTokenTable`, `state/session_registry/` session tables, and `ServiceLogStore`—must explicitly evict orphaned entries on config reload, upstream deletion, and session disconnect.
+  - In-memory logs and caches must enforce per-service line or byte limits such as `DEFAULT_SERVICE_LOG_CAPACITY` and `MAX_LOG_LINE_BYTES` so resident RSS cannot grow linearly over long uptime.
+- **Reuse shared `reqwest::Client` pools**:
+  - HTTP and legacy HTTP+SSE forwarding, startup probes, and offline backoff rechecks must reuse a process-wide shared `reqwest::Client`.
+  - Never call `Client::builder().build()` inside hot paths, single probes, or polling callbacks, which defeats TCP connection pooling and TLS session reuse while leaking handles and memory.
+- **SQLite index coverage and query consolidation**:
+  - Audit call-history pagination, time-range filters, project and status filters, and summary queries to confirm `WHERE` and `ORDER BY` clauses hit existing indexes rather than triggering full table scans or temp sorts on large tables.
+  - Never execute duplicate equivalent `COUNT(*)` queries within one paginated or overview call, and avoid N+1 per-upstream or per-project query loops.
 
 ---
 
-## 5. 常见性能与度量缺陷速查
+## 3. Background Polling and Off-Lock System Calls
 
-审查中检出下表模式时，按对应级别给出源码证据与修复建议：
+Focus on `apps/zevan-desktop/src/main.rs`, `crates/zevan-core/src/process_memory.rs`, and `crates/zevan-core/src/state/probe_scheduler/`:
 
-| 典型模式 | 重点核查位置 | 默认级别 |
+- **Throttled background refreshes and event filtering**:
+  - Desktop tray status listeners, offline recheck loops, and admin live pushes must filter irrelevant events and enforce minimum refresh intervals.
+  - Low-frequency config edits or single tool calls must not trigger high-frequency full overview aggregations or unthrottled broadcast storms.
+- **Keep syscalls and external probes outside lock scopes**:
+  - Process memory sampling, directory existence checks, file reads, and external command probes must never run while holding a write lock or hot shared read lock.
+  - Clone only the needed PIDs, paths, or config snapshots in a brief lock scope, release the lock, perform the syscall, and briefly re-acquire if write-back is needed.
+- **Short TTL caches with stale eviction for high-frequency sampling**:
+  - External state sampling such as process memory must retain a short TTL cache and prune dead PID entries on write to prevent concurrent fetches from amplifying syscall load.
+
+---
+
+## 4. Metric Accuracy and Optimization Evidence
+
+When changes touch monitoring metrics, resource displays, or claim improvements in speed, memory, or size, verify accuracy against these standards:
+
+- **Task-Manager-aligned memory accounting**:
+  - In `crates/zevan-core/src/process_memory.rs`, Windows sampling must prefer `PrivateWorkingSetSize` from `PROCESS_MEMORY_COUNTERS_EX2` to match Task Manager; Linux must prefer `RssAnon` with fallback to `VmRSS`. Never conflate shared working set with private usage.
+  - When using `K32EmptyWorkingSet` or `trim_current_process_working_set`, never cite the transient post-trim working set alone as real memory savings; verify Commit size and steady-state physical rebound after normal interaction.
+- **Process-tree aggregation and namespace boundaries**:
+  - Managed local and `stdio` child memory tracking must aggregate all descendant processes and concurrent instances via Windows `JobObject` or Unix `ProcessGroup`, never sampling only the direct child PID and missing `npx`, `uvx`, or `node` descendants.
+  - On Windows or WSL2, never pass container-internal Linux PIDs managed by `crates/zevan-core/src/docker.rs` into host `OpenProcess`, which misreads unrelated host processes across PID namespaces.
+- **End-to-end latency spans**:
+  - Timing metrics such as `duration_ms` must span the full real request and blocking path; never stop the timer before synchronous DB writes, payload redaction, or deserialization to fabricate lower latency.
+- **Reproducible before/after benchmarks**:
+  - Claims of lower memory, faster responses, or smaller binaries must compare matching `release` builds and production `ui/dist` bundles, clearly separating cold-start vs. warm readings and sampling windows.
+  - Reject `debug` build numbers, single anecdotal samples, or comparisons made after changing metric definitions.
+
+---
+
+## 5. Quick Reference for Common Performance and Metric Defects
+
+Flag these patterns with source evidence and concrete fix suggestions at the default severity below:
+
+| Pattern | Primary Files to Inspect | Default Severity |
 |---|---|---|
-| Tokio 异步 worker 直接执行同步 SQLite 写盘或同步日志文件写入 | `mcp_server.rs`、`store.rs`、`managed/` | `P0` |
-| 按上游或会话增长的内存容器缺少驱逐与容量上限导致 RSS 线性泄漏 | `state/`、`managed/`、`upstream.rs` | `P0` |
-| Docker 容器 Linux PID 传入宿主机 `OpenProcess` 或内存/耗时口径严重失真 | `process_memory.rs`、`docker.rs`、`mcp_server.rs` | `P0` |
-| 热路径大载荷多重克隆、绕过 `SessionView` 缓存或重复计算配置指纹 | `mcp_server.rs`、`naming.rs`、`state/session_registry/` | `P1` |
-| 探活或请求热路径反复新建 `reqwest::Client` 丢失连接池与 TLS 复用 | `upstream.rs`、`sse_client.rs`、`probe_scheduler/` | `P1` |
-| SQLite 高频查询缺少覆盖索引、重复 `COUNT(*)` 或写锁内发起系统调用 | `store.rs`、`store/calls.rs`、`process_memory.rs` | `P1` |
-| 仅凭 `EmptyWorkingSet` 瞬间读数或 `debug` 构建数据宣称内存与性能收益 | 性能优化说明与度量采样实现 | `P1` |
+| Synchronous SQLite writes or log file I/O directly on Tokio async workers | `mcp_server.rs`, `store.rs`, `managed/` | `P0` |
+| Per-upstream or per-session in-memory containers lacking eviction or size bounds causing linear RSS growth | `state/`, `managed/`, `upstream.rs` | `P0` |
+| Docker container Linux PIDs passed to host `OpenProcess`, or severely distorted memory/latency definitions | `process_memory.rs`, `docker.rs`, `mcp_server.rs` | `P0` |
+| Multi-cloning large payloads on hot paths, bypassing `SessionView` cache, or rehashing config fingerprints per call | `mcp_server.rs`, `naming.rs`, `state/session_registry/` | `P1` |
+| Rebuilding `reqwest::Client` per probe or request, losing connection pooling and TLS reuse | `upstream.rs`, `sse_client.rs`, `probe_scheduler/` | `P1` |
+| Missing covering SQLite indexes on hot queries, duplicate `COUNT(*)`, or syscalls executed under write locks | `store.rs`, `store/calls.rs`, `process_memory.rs` | `P1` |
+| Claiming memory or performance gains solely from post-`EmptyWorkingSet` dips or `debug` builds | Performance notes and metric sampling code | `P1` |

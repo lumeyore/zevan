@@ -1,4 +1,4 @@
-//! 服务运行日志环形缓冲与行截断读取器
+//! Service runtime ring-buffer log store and bounded async line reader.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -9,15 +9,15 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 
 use crate::redact::redact_error_text;
 
-/// 单个服务内存日志环形缓冲默认行数上限
+/// Default maximum line count per service log ring buffer.
 pub(crate) const DEFAULT_SERVICE_LOG_CAPACITY: usize = 2000;
-/// 单个服务内存日志环形缓冲默认字节上限 2 MiB
+/// Default maximum byte budget per service log ring buffer (2 MiB).
 pub(crate) const MAX_SERVICE_LOG_RING_BYTES: usize = 2 * 1024 * 1024;
-/// 单行服务日志字节上限 16 KiB
+/// Maximum byte length for a single service log line (16 KiB).
 pub(crate) const MAX_LOG_LINE_BYTES: usize = 16 * 1024;
 pub(crate) const LOG_TRUNCATED_SUFFIX: &str = " [truncated]";
 
-/// 日志流通道标识
+/// Stream channel for a service log entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
@@ -27,7 +27,7 @@ pub enum LogStreamKind {
 }
 
 impl LogStreamKind {
-    /// 按查询参数文本解析通道筛选值
+    /// Parses an optional query parameter into a log stream filter.
     pub fn parse_filter(raw: Option<&str>) -> Option<Self> {
         let trimmed = raw?.trim();
         if trimmed.eq_ignore_ascii_case("stdout") {
@@ -40,7 +40,7 @@ impl LogStreamKind {
     }
 }
 
-/// 单条服务运行日志记录
+/// Single service runtime log record.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -51,7 +51,7 @@ pub struct ServiceLogEntry {
     pub line: String,
 }
 
-/// 按 UTF-8 字符边界截断超长日志行并附加截断标记
+/// Truncates an oversized log line on a UTF-8 boundary and appends a truncation marker.
 pub(crate) fn truncate_utf8_log_line(raw: &str, max_bytes: usize) -> String {
     if raw.len() <= max_bytes {
         return raw.to_string();
@@ -66,7 +66,7 @@ pub(crate) fn truncate_utf8_log_line(raw: &str, max_bytes: usize) -> String {
     out
 }
 
-/// 异步读取单行受限字节流，超限截断并丢弃直至换行或 EOF
+/// Reads a single bounded line asynchronously, truncating overflow and draining to newline or EOF.
 pub(crate) async fn read_bounded_line<R>(
     reader: &mut R,
     out: &mut Vec<u8>,
@@ -142,14 +142,14 @@ struct ServiceLogStoreInner {
     buffers: HashMap<(String, String), ServiceLogBuffer>,
 }
 
-/// 服务级内存环形日志存储
+/// In-memory per-service ring-buffer log store.
 pub struct ServiceLogStore {
     capacity: usize,
     max_bytes: usize,
     inner: Mutex<ServiceLogStoreInner>,
 }
 
-/// 判断文本是否包含小写目标关键词，纯 ASCII 时零分配匹配
+/// Performs case-insensitive substring matching with a zero-allocation ASCII fast path.
 fn contains_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
     if needle_lower.is_empty() {
         return true;
@@ -165,12 +165,12 @@ fn contains_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
 }
 
 impl ServiceLogStore {
-    /// 创建指定单服务容量上限的日志存储
+    /// Creates a log store with the given per-service line capacity.
     pub fn new(capacity: usize) -> Self {
         Self::with_limits(capacity, MAX_SERVICE_LOG_RING_BYTES)
     }
 
-    /// 创建指定单服务行数与字节上限的日志存储
+    /// Creates a log store with explicit per-service line and byte limits.
     pub fn with_limits(capacity: usize, max_bytes: usize) -> Self {
         Self {
             capacity: capacity.max(1),
@@ -182,19 +182,19 @@ impl ServiceLogStore {
         }
     }
 
-    /// 返回单服务最大保留行数
+    /// Returns the maximum retained line count per service.
     pub fn capacity(&self) -> usize {
         self.capacity
     }
 
-    /// 截断脱敏后写入单行日志并在锁内分配严格递增序号
+    /// Truncates, redacts, and appends a log line with a strictly monotonic sequence number.
     pub fn push(&self, scope: &str, name: &str, stream: LogStreamKind, raw_line: &str) {
         let bounded = truncate_utf8_log_line(raw_line, MAX_LOG_LINE_BYTES);
         let safe_line = redact_error_text(&bounded);
         self.push_redacted_owned(scope, name, stream, safe_line);
     }
 
-    /// 写入已脱敏日志行并复用行数与总字节上限淘汰策略
+    /// Appends an already-redacted log line enforcing line and byte eviction bounds.
     pub(crate) fn push_redacted(
         &self,
         scope: &str,
@@ -238,7 +238,7 @@ impl ServiceLogStore {
         });
     }
 
-    /// 按通道与关键字逆序筛选并读取最近日志条目，命中上限立即终止
+    /// Queries recent log entries in reverse by stream and keyword, stopping once the limit is reached.
     pub fn query(
         &self,
         scope: &str,
@@ -277,7 +277,7 @@ impl ServiceLogStore {
         (matched, total)
     }
 
-    /// 清空指定服务的内存环形日志
+    /// Clears the in-memory ring buffer for a single service.
     pub fn clear(&self, scope: &str, name: &str) {
         self.inner
             .lock()
@@ -285,7 +285,7 @@ impl ServiceLogStore {
             .remove(&(scope.to_string(), name.to_string()));
     }
 
-    /// 仅保留满足条件的服务日志缓冲并回收已删除上游占用
+    /// Retains only log buffers matching the predicate, reclaiming memory for removed upstreams.
     pub fn retain_keys<F>(&self, mut keep: F)
     where
         F: FnMut(&str, &str) -> bool,

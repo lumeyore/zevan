@@ -1,4 +1,4 @@
-//! 跨平台系统剪贴板写入辅助模块
+//! Cross-platform system clipboard write helpers.
 
 use std::{
     io::Write,
@@ -14,7 +14,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CLIPBOARD_CMD_TIMEOUT: Duration = Duration::from_secs(2);
 const CLIPBOARD_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
-/// 编码带 UTF-16LE BOM 的剪贴板字节流
+/// Encodes text as a UTF-16LE byte stream with BOM for Windows clipboard.
 #[cfg(any(windows, test))]
 pub(crate) fn encode_windows_clipboard_bytes(text: &str) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(2 + text.len() * 2);
@@ -25,13 +25,13 @@ pub(crate) fn encode_windows_clipboard_bytes(text: &str) -> Vec<u8> {
     bytes
 }
 
-/// 终止并回收子进程避免僵尸进程残留
+/// Kills and reaps a child process to avoid leaving zombies.
 fn terminate_and_reap(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
 }
 
-/// 在限定时间内等待子进程退出，超时后强制终止并回收
+/// Waits for a child process within a timeout, killing and reaping it if exceeded.
 fn wait_child_with_timeout(child: &mut Child, timeout: Duration) -> Result<ExitStatus, String> {
     let deadline = Instant::now() + timeout;
     loop {
@@ -40,19 +40,19 @@ fn wait_child_with_timeout(child: &mut Child, timeout: Duration) -> Result<ExitS
             Ok(None) => {
                 if Instant::now() >= deadline {
                     terminate_and_reap(child);
-                    return Err("剪贴板命令执行超时".into());
+                    return Err("clipboard command timed out".into());
                 }
                 std::thread::sleep(CLIPBOARD_POLL_INTERVAL);
             }
             Err(e) => {
                 terminate_and_reap(child);
-                return Err(format!("等待剪贴板命令退出失败：{e}"));
+                return Err(format!("failed to wait for clipboard command: {e}"));
             }
         }
     }
 }
 
-/// 通过子进程标准输入写入原始字节并限时回收
+/// Writes raw bytes to a child process stdin and reaps it within a timeout.
 fn pipe_bytes_to_command_with_timeout(
     mut cmd: Command,
     bytes: &[u8],
@@ -63,22 +63,22 @@ fn pipe_bytes_to_command_with_timeout(
         .stderr(Stdio::null());
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("启动剪贴板命令失败：{e}"))?;
+        .map_err(|e| format!("failed to start clipboard command: {e}"))?;
     if let Some(mut stdin) = child.stdin.take()
         && let Err(e) = stdin.write_all(bytes)
     {
         drop(stdin);
         terminate_and_reap(&mut child);
-        return Err(format!("写入剪贴板数据失败：{e}"));
+        return Err(format!("failed to write clipboard input: {e}"));
     }
     let status = wait_child_with_timeout(&mut child, timeout)?;
     if !status.success() {
-        return Err(format!("剪贴板命令异常退出：{status}"));
+        return Err(format!("clipboard command exited with error: {status}"));
     }
     Ok(())
 }
 
-/// 通过子进程标准输入写入原始字节至剪贴板
+/// Writes raw bytes to the clipboard through a child process stdin.
 fn pipe_bytes_to_command(cmd: Command, bytes: &[u8]) -> Result<(), String> {
     pipe_bytes_to_command_with_timeout(cmd, bytes, CLIPBOARD_CMD_TIMEOUT)
 }
@@ -97,7 +97,7 @@ const LINUX_X11_CANDIDATES: &[(&str, &[&str])] = &[
     ("wl-copy", &[]),
 ];
 
-/// 按会话环境返回 Linux 剪贴板命令候选顺序
+/// Returns the Linux clipboard command candidate order for the active display session.
 #[cfg(any(target_os = "linux", test))]
 fn linux_clipboard_candidates(
     wayland_display: Option<&str>,
@@ -109,7 +109,7 @@ fn linux_clipboard_candidates(
     }
 }
 
-/// 依次尝试候选剪贴板命令并在首个成功后返回
+/// Tries candidate clipboard commands in order and returns on the first success.
 #[cfg(any(target_os = "linux", test))]
 fn try_clipboard_commands<F>(candidates: &[(&str, &[&str])], mut runner: F) -> Result<(), String>
 where
@@ -122,10 +122,10 @@ where
             Err(err) => last_err = Some(format!("{program}: {err}")),
         }
     }
-    Err(last_err.unwrap_or_else(|| "未找到可用的 Linux 剪贴板工具".into()))
+    Err(last_err.unwrap_or_else(|| "no available Linux clipboard utility found".into()))
 }
 
-/// 复制文本至系统剪贴板
+/// Copies text to the system clipboard.
 pub(crate) fn copy_to_clipboard(text: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -151,7 +151,7 @@ pub(crate) fn copy_to_clipboard(text: &str) -> Result<(), String> {
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = text;
-        Err("当前平台暂不支持剪贴板写入".into())
+        Err("clipboard writing is not supported on this platform".into())
     }
 }
 
@@ -159,7 +159,7 @@ pub(crate) fn copy_to_clipboard(text: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// 校验 Linux 剪贴板工具选择顺序与失败回退行为
+    /// Verifies Linux clipboard tool priority order and fallback on failure.
     #[test]
     fn linux_clipboard_prioritizes_wayland_and_falls_back_across_candidates() {
         let wayland_order: Vec<&str> = linux_clipboard_candidates(Some("wayland-0"))
@@ -197,7 +197,7 @@ mod tests {
         assert!(err.contains("xsel"));
     }
 
-    /// 校验剪贴板子进程超时后强制终止回收并返回超时错误
+    /// Verifies timed-out clipboard child processes are reaped and return a timeout error.
     #[test]
     fn pipe_bytes_reaps_timed_out_child_process() {
         #[cfg(windows)]
@@ -216,6 +216,6 @@ mod tests {
         cmd.stdin(Stdio::piped());
         let err = pipe_bytes_to_command_with_timeout(cmd, b"hello", Duration::from_millis(80))
             .unwrap_err();
-        assert!(err.contains("超时"), "unexpected err: {err}");
+        assert!(err.contains("timed out"), "unexpected err: {err}");
     }
 }

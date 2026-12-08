@@ -1,4 +1,4 @@
-//! 配置备份导入导出与本地配置扫描接口
+//! Configuration backup import/export and local client config scanning endpoints.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -28,11 +28,11 @@ use super::dto;
 
 #[derive(Deserialize)]
 pub(super) struct BackupExportQuery {
-    // 敏感字段脱敏开关
+    // Toggle redaction of sensitive fields
     redact: Option<bool>,
 }
 
-/// 导出结构化配置包
+/// Exports a structured configuration backup bundle.
 pub(super) async fn backup_export(
     State(state): State<Arc<GatewayState>>,
     Query(q): Query<BackupExportQuery>,
@@ -43,7 +43,7 @@ pub(super) async fn backup_export(
     Json(bundle)
 }
 
-/// 预检配置包导入差异
+/// Previews diffs for importing a backup bundle.
 pub(super) async fn backup_preview(
     State(state): State<Arc<GatewayState>>,
     body: axum::body::Bytes,
@@ -54,7 +54,7 @@ pub(super) async fn backup_preview(
     Ok(Json(preview))
 }
 
-/// 执行配置包快照导入
+/// Applies a configuration backup bundle import.
 pub(super) async fn backup_import(
     State(state): State<Arc<GatewayState>>,
     body: axum::body::Bytes,
@@ -64,7 +64,7 @@ pub(super) async fn backup_import(
     let outcome =
         crate::backup::execute_backup_import(&state.paths, &snap, &payload.backup, payload.mode)?;
 
-    // 清理新项目拦截残留
+    // Clear stale unregistered-rejection records for newly added projects
     if !outcome.projects.added.is_empty() {
         let added = outcome.projects.added.clone();
         let _ = super::run_store_read(&state.store, move |store| {
@@ -76,11 +76,11 @@ pub(super) async fn backup_import(
         .await;
     }
 
-    // 重载快照、拉起常驻托管服务并单次重算在线会话视图
+    // Reload snapshot, spawn always-on managed services, and reconcile active session views once
     state.reload_from_disk().await?;
     state.spawn_always_on_managed_services();
 
-    // 派发启用远程服务探测
+    // Dispatch probes for enabled remote upstreams
     let mut probed_count = 0usize;
     for (scope, name) in &outcome.changed_upstreams {
         state.reset_offline_recheck_backoff(scope, name);
@@ -100,16 +100,16 @@ pub(super) async fn backup_import(
     }))
 }
 
-/// 本机配置扫描请求参数
+/// Request payload for scanning local client configurations.
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ImportScanPayload {
-    // 扫描用户级全局配置开关
+    // Include user-level global client config files
     #[serde(default = "default_include_user_files")]
     #[cfg_attr(test, ts(as = "Option<bool>", optional))]
     include_user_files: bool,
-    // 待扫描项目根目录列表
+    // Project root directories to scan
     #[serde(default)]
     #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
     project_roots: Vec<PathBuf>,
@@ -119,7 +119,7 @@ fn default_include_user_files() -> bool {
     true
 }
 
-/// 扫描本机已有客户端配置
+/// Scans existing local MCP client configuration files.
 pub(super) async fn import_scan(
     Json(payload): Json<ImportScanPayload>,
 ) -> ZevanResult<impl IntoResponse> {
@@ -131,7 +131,7 @@ pub(super) async fn import_scan(
     };
     let result = tokio::task::spawn_blocking(move || scan_configs(&req))
         .await
-        .map_err(|err| ZevanError::Internal(format!("配置扫描任务异常中止: {err}")))?;
+        .map_err(|err| ZevanError::Internal(format!("config scan task aborted: {err}")))?;
     Ok(Json(result))
 }
 
@@ -155,7 +155,7 @@ pub(super) struct ImportApplyPayload {
     items: Vec<ImportApplyItem>,
 }
 
-/// 应用导入候选到配置清单
+/// Applies selected import candidates into Zevan manifests.
 pub(super) async fn import_apply(
     State(state): State<Arc<GatewayState>>,
     Json(payload): Json<ImportApplyPayload>,
@@ -216,24 +216,25 @@ pub(super) async fn import_apply(
         } else {
             validate_project_id(scope)?;
             def.validate(name, false)?;
-            let target_pid =
-                if let Some((existing_pid, _)) = snap.find_project_case_insensitive(scope) {
-                    existing_pid.to_string()
-                } else {
-                    let lower = scope.to_ascii_lowercase();
-                    if let Some(prev) = batch_new_project_cases.get(&lower)
-                        && prev != scope
-                    {
-                        return Err(ZevanError::Validation(format!(
-                            "导入批次内存在大小写冲突的项目 ID `{scope}` 与 `{prev}`"
-                        )));
-                    }
-                    batch_new_project_cases
-                        .entry(lower)
-                        .or_insert_with(|| scope.to_string());
-                    added_projects.insert(scope.to_string());
-                    scope.to_string()
-                };
+            let target_pid = if let Some((existing_pid, _)) =
+                snap.find_project_case_insensitive(scope)
+            {
+                existing_pid.to_string()
+            } else {
+                let lower = scope.to_ascii_lowercase();
+                if let Some(prev) = batch_new_project_cases.get(&lower)
+                    && prev != scope
+                {
+                    return Err(ZevanError::Validation(format!(
+                        "import batch contains case-conflicting project IDs `{scope}` and `{prev}`"
+                    )));
+                }
+                batch_new_project_cases
+                    .entry(lower)
+                    .or_insert_with(|| scope.to_string());
+                added_projects.insert(scope.to_string());
+                scope.to_string()
+            };
             let dup_key = (target_pid.to_ascii_lowercase(), name.to_ascii_lowercase());
             if !seen_targets.insert(dup_key) {
                 let label = format!("{target_pid}/{name}");
@@ -280,19 +281,19 @@ pub(super) async fn import_apply(
 
     if !duplicate_targets.is_empty() {
         return Err(ZevanError::Validation(format!(
-            "导入批次内存在重复的目标服务: {}",
+            "import batch contains duplicate target services: {}",
             duplicate_targets.join(", ")
         )));
     }
 
-    // 落盘前先全量校验所有待写入项目清单
+    // Validate all dirty project manifests before writing to disk
     for pid in &dirty_projects {
         if let Some(manifest) = project_manifests.get(pid) {
             validate_project_manifest(pid, manifest)?;
         }
     }
 
-    // 落盘前校验只读版本保护与已有文件修订号冲突
+    // Verify write protection and check manifest revision conflicts before persisting
     snap.ensure_writable()?;
     precheck_manifest_revisions(
         &state.paths,
@@ -359,7 +360,7 @@ mod tests {
         state::GatewayState,
     };
 
-    /// 校验导入原子前检、批次大小写冲突拒绝、已有项目大小写归并与未登记拦截清理
+    /// Verifies atomic import prechecks, case-conflict rejection, case-insensitive project merging, and rejection cleanup.
     #[tokio::test]
     async fn import_apply_validates_atomically_matches_case_and_clears_rejected() {
         let dir = tempfile::tempdir().unwrap();
@@ -367,7 +368,7 @@ mod tests {
         let state = GatewayState::initialize_with_executable(paths.clone(), None).unwrap();
         let app = admin_api_routes().with_state(state.clone());
 
-        // 预先登记一个大写项目 `Alpha` 与一个未登记拦截记录 `fresh`
+        // Pre-register an uppercase project `Alpha` and an unregistered rejection entry `fresh`
         let existing_manifest = ProjectManifest {
             name: "Alpha".into(),
             root: "D:/Work/alpha".into(),
@@ -387,7 +388,7 @@ mod tests {
             .record_rejected("unregistered_project", "fresh")
             .unwrap();
 
-        // 同一批次含合法 global 项和无效 root 项目时，必须整体拒绝且不写入 global.json
+        // Reject the whole batch without writing global.json when any project root is invalid
         let invalid_batch = json!({
             "items": [
                 {
@@ -430,7 +431,7 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&paths.global_file).unwrap()).unwrap();
         assert!(!disk_global.upstreams.contains_key("g-srv"));
 
-        // 同一批次内新建项目存在大小写冲突时拒绝且不半写
+        // Reject the batch without partial writes when new projects collide case-insensitively
         let case_conflict_batch = json!({
             "items": [
                 {
@@ -464,7 +465,7 @@ mod tests {
         let resp2 = app.clone().oneshot(req2).await.unwrap();
         assert_eq!(resp2.status(), StatusCode::BAD_REQUEST);
 
-        // 小写 `alpha` 归并到已有 `Alpha`，新建 `fresh` 并清理其未登记拦截记录
+        // Merge lowercase `alpha` into existing `Alpha`, create `fresh`, and clear its rejection record
         let valid_batch = json!({
             "items": [
                 {
@@ -514,7 +515,7 @@ mod tests {
         state.shutdown_ct.cancel();
     }
 
-    /// 校验 16 客户端扫描对齐、`sourceModifiedAt` 透出及 `import_apply` 重复拒绝与计数备份
+    /// Verifies 16-client scan coverage, `sourceModifiedAt` exposure, duplicate rejection, and pre-write backup counts.
     #[tokio::test]
     async fn import_scan_covers_16_clients_with_mtime_and_apply_rejects_duplicates_with_counts() {
         use axum::body::to_bytes;
@@ -533,7 +534,7 @@ mod tests {
             std::fs::write(path, content).unwrap();
         };
 
-        // 构造全部 16 个受支持客户端的用户级配置样例
+        // Create user-level sample configs for all 16 supported clients
         write_file(
             fake_home.join(".claude.json"),
             r#"{"mcpServers":{"s-claude":{"type":"http","url":"https://mcp.example.com/c1"}}}"#,
@@ -607,7 +608,7 @@ mod tests {
             fake_appdata.join("Code").join("User").join("mcp.json"),
             r#"{"servers":{"s-vscode":{"type":"http","url":"https://mcp.example.com/c16"}}}"#,
         );
-        // 同步放置一份项目级 OpenCode 配置以触发同名冲突组 mtime 透出
+        // Add a project-level OpenCode config to trigger conflict-group mtime reporting
         write_file(
             fake_proj.join("opencode.json"),
             r#"{"mcp":{"dup-svc":{"type":"remote","url":"https://mcp.example.com/p1"}}}"#,
@@ -622,7 +623,7 @@ mod tests {
         let state = GatewayState::initialize_with_executable(paths.clone(), None).unwrap();
         let app = admin_api_routes().with_state(state.clone());
 
-        // 内部直调 scan_configs 校验 16 个受支持客户端与冲突 mtime 透出
+        // Call scan_configs directly to verify all 16 supported clients and conflict mtime output
         let direct_scan = zevan_import::scan_configs(&zevan_import::ScanRequest {
             include_user_files: true,
             user_home: Some(fake_home.clone()),
@@ -645,7 +646,7 @@ mod tests {
                 .all(|s| s.source_modified_at.unwrap_or(0) > 0)
         );
 
-        // 管理接口必须忽略 userHome 与 appDataDir 覆写，仅按 projectRoots 扫描
+        // Admin API must ignore userHome/appDataDir overrides and scan only projectRoots
         let scan_req = Request::builder()
             .method(Method::POST)
             .uri("/import/scan")
@@ -684,7 +685,7 @@ mod tests {
                 .all(|s| s["sourceModifiedAt"].as_u64().unwrap_or(0) > 0)
         );
 
-        // 校验同一请求内重复 `(scope, name)` 直接返回 400 Bad Request 且不落盘
+        // Reject duplicate `(scope, name)` within a single request with 400 Bad Request and no writes
         let dup_apply = json!({
             "items": [
                 {
@@ -741,7 +742,7 @@ mod tests {
                 .contains_key("same-svc")
         );
 
-        // 首次导入 2 项：created=2, updated=0, imported=2
+        // First import of 2 items: created=2, updated=0, imported=2
         let first_apply = json!({
             "items": [
                 {
@@ -786,7 +787,7 @@ mod tests {
         assert_eq!(first_json["created"], 2);
         assert_eq!(first_json["updated"], 0);
 
-        // 覆盖 1 项并新增 1 项：created=1, updated=1, imported=2，且生成写前备份文件
+        // Overwrite 1 item and add 1 item: created=1, updated=1, imported=2 with pre-write backup files
         let second_apply = json!({
             "items": [
                 {
@@ -841,7 +842,7 @@ mod tests {
         state.shutdown_ct.cancel();
     }
 
-    /// 校验 import_apply 去除项目根目录与名称空白，且落盘前预检修订号和新建冲突
+    /// Verifies import_apply trims project roots/names and prechecks revision and creation conflicts.
     #[tokio::test]
     async fn import_apply_trims_project_fields_and_prechecks_revision_conflicts() {
         use axum::body::to_bytes;
@@ -852,7 +853,7 @@ mod tests {
         let state = GatewayState::initialize_with_executable(paths.clone(), None).unwrap();
         let app = admin_api_routes().with_state(state.clone());
 
-        // 首尾带空白的 projectRoot 与 projectName 落盘前自动裁剪
+        // Trim leading and trailing whitespace on projectRoot and projectName before persisting
         let trim_payload = json!({
             "items": [{
                 "scope": "trimmed",
@@ -883,7 +884,7 @@ mod tests {
         assert_eq!(snap.projects["trimmed"].data.root, "D:/Work/trimmed");
         assert_eq!(snap.projects["trimmed"].data.name, "Trimmed App");
 
-        // 模拟外部并发在磁盘修改项目文件而内存快照未刷新，批次含 global + 该项目时须整批 409 且不写 global.json
+        // Simulate concurrent disk modification with stale snapshot: batch with global + project returns 409 without writing global.json
         let mut stale_proj = snap.projects["trimmed"].data.clone();
         stale_proj.note = Some("external edit".into());
         save_versioned_json(

@@ -25,39 +25,44 @@ import {
   normalizeVisibilityClientList,
   resolveTokenVisibilityId,
 } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
+import { translate } from '@/lib/locale-store';
 import { cn } from '@/lib/utils';
 
 export type AgentVisibilityMode = 'all' | 'only';
 
 export interface AgentVisibilityRules {
-  // 白名单客户端标识
+  // Allowlisted client identifiers
   only?: string[];
 }
 
 export interface AgentVisibilityState {
-  // 可见性模式
+  // Visibility mode
   mode: AgentVisibilityMode;
-  // 已选客户端标识列表
+  // Selected client identifiers list
   items: string[];
 }
 
 export interface VisibilityClientOption {
-  // 规范客户端标识
+  // Canonical client identifier
   id: string;
-  // 客户端展示名称
+  // Client display name
   label: string;
-  // 图标匹配标识
+  // Icon lookup key
   clientKind: string;
-  // 已登记令牌标记
+  // Registered token flag
   isRegistered: boolean;
 }
 
-const MODE_OPTIONS: ReadonlyArray<{ value: AgentVisibilityMode; label: string }> = [
-  { value: 'all', label: '全部可见' },
-  { value: 'only', label: '指定可见' },
-];
+/** Resolve visibility mode radio options in active locale */
+function getModeOptions(): ReadonlyArray<{ value: AgentVisibilityMode; label: string }> {
+  return [
+    { value: 'all', label: translate('terms.allClients') },
+    { value: 'only', label: translate('terms.selectedClients') },
+  ];
+}
 
-/** 提取表单客户端可见性初始状态 */
+/** Extract initial client visibility state for the form */
 export function deriveAgentVisibilityState(only?: string[]): AgentVisibilityState {
   const cleanOnly = normalizeVisibilityClientList(only);
   if (cleanOnly.length > 0) {
@@ -66,7 +71,7 @@ export function deriveAgentVisibilityState(only?: string[]): AgentVisibilityStat
   return { mode: 'all', items: [] };
 }
 
-/** 构造后端落盘的客户端可见性规则 */
+/** Build backend client visibility rule payload */
 export function buildAgentVisibilityRules(state: AgentVisibilityState): {
   only: string[];
 } {
@@ -77,15 +82,15 @@ export function buildAgentVisibilityRules(state: AgentVisibilityState): {
   return { only: [] };
 }
 
-/** 校验客户端可见性规则合法性 */
+/** Validate client visibility rule constraints */
 export function validateAgentVisibilityState(state: AgentVisibilityState): string | null {
   if (state.mode === 'only' && normalizeVisibilityClientList(state.items).length === 0) {
-    return '请至少选择 1 个客户端，或切回「全部可见」';
+    return translate('upstreams.visibility.minOneError');
   }
   return null;
 }
 
-/** 比较两份客户端可见性状态是否等价 */
+/** Check whether two client visibility states are equivalent */
 export function areAgentVisibilityStatesEqual(
   a: AgentVisibilityState,
   b: AgentVisibilityState,
@@ -98,7 +103,7 @@ export function areAgentVisibilityStatesEqual(
   return listA.every((item, idx) => item === listB[idx]);
 }
 
-/** 汇总已建令牌与残留已选客户端 */
+/** Merge registered tokens with any leftover selected clients */
 export function buildVisibilityClientOptions(
   registeredTokens: TokensResponse['entryTokens'],
   selectedAgents: string[],
@@ -137,25 +142,25 @@ export function buildVisibilityClientOptions(
 }
 
 interface UpstreamVisibilityEditorProps {
-  // 当前可见性模式
+  // Active visibility mode
   mode: AgentVisibilityMode;
-  // 已选客户端列表
+  // Selected clients list
   selectedAgents: string[];
-  // 已登记客户端令牌列表
+  // Registered client tokens list
   registeredTokens: TokensResponse['entryTokens'];
-  // 深色主题标记
+  // Dark theme flag
   isDark: boolean;
-  // 紧凑浮层排版标记
+  // Compact popover layout flag
   compact?: boolean;
-  // 校验错误文案
+  // Validation error message
   error?: string | null;
-  // 切换模式回调
+  // Visibility mode change callback
   onModeChange: (nextMode: AgentVisibilityMode) => void;
-  // 切换客户端勾选回调
+  // Client checkbox toggle callback
   onToggleAgent: (clientId: string) => void;
 }
 
-/** 渲染共享客户端可见性两态编辑器 */
+/** Render shared two-mode client visibility editor */
 export function UpstreamVisibilityEditor({
   mode,
   selectedAgents,
@@ -166,6 +171,11 @@ export function UpstreamVisibilityEditor({
   onModeChange,
   onToggleAgent,
 }: UpstreamVisibilityEditorProps) {
+  const { t, locale } = useI18n();
+  const modeOptions = useMemo(() => {
+    void locale;
+    return getModeOptions();
+  }, [locale]);
   const options = useMemo(
     () => buildVisibilityClientOptions(registeredTokens, selectedAgents),
     [registeredTokens, selectedAgents],
@@ -174,9 +184,9 @@ export function UpstreamVisibilityEditor({
   return (
     <div className={cn('min-w-0', compact ? 'space-y-2' : 'space-y-2.5')}>
       <RadioDotGroup
-        ariaLabel="客户端可见性模式"
+        ariaLabel={t('upstreams.visibility.modeAria')}
         value={mode}
-        options={MODE_OPTIONS}
+        options={modeOptions}
         onChange={onModeChange}
       />
 
@@ -184,7 +194,7 @@ export function UpstreamVisibilityEditor({
         <div className="space-y-2">
           {options.length === 0 ? (
             <div className="rounded-[8px] border border-dashed border-border bg-card-subtle/40 px-3 py-3 text-center text-[0.75rem] text-ink-3">
-              尚未创建客户端令牌，请先在「客户端接入」中生成
+              {t('upstreams.visibility.noTokensHint')}
             </div>
           ) : (
             <div
@@ -195,7 +205,7 @@ export function UpstreamVisibilityEditor({
                 const checked = selectedAgents.includes(opt.id);
                 const tipText = opt.isRegistered
                   ? opt.label
-                  : `${opt.label}（未建令牌，点击可取消）`;
+                  : t('upstreams.visibility.unregisteredSuffix', { label: opt.label });
                 return (
                   <Tooltip key={opt.id} content={tipText} side="top" sideOffset={6}>
                     <button
@@ -242,23 +252,24 @@ export function UpstreamVisibilityEditor({
 }
 
 interface UpstreamVisibilityPopoverProps {
-  // 当前上游唯一键
+  // Current unique upstream key
   upstreamKey: string;
-  // 已保存的客户端可见性规则
+  // Saved client visibility rule
   agents?: AgentVisibilityRules;
-  // 深色主题标记
+  // Dark theme flag
   isDark: boolean;
-  // 保存新可见性规则回调
+  // Save new visibility rule callback
   onSave: (nextAgents: { only: string[] }) => Promise<void>;
 }
 
-/** 渲染服务详情顶栏可点击可见性浮层 */
+/** Render clickable client visibility popover in service detail header */
 export function UpstreamVisibilityPopover({
   upstreamKey,
   agents,
   isDark,
   onSave,
 }: UpstreamVisibilityPopoverProps) {
+  const { t, plural, locale } = useI18n();
   const reduce = useReducedMotion();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -281,7 +292,7 @@ export function UpstreamVisibilityPopover({
   const panelRef = useRef<HTMLDivElement | null>(null);
   const [coords, setCoords] = useState<{ x: number; y: number; placement: string } | null>(null);
 
-  // 切换选中上游时关闭浮层并复位草稿
+  // Close popover and reset draft when switching selected upstream
   useEffect(() => {
     void upstreamKey;
     setOpen(false);
@@ -290,7 +301,7 @@ export function UpstreamVisibilityPopover({
     setDraftItems(savedStateRef.current.items);
   }, [upstreamKey]);
 
-  // 浮层打开边沿初始化草稿并拉取已登记令牌
+  // Initialize draft and fetch registered tokens on popover open edge
   useEffect(() => {
     if (!open) return;
     setDraftMode(savedStateRef.current.mode);
@@ -312,7 +323,7 @@ export function UpstreamVisibilityPopover({
     };
   }, [open]);
 
-  // 计算浮层防溢出视口坐标
+  // Compute viewport-clamped popover coordinates
   useLayoutEffect(() => {
     if (!open) return;
     if (!triggerRef.current || !panelRef.current) return;
@@ -329,7 +340,7 @@ export function UpstreamVisibilityPopover({
     return autoUpdate(referenceEl, floatingEl, update);
   }, [open]);
 
-  // 点击外部或按 Esc 关闭浮层
+  // Close popover on outside click or Escape
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (ev: MouseEvent) => {
@@ -361,15 +372,21 @@ export function UpstreamVisibilityPopover({
     () => !areAgentVisibilityStatesEqual(savedState, draftState),
     [savedState, draftState],
   );
-  const validationError = useMemo(() => validateAgentVisibilityState(draftState), [draftState]);
-  const iconSummary = useMemo(() => resolveVisibilityIconSummary(agents, 4), [agents]);
+  const validationError = useMemo(() => {
+    void locale;
+    return validateAgentVisibilityState(draftState);
+  }, [draftState, locale]);
+  const iconSummary = useMemo(() => {
+    void locale;
+    return resolveVisibilityIconSummary(agents, 4);
+  }, [agents, locale]);
 
   const triggerToneClass =
     iconSummary.kind === 'only'
       ? 'border-border-strong/85 bg-card text-foreground hover:border-border-strong hover:bg-surface-hover/85 dark:border-border-strong/80 dark:bg-card dark:hover:bg-surface-hover'
       : 'border-border bg-card text-ink-2 hover:border-border-strong hover:bg-surface-hover/80 hover:text-foreground';
 
-  // 切换单个客户端选中状态
+  // Toggle selection state for a single client
   const handleToggleAgent = (clientId: string) => {
     const clean = normalizeVisibilityClientId(clientId);
     if (!clean) return;
@@ -378,7 +395,7 @@ export function UpstreamVisibilityPopover({
     );
   };
 
-  // 提交并保存可见性规则
+  // Submit and persist visibility rule
   const handleSave = async () => {
     if (saving || !isDirty || validationError) return;
     setSaving(true);
@@ -392,8 +409,8 @@ export function UpstreamVisibilityPopover({
 
   const triggerAriaLabel =
     iconSummary.kind === 'only'
-      ? `配置客户端可见性：${iconSummary.tooltip}`
-      : '配置客户端可见性：全部可见';
+      ? t('upstreams.visibility.triggerAriaOnly', { summary: iconSummary.tooltip })
+      : t('upstreams.visibility.triggerAriaAll');
 
   const triggerButton = (
     <button
@@ -418,7 +435,7 @@ export function UpstreamVisibilityPopover({
           size="sm"
         />
       ) : (
-        <span>全部可见</span>
+        <span>{t('terms.allClients')}</span>
       )}
       <CaretDown
         weight="bold"
@@ -449,7 +466,7 @@ export function UpstreamVisibilityPopover({
                 key="upstream-visibility-popover"
                 ref={panelRef}
                 role="dialog"
-                aria-label="快速配置客户端可见性"
+                aria-label={t('upstreams.visibility.popoverAria')}
                 initial={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.97 }}
                 animate={
                   coords
@@ -476,24 +493,31 @@ export function UpstreamVisibilityPopover({
                 }}
                 className="z-50 w-[372px] max-w-[calc(100vw-24px)] overflow-hidden rounded-[10px] border border-border-strong bg-popover text-popover-foreground shadow-[0_12px_30px_-8px_rgba(15,23,42,0.18)] dark:shadow-[0_14px_34px_-8px_rgba(0,0,0,0.58)]"
               >
-                {/* 浮层头部标题与计数 */}
+                {/* Popover header title and count */}
                 <div className="flex items-center justify-between gap-2 border-b border-border px-3.5 py-2.5">
                   <div className="min-w-0">
                     <div className="text-[0.78125rem] font-semibold text-foreground">
-                      客户端可见性
+                      {t('upstreams.visibility.title')}
                     </div>
                     <div className="text-[0.6875rem] text-ink-3">
-                      按客户端身份隔离工具目录与调用
+                      {t('upstreams.visibility.subtitle')}
                     </div>
                   </div>
                   {draftMode === 'only' && draftItems.length > 0 && (
                     <span className="shrink-0 rounded-[6px] bg-secondary px-1.5 py-[1px] text-[0.65625rem] font-medium tabular-nums text-ink-2">
-                      已选 {draftItems.length} 项
+                      {plural(
+                        draftItems.length,
+                        {
+                          one: t('upstreams.visibility.selectedCountOne'),
+                          other: t('upstreams.visibility.selectedCountOther'),
+                        },
+                        { count: draftItems.length },
+                      )}
                     </span>
                   )}
                 </div>
 
-                {/* 共享可见性编辑区 */}
+                {/* Shared visibility editor area */}
                 <div className="px-3.5 py-3">
                   <UpstreamVisibilityEditor
                     mode={draftMode}
@@ -506,15 +530,17 @@ export function UpstreamVisibilityPopover({
                   />
                 </div>
 
-                {/* 底部校验提示与操作条 */}
+                {/* Footer validation hint and action bar */}
                 <div className="flex items-center justify-between gap-2 border-t border-border bg-card-subtle/60 px-3.5 py-2.5">
                   <div className="min-w-0 text-[0.6875rem]">
                     {validationError ? (
-                      <span className="text-destructive">至少选择 1 个客户端</span>
+                      <span className="text-destructive">
+                        {t('upstreams.visibility.minOneShort')}
+                      </span>
                     ) : isDirty ? (
-                      <span className="text-ink-3">保存后立即对新请求生效</span>
+                      <span className="text-ink-3">{t('upstreams.visibility.applyHint')}</span>
                     ) : (
-                      <span className="text-ink-3">未修改规则</span>
+                      <span className="text-ink-3">{t('upstreams.visibility.unchangedHint')}</span>
                     )}
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
@@ -526,7 +552,7 @@ export function UpstreamVisibilityPopover({
                       onClick={() => setOpen(false)}
                       className="rounded-[6px]"
                     >
-                      取消
+                      {t('common.cancel')}
                     </Button>
                     <Button
                       type="button"
@@ -536,7 +562,7 @@ export function UpstreamVisibilityPopover({
                       onClick={() => void handleSave()}
                       className="rounded-[6px]"
                     >
-                      {saving ? '保存中…' : '保存'}
+                      {saving ? t('upstreams.visibility.saving') : t('common.save')}
                     </Button>
                   </div>
                 </div>

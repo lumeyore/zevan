@@ -1,4 +1,4 @@
-//! 远程探测目标筛选、单次执行与启动/激活/自动/后台/手动复检异步编排，不依赖同级状态子模块
+//! Remote probe target selection, single-probe execution, and async scheduling without sibling state dependencies.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -21,7 +21,7 @@ use crate::{
 
 use super::{OfflineRecheckBackoff, ProbeScheduler, RecheckOfflineStats, ScopedUpstreamKey};
 
-/// 远程探测目标快照
+/// Immutable snapshot of a remote upstream probe target.
 #[derive(Debug, Clone)]
 pub(crate) struct RemoteProbeTarget {
     pub scope: String,
@@ -33,7 +33,7 @@ pub(crate) struct RemoteProbeTarget {
     pub prev_status: Option<UpstreamStatus>,
 }
 
-/// 远程探测执行结果
+/// Outcome of executing a remote probe.
 pub(crate) enum RemoteProbeOutcome {
     Cancelled,
     StaleConfig(bool),
@@ -44,7 +44,7 @@ pub(crate) enum RemoteProbeOutcome {
     },
 }
 
-/// 探测运行宿主共享环境引用
+/// Shared runtime environment borrowed from the probe host.
 pub(crate) struct ProbeEnv<'a> {
     pub scheduler: &'a ProbeScheduler,
     pub shutdown_ct: &'a CancellationToken,
@@ -52,7 +52,7 @@ pub(crate) struct ProbeEnv<'a> {
     pub store: &'a Arc<ZevanStore>,
 }
 
-/// 探测运行宿主抽象，由 `GatewayState` 在 `state/mod.rs` 实现，隔离子系统依赖
+/// Host abstraction implemented by `GatewayState` in `state/mod.rs` to isolate subsystem dependencies.
 pub(crate) trait ProbeHost: Send + Sync + 'static {
     fn probe_env(&self) -> ProbeEnv<'_>;
     fn probe_current_snapshot(&self) -> Arc<ConfigSnapshot>;
@@ -68,12 +68,12 @@ pub(crate) trait ProbeHost: Send + Sync + 'static {
     fn probe_schedule_reconcile<'a>(&'a self) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 }
 
-/// 判断上游定义是否允许执行外部自动探测
+/// Returns whether an upstream definition is eligible for external automated probing.
 fn is_externally_probable_upstream(def: &UpstreamDef) -> bool {
     def.enabled && def.transport.is_remote() && !def.is_managed()
 }
 
-/// 自动探测令牌作用域释放守卫
+/// RAII guard that releases an auto-probe token on drop.
 struct AutoProbeTokenGuard<H: ProbeHost> {
     host: Arc<H>,
     key: ScopedUpstreamKey,
@@ -89,7 +89,7 @@ impl<H: ProbeHost> Drop for AutoProbeTokenGuard<H> {
     }
 }
 
-/// 构造单个远程探测目标
+/// Constructs a single remote probe target snapshot.
 pub(crate) fn build_remote_probe_target(
     scope: &str,
     name: &str,
@@ -108,7 +108,7 @@ pub(crate) fn build_remote_probe_target(
     }
 }
 
-/// 收集全局所有已启用的非托管远程上游用于启动探测
+/// Collects all enabled unmanaged global remote upstreams for startup probing.
 fn collect_startup_targets(snap: &ConfigSnapshot) -> Vec<RemoteProbeTarget> {
     snap.global
         .data
@@ -119,7 +119,7 @@ fn collect_startup_targets(snap: &ConfigSnapshot) -> Vec<RemoteProbeTarget> {
         .collect()
 }
 
-/// 判定单个上游是否为符合离线复检条件的非托管远程服务
+/// Resolves whether a single upstream is an eligible unmanaged remote offline target.
 pub(crate) fn resolve_eligible_offline_target<H: ProbeHost>(
     host: &H,
     scope: &str,
@@ -137,7 +137,7 @@ pub(crate) fn resolve_eligible_offline_target<H: ProbeHost>(
         .then(|| build_remote_probe_target(scope, name, def, project_root, Some(status)))
 }
 
-/// 按作用域与活跃项目集收集离线待检远程上游目标
+/// Collects eligible offline remote probe targets filtered by scope and active projects.
 fn collect_eligible_offline_targets<H: ProbeHost>(
     host: &H,
     snap: &ConfigSnapshot,
@@ -171,14 +171,14 @@ fn collect_eligible_offline_targets<H: ProbeHost>(
         Some(raw_scope) => {
             let (canonical_pid, pdoc) = snap
                 .find_project_case_insensitive(raw_scope)
-                .ok_or_else(|| ZevanError::NotFound(format!("项目 `{raw_scope}` 不存在")))?;
+                .ok_or_else(|| ZevanError::NotFound(format!("project `{raw_scope}` not found")))?;
             push_map(canonical_pid, Some(&pdoc.data.root), &pdoc.data.upstreams);
         }
     }
     Ok(out)
 }
 
-/// 执行单次远程探测、核对指纹因果序号并写回上游池与目录缓存
+/// Executes a remote probe, verifies fingerprint and causal sequence, and applies pool/catalog updates.
 pub(crate) async fn execute_remote_probe_and_apply<H: ProbeHost>(
     host: &H,
     target: &RemoteProbeTarget,
@@ -245,7 +245,7 @@ pub(crate) async fn execute_remote_probe_and_apply<H: ProbeHost>(
             tokio::task::spawn_blocking(move || store.upsert_catalog(&entry)).await
         {
             tracing::warn!(
-                "写入上游目录缓存失败: {}/{} err={err}",
+                "failed to write upstream catalog cache: {}/{} err={err}",
                 target.scope,
                 target.name
             );
@@ -260,7 +260,7 @@ pub(crate) async fn execute_remote_probe_and_apply<H: ProbeHost>(
     }
 }
 
-/// 启动后异步轻量探测全局已启用的非托管远程上游
+/// Spawns lightweight startup probes for enabled unmanaged global remote upstreams.
 pub(crate) fn spawn_startup_http_probes<H: ProbeHost>(
     host: &Arc<H>,
     shutdown_ct: CancellationToken,
@@ -312,7 +312,7 @@ pub(crate) fn spawn_startup_http_probes<H: ProbeHost>(
     })
 }
 
-/// 按需异步探测活跃项目远程上游
+/// Spawns on-demand probes for non-online remote upstreams in an activated project.
 pub(crate) fn spawn_project_http_probes_if_needed<H: ProbeHost>(
     host: &Arc<H>,
     project_id: &str,
@@ -394,7 +394,7 @@ pub(crate) fn spawn_project_http_probes_if_needed<H: ProbeHost>(
     spawned
 }
 
-/// 保存单个远程上游后后台探测连通性与目录
+/// Spawns a background probe for a newly saved remote upstream.
 pub(crate) fn spawn_upstream_auto_probe<H: ProbeHost>(
     host: &Arc<H>,
     scope: String,
@@ -455,7 +455,7 @@ pub(crate) fn spawn_upstream_auto_probe<H: ProbeHost>(
     true
 }
 
-/// 启动离线远程 HTTP/SSE 上游的后台退避复检循环
+/// Spawns the background exponential-backoff recheck loop for offline remote HTTP/SSE upstreams.
 pub(crate) fn spawn_offline_http_recheck<H: ProbeHost>(
     host: &Arc<H>,
     shutdown_ct: CancellationToken,
@@ -527,7 +527,7 @@ pub(crate) fn spawn_offline_http_recheck<H: ProbeHost>(
     })
 }
 
-/// 执行单个离线服务的后台复检
+/// Runs a single background offline recheck task.
 async fn run_single_background_recheck<H: ProbeHost>(
     host: &Arc<H>,
     key: ScopedUpstreamKey,
@@ -593,7 +593,7 @@ async fn run_single_background_recheck<H: ProbeHost>(
     sched.notify_offline_recheck();
 }
 
-/// 手动并发重检离线远程上游
+/// Manually rechecks eligible offline remote upstreams concurrently.
 pub(crate) async fn recheck_offline_upstreams<H: ProbeHost>(
     host: &Arc<H>,
     scope_filter: Option<&str>,

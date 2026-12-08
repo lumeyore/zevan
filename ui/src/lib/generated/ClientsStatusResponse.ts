@@ -2,6 +2,6 @@
 import type { ClientSetupStatus } from "./ClientSetupStatus";
 
 /**
- * 客户端一键接入探测状态响应
+ * Response for probing one-click client setup status.
  */
 export type ClientsStatusResponse = { mcpBaseUrl: string, items: Array<ClientSetupStatus>, };

@@ -119,11 +119,11 @@ describe('ProjectRouteCanvas MiniDOM flight pulse and cleanup regression', () =>
     expect(env.visibilityListenerCount()).toBe(1);
     expect(env.resizeObserversAlive()).toBe(1);
 
-    // 过滤其他项目事件
+    // Ignore events from other projects
     emitStart('other-proj-call', 'other_tool', 'beta', 'cursor');
     expect(container.textContent).not.toContain('other_tool');
 
-    // 当前项目 call_started 写入 FlightTextSlot 实时文本
+    // Current project call_started writes live text into FlightTextSlot
     emitStart('alpha-call-1', 'run_sql');
     expect(env.pendingRafCount()).toBeGreaterThan(0);
 
@@ -137,7 +137,7 @@ describe('ProjectRouteCanvas MiniDOM flight pulse and cleanup regression', () =>
         .some((el) => el.textContent.includes('run_sql')),
     ).toBe(true);
 
-    // React 并发刷新延迟与完成事件时不破坏 FlightTextSlot
+    // Concurrent React refreshes on latency and completion preserve FlightTextSlot
     act(() => {
       sseListener?.({
         type: 'call_finished',
@@ -156,7 +156,7 @@ describe('ProjectRouteCanvas MiniDOM flight pulse and cleanup regression', () =>
     env.flushRaf(nowMs);
     expect(container.textContent).not.toContain('项目路由画布暂时无法显示');
 
-    // 推进至飞行过期并恢复基线文案
+    // Advance past flight expiration and restore baseline text
     nowMs = 9000;
     env.flushRaf(nowMs);
     expect(container.textContent).toContain('8 工具 · 75 ms');
@@ -164,14 +164,14 @@ describe('ProjectRouteCanvas MiniDOM flight pulse and cleanup regression', () =>
       container.querySelectorAll('[data-flight-base]').every((el) => el.style.display === ''),
     ).toBe(true);
 
-    // 隐藏标签页立即取消 rAF
+    // Hiding the tab immediately cancels rAF
     emitStart('alpha-call-2', 'inspect_table');
     expect(env.pendingRafCount()).toBeGreaterThan(0);
     env.doc.dispatchVisibility(true);
     expect(env.pendingRafCount()).toBe(0);
     expect(env.cancelledRafCount()).toBeGreaterThan(0);
 
-    // 恢复可见后切换 projectId 清理活跃 rAF 并还原底栏文本
+    // Switching projectId after becoming visible cancels active rAF and restores footer text
     env.doc.dispatchVisibility(false);
     emitStart('alpha-call-3', 'vacuum_db');
     nowMs = 9800;
@@ -183,7 +183,7 @@ describe('ProjectRouteCanvas MiniDOM flight pulse and cleanup regression', () =>
     expect(container.textContent).toContain('暂无最近调用');
     expect(container.textContent).not.toContain('vacuum_db');
 
-    // 卸载释放全部监听器、ResizeObserver、SSE 与 rAF
+    // Unmounting releases all listeners, ResizeObserver, SSE, and rAF
     act(() => {
       root.unmount();
     });

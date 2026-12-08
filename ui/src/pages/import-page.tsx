@@ -11,6 +11,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ClientIcon, PRESET_CLIENT_OPTIONS } from '@/components/client-icon';
 import { DesktopSwitch } from '@/components/desktop-switch';
+import { ImportDiffPanel } from '@/components/import-diff-panel';
 import { InfoTooltip } from '@/components/info-tooltip';
 import { type ButtonState, StatefulButton } from '@/components/motion/button/stateful';
 import {
@@ -40,9 +41,11 @@ import {
   type UpstreamSummary,
 } from '@/lib/api';
 import { formatConnectionError, getErrorMessage } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
 import {
   type AlignedConfigFieldRow,
   buildImportCardGroups,
+  buildImportGroupClientMap,
   buildImportIdentityKey,
   buildImportNormalizeTooltip,
   buildSideBySideConfigComparison,
@@ -89,6 +92,7 @@ export type {
 };
 export {
   buildImportCardGroups,
+  buildImportGroupClientMap,
   buildImportIdentityKey,
   buildImportNormalizeTooltip,
   buildSideBySideConfigComparison,
@@ -108,56 +112,8 @@ export {
   toRedactedComparableConfig,
 };
 
-/** 渲染并排对比卡片内的脱敏字段键值列表 */
-function SideBySideConfigFields({
-  rows,
-  columnIndex,
-}: {
-  rows: readonly AlignedConfigFieldRow[];
-  columnIndex: number;
-}) {
-  return (
-    <div className="divide-y divide-border/60 rounded-[8px] border border-border bg-card font-mono text-[0.71875rem]">
-      {rows.map((field) => {
-        const val = field.values[columnIndex] ?? null;
-        return (
-          <div
-            key={field.key}
-            className={cn(
-              'grid grid-cols-[minmax(5.5rem,auto)_minmax(0,1fr)] items-start gap-2.5 border-l-2 px-2.5 py-1.5 leading-snug',
-              field.differs
-                ? 'border-l-amber-500 bg-amber-500/10 dark:border-l-amber-400 dark:bg-amber-500/15'
-                : 'border-l-transparent',
-            )}
-          >
-            <span
-              className={cn(
-                'shrink-0 select-none',
-                field.differs ? 'font-medium text-amber-800 dark:text-amber-300' : 'text-ink-3',
-              )}
-            >
-              {field.key}
-            </span>
-            <span
-              className={cn(
-                'min-w-0 break-all',
-                val === null
-                  ? 'text-ink-3/60'
-                  : field.differs
-                    ? 'font-medium text-foreground'
-                    : 'text-ink-2',
-              )}
-            >
-              {val ?? '—'}
-            </span>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
 export function ImportPage({ onImported }: { onImported: () => void }) {
+  const { locale, t, plural } = useI18n();
   const { resolved } = useTheme();
   const isDark = resolved === 'dark';
   const [includeUserFiles, setIncludeUserFiles] = useState(true);
@@ -230,10 +186,10 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
       const [res, upRes, projRes] = await Promise.all([
         scanLocalConfigs({ includeUserFiles, projectRoots }),
         listUpstreams().catch((err: unknown) => {
-          throw new Error(`无法读取现有服务列表，已阻断导入，请重新扫描：${getErrorMessage(err)}`);
+          throw new Error(t('import.error.readUpstreamsBlocked', { error: getErrorMessage(err) }));
         }),
         listProjects().catch((err: unknown) => {
-          throw new Error(`无法读取现有项目列表，已阻断导入，请重新扫描：${getErrorMessage(err)}`);
+          throw new Error(t('import.error.readProjectsBlocked', { error: getErrorMessage(err) }));
         }),
       ]);
       if (!mountedRef.current || seq !== scanSeqRef.current) return;
@@ -272,13 +228,19 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
       setSelectionError(null);
       setManagedCheckError(null);
       setScanState('success');
-      appToast.success('扫描完成', `发现 ${builtGroups.length} 个候选服务`);
+      appToast.success(
+        t('import.scan.doneTitle'),
+        plural(builtGroups.length, {
+          one: t('import.scan.foundOne'),
+          other: t('import.scan.foundOther'),
+        }),
+      );
     } catch (err: unknown) {
       if (!mountedRef.current || seq !== scanSeqRef.current) return;
       const errMsg = getErrorMessage(err);
       setManagedCheckError(errMsg);
       setScanState('error');
-      appToast.error('扫描失败', errMsg);
+      appToast.error(t('import.scan.failedTitle'), errMsg);
     } finally {
       if (mountedRef.current && seq === scanSeqRef.current) {
         scanTimerRef.current = setTimeout(() => {
@@ -380,7 +342,13 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
             ...cur,
             testState: res.ok ? 'success' : 'error',
             testOutcome: res.ok
-              ? { ok: true, msg: `${res.tools.length} 工具` }
+              ? {
+                  ok: true,
+                  msg: plural(res.tools.length, {
+                    one: t('import.test.toolsOne'),
+                    other: t('import.test.toolsOther'),
+                  }),
+                }
               : { ok: false, msg: formatConnectionError(res.error).summary },
           },
         };
@@ -469,7 +437,12 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
       const res = await applyImportCandidates({ items });
       if (!mountedRef.current) return;
       setApplyState('success');
-      appToast.toolMutationSuccess(`已导入 ${res.imported} 项配置至 Zevan`);
+      appToast.toolMutationSuccess(
+        plural(res.imported, {
+          one: t('import.apply.importedOne'),
+          other: t('import.apply.importedOther'),
+        }),
+      );
       applyTimerRef.current = setTimeout(() => {
         applyTimerRef.current = null;
         applyingRef.current = false;
@@ -481,7 +454,7 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
       applyingRef.current = false;
       if (!mountedRef.current) return;
       setApplyState('error');
-      appToast.error('写入配置失败', getErrorMessage(err));
+      appToast.error(t('import.apply.writeFailed'), getErrorMessage(err));
       applyTimerRef.current = setTimeout(() => {
         applyTimerRef.current = null;
         if (mountedRef.current) setApplyState('idle');
@@ -499,7 +472,7 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
     }
 
     if (selectedGroups.length === 0) {
-      setSelectionError('请至少勾选一项要导入的服务');
+      setSelectionError(t('import.apply.selectAtLeastOne'));
       return;
     }
 
@@ -512,7 +485,7 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
         }
         return next;
       });
-      setSelectionError('存在重复的「作用域 / 服务名称」，请修改名称或取消勾选后再导入');
+      setSelectionError(t('import.apply.duplicateTargets'));
       return;
     }
     setSelectionError(null);
@@ -544,26 +517,16 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
     await executeApplyImport(selectedGroups);
   };
 
-  const groupClientMap = useMemo(() => {
-    const map = new Map<string, string[]>();
-    for (const grp of groups) {
-      const names = Array.from(
-        new Set(
-          grp.variants.flatMap((v) => v.sources.map((s) => extractImportClientName(s.sourceLabel))),
-        ),
-      );
-      map.set(grp.id, names);
-    }
-    return map;
-  }, [groups]);
+  const groupClientMap = useMemo(() => buildImportGroupClientMap(groups, locale), [groups, locale]);
 
   const scanClientSummary = useMemo(
     () =>
       summarizeImportScanClients(
         scanRes?.files || [],
         groups.map((g) => groupClientMap.get(g.id) || []),
+        locale,
       ),
-    [scanRes?.files, groups, groupClientMap],
+    [scanRes?.files, groups, groupClientMap, locale],
   );
 
   const visibleGroups = useMemo(() => {
@@ -635,33 +598,35 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
 
   return (
     <div className="space-y-5">
-      {/* 扫描设置卡片 */}
+      {/* Scan settings card */}
       <section className="space-y-3 rounded-[11px] border border-border bg-card-subtle p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <h2 className="text-[0.875rem] font-semibold text-foreground">扫描本机配置</h2>
-            <Badge variant="secondary">只读</Badge>
+            <h2 className="text-[0.875rem] font-semibold text-foreground">
+              {t('import.card.scanTitle')}
+            </h2>
+            <Badge variant="secondary">{t('import.card.readOnly')}</Badge>
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-1.5 text-[0.75rem] select-none">
               <DesktopSwitch
                 checked={includeUserFiles}
                 onCheckedChange={setIncludeUserFiles}
-                ariaLabel="包含用户级配置文件"
+                ariaLabel={t('import.card.includeUserAria')}
               />
-              <span className="text-foreground">包含用户级配置</span>
+              <span className="text-foreground">{t('import.card.includeUserLabel')}</span>
             </div>
             <StatefulButton
               size="sm"
               state={scanState}
-              loadingText="扫描中"
-              successText="扫描完成"
-              errorText="扫描失败"
+              loadingText={t('import.card.scanning')}
+              successText={t('import.scan.doneTitle')}
+              errorText={t('import.scan.failedTitle')}
               icon={<MagnifyingGlass className="size-3.5" />}
               onClick={() => void handleScan()}
               className="h-8 rounded-[8px] px-3.5 text-[0.78125rem]"
             >
-              开始扫描
+              {t('import.card.scanBtn')}
             </StatefulButton>
           </div>
         </div>
@@ -680,7 +645,7 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
                 !extraDirsOpen && '-rotate-90',
               )}
             />
-            <span>附加项目目录</span>
+            <span>{t('import.card.extraDirs')}</span>
             {projectRootsText.trim().length > 0 && (
               <span className="text-[0.6875rem] tabular-nums text-ink-3">
                 (
@@ -700,7 +665,7 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
                 rows={3}
                 value={projectRootsText}
                 onChange={(e) => setProjectRootsText(e.target.value)}
-                placeholder={'每行一个项目路径，如 D:/Projects/my-app'}
+                placeholder={t('import.card.extraDirsPlaceholder')}
                 className="bg-card"
               />
             </div>
@@ -712,7 +677,7 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
       {!scanRes && (
         <section className="rounded-[11px] border border-border bg-card px-4 py-4">
           <div className="mb-2.5 text-[0.75rem] font-medium text-ink-2">
-            支持自动识别的客户端配置
+            {t('import.card.supportedClients')}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {PRESET_CLIENT_OPTIONS.map((client) => (
@@ -733,7 +698,7 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
             <div className="flex flex-wrap items-center gap-2">
               <div
                 role="tablist"
-                aria-label="按来源客户端筛选"
+                aria-label={t('import.filter.clientTabsAria')}
                 className="inline-flex flex-wrap items-center gap-0.5 rounded-[8px] border border-border bg-card-subtle p-0.5 text-[0.71875rem]"
               >
                 <button
@@ -748,7 +713,7 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
                       : 'text-ink-2 hover:text-foreground',
                   )}
                 >
-                  全部 ({groups.length})
+                  {t('import.filter.allCount', { count: groups.length })}
                 </button>
                 {scanClientSummary.hitClients.map((item) => (
                   <button
@@ -770,17 +735,27 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
               </div>
               {scanClientSummary.unhitClients.length > 0 && (
                 <span className="inline-flex items-center gap-1 text-[0.71875rem] text-ink-3">
-                  <span>另有 {scanClientSummary.unhitClients.length} 端未检出</span>
+                  <span>
+                    {plural(scanClientSummary.unhitClients.length, {
+                      one: t('import.filter.unhitOne'),
+                      other: t('import.filter.unhitOther'),
+                    })}
+                  </span>
                   <InfoTooltip
-                    ariaLabel="未检出客户端列表"
+                    ariaLabel={t('import.filter.unhitTipAria')}
                     side="top"
-                    content={scanClientSummary.unhitClients.map((c) => c.client).join('、')}
+                    content={scanClientSummary.unhitClients
+                      .map((c) => c.client)
+                      .join(t('import.filter.listSep'))}
                   />
                 </span>
               )}
               {mergedDuplicateCount > 0 && (
                 <span className="text-[0.71875rem] text-ink-3">
-                  · 已合并 {mergedDuplicateCount} 处重复
+                  {plural(mergedDuplicateCount, {
+                    one: t('import.filter.mergedDupsOne'),
+                    other: t('import.filter.mergedDupsOther'),
+                  })}
                 </span>
               )}
             </div>
@@ -791,7 +766,7 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
                 <Input
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="筛选候选服务…"
+                  placeholder={t('import.filter.searchPlaceholder')}
                   className="h-7.5 w-56 rounded-[7px] bg-card pl-7.5 text-[0.75rem]"
                 />
               </div>
@@ -801,7 +776,7 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
                   onClick={handleSelectSafeVisible}
                   className="rounded-[6px] px-2 py-1 text-[0.71875rem] font-medium text-ink-2 transition-colors hover:bg-surface-hover hover:text-foreground cursor-pointer"
                 >
-                  全选安全项
+                  {t('import.filter.selectSafe')}
                 </button>
                 <button
                   type="button"
@@ -814,20 +789,20 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
                   }}
                   className="rounded-[6px] px-2 py-1 text-[0.71875rem] font-medium text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground cursor-pointer"
                 >
-                  清空
+                  {t('import.filter.clear')}
                 </button>
                 <StatefulButton
                   size="sm"
                   state={applyState}
                   disabled={selectedCount === 0 || Boolean(managedCheckError)}
-                  loadingText="写入中"
-                  successText="导入完成"
-                  errorText="导入失败"
+                  loadingText={t('import.apply.writing')}
+                  successText={t('import.apply.done')}
+                  errorText={t('import.apply.failed')}
                   icon={<DownloadSimple weight="bold" className="size-3.5" />}
                   onClick={() => void handleApplyImport()}
                   className="h-7 rounded-[7px] px-3 text-[0.71875rem] tabular-nums"
                 >
-                  导入已选 ({selectedCount})
+                  {t('import.apply.importSelected', { count: selectedCount })}
                 </StatefulButton>
               </div>
             </div>
@@ -837,9 +812,7 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
 
           {visibleGroups.length === 0 ? (
             <div className="rounded-[10px] border border-border bg-card py-10 text-center text-[0.78125rem] text-ink-3">
-              {groups.length === 0
-                ? '在所选扫描位置未发现可导入的 MCP 服务条目'
-                : '当前筛选条件下无匹配候选项'}
+              {groups.length === 0 ? t('import.empty.noCandidates') : t('import.empty.noMatch')}
             </div>
           ) : (
             <div className="overflow-hidden rounded-[11px] border border-border bg-card divide-y divide-border">
@@ -874,7 +847,8 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
                 });
                 const scopeErr = validateImportScope(row.scope);
                 const nameErr =
-                  validateUpstreamSlug(row.name) || (isDuplicate ? '与其他勾选项重名' : null);
+                  validateUpstreamSlug(row.name) ||
+                  (isDuplicate ? t('import.row.duplicateNameErr') : null);
                 const showScopeErr = Boolean(
                   scopeErr &&
                     (touchedRows[group.id] ||
@@ -906,9 +880,7 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
                     : null;
                 const conflictClientCount = Math.max(
                   new Set(
-                    group.variants.flatMap((v) =>
-                      v.sources.map((s) => extractImportClientName(s.sourceLabel)),
-                    ),
+                    group.variants.flatMap((v) => v.sources.map((s) => extractImportClientName(s))),
                   ).size,
                   group.variants.length,
                 );
@@ -953,7 +925,7 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
                       </div>
 
                       <div className="min-w-0 flex-1 space-y-1">
-                        {/* 第 1 行：服务名 + 规整提示 + 协议 + 作用域 + 至多 1 个状态/聚合徽章 */}
+                        {/* Row 1: service name + normalization hint + transport + scope + at most 1 status/group badge */}
                         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                           <span
                             title={row.name.trim() || group.suggestedName}
@@ -979,7 +951,7 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
 
                           {isGlobalScope ? (
                             <span className="shrink-0 rounded-[5px] bg-secondary px-1.5 py-[1px] text-[0.65625rem] leading-none font-medium text-ink-2">
-                              全局
+                              {t('common.global')}
                             </span>
                           ) : (
                             projectTagStyle && (
@@ -1003,18 +975,17 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
 
                           {isManagedDisabled && (
                             <span className="shrink-0 rounded-[5px] border border-border bg-secondary px-1.5 py-[1px] text-[0.65625rem] leading-none font-medium text-ink-2">
-                              已托管
+                              {t('import.row.managedBadge')}
                             </span>
                           )}
 
-                          {primaryBadge && primaryBadge.label !== '已托管' && (
+                          {primaryBadge && primaryBadge.label !== t('import.row.managedBadge') && (
                             <Badge variant={primaryBadge.variant} className="text-[0.625rem]">
                               {primaryBadge.label}
                             </Badge>
                           )}
                         </div>
 
-                        {/* 第 2 行：单行截断命令/URL + 来源客户端 */}
                         <div className="flex min-w-0 items-center gap-1.5 text-[0.71875rem]">
                           <span
                             title={fullEndpoint}
@@ -1029,7 +1000,7 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
                             title={sourceInfo.title}
                             className="shrink-0 whitespace-nowrap text-ink-3"
                           >
-                            来源: {sourceInfo.label}
+                            {t('import.row.sourcePrefix', { label: sourceInfo.label })}
                           </span>
                         </div>
                         {inlineWarning && (
@@ -1040,7 +1011,7 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
                         )}
                       </div>
 
-                      {/* 右侧紧凑操作区 */}
+                      {/* Right compact action area */}
                       <div className="flex shrink-0 items-center gap-1.5">
                         {row.testOutcome &&
                           (row.testOutcome.ok ? (
@@ -1075,7 +1046,7 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
                           className="h-6.5 rounded-[7px] px-2 text-[0.71875rem]"
                         >
                           <PencilSimple className="size-3" />
-                          编辑
+                          {t('import.row.edit')}
                         </Button>
 
                         {canCompare && (
@@ -1095,7 +1066,7 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
                             }
                             className="h-6.5 rounded-[7px] px-2 text-[0.71875rem]"
                           >
-                            {isConflict ? '比对 Diff' : '比对'}
+                            {isConflict ? t('import.row.compareDiff') : t('import.row.compare')}
                           </Button>
                         )}
 
@@ -1103,31 +1074,30 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
                           variant="ghost"
                           size="sm"
                           state={row.testState}
-                          loadingText="测试"
-                          successText="通过"
-                          errorText="失败"
+                          loadingText={t('import.row.testing')}
+                          successText={t('import.row.testPassed')}
+                          errorText={t('import.row.testFailed')}
                           icon={<Lightning weight="regular" className="size-3.5" />}
                           onClick={() => void handleTestCandidate(group)}
                           className="h-6.5 rounded-[7px] px-2 text-[0.71875rem] text-ink-2 hover:text-foreground"
                         >
-                          测试
+                          {t('import.row.test')}
                         </StatefulButton>
                       </div>
                     </div>
 
-                    {/* 就地展开编辑抽屉 */}
                     {row.editOpen && (
                       <div className="border-t border-border bg-card-subtle/60 px-3.5 py-2.5">
                         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                           <div className="space-y-1">
                             <Label required className="text-[0.6875rem]">
-                              作用域
+                              {t('import.row.scopeLabel')}
                             </Label>
                             <Input
                               value={row.scope}
                               error={showScopeErr}
                               onChange={(e) => updateRowTarget(group.id, { scope: e.target.value })}
-                              placeholder="global 或项目 ID"
+                              placeholder={t('import.row.scopePlaceholder')}
                               className="h-7 bg-card font-mono text-[0.75rem]"
                             />
                             <FieldError message={showScopeErr ? scopeErr : null} />
@@ -1135,7 +1105,7 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
 
                           <div className="space-y-1">
                             <Label required className="text-[0.6875rem]">
-                              服务名称
+                              {t('import.row.nameLabel')}
                             </Label>
                             <Input
                               value={row.name}
@@ -1147,7 +1117,7 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
                           </div>
 
                           <div className="space-y-1">
-                            <Label className="text-[0.6875rem]">复用范围</Label>
+                            <Label className="text-[0.6875rem]">{t('import.row.shareLabel')}</Label>
                             <Select
                               value={row.share}
                               onValueChange={(val) =>
@@ -1161,9 +1131,15 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
                                 <SelectValue />
                               </SelectTrigger>
                               <SelectContent>
-                                <SelectItem value="session">按会话独占</SelectItem>
-                                <SelectItem value="project">按项目复用</SelectItem>
-                                <SelectItem value="global">全局共享</SelectItem>
+                                <SelectItem value="session">
+                                  {t('import.row.shareSession')}
+                                </SelectItem>
+                                <SelectItem value="project">
+                                  {t('import.row.shareProject')}
+                                </SelectItem>
+                                <SelectItem value="global">
+                                  {t('import.row.shareGlobal')}
+                                </SelectItem>
                               </SelectContent>
                             </Select>
                           </div>
@@ -1171,234 +1147,50 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
                       </div>
                     )}
 
-                    {/* 并排对比卡片展开区 */}
                     {row.diffOpen && canCompare && (
-                      <div className="border-t border-border bg-card-subtle/60 px-3.5 py-3">
-                        <div className="space-y-3">
-                          {isConflict && managedUpstream && (
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setRows((prev) => ({
-                                    ...prev,
-                                    [group.id]: { ...prev[group.id], diffTab: 'conflict' },
-                                  }))
+                      <ImportDiffPanel
+                        group={group}
+                        rowName={row.name}
+                        chosenVariantIndex={row.chosenVariantIndex}
+                        isConflict={isConflict}
+                        managedUpstream={managedUpstream}
+                        activeDiffTab={activeDiffTab}
+                        conflictComparisonRows={conflictComparisonRows}
+                        conflictClientCount={conflictClientCount}
+                        managedComparisonRows={managedComparisonRows}
+                        managedDiffFieldCount={managedDiffFieldCount}
+                        sourceInfo={sourceInfo}
+                        activePathInfo={activePathInfo}
+                        onSelectDiffTab={(tab) =>
+                          setRows((prev) => ({
+                            ...prev,
+                            [group.id]: { ...prev[group.id], diffTab: tab },
+                          }))
+                        }
+                        onSelectVariant={(vIdx) => {
+                          const variant = group.variants[vIdx];
+                          if (!variant) return;
+                          if (testTimersRef.current[group.id]) {
+                            clearTimeout(testTimersRef.current[group.id]);
+                            delete testTimersRef.current[group.id];
+                          }
+                          rowTestSeqRef.current[group.id] = ++testReqCounterRef.current;
+                          setRows((prev) =>
+                            prev[group.id]
+                              ? {
+                                  ...prev,
+                                  [group.id]: {
+                                    ...prev[group.id],
+                                    chosenVariantIndex: vIdx,
+                                    share: variant.representative.suggestedShare,
+                                    testState: 'idle',
+                                    testOutcome: undefined,
+                                  },
                                 }
-                                className={cn(
-                                  'rounded-[6px] px-2.5 py-1 text-[0.71875rem] font-medium transition-colors cursor-pointer',
-                                  activeDiffTab === 'conflict'
-                                    ? 'bg-card text-foreground shadow-[var(--nav-shadow)]'
-                                    : 'text-ink-2 hover:text-foreground',
-                                )}
-                              >
-                                多端来源差异
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setRows((prev) => ({
-                                    ...prev,
-                                    [group.id]: { ...prev[group.id], diffTab: 'managed' },
-                                  }))
-                                }
-                                className={cn(
-                                  'rounded-[6px] px-2.5 py-1 text-[0.71875rem] font-medium transition-colors cursor-pointer',
-                                  activeDiffTab === 'managed'
-                                    ? 'bg-card text-foreground shadow-[var(--nav-shadow)]'
-                                    : 'text-ink-2 hover:text-foreground',
-                                )}
-                              >
-                                与已托管对比
-                              </button>
-                            </div>
-                          )}
-
-                          {activeDiffTab === 'conflict' && isConflict && conflictComparisonRows ? (
-                            <div className="space-y-2.5">
-                              <p className="text-[0.75rem] text-ink-2">
-                                <span className="font-mono font-semibold text-foreground">
-                                  {row.name.trim() || group.suggestedName}
-                                </span>{' '}
-                                在本机 {conflictClientCount}{' '}
-                                个客户端配置不一致（已高亮差异字段，点击卡片切换导入版本）
-                              </p>
-                              <div
-                                role="radiogroup"
-                                aria-label={`选择 ${row.name.trim() || group.suggestedName} 导入版本`}
-                                className={cn(
-                                  'grid gap-3',
-                                  group.variants.length === 2
-                                    ? 'grid-cols-1 md:grid-cols-2'
-                                    : 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3',
-                                )}
-                              >
-                                {group.variants.map((variant, vIdx) => {
-                                  const picked = row.chosenVariantIndex === vIdx;
-                                  const vClients = formatVariantClientsLabel(variant.sources);
-                                  const vPath = formatVariantPathSummary(variant.sources);
-                                  const mtimeText = formatImportSourceMtime(
-                                    variant.latestModifiedAt,
-                                  );
-                                  const selectVariant = () => {
-                                    if (picked) return;
-                                    if (testTimersRef.current[group.id]) {
-                                      clearTimeout(testTimersRef.current[group.id]);
-                                      delete testTimersRef.current[group.id];
-                                    }
-                                    rowTestSeqRef.current[group.id] = ++testReqCounterRef.current;
-                                    setRows((prev) =>
-                                      prev[group.id]
-                                        ? {
-                                            ...prev,
-                                            [group.id]: {
-                                              ...prev[group.id],
-                                              chosenVariantIndex: vIdx,
-                                              share: variant.representative.suggestedShare,
-                                              testState: 'idle',
-                                              testOutcome: undefined,
-                                            },
-                                          }
-                                        : prev,
-                                    );
-                                  };
-                                  return (
-                                    <div
-                                      key={variant.fingerprint}
-                                      role="radio"
-                                      aria-checked={picked}
-                                      tabIndex={0}
-                                      onClick={selectVariant}
-                                      onKeyDown={(e) => {
-                                        if (e.key === 'Enter' || e.key === ' ') {
-                                          e.preventDefault();
-                                          selectVariant();
-                                        }
-                                      }}
-                                      className={cn(
-                                        'flex min-w-0 flex-col gap-2 rounded-[10px] border p-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
-                                        picked
-                                          ? 'border-primary bg-card shadow-[inset_0_0_0_1px_var(--primary)]'
-                                          : 'border-border bg-card/65 hover:border-border-strong hover:bg-card cursor-pointer',
-                                      )}
-                                    >
-                                      <div className="flex items-start justify-between gap-2">
-                                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                                          <span
-                                            aria-hidden="true"
-                                            className={cn(
-                                              'grid size-3.5 shrink-0 place-items-center rounded-full border',
-                                              picked
-                                                ? 'border-foreground bg-foreground'
-                                                : 'border-border-strong bg-card',
-                                            )}
-                                          >
-                                            {picked && (
-                                              <span className="size-1.5 rounded-full bg-background" />
-                                            )}
-                                          </span>
-                                          <span
-                                            title={vClients.title}
-                                            className="truncate text-[0.78125rem] font-semibold text-foreground"
-                                          >
-                                            {vClients.label}
-                                          </span>
-                                          {mtimeText && (
-                                            <span className="shrink-0 text-[0.6875rem] tabular-nums text-ink-3">
-                                              {mtimeText}
-                                            </span>
-                                          )}
-                                          {vIdx === 0 && (
-                                            <span className="shrink-0 rounded-[4px] bg-secondary px-1.5 py-[1px] text-[0.625rem] font-medium text-ink-2">
-                                              最近修改
-                                            </span>
-                                          )}
-                                        </div>
-                                        <span
-                                          className={cn(
-                                            'shrink-0 rounded-[5px] px-1.5 py-[1px] text-[0.65625rem] font-medium',
-                                            picked
-                                              ? 'bg-foreground text-background'
-                                              : 'border border-border bg-secondary text-ink-2',
-                                          )}
-                                        >
-                                          {picked ? '将导入此配置' : '点击选用'}
-                                        </span>
-                                      </div>
-
-                                      <div
-                                        title={vPath.title}
-                                        className="truncate font-mono text-[0.6875rem] text-ink-3"
-                                      >
-                                        {vPath.label}
-                                      </div>
-
-                                      <SideBySideConfigFields
-                                        rows={conflictComparisonRows}
-                                        columnIndex={vIdx}
-                                      />
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          ) : (
-                            managedUpstream &&
-                            managedComparisonRows && (
-                              <div className="space-y-2.5">
-                                <p className="text-[0.75rem] text-ink-2">
-                                  {managedDiffFieldCount === 0
-                                    ? '与 Zevan 当前配置关键字段一致（无可见差异）'
-                                    : `与 Zevan 当前配置对比（已高亮 ${managedDiffFieldCount} 处差异字段）`}
-                                </p>
-                                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                                  <div className="flex min-w-0 flex-col gap-2 rounded-[10px] border border-border bg-card p-3">
-                                    <div className="flex items-center justify-between gap-2">
-                                      <span className="truncate text-[0.78125rem] font-semibold text-foreground">
-                                        Zevan 当前配置
-                                      </span>
-                                      <span className="shrink-0 rounded-[5px] border border-border bg-secondary px-1.5 py-[1px] text-[0.65625rem] font-medium text-ink-2">
-                                        当前生效
-                                      </span>
-                                    </div>
-                                    <div className="truncate font-mono text-[0.6875rem] text-ink-3">
-                                      {managedUpstream.scope}/{managedUpstream.name}
-                                    </div>
-                                    <SideBySideConfigFields
-                                      rows={managedComparisonRows}
-                                      columnIndex={0}
-                                    />
-                                  </div>
-
-                                  <div className="flex min-w-0 flex-col gap-2 rounded-[10px] border border-border bg-card p-3">
-                                    <div className="flex items-center justify-between gap-2">
-                                      <span
-                                        title={sourceInfo.title}
-                                        className="truncate text-[0.78125rem] font-semibold text-foreground"
-                                      >
-                                        待导入配置 · {sourceInfo.label}
-                                      </span>
-                                      <span className="shrink-0 rounded-[5px] border border-border bg-secondary px-1.5 py-[1px] text-[0.65625rem] font-medium text-ink-2">
-                                        改名或改作用域后可导入
-                                      </span>
-                                    </div>
-                                    <div
-                                      title={activePathInfo.title}
-                                      className="truncate font-mono text-[0.6875rem] text-ink-3"
-                                    >
-                                      {activePathInfo.label}
-                                    </div>
-                                    <SideBySideConfigFields
-                                      rows={managedComparisonRows}
-                                      columnIndex={1}
-                                    />
-                                  </div>
-                                </div>
-                              </div>
-                            )
-                          )}
-                        </div>
-                      </div>
+                              : prev,
+                          );
+                        }}
+                      />
                     )}
                   </div>
                 );

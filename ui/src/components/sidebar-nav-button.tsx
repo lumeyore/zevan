@@ -7,21 +7,21 @@ import { SPRING_LAYOUT } from '@/lib/ease';
 import { cn } from '@/lib/utils';
 
 export interface NavGroupItem {
-  // 导航路由键
+  // Navigation route key
   key: NavTab;
-  // 展示名称
+  // Display label
   title: string;
-  // 图标组件
+  // Icon component
   icon: React.ElementType;
-  // 是否始终使用清晰镂空描边
+  // Whether to always use crisp outline stroke
   strokeOnly?: boolean;
-  // 快捷键序号
+  // Keyboard shortcut index
   shortcutIndex: number;
-  // 右侧数字计数
+  // Right-aligned numeric count
   count?: number;
-  // 6px 琥珀微点告警态
+  // 6px amber alert dot flag
   amberDot?: boolean;
-  // 琥珀微点提示文案
+  // Tooltip text for amber alert dot
   amberDotTip?: string;
 }
 
@@ -37,7 +37,7 @@ export interface SidebarNavButtonProps {
   onPreload?: (key: NavTab) => void;
 }
 
-/** 独立侧栏导航按钮，纯 CSS Hover 避免触发根组件与页面重渲染 */
+/** Standalone sidebar nav button using pure CSS hover to avoid root and page re-renders */
 export const SidebarNavButton = memo(function SidebarNavButton({
   item,
   active,
@@ -73,6 +73,7 @@ export const SidebarNavButton = memo(function SidebarNavButton({
     >
       <button
         type="button"
+        title={!sidebarCollapsed ? item.title : undefined}
         aria-label={sidebarCollapsed ? `${item.title} (${shortcutHint})` : undefined}
         onClick={() => onSelect(item.key)}
         onPointerDown={() => onPreload?.(item.key)}
@@ -104,11 +105,11 @@ export const SidebarNavButton = memo(function SidebarNavButton({
         <span
           aria-hidden={sidebarCollapsed}
           className={cn(
-            'relative z-20 flex min-w-[136px] flex-1 items-center justify-between gap-2 whitespace-nowrap',
+            'relative z-20 flex min-w-0 flex-1 items-center justify-between gap-2 overflow-hidden whitespace-nowrap',
             sidebarLabelTransition,
           )}
         >
-          <span className="truncate">{item.title}</span>
+          <span className="min-w-0 truncate">{item.title}</span>
           <span className="flex shrink-0 items-center gap-1.5">
             {item.amberDot && (
               <span

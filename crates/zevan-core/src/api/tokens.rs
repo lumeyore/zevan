@@ -1,4 +1,4 @@
-//! 入口令牌与色标管理接口
+//! Entry token and badge color management endpoints.
 
 use std::sync::Arc;
 
@@ -20,7 +20,7 @@ use crate::{
 
 use super::{RevisionQuery, dto, save_and_reload_config};
 
-/// 查询访问令牌列表
+/// Lists configured access tokens.
 pub(super) async fn list_tokens(
     State(state): State<Arc<GatewayState>>,
 ) -> ZevanResult<impl IntoResponse> {
@@ -66,7 +66,7 @@ pub(super) struct CreateEntryTokenPayload {
     revision: Option<String>,
 }
 
-/// 创建入口令牌
+/// Creates a new entry token.
 pub(super) async fn create_entry_token(
     State(state): State<Arc<GatewayState>>,
     Json(payload): Json<CreateEntryTokenPayload>,
@@ -74,7 +74,9 @@ pub(super) async fn create_entry_token(
     let snap = state.current_snapshot();
     let clean_name = payload.name.trim().to_string();
     if clean_name.is_empty() {
-        return Err(ZevanError::Validation("入口令牌名称不能为空".into()));
+        return Err(ZevanError::Validation(
+            "entry token name cannot be empty".into(),
+        ));
     }
 
     let mut cfg = snap.config.data.clone();
@@ -84,13 +86,13 @@ pub(super) async fn create_entry_token(
         .any(|t| t.name.trim().eq_ignore_ascii_case(&clean_name))
     {
         return Err(ZevanError::Validation(format!(
-            "入口令牌 `{clean_name}` 已存在"
+            "entry token `{clean_name}` already exists"
         )));
     }
 
     let resolved_color = match payload.color.as_deref() {
         Some(raw) if !raw.trim().is_empty() => normalize_token_color(raw).ok_or_else(|| {
-            ZevanError::Validation(format!("非法的色标值 `{raw}`，仅支持 #RRGGBB"))
+            ZevanError::Validation(format!("invalid color `{raw}`; expected #RRGGBB"))
         })?,
         _ => next_available_token_color(&cfg.entry_tokens),
     };
@@ -101,10 +103,11 @@ pub(super) async fn create_entry_token(
         .filter(|a| !a.is_empty());
 
     let clean_client_kind = match payload.client_kind.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => Some(
-            normalize_client_kind(raw)
-                .ok_or_else(|| ZevanError::Validation(format!("非法的预设客户端标识 `{raw}`")))?,
-        ),
+        Some(raw) if !raw.trim().is_empty() => {
+            Some(normalize_client_kind(raw).ok_or_else(|| {
+                ZevanError::Validation(format!("invalid preset client kind `{raw}`"))
+            })?)
+        }
         _ => None,
     };
 
@@ -149,7 +152,7 @@ pub(super) struct UpdateEntryTokenPayload {
     revision: Option<String>,
 }
 
-/// 更新入口令牌属性
+/// Updates an existing entry token's attributes.
 pub(super) async fn update_entry_token(
     State(state): State<Arc<GatewayState>>,
     Path(id): Path<String>,
@@ -161,7 +164,7 @@ pub(super) async fn update_entry_token(
         .entry_tokens
         .iter()
         .position(|t| t.name.eq_ignore_ascii_case(id.trim()))
-        .ok_or_else(|| ZevanError::NotFound(format!("入口令牌 `{id}` 不存在")))?;
+        .ok_or_else(|| ZevanError::NotFound(format!("entry token `{id}` not found")))?;
 
     if let Some(ref raw_color) = payload.color {
         let trimmed = raw_color.trim();
@@ -169,7 +172,7 @@ pub(super) async fn update_entry_token(
             None
         } else {
             Some(normalize_token_color(trimmed).ok_or_else(|| {
-                ZevanError::Validation(format!("非法的色标值 `{raw_color}`，仅支持 #RRGGBB"))
+                ZevanError::Validation(format!("invalid color `{raw_color}`; expected #RRGGBB"))
             })?)
         };
     }
@@ -187,7 +190,7 @@ pub(super) async fn update_entry_token(
             None
         } else {
             Some(normalize_client_kind(trimmed).ok_or_else(|| {
-                ZevanError::Validation(format!("非法的预设客户端标识 `{raw_kind}`"))
+                ZevanError::Validation(format!("invalid preset client kind `{raw_kind}`"))
             })?)
         };
     }
@@ -209,7 +212,7 @@ pub(super) async fn update_entry_token(
     }))
 }
 
-/// 删除入口令牌
+/// Deletes an entry token.
 pub(super) async fn delete_entry_token(
     State(state): State<Arc<GatewayState>>,
     Path(id): Path<String>,
@@ -221,7 +224,9 @@ pub(super) async fn delete_entry_token(
     cfg.entry_tokens
         .retain(|t| !t.name.eq_ignore_ascii_case(id.trim()));
     if cfg.entry_tokens.len() == before {
-        return Err(ZevanError::NotFound(format!("入口令牌 `{id}` 不存在")));
+        return Err(ZevanError::NotFound(format!(
+            "entry token `{id}` not found"
+        )));
     }
 
     let rev = save_and_reload_config(&state, q.revision.as_deref(), &cfg).await?;
@@ -242,7 +247,7 @@ mod tests {
 
     use crate::{api::admin_api_routes, config::DataPaths, state::GatewayState};
 
-    /// 校验更新入口令牌色标传入空串时归 None
+    /// Verifies updating an entry token with a blank color string clears it to None.
     #[tokio::test]
     async fn update_entry_token_clears_color_on_blank_string() {
         let dir = tempfile::tempdir().unwrap();

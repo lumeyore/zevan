@@ -261,7 +261,7 @@ const WORKBUDDY_GLOW_OPACITIES = [
   '0.001',
 ] as const;
 
-/** 渲染客户端品牌图标 */
+/** Render client brand icon */
 export function ClientIcon({ id, className }: { id: ClientIconId; className?: string }) {
   const uid = useId().replace(/:/g, '');
   const baseClass = cn('size-4 shrink-0 select-none', className);
@@ -716,7 +716,7 @@ interface ClientAvatarProps {
   clientKind?: string | null;
   colorHex?: string;
   isDark?: boolean;
-  /** 尺寸规格：xs/sm/md/lg */
+  /** Size presets: xs/sm/md/lg */
   size?: 'xs' | 'sm' | 'md' | 'lg';
   className?: string;
 }
@@ -736,9 +736,9 @@ const ICON_SIZES = {
 } as const;
 
 /**
- * 全站统一的客户端头像组件
- * - 命中预设 Agent 或品牌图标时展示对应矢量图标
- * - 自定义或未知客户端回退为名称双字缩写
+ * Unified client avatar component across the app
+ * - Renders the matching vector brand icon for preset agents or brands
+ * - Falls back to a two-letter monogram for custom or unknown clients
  */
 export function ClientAvatar({
   name,

@@ -1,4 +1,4 @@
-//! 上游服务生命周期控制接口
+//! Upstream service lifecycle control endpoints.
 
 use std::sync::Arc;
 
@@ -19,7 +19,7 @@ use super::{
     upstreams::{ScopedUpstream, load_scoped_upstream},
 };
 
-/// 广播上游生命周期状态变更并组装启停或休眠响应体
+/// Broadcasts an upstream lifecycle state change and builds the action response.
 async fn build_lifecycle_action_response(
     state: &GatewayState,
     scope: &str,
@@ -54,7 +54,7 @@ async fn build_lifecycle_action_response(
     })
 }
 
-/// 执行需服务已启用的启动或重启操作并组装统一生命周期响应
+/// Runs an enabled-only start or restart lifecycle action and builds the unified response.
 async fn run_enabled_lifecycle_action(
     state: &GatewayState,
     scope: &str,
@@ -69,9 +69,9 @@ async fn run_enabled_lifecycle_action(
         ..
     } = load_scoped_upstream(&snap, scope, name)?;
     if !def.enabled {
-        let verb = if is_restart { "重启" } else { "启动" };
+        let verb = if is_restart { "restarting" } else { "starting" };
         return Err(ZevanError::Validation(format!(
-            "上游服务 `{name}` 当前已停用，请先启用后再{verb}"
+            "upstream `{name}` is disabled; enable it before {verb}"
         )));
     }
     let op_res = if is_restart {
@@ -103,7 +103,7 @@ async fn run_enabled_lifecycle_action(
     op_res.map(|()| body).map_err(ZevanError::Internal)
 }
 
-/// 手动启动或唤醒单个上游服务
+/// Manually starts or wakes a single upstream service.
 pub(super) async fn start_upstream_handler(
     State(state): State<Arc<GatewayState>>,
     Path((scope, name)): Path<(String, String)>,
@@ -113,7 +113,7 @@ pub(super) async fn start_upstream_handler(
     ))
 }
 
-/// 手动休眠单个上游服务
+/// Manually puts a single upstream service to sleep.
 pub(super) async fn sleep_upstream_handler(
     State(state): State<Arc<GatewayState>>,
     Path((scope, name)): Path<(String, String)>,
@@ -139,7 +139,7 @@ pub(super) async fn sleep_upstream_handler(
     ))
 }
 
-/// 手动重启单个上游服务
+/// Manually restarts a single upstream service.
 pub(super) async fn restart_upstream_handler(
     State(state): State<Arc<GatewayState>>,
     Path((scope, name)): Path<(String, String)>,
@@ -149,7 +149,7 @@ pub(super) async fn restart_upstream_handler(
     ))
 }
 
-/// 一键休眠全部运行中的 STDIO 与受托管服务
+/// Puts all running STDIO and managed upstream services to sleep.
 pub(super) async fn sleep_all_upstreams_handler(
     State(state): State<Arc<GatewayState>>,
     body: axum::body::Bytes,

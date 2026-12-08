@@ -2,6 +2,6 @@
 import type { ClientSnapshotListItem } from "./ClientSnapshotListItem";
 
 /**
- * 客户端配置快照列表响应
+ * Response for listing client configuration snapshots.
  */
 export type ClientSnapshotsListResponse = { items: Array<ClientSnapshotListItem>, };

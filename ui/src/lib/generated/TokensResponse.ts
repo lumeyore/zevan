@@ -2,6 +2,6 @@
 import type { EntryTokenDetail } from "./EntryTokenDetail";
 
 /**
- * 访问令牌管理查询响应
+ * Response for listing access tokens.
  */
 export type TokensResponse = { revision: string, listen: string, mcpBaseUrl: string, adminToken: string, entryTokens: Array<EntryTokenDetail>, };

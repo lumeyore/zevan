@@ -2,6 +2,6 @@
 import type { ErrorCode } from "./ErrorCode";
 
 /**
- * 管理面统一错误响应体
+ * Standard error response body returned by admin API endpoints.
  */
 export type ApiErrorBody = { code: ErrorCode, error: string, requestId: string, };

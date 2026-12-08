@@ -12,28 +12,32 @@ import {
   formatSleepPolicyLabel,
   formatTime,
 } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
+import { translate } from '@/lib/locale-store';
 import { getUpstreamStatusMeta } from '@/lib/upstream-health';
 import { cn } from '@/lib/utils';
 
-/** 格式化实例的空闲自动回收倒计时 */
+/** Format idle auto-sleep countdown label */
 function formatIdleCountdown(
   inst: InstanceInfo,
   sleepPolicy: string | undefined,
   idleSleepSec: number | undefined,
   nowSec: number,
 ): string | null {
-  if (sleepPolicy === 'always_on') return '常驻运行';
-  if (sleepPolicy === 'manual') return '手动管理';
+  if (sleepPolicy === 'always_on') return translate('upstreams.runtime.alwaysOn');
+  if (sleepPolicy === 'manual') return translate('upstreams.runtime.manual');
   const idleLimit = idleSleepSec ?? 600;
   if (idleLimit <= 0) return null;
   const remaining = Math.max(0, inst.lastUsedAt + idleLimit - nowSec);
-  if (remaining <= 0) return '即将空闲休眠';
+  if (remaining <= 0) return translate('upstreams.runtime.idleSoon');
   const mins = Math.floor(remaining / 60);
   const secs = remaining % 60;
-  return mins > 0 ? `约 ${mins}m ${secs}s 后休眠` : `约 ${secs}s 后休眠`;
+  return mins > 0
+    ? translate('upstreams.runtime.idleMinsSecs', { mins, secs })
+    : translate('upstreams.runtime.idleSecs', { secs });
 }
 
-/** 判断会话标识是否为独立随机或 UUID 会话 ID */
+/** Check whether a session identifier is a standalone random or UUID session ID */
 function isIndependentSessionId(ownerSession: string, clientLabel?: string): boolean {
   const trimmed = ownerSession.trim();
   if (!trimmed) return false;
@@ -51,7 +55,7 @@ function isIndependentSessionId(ownerSession: string, clientLabel?: string): boo
   return /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(trimmed) || (trimmed.length >= 8 && /\d/.test(trimmed));
 }
 
-/** 生成运行实例的人类可读标题与独立会话后缀 */
+/** Build human-readable instance title and standalone session suffix */
 export function resolveInstanceDisplay(inst: InstanceInfo): {
   headline: string;
   sessionTail: string | null;
@@ -60,20 +64,20 @@ export function resolveInstanceDisplay(inst: InstanceInfo): {
   const rawOwner = inst.ownerSession?.trim() || '';
   const hasRealSession = rawOwner ? isIndependentSessionId(rawOwner, clientLabel) : false;
   const sessionTail = hasRealSession
-    ? `会话 ···${rawOwner.slice(-4)}`
+    ? translate('upstreams.runtime.sessionTail', { tail: rawOwner.slice(-4) })
     : clientLabel
-      ? '共享实例'
+      ? translate('upstreams.runtime.sharedInstance')
       : null;
   if (clientLabel) {
     return { headline: clientLabel, sessionTail };
   }
   if (inst.share === 'global') {
-    return { headline: '全局共享实例', sessionTail: null };
+    return { headline: translate('upstreams.runtime.globalSharedInstance'), sessionTail: null };
   }
   if (inst.share === 'project') {
-    return { headline: '项目共享实例', sessionTail: null };
+    return { headline: translate('upstreams.runtime.projectSharedInstance'), sessionTail: null };
   }
-  return { headline: '客户端会话实例', sessionTail };
+  return { headline: translate('upstreams.runtime.clientSessionInstance'), sessionTail };
 }
 
 export interface UpstreamEndpointRuntimeBarProps {
@@ -88,7 +92,7 @@ export interface UpstreamEndpointRuntimeBarProps {
   onLifecycleAction: (action: 'start' | 'sleep' | 'restart') => void;
 }
 
-/** 渲染服务详情的连接端点与实例运行时双栏卡片 */
+/** Render two-column endpoint and runtime card in service detail view */
 export function UpstreamEndpointRuntimeBar({
   detail,
   maskedEndpoint,
@@ -100,6 +104,7 @@ export function UpstreamEndpointRuntimeBar({
   onCopyEndpoint,
   onLifecycleAction,
 }: UpstreamEndpointRuntimeBarProps) {
+  const { t, plural } = useI18n();
   const hasSecretMask = plainEndpoint !== maskedEndpoint || /••••|\*{4}/.test(maskedEndpoint);
   const effectiveRevealed = hasSecretMask && endpointRevealed;
   const currentEndpoint = effectiveRevealed ? plainEndpoint : maskedEndpoint;
@@ -115,7 +120,14 @@ export function UpstreamEndpointRuntimeBar({
   const composeSummary = isDockerCompose
     ? composeProject
       ? lc?.composeContainerCount != null && lc.composeContainerCount > 0
-        ? `Compose · ${composeProject} (${lc.composeContainerCount} 容器)`
+        ? plural(
+            lc.composeContainerCount,
+            {
+              one: t('upstreams.runtime.composeWithCountOne'),
+              other: t('upstreams.runtime.composeWithCountOther'),
+            },
+            { project: composeProject, count: lc.composeContainerCount },
+          )
         : `Compose · ${composeProject}`
       : 'Compose'
     : null;
@@ -133,9 +145,17 @@ export function UpstreamEndpointRuntimeBar({
         ? 'running'
         : detail.status;
   const runtimeStatusMeta = getUpstreamStatusMeta(effectiveStatus, def.transport, isManagedHttp);
+  const runningInstanceCount = Math.max(1, activeCount);
   const runtimeLabel =
     effectiveStatus === 'running'
-      ? `${runtimeStatusMeta.label} · ${Math.max(1, activeCount)} 实例`
+      ? plural(
+          runningInstanceCount,
+          {
+            one: t('upstreams.runtime.runningInstancesOne'),
+            other: t('upstreams.runtime.runningInstancesOther'),
+          },
+          { status: runtimeStatusMeta.label, count: runningInstanceCount },
+        )
       : runtimeStatusMeta.label;
   const sleepLabel = formatSleepPolicyLabel(def.sleepPolicy, def.idleSleepSec);
   const memLabel = lc?.memoryBytes != null ? formatMemoryBytes(lc.memoryBytes) : null;
@@ -143,7 +163,9 @@ export function UpstreamEndpointRuntimeBar({
   return (
     <div className="grid min-w-0 grid-cols-1 gap-x-6 gap-y-3 border-y border-border/80 py-3 @[36rem]:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
       <div className="flex min-w-0 flex-col gap-1.5">
-        <div className="text-[0.6875rem] font-medium leading-none text-ink-3">连接端点</div>
+        <div className="text-[0.6875rem] font-medium leading-none text-ink-3">
+          {t('upstreams.runtime.endpointLabel')}
+        </div>
         {currentEndpoint ? (
           <div className="group/ep flex h-8 w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-[7px] bg-card-subtle/75 px-2.5 transition-colors hover:bg-card-subtle">
             <Tooltip
@@ -164,13 +186,21 @@ export function UpstreamEndpointRuntimeBar({
             </Tooltip>
             {hasSecretMask && (
               <Tooltip
-                content={effectiveRevealed ? '隐藏凭据明文' : '显示完整明文端点'}
+                content={
+                  effectiveRevealed
+                    ? t('upstreams.runtime.hideSecretTip')
+                    : t('upstreams.runtime.showSecretTip')
+                }
                 side="top"
                 sideOffset={6}
               >
                 <button
                   type="button"
-                  aria-label={effectiveRevealed ? '隐藏明文端点' : '显示明文端点'}
+                  aria-label={
+                    effectiveRevealed
+                      ? t('upstreams.runtime.hideEndpointAria')
+                      : t('upstreams.runtime.showEndpointAria')
+                  }
                   onClick={onToggleReveal}
                   className="relative inline-flex size-6 shrink-0 items-center justify-center rounded-[6px] text-ink-2 transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-y-1 after:-inset-x-0.5"
                 >
@@ -193,7 +223,7 @@ export function UpstreamEndpointRuntimeBar({
               )}
             >
               <CopyStateIcon copied={endpointCopied} className="size-3" />
-              <span>{endpointCopied ? '已复制' : '复制'}</span>
+              <span>{endpointCopied ? t('common.copied') : t('common.copy')}</span>
             </button>
           </div>
         ) : (
@@ -206,7 +236,7 @@ export function UpstreamEndpointRuntimeBar({
       <div className="flex min-w-0 flex-col gap-1.5 @[36rem]:border-l @[36rem]:border-border/80 @[36rem]:pl-5">
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
           <span className="shrink-0 whitespace-nowrap text-[0.6875rem] font-medium leading-none text-ink-3">
-            实例策略
+            {t('upstreams.runtime.instancePolicy')}
           </span>
           {hasRuntimeControl && (
             <div className="flex shrink-0 items-center gap-1.5">
@@ -224,7 +254,11 @@ export function UpstreamEndpointRuntimeBar({
                   className="inline-flex h-5 items-center gap-1 rounded-[5px] border border-border bg-card-subtle px-1.5 text-[0.65625rem] font-medium text-ink-2 transition-colors hover:border-border-strong hover:text-foreground disabled:opacity-45 cursor-pointer"
                 >
                   <Play weight="fill" className="size-2.5 translate-x-[0.5px]" />
-                  <span>{currentLifecycleBusy === 'start' ? '启动中…' : '启动'}</span>
+                  <span>
+                    {currentLifecycleBusy === 'start'
+                      ? t('upstreams.runtime.starting')
+                      : t('upstreams.runtime.start')}
+                  </span>
                 </button>
               ) : (
                 <>
@@ -235,7 +269,11 @@ export function UpstreamEndpointRuntimeBar({
                     className="inline-flex h-5 items-center gap-1 rounded-[5px] border border-border bg-card-subtle px-1.5 text-[0.65625rem] font-medium text-ink-2 transition-colors hover:border-border-strong hover:text-foreground disabled:opacity-45 cursor-pointer"
                   >
                     <Moon className="size-2.5" />
-                    <span>{currentLifecycleBusy === 'sleep' ? '休眠中…' : '休眠'}</span>
+                    <span>
+                      {currentLifecycleBusy === 'sleep'
+                        ? t('upstreams.runtime.sleeping')
+                        : t('upstreams.runtime.sleep')}
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -249,7 +287,11 @@ export function UpstreamEndpointRuntimeBar({
                         currentLifecycleBusy === 'restart' && 'animate-spin',
                       )}
                     />
-                    <span>{currentLifecycleBusy === 'restart' ? '重启中…' : '重启'}</span>
+                    <span>
+                      {currentLifecycleBusy === 'restart'
+                        ? t('upstreams.runtime.restarting')
+                        : t('upstreams.runtime.restart')}
+                    </span>
                   </button>
                 </>
               )}
@@ -260,7 +302,9 @@ export function UpstreamEndpointRuntimeBar({
         <div className="flex min-h-8 flex-wrap items-center gap-x-4 gap-y-1.5 py-0.5">
           <div className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap">
             <span className="text-[0.6875rem] text-ink-3">
-              {def.transport === 'stdio' ? '复用策略' : '连接方式'}
+              {def.transport === 'stdio'
+                ? t('upstreams.runtime.sharePolicy')
+                : t('upstreams.runtime.connectionMode')}
             </span>
             <span className="inline-flex h-6 items-center rounded-[6px] border border-border bg-card-subtle/70 px-2 text-[0.71875rem] font-medium text-foreground">
               {isManagedHttp && def.managed
@@ -270,12 +314,12 @@ export function UpstreamEndpointRuntimeBar({
                 : def.transport === 'stdio'
                   ? formatShareScope(def.share)
                   : def.transport === 'sse'
-                    ? 'SSE 长连'
-                    : 'HTTP 直连'}
+                    ? t('upstreams.runtime.sseConnection')
+                    : t('upstreams.runtime.httpConnection')}
             </span>
           </div>
           <div className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-            <span className="text-[0.6875rem] text-ink-3">超时时间</span>
+            <span className="text-[0.6875rem] text-ink-3">{t('upstreams.runtime.timeout')}</span>
             <span className="font-mono text-[0.75rem] font-medium tabular-nums text-foreground">
               {def.startupTimeoutSec ?? 3000}s
             </span>
@@ -308,7 +352,14 @@ export function UpstreamEndpointRuntimeBar({
               )}
               {lc && lc.restartCount > 0 && (
                 <span className="shrink-0 whitespace-nowrap text-[0.6875rem] tabular-nums text-amber-700 dark:text-amber-300">
-                  重启 {lc.restartCount} 次
+                  {plural(
+                    lc.restartCount,
+                    {
+                      one: t('upstreams.runtime.restartsOne'),
+                      other: t('upstreams.runtime.restartsOther'),
+                    },
+                    { count: lc.restartCount },
+                  )}
                 </span>
               )}
             </>
@@ -329,7 +380,7 @@ export interface UpstreamInstancesListProps {
   onStopInstance: (key: string) => void;
 }
 
-/** 渲染可读化的运行中实例清单及空闲回收倒计时 */
+/** Render human-readable running instances list with idle sleep countdown */
 export function UpstreamInstancesList({
   instances,
   sleepPolicy,
@@ -339,6 +390,7 @@ export function UpstreamInstancesList({
   stoppingInstanceKeys,
   onStopInstance,
 }: UpstreamInstancesListProps) {
+  const { t } = useI18n();
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   const [confirmStopKey, setConfirmStopKey] = useState<string | null>(null);
 
@@ -389,7 +441,7 @@ export function UpstreamInstancesList({
   if (instances.length === 0) {
     return (
       <div className="overflow-hidden rounded-[9px] border border-border bg-card py-8 text-center text-[0.75rem] text-ink-3">
-        暂无运行中实例
+        {t('upstreams.runtime.emptyInstances')}
       </div>
     );
   }
@@ -408,13 +460,19 @@ export function UpstreamInstancesList({
           const metaParts: string[] = [];
           if (display.sessionTail) metaParts.push(display.sessionTail);
           if (isComposeInst) {
-            metaParts.push(inst.containerName ? `Compose · ${inst.containerName}` : 'Compose 编排');
+            metaParts.push(
+              inst.containerName
+                ? `Compose · ${inst.containerName}`
+                : t('upstreams.runtime.composeStack'),
+            );
           } else if (isDockerInst && inst.containerName) {
-            metaParts.push(`容器 ${inst.containerName}`);
+            metaParts.push(t('upstreams.runtime.containerName', { name: inst.containerName }));
           }
           if (inst.pid != null) metaParts.push(`PID ${inst.pid}`);
-          if (inst.startedAt) metaParts.push(`启动 ${formatTime(inst.startedAt)}`);
-          metaParts.push(`最近活跃 ${formatTime(inst.lastUsedAt)}`);
+          if (inst.startedAt) {
+            metaParts.push(t('upstreams.runtime.startedAt', { time: formatTime(inst.startedAt) }));
+          }
+          metaParts.push(t('upstreams.runtime.lastActive', { time: formatTime(inst.lastUsedAt) }));
           if (countdown) metaParts.push(countdown);
 
           return (
@@ -446,7 +504,7 @@ export function UpstreamInstancesList({
                 onClick={() => setConfirmStopKey(inst.key)}
               >
                 <Square weight="fill" className="size-2.5" />
-                {isStopping ? '停止中…' : '停止'}
+                {isStopping ? t('upstreams.runtime.stopping') : t('upstreams.runtime.stop')}
               </Button>
             </div>
           );
@@ -458,10 +516,10 @@ export function UpstreamInstancesList({
         onOpenChange={(open) => {
           if (!open) setConfirmStopKey(null);
         }}
-        title="确认停止运行实例"
-        description="停止后该实例的在途调用会中断，下次客户端请求该服务时将按需重新拉起。"
-        confirmText="确认停止"
-        busyText="停止中…"
+        title={t('upstreams.runtime.confirmStopTitle')}
+        description={t('upstreams.runtime.confirmStopDesc')}
+        confirmText={t('upstreams.runtime.confirmStopBtn')}
+        busyText={t('upstreams.runtime.stopping')}
         busy={confirmStopKey ? Boolean(stoppingInstanceKeys[confirmStopKey]) : false}
         onConfirm={async () => {
           if (!confirmStopKey) return;

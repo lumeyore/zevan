@@ -8,8 +8,8 @@ import { defineConfig, type Plugin } from 'vite';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 /**
- * 构建后补写空 `dist/.gitkeep`
- * 保持 `ui/dist` 目录存在供 `rust-embed` 与 Tauri 定位
+ * Restore empty `dist/.gitkeep` after build
+ * Keeps `ui/dist` present for `rust-embed` and Tauri asset resolution
  */
 function preserveDistGitkeep(): Plugin {
   return {
@@ -25,7 +25,7 @@ function preserveDistGitkeep(): Plugin {
 
 const VALID_PHOSPHOR_WEIGHTS = new Set(['thin', 'light', 'regular', 'bold', 'fill', 'duotone']);
 const FALLBACK_PHOSPHOR_WEIGHTS = new Set(['regular']);
-// 跨组件传递图标引用时的字重白名单（如 SidebarNavButton 切换 active ? 'fill' : 'regular'）
+// Allowed weights for icons passed across components (e.g. SidebarNavButton toggling active ? 'fill' : 'regular')
 const CROSS_FILE_ICON_WEIGHTS: Record<string, readonly string[]> = {
   SquaresFour: ['regular', 'fill'],
   LinkSimpleHorizontal: ['regular', 'bold'],
@@ -35,7 +35,7 @@ const CROSS_FILE_ICON_WEIGHTS: Record<string, readonly string[]> = {
   ListBullets: ['regular', 'fill'],
 };
 
-/** 递归收集前端源码 TS/TSX 文件，排除测试文件 */
+/** Recursively collect frontend TS/TSX source files, excluding tests */
 function collectUiSourceFiles(dir: string): string[] {
   const files: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -50,7 +50,7 @@ function collectUiSourceFiles(dir: string): string[] {
   return files;
 }
 
-/** 读取 JSX 开标签属性片段，正确跳过花括号表达式内的 `>` */
+/** Read JSX opening tag attributes while skipping `>` inside braced expressions */
 function extractJsxTagAttrs(source: string, tagStartAfterName: number): string | null {
   let braceDepth = 0;
   let quote: string | null = null;
@@ -83,7 +83,7 @@ function extractJsxTagAttrs(source: string, tagStartAfterName: number): string |
   return null;
 }
 
-/** 从单个 JSX 属性文本提取使用的 Phosphor 字重列表 */
+/** Extract Phosphor icon weights used in a single JSX attribute slice */
 function extractWeightsFromJsxAttrs(attrs: string): string[] {
   const staticMatch = /\bweight\s*=\s*(?:"([a-z]+)"|'([a-z]+)')/.exec(attrs);
   if (staticMatch) {
@@ -116,7 +116,7 @@ function extractWeightsFromJsxAttrs(attrs: string): string[] {
   return found.length > 0 ? found : ['regular', 'bold', 'fill'];
 }
 
-/** 扫描源码生成每个 Phosphor 图标实际使用的精准字重集合 */
+/** Scan source files to build the exact set of Phosphor weights used per icon */
 function scanUsedPhosphorWeights(srcDir: string): Map<string, Set<string>> {
   const result = new Map<string, Set<string>>();
   const addWeight = (iconName: string, weight: string) => {
@@ -153,7 +153,7 @@ function scanUsedPhosphorWeights(srcDir: string): Map<string, Set<string>> {
     }
     if (localToOrig.size === 0) continue;
 
-    // 收集同文件内动态图标变量渲染的字重（如 <Icon weight={...} /> / <Glyph ... />）
+    // Collect weights rendered via dynamic icon variables in the same file (e.g. <Icon weight={...} /> / <Glyph ... />)
     const dynamicTagWeights = new Set<string>();
     const dynTagRe = /<(Icon|Glyph|IconComp|IconComponent)\b(?=[\s/>])/g;
     let dynMatch: RegExpExecArray | null = dynTagRe.exec(source);
@@ -199,7 +199,7 @@ function scanUsedPhosphorWeights(srcDir: string): Map<string, Set<string>> {
   return result;
 }
 
-/** 按源码每个图标实际使用字重精准剔除未使用的 Phosphor 图标字重定义 */
+/** Prune unused Phosphor icon weight definitions based on source usage */
 function pruneUnusedPhosphorWeights(): Plugin {
   let usedWeights = new Map<string, Set<string>>();
   return {
@@ -270,7 +270,10 @@ export default defineConfig({
           if (/\/node_modules\/(?:motion|motion-dom|motion-utils|framer-motion)\//.test(norm)) {
             return 'motion-vendor';
           }
-          if (norm.includes('/node_modules/@radix-ui/')) {
+          if (
+            norm.includes('/node_modules/@radix-ui/') ||
+            norm.includes('/node_modules/@floating-ui/')
+          ) {
             return 'radix-vendor';
           }
           return undefined;

@@ -1,7 +1,7 @@
 import { type ComponentProps, type ComponentType, createElement, lazy } from 'react';
 import type { NavTab } from '@/components/zevan-glyph';
 
-/** 构造预热后可同步直出且类型恒定的懒加载条目 */
+/** Build a type-stable lazy tab entry that renders synchronously once preloaded */
 function createLazyEntry<P extends object>(loader: () => Promise<ComponentType<P>>) {
   let active: ComponentType<P> | null = null;
   let pending: Promise<{ default: ComponentType<P> }> | null = null;
@@ -51,7 +51,7 @@ export const settingsEntry = createLazyEntry(() =>
   import('@/pages/settings-page').then((m) => m.SettingsPage),
 );
 export const commandPaletteEntry = createLazyEntry(() =>
-  import('@/components/motion/command-palette').then((m) => m.CommandPalette),
+  import('@/components/app-command-palette').then((m) => m.AppCommandPalette),
 );
 
 export const TAB_PRELOADERS: Partial<Record<NavTab, () => Promise<unknown>>> = {
@@ -72,7 +72,7 @@ type IdleWindow = Window & {
   cancelIdleCallback?: (handle: number) => void;
 };
 
-/** 幂等预加载指定视图分包 */
+/** Idempotently preload a specific view chunk */
 export function preloadTab(key: NavTab): void {
   const loader = TAB_PRELOADERS[key];
   if (!loader || preloadedTabs.has(key)) return;
@@ -82,12 +82,12 @@ export function preloadTab(key: NavTab): void {
   });
 }
 
-/** 幂等预加载命令面板分包 */
+/** Idempotently preload the command palette chunk */
 export function preloadCommandPalette(): void {
   void commandPaletteEntry.preload().catch(() => {});
 }
 
-/** 首屏稳定后在空闲时段静默预热其余视图分包 */
+/** Silently warm up remaining view chunks during idle time after initial mount settles */
 export function scheduleIdleTabPreload(
   preload: (key: NavTab) => void = preloadTab,
   host: IdleWindow | undefined = typeof window !== 'undefined' ? (window as IdleWindow) : undefined,
@@ -116,7 +116,7 @@ export function scheduleIdleTabPreload(
   };
 }
 
-/** 重置预加载幂等记录 */
+/** Reset idempotent preload tracking state */
 export function resetTabPreloadState(): void {
   preloadedTabs.clear();
 }

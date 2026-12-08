@@ -2,6 +2,7 @@ import { Check } from '@phosphor-icons/react';
 import type React from 'react';
 import { Tooltip } from '@/components/motion/tooltip';
 import { ZevanGlyph } from '@/components/zevan-glyph';
+import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 
 export const SIDEBAR_EXPANDED_WIDTH_PX = 244;
@@ -9,23 +10,23 @@ export const SIDEBAR_COLLAPSED_WIDTH_PX = 56;
 export const DEFAULT_GATEWAY_URL = 'http://127.0.0.1:18765/gateway';
 
 export interface SidebarBrandHeaderProps {
-  // 侧边栏是否处于收起态
+  /** Whether the sidebar is collapsed to icon rail mode. */
   collapsed: boolean;
-  // 本地网关是否已连接
+  /** Whether the local gateway API is reachable. */
   connected: boolean;
-  // 完整本地网关地址
+  /** Full local MCP gateway endpoint URL. */
   gatewayUrl: string;
-  // 刚复制成功瞬态标记
+  /** Transient copied feedback flag. */
   copied: boolean;
-  // 收起态状态圆点过渡类名
+  /** Transition classes for the collapsed status indicator dot. */
   collapsedDotClassName: string;
-  // 复制完整网关地址回调
+  /** Callback to copy the full gateway URL. */
   onCopyGatewayUrl: () => void;
-  // 顶栏双击切换最大化回调
+  /** Optional double-click handler to toggle desktop window maximize. */
   onDoubleClick?: (e: React.MouseEvent<HTMLElement>) => void;
 }
 
-/** 渲染左侧栏顶部无框单行品牌头与可点击复制的状态徽章 */
+/** Frameless single-row sidebar brand header with clickable copy-status badge. */
 export function SidebarBrandHeader({
   collapsed,
   connected,
@@ -35,10 +36,12 @@ export function SidebarBrandHeader({
   onCopyGatewayUrl,
   onDoubleClick,
 }: SidebarBrandHeaderProps) {
+  const { t } = useI18n();
   const collapsedTooltip = connected
-    ? `Zevan · 运行中 · ${gatewayUrl}`
-    : 'Zevan · 正在连接本地网关';
-  const statusTooltip = `${gatewayUrl} · 点击复制`;
+    ? t('shell.brand.collapsedConnected', { url: gatewayUrl })
+    : t('shell.brand.collapsedConnecting');
+  const statusTooltip = t('shell.brand.statusTooltip', { url: gatewayUrl });
+  const copyAriaLabel = t('shell.brand.copyGatewayUrlAria', { url: gatewayUrl });
 
   return (
     <div data-tauri-drag-region onDoubleClick={onDoubleClick} className="mb-2.5 shrink-0">
@@ -66,7 +69,7 @@ export function SidebarBrandHeader({
                 type="button"
                 data-tauri-no-drag
                 data-testid="sidebar-brand-collapsed-copy"
-                aria-label={`复制网关地址 ${gatewayUrl}`}
+                aria-label={copyAriaLabel}
                 onClick={onCopyGatewayUrl}
                 className="absolute inset-0 rounded-[8px] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
               />
@@ -90,7 +93,7 @@ export function SidebarBrandHeader({
                 type="button"
                 data-tauri-no-drag
                 data-testid="sidebar-brand-status-badge"
-                aria-label={`复制网关地址 ${gatewayUrl}`}
+                aria-label={copyAriaLabel}
                 onClick={onCopyGatewayUrl}
                 className={cn(
                   'inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[6px] px-1.5 text-[0.65625rem] leading-none font-medium transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35',
@@ -104,7 +107,7 @@ export function SidebarBrandHeader({
                 {copied ? (
                   <>
                     <Check weight="bold" className="size-2.5 shrink-0" />
-                    <span>已复制</span>
+                    <span>{t('shell.brand.copied')}</span>
                   </>
                 ) : (
                   <>
@@ -115,7 +118,9 @@ export function SidebarBrandHeader({
                         connected ? 'bg-status' : 'bg-amber-500',
                       )}
                     />
-                    <span>{connected ? '运行中' : '连接中…'}</span>
+                    <span>
+                      {connected ? t('shell.brand.running') : t('shell.brand.connecting')}
+                    </span>
                   </>
                 )}
               </button>

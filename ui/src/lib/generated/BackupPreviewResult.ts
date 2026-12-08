@@ -3,6 +3,6 @@ import type { BackupDiffBucket } from "./BackupDiffBucket";
 import type { BackupMode } from "./BackupMode";
 
 /**
- * 导入预检响应结构
+ * Import preview response payload.
  */
 export type BackupPreviewResult = { mode: BackupMode, global: BackupDiffBucket, projects: BackupDiffBucket, projectUpstreams: BackupDiffBucket, redactedFieldCount: number, warnings: Array<string>, };

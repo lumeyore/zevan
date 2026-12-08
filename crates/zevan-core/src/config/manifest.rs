@@ -1,4 +1,4 @@
-//! 全局清单、项目清单与托管运行时配置模型
+//! Global manifest, project manifest, and managed runtime configuration models.
 
 use std::collections::BTreeMap;
 
@@ -18,7 +18,7 @@ fn default_project_schema_version() -> u32 {
     CURRENT_PROJECT_SCHEMA_VERSION
 }
 
-/// 上游休眠策略
+/// Upstream sleep policy.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -29,7 +29,7 @@ pub enum SleepPolicy {
     Manual,
 }
 
-/// 托管运行时类型
+/// Managed upstream runtime kind.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
@@ -41,7 +41,7 @@ pub enum ManagedRuntimeKind {
     Docker,
 }
 
-/// Docker 容器托管模式
+/// Docker container management mode.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
@@ -52,62 +52,62 @@ pub enum DockerManagedMode {
     Compose,
 }
 
-/// Docker 托管子配置
+/// Docker sub-configuration for managed upstreams.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ManagedDockerConfig {
-    /// 容器接入模式
+    /// Container management mode.
     #[serde(default)]
     pub mode: DockerManagedMode,
-    /// 目标容器名称
+    /// Target container name.
     #[serde(
         default,
         deserialize_with = "deserialize_optional_trimmed",
         skip_serializing_if = "Option::is_none"
     )]
     pub container_name: Option<String>,
-    /// 容器镜像名
+    /// Container image name.
     #[serde(
         default,
         deserialize_with = "deserialize_optional_trimmed",
         skip_serializing_if = "Option::is_none"
     )]
     pub image: Option<String>,
-    /// 端口映射列表
+    /// Port mapping definitions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ports: Vec<String>,
-    /// 数据卷挂载列表
+    /// Volume mount definitions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub volumes: Vec<String>,
-    /// 容器网络模式
+    /// Container network mode.
     #[serde(
         default,
         deserialize_with = "deserialize_optional_trimmed",
         skip_serializing_if = "Option::is_none"
     )]
     pub network_mode: Option<String>,
-    /// 容器启动参数列表（Cmd）
+    /// Extra container startup arguments (Cmd).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_args: Vec<String>,
-    /// Compose 编排文件路径列表
+    /// Docker Compose file paths.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub compose_files: Vec<String>,
-    /// Compose 项目名称
+    /// Docker Compose project name.
     #[serde(
         default,
         deserialize_with = "deserialize_optional_trimmed",
         skip_serializing_if = "Option::is_none"
     )]
     pub compose_project: Option<String>,
-    /// Compose 环境文件路径
+    /// Docker Compose env file path.
     #[serde(
         default,
         deserialize_with = "deserialize_optional_trimmed",
         skip_serializing_if = "Option::is_none"
     )]
     pub compose_env_file: Option<String>,
-    /// Compose 子服务名称列表
+    /// Target Docker Compose service names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub compose_services: Vec<String>,
 }
@@ -137,60 +137,60 @@ fn default_managed_max_restarts() -> u32 {
     DEFAULT_MANAGED_MAX_RESTARTS
 }
 
-/// HTTP/SSE 上游生命周期托管配置
+/// Lifecycle management configuration for HTTP/SSE upstreams.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ManagedUpstreamConfig {
-    /// 是否启用托管
+    /// Whether lifecycle management is enabled.
     #[serde(default)]
     pub enabled: bool,
-    /// 运行时类型
+    /// Managed runtime kind.
     #[serde(default)]
     pub runtime: ManagedRuntimeKind,
-    /// 启动命令或包名
+    /// Launch command or package name.
     #[serde(
         default,
         deserialize_with = "deserialize_optional_trimmed",
         skip_serializing_if = "Option::is_none"
     )]
     pub command: Option<String>,
-    /// 命令行参数列表
+    /// Command-line arguments.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
-    /// 工作目录路径
+    /// Working directory path.
     #[serde(
         default,
         deserialize_with = "deserialize_optional_trimmed",
         skip_serializing_if = "Option::is_none"
     )]
     pub cwd: Option<String>,
-    /// 环境变量映射表
+    /// Environment variables map.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
-    /// Docker 子配置
+    /// Docker runtime sub-configuration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docker: Option<ManagedDockerConfig>,
-    /// 健康探活地址
+    /// Readiness probe URL.
     #[serde(
         default,
         deserialize_with = "deserialize_optional_trimmed",
         skip_serializing_if = "Option::is_none"
     )]
     pub ready_url: Option<String>,
-    /// 启动就绪超时秒数
+    /// Startup readiness timeout in seconds.
     #[serde(default = "default_managed_start_timeout_sec")]
     #[cfg_attr(test, ts(as = "Option<u64>", optional))]
     pub start_timeout_sec: u64,
-    /// 停止宽限秒数
+    /// Graceful stop timeout in seconds.
     #[serde(default = "default_managed_stop_grace_sec")]
     #[cfg_attr(test, ts(as = "Option<u64>", optional))]
     pub stop_grace_sec: u64,
-    /// 崩溃自动重启开关
+    /// Whether to auto-restart on unexpected exit.
     #[serde(default = "default_managed_auto_restart")]
     #[cfg_attr(test, ts(as = "Option<bool>", optional))]
     pub auto_restart: bool,
-    /// 最大自动重启次数
+    /// Maximum consecutive auto-restart attempts.
     #[serde(default = "default_managed_max_restarts")]
     #[cfg_attr(test, ts(as = "Option<u32>", optional))]
     pub max_restarts: u32,
@@ -215,7 +215,7 @@ impl Default for ManagedUpstreamConfig {
     }
 }
 
-/// `global.json` 全局上游清单
+/// Global upstream manifest (`global.json`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -235,7 +235,7 @@ impl Default for GlobalManifest {
     }
 }
 
-/// 规范化可选说明文本，去空白且空串归 `None`
+/// Trims optional text and collapses blank strings to `None`.
 pub(crate) fn normalize_optional_text(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
         .filter(|s| !s.is_empty())
@@ -252,8 +252,8 @@ where
     Ok(normalize_optional_text(opt.as_deref()))
 }
 
-/// 规范化可选色标，空白归 `None`，合法值转小写
-/// 非法值保留原文本交由校验阶段报错
+/// Normalizes optional hex colors: blanks become `None`, valid hex lowercases.
+/// Preserves invalid strings verbatim for rejection during validation.
 pub(crate) fn deserialize_optional_color<'de, D>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error>
@@ -265,9 +265,9 @@ where
         .map(|trimmed| normalize_token_color(&trimmed).unwrap_or(trimmed)))
 }
 
-/// `projects/<id>.json` 项目级上游清单
+/// Project-scoped upstream manifest (`projects/<id>.json`).
 ///
-/// 项目入口仅暴露本项目专属上游，不继承全局
+/// Project endpoints expose only project-specific upstreams without inheriting global ones.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -277,29 +277,29 @@ pub struct ProjectManifest {
     #[serde(default)]
     pub name: String,
     pub root: String,
-    /// 项目业务与工具用途说明
+    /// Project purpose and tool usage description.
     #[serde(
         default,
         deserialize_with = "deserialize_optional_trimmed",
         skip_serializing_if = "Option::is_none"
     )]
     pub description: Option<String>,
-    /// 纯界面展示备注，严禁进入 MCP 协议面
+    /// UI-only display note; must never enter any MCP protocol response.
     #[serde(
         default,
         deserialize_with = "deserialize_optional_trimmed",
         skip_serializing_if = "Option::is_none"
     )]
     pub note: Option<String>,
-    /// 纯界面展示十六进制色标
-    /// 严禁进入 MCP 协议面
+    /// UI-only hex badge color.
+    /// Must never enter any MCP protocol response.
     #[serde(
         default,
         deserialize_with = "deserialize_optional_color",
         skip_serializing_if = "Option::is_none"
     )]
     pub color: Option<String>,
-    /// 项目级单工具禁用列表，支持 `<upstream>::<tool>` 或暴露名
+    /// Project-level disabled tool list supporting `<upstream>::<tool>` or exposed names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_tools: Vec<String>,
     #[serde(default)]
@@ -322,7 +322,7 @@ impl Default for ProjectManifest {
 }
 
 impl ProjectManifest {
-    /// 获取项目展示名称
+    /// Returns the display name for the project, falling back to `project_id`.
     pub fn display_name<'a>(&'a self, project_id: &'a str) -> &'a str {
         let trimmed = self.name.trim();
         if trimmed.is_empty() {
@@ -344,18 +344,18 @@ pub enum TransportKind {
 }
 
 impl TransportKind {
-    /// 判断是否为远程传输协议
+    /// Returns whether the transport kind is a remote HTTP/SSE protocol.
     pub(crate) fn is_remote(self) -> bool {
         matches!(self, Self::Http | Self::Sse)
     }
 }
 
-/// 转换作用域为目录表键
+/// Converts a logical scope name into the catalog table scope key.
 pub(crate) fn catalog_scope_key(scope: &str) -> &str {
     if scope == "global" { "" } else { scope }
 }
 
-/// 清洗并去重字符串列表
+/// Trims and deduplicates a list of strings.
 pub(crate) fn dedup_trimmed_strings(items: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for item in items {
@@ -394,7 +394,7 @@ pub struct AgentVisibilityRules {
     pub only: Vec<String>,
 }
 
-/// 归一化单条可见性规则项
+/// Normalizes a single client visibility rule entry.
 fn normalize_visibility_rule_entry(raw: &str, cfg: Option<&AppConfig>) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -412,7 +412,7 @@ fn normalize_visibility_rule_entry(raw: &str, cfg: Option<&AppConfig>) -> Option
 }
 
 impl AgentVisibilityRules {
-    /// 裁剪归一化并去重可见性白名单
+    /// Trims, normalizes, and deduplicates the client visibility allowlist.
     pub fn normalize(&mut self, cfg: Option<&AppConfig>) {
         let mut out = Vec::new();
         for item in &self.only {
@@ -431,7 +431,7 @@ mod tests {
     use super::*;
     use crate::config::validate_project_manifest;
 
-    /// 校验默认配置与项目清单往返读写
+    /// Verifies roundtrip serialization of default config and project manifests.
     #[test]
     fn current_config_and_project_manifest_roundtrip() {
         let cfg = AppConfig::generate_default();
@@ -443,7 +443,7 @@ mod tests {
         assert!(cfg_back.close_to_tray);
         assert!(cfg_back.auto_check_updates);
 
-        // 缺少必需开关字段时反序列化报错
+        // Missing required boolean flags must fail deserialization
         for missing_key in ["recordCallPayloads", "closeToTray", "autoCheckUpdates"] {
             let mut val = serde_json::to_value(&cfg).unwrap();
             val.as_object_mut().unwrap().remove(missing_key);
@@ -476,10 +476,10 @@ mod tests {
         );
     }
 
-    /// 校验说明字段读写与空白归空
+    /// Verifies description persistence, trimming, and blank omission.
     #[test]
     fn description_persists_trims_and_omits_blank() {
-        // 省略可选说明字段时反序列化为空
+        // Omitting optional description deserializes to None
         let minimal_proj_raw = r#"{
             "name": "Order Core",
             "root": "D:/Projects/order-core",
@@ -495,7 +495,7 @@ mod tests {
         assert_eq!(minimal_proj.description, None);
         assert_eq!(minimal_proj.upstreams["sqlkit"].description, None);
 
-        // 校验非空说明序列化与指纹不变
+        // Verify non-empty description serialization does not alter fingerprints
         let with_desc_raw = r#"{
             "name": "Order Core",
             "root": "D:/Projects/order-core",
@@ -533,7 +533,7 @@ mod tests {
         assert!(saved_json.contains("\"description\":\"电商交易与库存核心后端\""));
         assert!(saved_json.contains("\"description\":\"订单库只读 SQL 查询与慢查询分析\""));
 
-        // 校验空白说明归一化为空
+        // Verify blank descriptions normalize to None
         let blank_raw = r#"{
             "name": "Order Core",
             "root": "D:/Projects/order-core",
@@ -557,10 +557,10 @@ mod tests {
         );
     }
 
-    /// 校验备注字段读写与空白归空
+    /// Verifies note persistence, trimming, and blank omission.
     #[test]
     fn project_note_persists_trims_and_omits_blank() {
-        // 省略可选备注字段时反序列化为空
+        // Omitting optional note deserializes to None
         let omitted_raw = r#"{
             "name": "Sample App",
             "root": "D:/Projects/sample-app",
@@ -577,7 +577,7 @@ mod tests {
             "None note must be omitted on serialization: {omitted_saved}"
         );
 
-        // 非空 note 自动去空白并与 description 互不干扰
+        // Non-empty note trims automatically without affecting description
         let with_note_raw = r#"{
             "name": "Sample App",
             "root": "D:/Projects/sample-app",
@@ -592,7 +592,7 @@ mod tests {
         let saved = serde_json::to_string(&parsed).expect("serialize project with note");
         assert!(saved.contains("\"note\":\"仅供界面查看的个人项目备注\""));
 
-        // 纯空白或空串 note 归一化为 None 且序列化省略
+        // Blank or empty notes normalize to None and are omitted on serialization
         for blank_raw in [
             r#"{"name":"A","root":"D:/A","note":"   \t\n  ","upstreams":{}}"#,
             r#"{"name":"A","root":"D:/A","note":"","upstreams":{}}"#,
@@ -608,10 +608,10 @@ mod tests {
         }
     }
 
-    /// 校验色标读写、归一化与校验
+    /// Verifies project color persistence, normalization, validation, and blank omission.
     #[test]
     fn project_color_persists_normalizes_validates_and_omits_blank() {
-        // 省略可选色标字段时反序列化为空
+        // Omitting optional color deserializes to None
         let omitted_raw = r#"{
             "name": "Sample Color",
             "root": "D:/Projects/sample-color",
@@ -627,7 +627,7 @@ mod tests {
             "None color must be omitted on serialization: {omitted_saved}"
         );
 
-        // 十六进制色标自动去空白并归一化小写
+        // Hex colors trim and normalize to lowercase
         let hex: ProjectManifest = serde_json::from_str(
             r#"{"name":"A","root":"D:/A","color":" #2563EB ","upstreams":{}}"#,
         )
@@ -637,13 +637,13 @@ mod tests {
         let hex_json = serde_json::to_string(&hex).expect("serialize hex color");
         assert!(hex_json.contains("\"color\":\"#2563eb\""));
 
-        // 旧命名色标由校验阶段拒绝
+        // Legacy named colors are rejected during validation
         let named: ProjectManifest =
             serde_json::from_str(r#"{"name":"A","root":"D:/A","color":"  Teal  ","upstreams":{}}"#)
                 .expect("parse named color raw");
         assert!(validate_project_manifest("a", &named).is_err());
 
-        // 空白或 null 归一化为 None 并省略写出
+        // Blank or null colors normalize to None and are omitted on serialization
         for blank_raw in [
             r#"{"name":"A","root":"D:/A","color":"   ","upstreams":{}}"#,
             r#"{"name":"A","root":"D:/A","color":"","upstreams":{}}"#,
@@ -657,7 +657,7 @@ mod tests {
             assert!(!out.contains("\"color\""));
         }
 
-        // 非法色标值由 `validate_project_manifest` 拒绝
+        // Invalid color values are rejected by `validate_project_manifest`
         let invalid: ProjectManifest = serde_json::from_str(
             r#"{"name":"A","root":"D:/A","color":"neon-invalid","upstreams":{}}"#,
         )
@@ -665,7 +665,7 @@ mod tests {
         assert!(validate_project_manifest("a", &invalid).is_err());
     }
 
-    /// 校验可见性白名单归一化与空项目名回退
+    /// Verifies visibility allowlist normalization and empty project name fallback.
     #[test]
     fn agent_rules_normalization_and_empty_project_name_fallback() {
         let cfg = AppConfig::generate_default();

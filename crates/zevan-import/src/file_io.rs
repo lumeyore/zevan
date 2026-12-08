@@ -1,20 +1,20 @@
-//! 只读有界文件读取与 JSONC 文本解析
+//! Bounded read-only file loading and JSONC text parsing.
 
 use std::{fs, io::Read, path::Path};
 
 use serde_json::Value as JsonValue;
 
-/// 单个配置文件读取体积上限
+/// Maximum byte size allowed for reading a single config file.
 pub(crate) const MAX_CONFIG_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
-/// 以只读方式按字节上限读取普通文本文件
+/// Reads a regular UTF-8 text file in read-only mode within a byte limit.
 pub(crate) fn read_file_bounded(path: &Path, max_bytes: u64) -> Result<String, String> {
     let meta = fs::metadata(path).map_err(|e| e.to_string())?;
     if !meta.is_file() {
-        return Err("目标路径不是普通文件".into());
+        return Err("target path is not a regular file".into());
     }
     if meta.len() > max_bytes {
-        return Err(format!("文件体积超过上限（{max_bytes} 字节）"));
+        return Err(format!("file size exceeds limit ({max_bytes} bytes)"));
     }
     let file = fs::File::open(path).map_err(|e| e.to_string())?;
     let mut buf = Vec::new();
@@ -22,21 +22,21 @@ pub(crate) fn read_file_bounded(path: &Path, max_bytes: u64) -> Result<String, S
         .read_to_end(&mut buf)
         .map_err(|e| e.to_string())?;
     if buf.len() as u64 > max_bytes {
-        return Err(format!("文件体积超过上限（{max_bytes} 字节）"));
+        return Err(format!("file size exceeds limit ({max_bytes} bytes)"));
     }
-    String::from_utf8(buf).map_err(|e| format!("文件不是有效的 UTF-8 文本: {e}"))
+    String::from_utf8(buf).map_err(|e| format!("file is not valid UTF-8 text: {e}"))
 }
 
-/// 剥离 JSONC 文本中的 UTF-8 BOM、单行与块注释及尾随逗号
+/// Strips UTF-8 BOM, line/block comments, and trailing commas from JSONC text.
 pub fn strip_jsonc(raw: &str) -> String {
     let without_bom = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     strip_jsonc_comments_and_commas(without_bom)
 }
 
-/// 解析兼容 BOM、注释与尾随逗号的 JSONC 文本
+/// Parses JSONC text supporting BOM, comments, and trailing commas.
 pub fn parse_jsonc(raw: &str) -> Result<JsonValue, String> {
     let stripped = strip_jsonc(raw);
-    serde_json::from_str(&stripped).map_err(|e| format!("JSON 解析失败: {e}"))
+    serde_json::from_str(&stripped).map_err(|e| format!("failed to parse JSON: {e}"))
 }
 
 fn strip_jsonc_comments_and_commas(input: &str) -> String {
@@ -86,7 +86,7 @@ fn strip_jsonc_comments_and_commas(input: &str) -> String {
         i += 1;
     }
 
-    // 清理对象或数组闭合前的尾随逗号
+    // Strip trailing commas before closing object or array delimiters
     let mut out = Vec::with_capacity(no_comments.len());
     let mut j = 0;
     while j < no_comments.len() {

@@ -1,17 +1,19 @@
-//! MCP 工具目标解析与最新配置快照实时安全校验
+//! MCP tool target resolution and real-time safety validation against the latest snapshot.
 
 use indexmap::IndexMap;
+use rmcp::ErrorData as McpError;
 
 use crate::{
     config::{ConfigSnapshot, UpstreamDef},
     naming::{
         SessionView, ToolTarget, build_auto_session_view, format_exposed_tool_name,
         is_project_tool_disabled, is_tool_allowed, is_visible_to_agent,
+        resolve_auto_mode_upstreams, resolve_effective_upstreams,
     },
     store::ZevanStore,
 };
 
-/// 按完整名、后缀别名与未改名原名分级查找路由目标
+/// Resolves a tool target in order: exact exposed name, alias suffix, then unrenamed original name.
 fn resolve_tool_in_mapping(
     mapping: &IndexMap<String, ToolTarget>,
     raw_tool: &str,
@@ -45,7 +47,7 @@ fn resolve_tool_in_mapping(
             .map(|(name, _)| name.as_str())
             .collect();
         return Err(format!(
-            "工具名 `{raw_tool}` 存在歧义，请使用完整对外工具名：{}",
+            "ambiguous tool name `{raw_tool}`; use full exposed tool name: {}",
             candidates.join(", ")
         ));
     }
@@ -53,7 +55,7 @@ fn resolve_tool_in_mapping(
     Ok(resolved_matches.into_iter().next().map(|(_, t)| t.clone()))
 }
 
-/// 解析 `zevan__call_tool` 目标，会话冻结或延迟刷新时回退最新配置视图
+/// Resolves a `zevan__call_tool` target, falling back to the latest snapshot view when frozen or delayed.
 pub(crate) fn resolve_auto_call_target(
     snap: &ConfigSnapshot,
     store: &ZevanStore,
@@ -69,24 +71,33 @@ pub(crate) fn resolve_auto_call_target(
     resolve_tool_in_mapping(&fresh.mapping, raw_tool)
 }
 
-/// 按最新配置快照复检工具所属服务启停、客户端可见性与工具禁用状态
+/// Re-validates upstream enabled state, client visibility, and tool disable flags against the latest snapshot.
 pub(crate) fn validate_tool_target_in_snapshot<'a>(
     snap: &'a ConfigSnapshot,
     target: &ToolTarget,
     visibility_agent: &str,
 ) -> Result<&'a UpstreamDef, String> {
     let Some((def, _)) = snap.find_upstream(&target.defined_in, &target.upstream) else {
-        return Err(format!("上游服务 `{}` 已删除，无法调用", target.upstream));
+        return Err(format!(
+            "upstream `{}` was removed and cannot be called",
+            target.upstream
+        ));
     };
     if !def.enabled {
-        return Err(format!("上游服务 `{}` 已停用，无法调用", target.upstream));
+        return Err(format!(
+            "upstream `{}` is disabled and cannot be called",
+            target.upstream
+        ));
     }
     if !is_visible_to_agent(&def.agents, visibility_agent) {
-        return Err(format!("当前客户端无权访问上游服务 `{}`", target.upstream));
+        return Err(format!(
+            "current client is not permitted to access upstream `{}`",
+            target.upstream
+        ));
     }
     if !is_tool_allowed(&def.tools, &target.original_name) {
         return Err(format!(
-            "工具 `{}` 已在服务 `{}` 中禁用",
+            "tool `{}` is disabled in upstream `{}`",
             target.original_name, target.upstream
         ));
     }
@@ -111,12 +122,73 @@ pub(crate) fn validate_tool_target_in_snapshot<'a>(
             )
         }) {
             return Err(format!(
-                "工具 `{}` 已在项目 `{pid}` 中禁用",
+                "tool `{}` is disabled in project `{pid}`",
                 target.original_name
             ));
         }
     }
     Ok(def)
+}
+
+/// Parse a scoped resource URI in `<upstream>::<uri>` or `zevan://<upstream>/<uri>` form.
+pub(crate) fn parse_scoped_resource_uri(raw_uri: &str) -> Result<(String, String), McpError> {
+    if let Some((upstream, inner_uri)) = raw_uri.split_once("::")
+        && !upstream.trim().is_empty()
+        && !inner_uri.trim().is_empty()
+    {
+        return Ok((upstream.trim().to_string(), inner_uri.to_string()));
+    }
+    if let Some(rest) = raw_uri.strip_prefix("zevan://")
+        && let Some((upstream, inner_uri)) = rest.split_once('/')
+        && !upstream.trim().is_empty()
+        && !inner_uri.trim().is_empty()
+    {
+        return Ok((upstream.trim().to_string(), inner_uri.to_string()));
+    }
+    Err(McpError::invalid_params(
+        format!(
+            "resource URI `{raw_uri}` is missing target service prefix (use `<service>::<uri>` or `zevan://<service>/<uri>`)"
+        ),
+        None,
+    ))
+}
+
+/// Parse a scoped prompt name in `<upstream>__<prompt>` or `<upstream>::<prompt>` form.
+pub(crate) fn parse_scoped_prompt_name(raw_name: &str) -> Result<(String, String), McpError> {
+    for sep in ["__", "::"] {
+        if let Some((upstream, prompt)) = raw_name.split_once(sep)
+            && !upstream.trim().is_empty()
+            && !prompt.trim().is_empty()
+        {
+            return Ok((upstream.trim().to_string(), prompt.to_string()));
+        }
+    }
+    Err(McpError::invalid_params(
+        format!(
+            "prompt name `{raw_name}` is missing target service prefix (use `<service>__<prompt>`)"
+        ),
+        None,
+    ))
+}
+
+/// Resolve an enabled, agent-visible upstream definition for the current session scope.
+pub(crate) fn resolve_visible_upstream_for_session<'a>(
+    snap: &'a ConfigSnapshot,
+    project_id: Option<&str>,
+    auto_mode: bool,
+    visibility_agent: &str,
+    upstream_name: &str,
+) -> Option<(String, &'a UpstreamDef)> {
+    let upstreams = if auto_mode {
+        resolve_auto_mode_upstreams(snap, project_id)
+    } else {
+        resolve_effective_upstreams(snap, project_id)
+    };
+    let (defined_in, def) = upstreams.get(upstream_name)?;
+    if !def.enabled || !is_visible_to_agent(&def.agents, visibility_agent) {
+        return None;
+    }
+    Some((defined_in.clone(), *def))
 }
 
 #[cfg(test)]
@@ -178,6 +250,6 @@ mod tests {
         };
         let err =
             validate_tool_target_in_snapshot(&snap, &project_target, "claude-code").unwrap_err();
-        assert!(err.contains("已在项目 `alpha` 中禁用"), "got: {err}");
+        assert!(err.contains("is disabled in project `alpha`"), "got: {err}");
     }
 }

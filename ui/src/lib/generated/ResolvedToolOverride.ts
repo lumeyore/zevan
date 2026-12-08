@@ -2,46 +2,46 @@
 import type { OverrideSource } from "./OverrideSource";
 
 /**
- * 单个工具的覆写合并与 Token 估算结果
+ * Merged override resolution and token estimate for a single tool.
  */
 export type ResolvedToolOverride = { 
 /**
- * 上游原始工具名
+ * Original upstream tool name.
  */
 originalName: string, 
 /**
- * 生效的覆写别名后缀
+ * Effective override alias suffix, if set.
  */
 aliasSuffix: string | null, 
 /**
- * 最终参与拼接的后缀名
+ * Final suffix appended after `<upstream>__`.
  */
 effectiveSuffix: string, 
 /**
- * 最终对外暴露的完整工具名
+ * Final externally exposed tool name.
  */
 effectiveName: string, 
 /**
- * 最终生效描述文本
+ * Final effective tool description.
  */
 effectiveDescription: string | null, 
 /**
- * 最高优先级生效覆写来源
+ * Highest-priority override source applied to this tool.
  */
 overrideSource: OverrideSource, 
 /**
- * 名称覆写来源层级
+ * Override source tier for the alias suffix.
  */
 aliasSource: OverrideSource, 
 /**
- * 描述覆写来源层级
+ * Override source tier for the description.
  */
 descriptionSource: OverrideSource, 
 /**
- * 生效定义预估 Token 数
+ * Estimated tokens for the effective tool definition.
  */
 estimatedTokens: number, 
 /**
- * 上游原始定义预估 Token 数
+ * Estimated tokens for the original upstream tool definition.
  */
 originalEstimatedTokens: number, };

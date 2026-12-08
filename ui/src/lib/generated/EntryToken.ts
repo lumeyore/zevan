@@ -2,14 +2,14 @@
 
 export type EntryToken = { name: string, token: string, 
 /**
- * 专用于特定 agent 时的显式绑定标识
+ * Explicit bound agent identifier when dedicated to a specific agent.
  */
 agent?: string | null, 
 /**
- * 显式选择的预设客户端类型标识
+ * Explicitly selected preset client kind identifier.
  */
 clientKind?: string | null, 
 /**
- * 接入令牌十六进制色标
+ * Entry token hex badge color.
  */
 color?: string | null, };

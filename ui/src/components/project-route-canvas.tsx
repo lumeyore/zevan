@@ -1,8 +1,11 @@
-import { ArrowCounterClockwise, Plus } from '@phosphor-icons/react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ClientAvatar } from '@/components/client-icon';
 import { FlightTextSlot } from '@/components/flight-text-slot';
-import { Button } from '@/components/ui/button';
+import {
+  ProjectRouteEmptyState,
+  ProjectRouteFooter,
+  ProjectRouteHeader,
+} from '@/components/project-route-canvas-chrome';
 import { UpstreamIcon } from '@/components/upstream-icon';
 import { ZevanGlyph } from '@/components/zevan-glyph';
 import {
@@ -14,8 +17,13 @@ import {
 } from '@/lib/api';
 import { clearFlightSlotText } from '@/lib/flight-slot';
 import { formatDuration, formatDurationExactMs } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
+import { translate } from '@/lib/locale-store';
 import { resolveProjectColorHex, resolveTokenColorHex } from '@/lib/palette';
-import type { ProjectCanvasServerItem } from '@/lib/project-helpers';
+import {
+  formatProjectCanvasServerStatus,
+  type ProjectCanvasServerItem,
+} from '@/lib/project-helpers';
 import {
   computeTopologyNodeGap,
   DEFAULT_FLIGHT_TIMING,
@@ -50,7 +58,7 @@ import {
 } from '@/lib/upstream-health';
 import { cn } from '@/lib/utils';
 
-export type { ProjectCanvasServerItem };
+export { formatProjectCanvasServerStatus, type ProjectCanvasServerItem };
 
 export interface ProjectRouteCanvasProps {
   projectId: string;
@@ -68,13 +76,13 @@ export interface ProjectRouteCanvasProps {
 
 interface ProjectFlightJob extends FlightJobBase {
   serverName: string | null;
-  // 已绑定在线客户端节点标记
+  // Flag for bound live client node
   clientBound?: boolean;
-  // 客户端初始绑定项目标记
+  // Initial project binding flag for client
   clientWasBound?: boolean;
-  // 已绑定项目服务节点标记
+  // Flag for bound project service node
   serverBound?: boolean;
-  // 绑定服务初始启用状态
+  // Initial enabled flag for bound service
   serverWasEnabled?: boolean;
 }
 
@@ -83,17 +91,7 @@ type ProjectHoverTarget =
   | { kind: 'server'; rawName: string }
   | null;
 
-/** 生成项目路由画布右侧服务节点的单行精简状态文案 */
-export function formatProjectCanvasServerStatus(srv: ProjectCanvasServerItem): string {
-  const health = resolveUpstreamHealth(srv);
-  if (health === 'disabled') return '已停用';
-  if (health === 'unprobed') return '待连接';
-  if (health === 'offline') return '离线';
-  const statusMeta = getUpstreamStatusMeta(srv.status, srv.transport, srv.managed);
-  return `${srv.toolCount} 工具 · ${srv.lastLatencyMs != null ? formatDuration(srv.lastLatencyMs) : statusMeta.label}`;
-}
-
-/** 渲染项目专属全宽实时路由画布 */
+/** Render full-width real-time routing canvas for a project. */
 export function ProjectRouteCanvas({
   projectId,
   projectColor,
@@ -107,6 +105,7 @@ export function ProjectRouteCanvas({
   onOpenUpstream,
   onAddUpstream,
 }: ProjectRouteCanvasProps) {
+  const { t, plural } = useI18n();
   const { resolved } = useTheme();
   const isDark = resolved === 'dark';
 
@@ -138,7 +137,7 @@ export function ProjectRouteCanvas({
 
   const projHex = useMemo(() => resolveProjectColorHex(projectColor), [projectColor]);
 
-  // 仅展示真实绑定至当前项目的在线客户端，过滤无关全局或其他项目会话
+  // Show only live clients genuinely bound to this project, filtering out global or other-project sessions
   const boundClients = useMemo(
     () => onlineClients.filter((cli) => boundClientIds.has(cli.id)),
     [onlineClients, boundClientIds],
@@ -184,13 +183,13 @@ export function ProjectRouteCanvas({
 
   const defaultFootText = latestProjectCall
     ? `${latestProjectCall.ok ? '✓' : '✕'} ${latestProjectCall.clientName} → ${latestProjectCall.serverId}__${latestProjectCall.toolName} (${formatDuration(latestProjectCall.durationMs)})`
-    : '暂无最近调用';
+    : t('projects.route.noRecentCalls');
   const defaultFootExactMs = latestProjectCall
     ? formatDurationExactMs(latestProjectCall.durationMs)
     : undefined;
   const defaultFootTitle = latestProjectCall
     ? defaultFootExactMs
-      ? `${defaultFootText} · 精确耗时 ${defaultFootExactMs}`
+      ? t('projects.route.exactDuration', { text: defaultFootText, ms: defaultFootExactMs })
       : defaultFootText
     : undefined;
 
@@ -230,7 +229,7 @@ export function ProjectRouteCanvas({
     return () => mq.removeEventListener('change', handler);
   }, []);
 
-  // 批量读取画布与节点坐标并缓存曲线，避免 60fps 帧内触发布局回流
+  // Batch-read canvas and node geometry and cache curves to prevent layout reflow during 60fps frames
   const measureLayout = useCallback((): ProjectLayoutCache | null => {
     const cache = measureProjectCanvasLayout({
       vp: vpRef.current,
@@ -244,7 +243,7 @@ export function ProjectRouteCanvas({
     return cache;
   }, []);
 
-  // 绘制项目路由单帧画面（消费布局缓存，60fps 零 DOM 布局读取）
+  // Render a single project route canvas frame using cached geometry (zero DOM layout reads at 60fps)
   const drawFrame = useCallback(
     (now: number): boolean => {
       const snap = stateSnapshotRef.current;
@@ -493,7 +492,9 @@ export function ProjectRouteCanvas({
             clientPort: cPort,
             clientStat: cStat,
             baseClientStatText:
-              clientObj?.lastLatencyMs != null ? formatDuration(clientObj.lastLatencyMs) : '待命',
+              clientObj?.lastLatencyMs != null
+                ? formatDuration(clientObj.lastLatencyMs)
+                : translate('projects.route.idle'),
             baseClientStatTitle:
               clientObj?.lastLatencyMs != null
                 ? (formatDurationExactMs(clientObj.lastLatencyMs) ?? '')
@@ -543,7 +544,7 @@ export function ProjectRouteCanvas({
     rafRef.current = window.requestAnimationFrame(step);
   }, [drawFrame]);
 
-  // 切换项目时重置光束与画布句柄，使用 FlightTextSlot 协议还原底栏文本
+  // Reset beams and canvas handles on project switch, restoring footer text via FlightTextSlot protocol
   useEffect(() => {
     void projectId;
     if (rafRef.current !== null) {
@@ -584,7 +585,7 @@ export function ProjectRouteCanvas({
     prevHasBoundRef.current = hasBoundClients;
   }, [projectId, hasBoundClients, hasServers, ensureAnimationLoop]);
 
-  // 直接订阅 SSE 调用事件并推入光束队列，避免高频调用触发父页面状态重渲染
+  // Subscribe directly to SSE call events and enqueue beams without triggering parent re-renders
   useEffect(() => {
     if (!hasServers) return;
     const pushFlight = (opts: {
@@ -786,10 +787,9 @@ export function ProjectRouteCanvas({
     };
   }, [measureLayout, drawFrame, ensureAnimationLoop, hasServers]);
 
-  // 触发当前项目的路由回放或模拟路由（仅当存在已启用服务时可用）
   const handlePreviewOrReplay = () => {
     if (!hasEnabledServers) {
-      appToast.info('暂无已启用的专属服务', '启用至少一项专属服务后即可模拟路由');
+      appToast.info(t('projects.route.noEnabledTitle'), t('projects.route.noEnabledDesc'));
       return;
     }
 
@@ -866,23 +866,7 @@ export function ProjectRouteCanvas({
   };
 
   if (!hasServers) {
-    return (
-      <div
-        data-testid="project-route-empty"
-        className="flex flex-col items-center justify-center gap-3 rounded-[11px] border border-dashed border-border bg-card-subtle/40 px-6 py-14 text-center"
-      >
-        <p className="text-[0.84375rem] font-semibold text-foreground">暂无可观测的专属路由</p>
-        <p className="max-w-[26rem] text-[0.75rem] leading-relaxed text-ink-3">
-          添加项目专属 MCP 服务后，即可在此实时观测绑定客户端的路由链路与调用耗时。
-        </p>
-        {onAddUpstream && (
-          <Button type="button" size="sm" onClick={onAddUpstream}>
-            <Plus weight="bold" className="size-3.5" />
-            添加专属服务
-          </Button>
-        )}
-      </div>
-    );
+    return <ProjectRouteEmptyState onAddUpstream={onAddUpstream} />;
   }
 
   const tallCanvas = Math.max(boundClients.length, projectServers.length) >= 3;
@@ -896,55 +880,31 @@ export function ProjectRouteCanvas({
       : null;
   const hasAnyHover = Boolean(hoveredClientObj || hoveredServerObj);
 
+  const summaryServicesText = plural(projectServers.length, {
+    one: t('projects.route.serviceCountOne'),
+    other: t('projects.route.serviceCountOther'),
+  });
+  const summaryToolsText = plural(totalExclusiveTools, {
+    one: t('projects.services.toolCountOne'),
+    other: t('projects.services.toolCountOther'),
+  });
   const summaryRightText = hasOnlyUnprobedEnabled
-    ? `${projectServers.length} 服务 · 待连接`
-    : `${projectServers.length} 服务 · ${totalExclusiveTools} 工具`;
+    ? `${summaryServicesText} · ${t('status.unprobed')}`
+    : `${summaryServicesText} · ${summaryToolsText}`;
 
   return (
     <section className="min-w-0 space-y-3">
-      {/* 顶栏状态汇总与回放/模拟按钮，无多余外框与收起按钮 */}
-      <header className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2.5">
-          {boundCount > 0 ? (
-            <span
-              className={cn(
-                'inline-flex items-center gap-[5px] rounded-[6px] px-2 py-[2px] text-[0.65625rem] font-medium tabular-nums',
-                isDark
-                  ? 'bg-[#10b981]/[0.14] text-[#34d399]'
-                  : 'bg-[#059669]/[0.11] text-[#047857]',
-              )}
-            >
-              <span
-                className={cn(
-                  'size-[6px] rounded-full bg-current',
-                  !reducedMotion && 'animate-pulse',
-                )}
-              />
-              {boundCount} 已绑定
-            </span>
-          ) : (
-            <span className="text-[0.75rem] font-medium text-ink-3">暂无已绑定会话</span>
-          )}
-          <span className="text-[0.75rem] tabular-nums text-ink-3">{summaryRightText}</span>
-        </div>
+      <ProjectRouteHeader
+        isDark={isDark}
+        reducedMotion={reducedMotion}
+        boundCount={boundCount}
+        summaryRightText={summaryRightText}
+        hasEnabledServers={hasEnabledServers}
+        hasLatestCall={Boolean(latestProjectCall)}
+        onPreviewOrReplay={handlePreviewOrReplay}
+      />
 
-        <button
-          type="button"
-          disabled={!hasEnabledServers}
-          onClick={handlePreviewOrReplay}
-          className={cn(
-            'inline-flex min-h-[28px] items-center gap-1.5 rounded-[7px] border px-2.5 py-0.5 text-[0.71875rem] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed',
-            isDark
-              ? 'border-white/[0.11] bg-[#1b1d25] text-[#f3f4f6] hover:bg-[#232631]'
-              : 'border-[#111214]/[0.11] bg-white text-[#111214] hover:bg-[#f4f4f5]',
-          )}
-        >
-          <ArrowCounterClockwise className="size-3" />
-          <span>{latestProjectCall ? '回放最近调用' : '模拟路由'}</span>
-        </button>
-      </header>
-
-      {/* 主拓扑画布：严格对称三栏 + 圆心锁死 50% / 50% */}
+      {/* Main topology canvas: strictly symmetric three columns with center hub locked at 50% / 50% */}
       <div
         ref={vpRef}
         className={cn(
@@ -960,7 +920,7 @@ export function ProjectRouteCanvas({
           className="pointer-events-none absolute inset-0 z-[2] h-full w-full"
         />
 
-        {/* 左列：仅展示已绑定至本项目的客户端，无绑定时呈现干净虚线引导节点 */}
+        {/* Left column: show only clients bound to this project, or a dashed placeholder when unbound */}
         <div
           className="relative z-[4] flex w-[236px] shrink-0 flex-col justify-center"
           style={{ gap: `${leftGapPx}px` }}
@@ -978,7 +938,7 @@ export function ProjectRouteCanvas({
             >
               <div className="flex items-center gap-1.5 text-[0.71875rem] font-medium">
                 <span className="size-[6px] shrink-0 rounded-full bg-current opacity-55" />
-                <span>等待会话命中此项目</span>
+                <span>{t('projects.route.waitingSession')}</span>
               </div>
               <p
                 className={cn(
@@ -986,7 +946,7 @@ export function ProjectRouteCanvas({
                   isDark ? 'text-[#757e91]' : 'text-[#6b7280]',
                 )}
               >
-                AI 客户端在项目目录内工作时自动绑定
+                {t('projects.route.waitingHint')}
               </p>
               <span
                 className={cn(
@@ -1056,7 +1016,7 @@ export function ProjectRouteCanvas({
                             )}
                           >
                             <span className="size-[5px] shrink-0 rounded-full bg-[#10b981]" />
-                            已绑定
+                            {t('projects.route.boundBadge')}
                           </span>
                         </div>
                       </div>
@@ -1093,7 +1053,9 @@ export function ProjectRouteCanvas({
                       )}
                     >
                       <FlightTextSlot>
-                        {cli.lastLatencyMs != null ? formatDuration(cli.lastLatencyMs) : '待命'}
+                        {cli.lastLatencyMs != null
+                          ? formatDuration(cli.lastLatencyMs)
+                          : t('projects.route.idle')}
                       </FlightTextSlot>
                     </span>
                   </div>
@@ -1103,7 +1065,7 @@ export function ProjectRouteCanvas({
           )}
         </div>
 
-        {/* 中心：52px Zevan Hub */}
+        {/* Center: 52px Zevan Hub */}
         <div className="pointer-events-none absolute top-1/2 left-1/2 z-[5] -translate-x-1/2 -translate-y-1/2">
           <div
             ref={hubTagRef}
@@ -1141,7 +1103,7 @@ export function ProjectRouteCanvas({
           </div>
         </div>
 
-        {/* 右列：精简项目专属服务节点（单行状态，无空槽与重复标签） */}
+        {/* Right column: compact project-scoped service nodes (single-line status without empty slots) */}
         <div
           className="relative z-[4] flex w-[236px] shrink-0 flex-col justify-center"
           style={{ gap: `${rightGapPx}px` }}
@@ -1250,34 +1212,15 @@ export function ProjectRouteCanvas({
         </div>
       </div>
 
-      {/* 底栏最近调用摘要与隔离项目说明 */}
-      <footer className="flex min-w-0 flex-wrap items-center justify-between gap-2 pt-0.5 text-[0.6875rem] tabular-nums text-ink-2">
-        <div className="flex min-h-[18px] min-w-0 max-w-full flex-1 items-center gap-1.5">
-          {latestProjectCall && (
-            <ClientAvatar
-              name={latestProjectCall.clientName}
-              clientKind={latestProjectCall.clientKind}
-              isDark={isDark}
-              size="xs"
-            />
-          )}
-          <span
-            ref={footLeftRef}
-            title={defaultFootTitle}
-            className={cn(
-              'min-w-0 truncate font-mono text-[0.65625rem]',
-              !latestProjectCall && 'text-ink-3',
-            )}
-          >
-            <FlightTextSlot>{defaultFootText}</FlightTextSlot>
-          </span>
-        </div>
-        {otherProjectsCount > 0 && (
-          <span className="shrink-0 text-[0.625rem] text-ink-3">
-            其余 {otherProjectsCount} 个项目（{otherUpstreamsCount} 项服务）已隔离
-          </span>
-        )}
-      </footer>
+      <ProjectRouteFooter
+        isDark={isDark}
+        latestProjectCall={latestProjectCall}
+        footLeftRef={footLeftRef}
+        defaultFootTitle={defaultFootTitle}
+        defaultFootText={defaultFootText}
+        otherProjectsCount={otherProjectsCount}
+        otherUpstreamsCount={otherUpstreamsCount}
+      />
     </section>
   );
 }

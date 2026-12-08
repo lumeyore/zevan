@@ -1,4 +1,4 @@
-//! 总览项目与服务拓扑列表聚合
+//! Overview project and service topology list aggregation.
 
 use std::collections::HashMap;
 
@@ -12,7 +12,7 @@ use crate::{
 
 use super::dto::{OverviewServerItem, ProjectOverviewItem};
 
-/// 聚合总览项目概览列表
+/// Aggregates overview project summary items.
 pub(super) fn collect_overview_projects(
     snap: &ConfigSnapshot,
     static_agg: &AdminStaticAgg,
@@ -48,7 +48,7 @@ pub(super) fn collect_overview_projects(
     project_items
 }
 
-/// 聚合总览右侧服务拓扑列表
+/// Aggregates overview right-side service topology items.
 pub(super) fn collect_overview_servers(
     state: &GatewayState,
     snap: &ConfigSnapshot,

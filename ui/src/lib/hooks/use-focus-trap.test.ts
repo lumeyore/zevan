@@ -12,7 +12,7 @@ interface MockElement {
   closest: (selector: string) => MockElement | null;
 }
 
-/** 构造用于校验焦点层栈逻辑的轻量模拟 DOM 节点 */
+/** Build a lightweight mock DOM node for testing focus-layer stack behavior */
 function createMockElement(
   opts: { role?: string; inert?: boolean; focusGuard?: boolean; parent?: MockElement | null } = {},
 ): MockElement {
@@ -68,7 +68,7 @@ describe('focus trap and overlay layer stack interoperability', () => {
     try {
       const escEvent = { key: 'Escape', defaultPrevented: false } as KeyboardEvent;
 
-      // 仅打开 Drawer 时，外部焦点会被拉回且 Drawer 拥有 Escape
+      // With only Drawer open, outside focus is pulled back and Drawer owns Escape
       expect(
         shouldPullFocusBack(
           drawerPanel as unknown as HTMLElement,
@@ -85,7 +85,7 @@ describe('focus trap and overlay layer stack interoperability', () => {
       ).toBe(false);
       expect(ownsEscape(drawerLayer, escEvent)).toBe(true);
 
-      // Drawer 上叠开 ConfirmDialog 后，焦点和 Escape 均让位给上层 Dialog
+      // Opening ConfirmDialog above Drawer yields focus and Escape ownership to the dialog
       const dialogLayer: Layer = {
         contains: (target) => dialogPanel.contains(target),
         traps: true,
@@ -115,7 +115,7 @@ describe('focus trap and overlay layer stack interoperability', () => {
         closeDialog();
       }
 
-      // 上层 Dialog 关闭后，Drawer 恢复焦点与 Escape 归属
+      // Closing the upper Dialog restores focus and Escape ownership to Drawer
       expect(trapAbove(drawerLayer)).toBe(false);
       expect(ownsEscape(drawerLayer, escEvent)).toBe(true);
     } finally {
@@ -158,7 +158,7 @@ describe('focus trap and overlay layer stack interoperability', () => {
         expect(ownsEscape(popoverLayer, escEvent)).toBe(true);
         expect(ownsEscape(drawerLayer, escEvent)).toBe(false);
 
-        // 焦点跑出到 Popover 与 Drawer 之外的普通节点时仍由 Drawer 拉回
+        // Focus escaping to regular elements outside both Popover and Drawer is still pulled back by Drawer
         expect(
           shouldPullFocusBack(
             drawerPanel as unknown as HTMLElement,

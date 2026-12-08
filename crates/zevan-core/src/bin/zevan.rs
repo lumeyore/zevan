@@ -28,22 +28,22 @@ async fn main() -> anyhow::Result<()> {
         .map(|t| token_suffix(&t.token));
     let ui_base_url = format!("http://127.0.0.1:{}/ui/", gw.listen_addr.port());
 
-    // 日志仅输出脱敏尾号与无令牌基础地址
-    tracing::info!("zevan 已启动，监听地址: http://{}", gw.listen_addr);
-    tracing::info!("MCP 入口地址: {}", gw.mcp_entry_url);
+    // Log only redacted token suffix and token-free base URLs.
+    tracing::info!("zevan started, listening on http://{}", gw.listen_addr);
+    tracing::info!("MCP entry URL: {}", gw.mcp_entry_url);
     if let Some(suffix) = default_entry_suffix {
-        tracing::info!("入口令牌尾号: {suffix}（完整令牌见配置文件或管理台）");
+        tracing::info!("entry token suffix: {suffix} (see config file or Web UI for full token)");
     } else {
-        tracing::info!("当前尚未创建客户端接入令牌，可在管理台「访问令牌」页面生成");
+        tracing::info!("no entry token created yet; generate one in the Web UI Access Tokens page");
     }
-    tracing::info!("管理面板地址: {ui_base_url}");
+    tracing::info!("Web UI URL: {ui_base_url}");
     println!(
-        "管理面板快捷入口（仅终端显示，未写入日志文件）: {}",
+        "Web UI quick link (terminal only, not written to logs): {}",
         gw.admin_ui_url
     );
 
     tokio::signal::ctrl_c().await?;
-    tracing::info!("收到退出信号，正在停止所有上游实例并关闭服务...");
+    tracing::info!("shutdown signal received; stopping all upstream instances and exiting...");
     gw.shutdown().await;
     Ok(())
 }

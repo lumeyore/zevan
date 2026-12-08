@@ -296,12 +296,12 @@ describe('UpstreamInstancesList countdown timer lifecycle', () => {
         await Promise.resolve();
       });
 
-    // always_on 与 manual 策略不启动 1s 定时器
+    // always_on and manual policies do not start a 1s countdown timer
     await renderList('always_on');
     await renderList('manual');
     expect(setIntervalSpy).not.toHaveBeenCalled();
 
-    // on_demand 启动 1s 定时器，隐藏后停表，恢复可见立即同步最新倒计时
+    // on_demand starts 1s timer, pauses when hidden, and syncs live countdown immediately when visible
     await renderList('on_demand');
     expect(setIntervalSpy).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain('约 2m 0s 后休眠');
@@ -315,10 +315,10 @@ describe('UpstreamInstancesList countdown timer lifecycle', () => {
     act(() => {
       vi.advanceTimersByTime(10000);
     });
-    // 隐藏期间停表，界面不额外刷新
+    // Timer stays paused while hidden without extra UI updates
     expect(container.textContent).toContain('约 1m 55s 后休眠');
 
-    // 切回前台立刻同步真实经过的 10s
+    // Returning to foreground syncs the real 10s elapsed immediately
     act(() => {
       env.doc.dispatchVisibility(false);
     });

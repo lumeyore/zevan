@@ -1,4 +1,4 @@
-//! 托管实例单飞唤醒、崩溃退避重启、休眠回收与停机清理
+//! Managed instance singleflight wake, crash backoff restart, idle reaping, and shutdown cleanup.
 
 use std::{
     fs,
@@ -27,14 +27,14 @@ use crate::{
 };
 
 impl ManagedRuntimeManager {
-    /// 触发状态变更回调
+    /// Invokes the registered lifecycle status callback.
     pub(super) fn emit_status(&self, scope: &str, name: &str, state: LifecycleState) {
         if let Some(cb) = self.status_cb.lock().clone() {
             cb(scope, name, state);
         }
     }
 
-    /// 获取单服务并发单飞锁
+    /// Returns the per-service singleflight lock.
     pub(super) fn flight_lock(&self, key: &(String, String)) -> Arc<AsyncMutex<()>> {
         let mut map = self.flight_locks.lock();
         map.entry(key.clone())
@@ -42,14 +42,14 @@ impl ManagedRuntimeManager {
             .clone()
     }
 
-    /// 取消指定服务当前正在执行的启动或退避等待
+    /// Cancels any in-flight startup or restart backoff wait for the service.
     pub(super) fn cancel_in_flight_start(&self, key: &(String, String)) {
         if let Some((_, ct)) = self.start_cancels.lock().get(key) {
             ct.cancel();
         }
     }
 
-    /// 若运行已超过稳定阈值则归零重启计数
+    /// Resets the restart counter if the service has stayed running past the stability window.
     pub(super) fn maybe_reset_restarts(rec: &mut ManagedRuntimeRecord, window: Duration) {
         if rec.restart_count > 0
             && rec
@@ -60,7 +60,7 @@ impl ManagedRuntimeManager {
         }
     }
 
-    /// 若运行态已超过稳定阈值则归零并返回最新重启计数
+    /// Applies stability-window reset if eligible and returns the effective restart count.
     pub(super) fn effective_restart_count(&self, rec: &mut ManagedRuntimeRecord) -> u32 {
         let window = *self.restart_reset_window.lock();
         if rec.state == LifecycleState::Running {
@@ -69,7 +69,7 @@ impl ManagedRuntimeManager {
         rec.restart_count
     }
 
-    /// 按代数取出并清空停止句柄
+    /// Extracts and clears the stop handle if the current generation matches.
     pub(super) fn take_generation_stop_handle(
         &self,
         key: &(String, String),
@@ -81,7 +81,7 @@ impl ManagedRuntimeManager {
             .and_then(|r| r.stop_handle.take())
     }
 
-    /// 代数一致时将服务状态切换为运行态
+    /// Transitions the service record to `Running` if its generation still matches.
     pub(super) fn mark_running_if_current(&self, key: &(String, String), generation: u64) {
         let mut map = self.records.lock();
         if let Some(rec) = map.get_mut(key)
@@ -95,7 +95,7 @@ impl ManagedRuntimeManager {
         }
     }
 
-    /// 并发合并确保指定托管服务已运行并探活就绪
+    /// Ensures a managed service is running and ready, coalescing concurrent wake requests.
     #[allow(clippy::too_many_arguments)]
     pub async fn ensure_running<F>(
         self: &Arc<Self>,
@@ -113,7 +113,7 @@ impl ManagedRuntimeManager {
             return Ok(());
         }
         if self.shutdown_ct.is_cancelled() {
-            return Err("网关正在停机，无法启动托管服务".into());
+            return Err("gateway is shutting down; cannot start managed service".into());
         }
         let fp_root = if scope == "global" {
             None
@@ -123,7 +123,7 @@ impl ManagedRuntimeManager {
         let runtime_fp = def.runtime_fingerprint(fp_root);
         let key = (scope.to_string(), name.to_string());
 
-        // 快速路径：已运行且配置未变更
+        // Fast path: already running with matching config fingerprint
         {
             let mut map = self.records.lock();
             if let Some(rec) = map.get_mut(&key)
@@ -137,15 +137,15 @@ impl ManagedRuntimeManager {
             }
         }
 
-        // 单飞锁合并并发唤醒请求
+        // Coalesce concurrent wake requests behind the singleflight lock
         let lock = self.flight_lock(&key);
         let _guard = lock.lock().await;
 
         if self.shutdown_ct.is_cancelled() {
-            return Err("网关正在停机，无法启动托管服务".into());
+            return Err("gateway is shutting down; cannot start managed service".into());
         }
 
-        // 持锁二次复检，命中已被并发请求唤醒的实例
+        // Double-check under lock in case a concurrent caller already woke the service
         {
             let mut map = self.records.lock();
             if let Some(rec) = map.get_mut(&key)
@@ -159,7 +159,7 @@ impl ManagedRuntimeManager {
             }
         }
 
-        // 若旧实例指纹变化则先优雅停止旧实例
+        // Gracefully stop the previous instance if its config fingerprint changed
         let prev_handle = {
             let mut map = self.records.lock();
             map.get_mut(&key).and_then(|r| r.stop_handle.take())
@@ -173,7 +173,7 @@ impl ManagedRuntimeManager {
             .await
     }
 
-    /// 在单飞锁保护下启动托管进程或容器并等待探活就绪
+    /// Starts a managed process or container under the singleflight lock and waits for readiness.
     async fn start_locked(
         self: &Arc<Self>,
         scope: &str,
@@ -184,17 +184,17 @@ impl ManagedRuntimeManager {
         restart_count: u32,
     ) -> Result<(), String> {
         if self.shutdown_ct.is_cancelled() {
-            return Err("网关正在停机，已取消启动托管服务".into());
+            return Err("gateway is shutting down; cancelled starting managed service".into());
         }
         let managed = def
             .managed_config()
-            .ok_or_else(|| format!("上游 `{name}` 未启用 managed 托管模式"))?
+            .ok_or_else(|| format!("upstream `{name}` does not have managed mode enabled"))?
             .clone();
         let plan =
             assemble_managed_command(&self.paths, scope, name, def, project_id, project_root)?;
         if let Err(err) = fs::create_dir_all(&plan.service_data_dir) {
             let msg = format!(
-                "创建服务隔离数据目录失败 `{}`: {err}",
+                "failed to create service data directory `{}`: {err}",
                 plan.service_data_dir.display()
             );
             self.mark_failed(scope, name, &msg);
@@ -268,7 +268,7 @@ impl ManagedRuntimeManager {
         }
     }
 
-    /// 处理托管进程或容器异常退出，按策略执行自动重启或标记失败
+    /// Handles unexpected process or container exit with backoff auto-restart or failure marking.
     pub(super) fn handle_unexpected_exit(
         self: Arc<Self>,
         ctx: UnexpectedExitContext,
@@ -333,14 +333,14 @@ impl ManagedRuntimeManager {
             };
             self.docker_memory_cache.invalidate(&key);
 
-            // 退避期立刻置为 Starting 并广播状态变更
+            // Set state to Starting during backoff and broadcast status change immediately
             self.emit_status(&scope, &name, LifecycleState::Starting);
             self.logs.push(
                 &scope,
                 &name,
                 LogStreamKind::Stderr,
                 &format!(
-                    "{detail}，将在退避后执行第 {attempt}/{} 次自动重启",
+                    "{detail}; scheduling automatic restart {attempt}/{} after backoff",
                     managed.max_restarts
                 ),
             );
@@ -372,7 +372,7 @@ impl ManagedRuntimeManager {
             if backoff_ct.is_cancelled() || self.shutdown_ct.is_cancelled() {
                 return;
             }
-            // 复检期间未被人工休眠或更新代数
+            // Verify no manual sleep or generation change occurred during backoff
             let still_same_gen =
                 self.records.lock().get(&key).is_some_and(|r| {
                     r.generation == generation && r.state == LifecycleState::Starting
@@ -381,7 +381,7 @@ impl ManagedRuntimeManager {
                 return;
             }
 
-            // 退避结束后从最新配置快照复查存在性、启用态与指纹一致性
+            // Re-verify existence, enabled state, and fingerprint against the latest snapshot after backoff
             let (restart_def, restart_root) =
                 if let Some(provider) = self.snapshot_provider.lock().clone() {
                     let latest = provider();
@@ -424,7 +424,7 @@ impl ManagedRuntimeManager {
         })
     }
 
-    /// 标记指定托管服务为失败状态并广播变更
+    /// Marks a managed service as failed with a redacted error message and broadcasts the change.
     pub(super) fn mark_failed(&self, scope: &str, name: &str, error_msg: &str) {
         let safe = redact_error_text(error_msg);
         let key = (scope.to_string(), name.to_string());
@@ -443,7 +443,7 @@ impl ManagedRuntimeManager {
         self.emit_status(scope, name, LifecycleState::Failed);
     }
 
-    /// 优雅休眠或停用单个托管服务，启动期优先取消探活立即打断单飞阻塞
+    /// Gracefully sleeps or stops a managed service, cancelling in-flight probes immediately.
     pub async fn sleep_service(&self, scope: &str, name: &str, mark_stopped: bool) -> bool {
         let key = (scope.to_string(), name.to_string());
         self.cancel_in_flight_start(&key);
@@ -496,7 +496,7 @@ impl ManagedRuntimeManager {
         was_active
     }
 
-    /// 休眠当前所有运行中的托管服务
+    /// Puts all currently running managed services to sleep.
     pub async fn sleep_all_running(&self, snap: &ConfigSnapshot, include_always_on: bool) -> usize {
         let candidates: Vec<(String, String)> = {
             let map = self.records.lock();
@@ -523,7 +523,7 @@ impl ManagedRuntimeManager {
         count
     }
 
-    /// 回收达到空闲休眠阈值的托管服务，未显式覆写时长时联动全局 `idleStopMinutes`
+    /// Reaps managed services exceeding their idle threshold, falling back to global `idleStopMinutes`.
     pub async fn reap_idle_services(
         &self,
         snap: &ConfigSnapshot,
@@ -567,7 +567,7 @@ impl ManagedRuntimeManager {
         slept
     }
 
-    /// 同步配置快照：停止已删除、已停用或指纹变化的托管服务
+    /// Reconciles running managed services against a new config snapshot, stopping removed, disabled, or changed ones.
     pub async fn reconcile_with_config(&self, snap: &ConfigSnapshot) {
         let to_stop: Vec<(String, String)> = {
             let map = self.records.lock();
@@ -612,7 +612,7 @@ impl ManagedRuntimeManager {
         }
     }
 
-    /// 网关退出时取消全局令牌、带上限排空单飞锁并停止全部运行中的托管进程与容器
+    /// Cancels global shutdown token, drains in-flight locks within a timeout, and stops all managed runtimes.
     pub async fn stop_all_async(&self) {
         self.shutdown_ct.cancel();
         {
@@ -622,7 +622,7 @@ impl ManagedRuntimeManager {
             }
         }
 
-        // 并发排空所有在途单飞锁，防止 spawn 与写入 records 竞态遗留孤儿进程
+        // Concurrently drain all in-flight singleflight locks to prevent spawn/record races leaving orphan processes
         let locks: Vec<Arc<AsyncMutex<()>>> = self.flight_locks.lock().values().cloned().collect();
         if !locks.is_empty() {
             let mut drain_set = tokio::task::JoinSet::new();
@@ -657,7 +657,7 @@ impl ManagedRuntimeManager {
         while join_set.join_next().await.is_some() {}
     }
 
-    /// 异步启动所有已启用且策略为 `always_on` 的托管服务
+    /// Asynchronously starts all enabled managed services configured with `always_on` policy.
     pub fn spawn_always_on_services(self: &Arc<Self>, snap: &ConfigSnapshot) {
         let mut targets = Vec::new();
         for (name, def) in &snap.global.data.upstreams {

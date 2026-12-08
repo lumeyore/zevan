@@ -1,4 +1,4 @@
-//! 集成测试配置与上游构造辅助函数
+//! Config and upstream definition builder helpers for integration tests.
 
 use std::{collections::BTreeMap, path::Path};
 
@@ -9,12 +9,12 @@ use zevan_core::{
     ProjectManifest, ShareScope, SleepPolicy, TransportKind, UpstreamDef,
 };
 
-/// 将路径统一转换为正斜杠字符串
+/// Formats a path with forward slashes.
 pub(crate) fn path_posix(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-/// 构造测试用调用记录基线
+/// Builds a baseline call audit record fixture.
 pub(crate) fn test_call_record_base(status: CallStatus) -> NewCallRecord<'static> {
     NewCallRecord {
         session_id: "",
@@ -34,7 +34,7 @@ pub(crate) fn test_call_record_base(status: CallStatus) -> NewCallRecord<'static
     }
 }
 
-/// 构造测试入口令牌定义
+/// Builds a test entry token definition.
 pub(crate) fn make_entry_token(
     name: &str,
     token: &str,
@@ -51,7 +51,7 @@ pub(crate) fn make_entry_token(
     }
 }
 
-/// 构造基础 HTTP 上游定义
+/// Builds a basic remote HTTP upstream definition.
 pub(crate) fn http_upstream(url: impl Into<String>, share: ShareScope) -> UpstreamDef {
     UpstreamDef {
         transport: TransportKind::Http,
@@ -62,7 +62,7 @@ pub(crate) fn http_upstream(url: impl Into<String>, share: ShareScope) -> Upstre
     }
 }
 
-/// 构造基础旧版 SSE 上游定义
+/// Builds a basic legacy SSE upstream definition.
 pub(crate) fn sse_upstream(url: impl Into<String>, share: ShareScope) -> UpstreamDef {
     UpstreamDef {
         transport: TransportKind::Sse,
@@ -73,7 +73,7 @@ pub(crate) fn sse_upstream(url: impl Into<String>, share: ShareScope) -> Upstrea
     }
 }
 
-/// 构造基础 Node STDIO 上游定义
+/// Builds a basic Node STDIO upstream definition.
 pub(crate) fn stdio_upstream(script: &Path, share: ShareScope) -> UpstreamDef {
     UpstreamDef {
         transport: TransportKind::Stdio,
@@ -85,7 +85,7 @@ pub(crate) fn stdio_upstream(script: &Path, share: ShareScope) -> UpstreamDef {
     }
 }
 
-/// 构造基础托管 Node HTTP 上游定义
+/// Builds a basic managed Node HTTP upstream definition.
 pub(crate) fn managed_node_http_upstream(
     port: u16,
     script: &Path,
@@ -121,7 +121,7 @@ pub(crate) fn managed_node_http_upstream(
     }
 }
 
-/// 构造项目清单
+/// Builds a project manifest fixture.
 pub(crate) fn project_manifest(
     name: &str,
     root: &Path,
@@ -135,7 +135,7 @@ pub(crate) fn project_manifest(
     }
 }
 
-/// 从上游列表响应中按 scope 与 name 读取状态字符串
+/// Looks up an upstream's status string by scope and name from a list response.
 pub(crate) fn find_upstream_status(list: &Value, scope: &str, name: &str) -> String {
     list["items"]
         .as_array()

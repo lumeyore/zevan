@@ -1,4 +1,4 @@
-//! 配置读写、哈希校验、备份、变量展开与脱敏
+//! Configuration I/O, hashing, backup rotation, template expansion, and redaction.
 
 mod clients;
 mod manifest;
@@ -48,6 +48,7 @@ pub use crate::secret::token_suffix;
 pub(crate) use crate::secret::{generate_random_token, sha256_hex};
 use crate::{
     error::{ZevanError, ZevanResult},
+    i18n::UiLanguage,
     secret::SecretToken,
 };
 
@@ -73,7 +74,7 @@ const _: () = assert!(
         && PROJECT_MIGRATIONS.len() == (CURRENT_PROJECT_SCHEMA_VERSION - 1) as usize
 );
 
-/// 数据目录布局，默认 `~/.zevan`，可通过 `ZEVAN_HOME` 覆盖
+/// Data directory layout, defaulting to `~/.zevan` and overridable via `ZEVAN_HOME`.
 #[derive(Debug, Clone)]
 pub struct DataPaths {
     pub root: PathBuf,
@@ -96,8 +97,9 @@ impl DataPaths {
         {
             PathBuf::from(env_dir)
         } else {
-            let home = dirs::home_dir()
-                .ok_or_else(|| ZevanError::Internal("无法定位当前用户主目录".into()))?;
+            let home = dirs::home_dir().ok_or_else(|| {
+                ZevanError::Internal("unable to resolve current user home directory".into())
+            })?;
             home.join(".zevan")
         };
         Ok(Self::from_root(root))
@@ -141,13 +143,13 @@ impl DataPaths {
             .join(format!("{scope}__{upstream}.log"))
     }
 
-    /// 返回指定服务的隔离持久化目录
+    /// Returns the isolated persistent data directory for a service.
     pub fn service_data_dir(&self, scope: &str, upstream: &str) -> PathBuf {
         self.services_dir.join(scope).join(upstream)
     }
 }
 
-/// `config.json` 网关自身配置
+/// Gateway application configuration (`config.json`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -173,14 +175,17 @@ pub struct AppConfig {
     #[serde(default = "default_call_idle_timeout_sec")]
     pub call_idle_timeout_sec: u64,
     pub record_call_payloads: bool,
-    /// 关闭窗口时最小化到托盘开关
+    /// Minimize window to system tray on close.
     pub close_to_tray: bool,
-    // 启动时自动检查更新开关
+    // Automatically check for updates on startup
     pub auto_check_updates: bool,
-    /// 在线会话工具列表冻结开关
+    /// Freeze tool lists for active sessions until manually synced.
     #[serde(default)]
     pub freeze_session_tools: bool,
-    /// 工具覆写配置
+    /// Preferred UI language (`"system"` or one of the 8 supported BCP-47 tags)
+    #[serde(default, deserialize_with = "deserialize_ui_language_tolerant")]
+    pub language: UiLanguage,
+    /// Tool metadata override records.
     #[serde(
         default,
         deserialize_with = "clients::deserialize_tool_overrides_ignoring_legacy_profiles",
@@ -221,7 +226,25 @@ fn default_call_idle_timeout_sec() -> u64 {
     DEFAULT_CALL_IDLE_TIMEOUT_SEC
 }
 
-/// 过滤空白以及默认和未知占位标识
+/// Deserializes `AppConfig.language` tolerantly, falling back to `UiLanguage::System` on unknown or non-string values.
+fn deserialize_ui_language_tolerant<'de, D>(deserializer: D) -> Result<UiLanguage, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    match serde_json::from_value::<UiLanguage>(raw.clone()) {
+        Ok(lang) => Ok(lang),
+        Err(_) => {
+            tracing::warn!(
+                raw_language = %raw,
+                "unrecognized config.json language value; falling back to system"
+            );
+            Ok(UiLanguage::System)
+        }
+    }
+}
+
+/// Filters out blank, default, and unknown placeholder identifiers.
 fn non_default_trimmed(raw: Option<&str>) -> Option<&str> {
     raw.map(str::trim).filter(|s| {
         !s.is_empty() && !s.eq_ignore_ascii_case("default") && !s.eq_ignore_ascii_case("unknown")
@@ -245,22 +268,44 @@ impl AppConfig {
             close_to_tray: true,
             auto_check_updates: true,
             freeze_session_tools: false,
+            language: UiLanguage::System,
             tool_overrides: Vec::new(),
+        }
+    }
+
+    /// Reads and validates `config.json` without creating directories or parsing manifests.
+    /// Returns default settings when `config.json` does not exist yet.
+    pub fn load_readonly(paths: &DataPaths) -> ZevanResult<Self> {
+        match read_schema_versioned_json::<Self>(
+            &paths.config_file,
+            CURRENT_CONFIG_SCHEMA_VERSION,
+            CONFIG_MIGRATIONS,
+        ) {
+            Ok((cfg, _)) => {
+                cfg.validate()?;
+                Ok(cfg)
+            }
+            Err(ZevanError::Io(ref io_err)) if io_err.kind() == std::io::ErrorKind::NotFound => {
+                Ok(Self::generate_default())
+            }
+            Err(err) => Err(err),
         }
     }
 
     pub fn validate(&self) -> ZevanResult<()> {
         let addr: std::net::SocketAddr = self.listen.parse().map_err(|e| {
-            ZevanError::Validation(format!("监听地址格式非法 `{}`: {e}", self.listen))
+            ZevanError::Validation(format!("invalid listen address `{}`: {e}", self.listen))
         })?;
         if addr.ip() != std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST) {
             return Err(ZevanError::Validation(
-                "安全限制：网关监听地址必须为本机 IPv4 回环地址 127.0.0.1".into(),
+                "security policy: gateway listen address must be IPv4 loopback 127.0.0.1".into(),
             ));
         }
         let trimmed_admin = self.admin_token.trim();
         if trimmed_admin.len() < 8 {
-            return Err(ZevanError::Validation("管理令牌长度至少为 8 个字符".into()));
+            return Err(ZevanError::Validation(
+                "admin token must be at least 8 characters".into(),
+            ));
         }
         let mut seen_token_names = std::collections::HashSet::new();
         let mut seen_token_values = std::collections::HashSet::new();
@@ -269,22 +314,23 @@ impl AppConfig {
             let trimmed_token = entry.token.trim();
             if trimmed_name.is_empty() || trimmed_token.len() < 8 {
                 return Err(ZevanError::Validation(
-                    "入口令牌名称不能为空，且令牌长度至少为 8 个字符".into(),
+                    "entry token name cannot be empty and token must be at least 8 characters"
+                        .into(),
                 ));
             }
             if !seen_token_names.insert(trimmed_name.to_ascii_lowercase()) {
                 return Err(ZevanError::Validation(format!(
-                    "入口令牌名称重复 `{trimmed_name}`"
+                    "duplicate entry token name `{trimmed_name}`"
                 )));
             }
             if trimmed_token == trimmed_admin {
                 return Err(ZevanError::Validation(
-                    "安全限制：入口令牌不能与管理令牌相同".into(),
+                    "security policy: entry token must differ from admin token".into(),
                 ));
             }
             if !seen_token_values.insert(trimmed_token) {
                 return Err(ZevanError::Validation(format!(
-                    "安全限制：入口令牌 `{trimmed_name}` 的令牌值与其他入口令牌重复"
+                    "security policy: entry token `{trimmed_name}` duplicates another entry token value"
                 )));
             }
             if let Some(ref raw_kind) = entry.client_kind
@@ -292,56 +338,56 @@ impl AppConfig {
                 && normalize_client_kind(raw_kind).is_none()
             {
                 return Err(ZevanError::Validation(format!(
-                    "入口令牌 `{trimmed_name}` 的预设客户端标识 `{raw_kind}` 非法"
+                    "entry token `{trimmed_name}` has invalid preset client kind `{raw_kind}`"
                 )));
             }
             if let Some(ref raw_color) = entry.color
                 && normalize_token_color(raw_color).is_none()
             {
                 return Err(ZevanError::Validation(format!(
-                    "入口令牌 `{trimmed_name}` 的色标 `{raw_color}` 非法，仅支持 #RRGGBB"
+                    "entry token `{trimmed_name}` has invalid color `{raw_color}`; expected #RRGGBB"
                 )));
             }
         }
         if !(16..=64).contains(&self.tool_name_budget) {
             return Err(ZevanError::Validation(
-                "toolNameBudget 必须在 16 到 64 之间".into(),
+                "toolNameBudget must be between 16 and 64".into(),
             ));
         }
         if !(1..=1440).contains(&self.idle_stop_minutes) {
             return Err(ZevanError::Validation(
-                "idleStopMinutes 必须在 1 到 1440 之间".into(),
+                "idleStopMinutes must be between 1 and 1440".into(),
             ));
         }
         if !(1..=1440).contains(&self.session_idle_minutes) {
             return Err(ZevanError::Validation(
-                "sessionIdleMinutes 必须在 1 到 1440 之间".into(),
+                "sessionIdleMinutes must be between 1 and 1440".into(),
             ));
         }
         if !(1..=3650).contains(&self.call_log_retention_days) {
             return Err(ZevanError::Validation(
-                "callLogRetentionDays 必须在 1 到 3650 之间".into(),
+                "callLogRetentionDays must be between 1 and 3650".into(),
             ));
         }
         if !(MIN_CALL_IDLE_TIMEOUT_SEC..=MAX_CALL_IDLE_TIMEOUT_SEC)
             .contains(&self.call_idle_timeout_sec)
         {
             return Err(ZevanError::Validation(format!(
-                "callIdleTimeoutSec 必须在 {MIN_CALL_IDLE_TIMEOUT_SEC} 到 {MAX_CALL_IDLE_TIMEOUT_SEC} 之间"
+                "callIdleTimeoutSec must be between {MIN_CALL_IDLE_TIMEOUT_SEC} and {MAX_CALL_IDLE_TIMEOUT_SEC}"
             )));
         }
 
         for ov in &self.tool_overrides {
             if ov.service_id.trim().is_empty() || ov.original_tool_name.trim().is_empty() {
                 return Err(ZevanError::Validation(
-                    "工具覆写的 serviceId 与 originalToolName 不能为空".into(),
+                    "tool override serviceId and originalToolName cannot be empty".into(),
                 ));
             }
             match ov.scope_type {
                 OverrideScopeType::Default => {
                     if ov.scope_id.as_deref().is_some_and(|s| !s.trim().is_empty()) {
                         return Err(ZevanError::Validation(
-                            "default 作用域工具覆写不能指定 scopeId".into(),
+                            "default-scoped tool override cannot specify scopeId".into(),
                         ));
                     }
                 }
@@ -353,7 +399,7 @@ impl AppConfig {
                         .is_none_or(str::is_empty)
                     {
                         return Err(ZevanError::Validation(
-                            "client 作用域工具覆写必须指定 scopeId".into(),
+                            "client-scoped tool override must specify scopeId".into(),
                         ));
                     }
                 }
@@ -367,7 +413,7 @@ impl AppConfig {
         Ok(())
     }
 
-    /// 解析客户端名称对应的规范代理标识
+    /// Resolves a client name to its canonical agent identifier.
     pub fn resolve_agent(&self, client_name: &str) -> String {
         let target = client_name.trim();
         if target.is_empty() {
@@ -393,7 +439,7 @@ impl AppConfig {
         "unknown".into()
     }
 
-    /// 归一化客户端可见性标识
+    /// Normalizes a client identity string for visibility matching.
     pub fn resolve_visibility_agent(&self, client_identity: &str) -> String {
         let trimmed = client_identity.trim();
         if trimmed.is_empty()
@@ -410,7 +456,7 @@ impl AppConfig {
         }
     }
 
-    /// 按优先级计算客户端可见性规范身份
+    /// Resolves the canonical client visibility ID by priority order.
     pub fn resolve_client_visibility_id(
         &self,
         client_kind: Option<&str>,
@@ -463,7 +509,7 @@ impl AppConfig {
         "unknown".into()
     }
 
-    /// 汇总全部已知预设与已登记客户端标识
+    /// Lists all known preset and registered client identifiers.
     pub fn all_known_agent_ids(&self) -> Vec<String> {
         let mut out = Vec::with_capacity(PRESET_CLIENT_IDS.len() + self.entry_tokens.len());
         let mut push_unique = |val: String| {
@@ -496,13 +542,13 @@ impl AppConfig {
 mod tests {
     use super::*;
 
-    /// 校验最小化到托盘默认值与往返读写
+    /// Verifies `close_to_tray` defaults to true and roundtrips across disk.
     #[test]
     fn close_to_tray_defaults_true_and_roundtrips() {
         let mut custom_cfg = AppConfig::generate_default();
         assert!(custom_cfg.close_to_tray);
 
-        // 验证 `false` 与 `true` 持久化重读一致性
+        // Verify `false` and `true` roundtrip identically on disk
         let dir = tempfile::tempdir().unwrap();
         let paths = DataPaths::from_root(dir.path().to_path_buf());
         paths.ensure_dirs().unwrap();
@@ -537,7 +583,7 @@ mod tests {
         assert!(snap2.config.data.close_to_tray);
     }
 
-    /// 校验仅允许 127.0.0.1、数值配置上下限、唯一令牌值与 EntryToken 色标反序列化归一化
+    /// Verifies IPv4 loopback enforcement, numeric bounds, token uniqueness, and color normalization.
     #[test]
     fn app_config_validate_enforces_ipv4_loopback_limits_unique_tokens_and_color_norm() {
         let mut cfg = AppConfig::generate_default();
@@ -548,7 +594,7 @@ mod tests {
         cfg.listen = "127.0.0.1:18765".into();
         assert!(cfg.validate().is_ok());
 
-        // 校验数值上下限
+        // Verify numeric bounds
         for bad_idle in [0, 1441, u64::MAX] {
             let mut c = cfg.clone();
             c.idle_stop_minutes = bad_idle;
@@ -581,7 +627,7 @@ mod tests {
         boundary.call_idle_timeout_sec = 3600;
         assert!(boundary.validate().is_ok());
 
-        // 校验令牌值唯一性与管理令牌隔离（含空白裁剪）
+        // Verify token uniqueness and isolation from admin token (including trimmed values)
         let mut dup_admin = cfg.clone();
         dup_admin.entry_tokens.push(EntryToken {
             name: "client-a".into(),
@@ -609,7 +655,7 @@ mod tests {
         });
         assert!(dup_entry.validate().is_err());
 
-        // 校验 EntryToken.color 反序列化归一化
+        // Verify EntryToken.color normalization on deserialization
         let blank_color: EntryToken =
             serde_json::from_str(r#"{"name":"c1","token":"zv_ent_00001111","color":"   "}"#)
                 .unwrap();
@@ -680,6 +726,8 @@ mod tests {
 
         let snap = ConfigSnapshot::load_strict(&paths).unwrap();
         snap.config.data.validate().unwrap();
+        assert_eq!(snap.config.data.schema_version, 1);
+        assert_eq!(snap.config.data.language, UiLanguage::System);
         assert_eq!(snap.config.data.tool_overrides.len(), 2);
         assert_eq!(
             snap.config.data.tool_overrides[0].scope_type,
@@ -703,5 +751,69 @@ mod tests {
         assert!(serialized.get("activeProfileId").is_none());
         let saved_overrides = serialized["toolOverrides"].as_array().unwrap();
         assert_eq!(saved_overrides.len(), 2);
+    }
+
+    #[test]
+    fn app_config_load_readonly_skips_directory_init_and_corrupt_manifests() {
+        let dir = tempfile::tempdir().unwrap();
+        let uninitialized = dir.path().join("missing-home");
+        let missing_paths = DataPaths::from_root(uninitialized.clone());
+
+        let defaults = AppConfig::load_readonly(&missing_paths).unwrap();
+        assert_eq!(defaults.listen, "127.0.0.1:18765");
+        assert_eq!(defaults.language, UiLanguage::System);
+        assert!(
+            !uninitialized.exists(),
+            "readonly config load must not create data directories"
+        );
+
+        let paths = DataPaths::from_root(dir.path().to_path_buf());
+        fs::create_dir_all(&paths.projects_dir).unwrap();
+        let mut cfg = AppConfig::generate_default();
+        cfg.listen = "127.0.0.1:19876".into();
+        cfg.language = UiLanguage::Ja;
+        fs::write(&paths.config_file, serde_json::to_vec_pretty(&cfg).unwrap()).unwrap();
+        // Corrupt project manifest and omit global.json to ensure single-file isolation
+        fs::write(paths.project_file("broken"), "{ not valid json").unwrap();
+
+        let loaded = AppConfig::load_readonly(&paths).unwrap();
+        assert_eq!(loaded.listen, "127.0.0.1:19876");
+        assert_eq!(loaded.language, UiLanguage::Ja);
+        assert!(!paths.global_file.exists());
+    }
+
+    #[test]
+    fn disk_config_unknown_or_null_language_falls_back_to_system_including_newer_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        fs::write(&paths.global_file, br#"{"schemaVersion":1,"upstreams":{}}"#).unwrap();
+
+        let base = serde_json::to_value(AppConfig::generate_default()).unwrap();
+        for (schema_ver, raw_lang) in [
+            (1u32, serde_json::Value::Null),
+            (1, serde_json::json!("pt-BR")),
+            (1, serde_json::json!(123)),
+            (99, serde_json::json!("ar-SA")),
+        ] {
+            let mut val = base.clone();
+            let obj = val.as_object_mut().unwrap();
+            obj.insert("schemaVersion".into(), serde_json::json!(schema_ver));
+            obj.insert("language".into(), raw_lang);
+            fs::write(&paths.config_file, serde_json::to_vec_pretty(&val).unwrap()).unwrap();
+
+            let readonly = AppConfig::load_readonly(&paths).unwrap();
+            assert_eq!(readonly.language, UiLanguage::System);
+            assert_eq!(readonly.schema_version, schema_ver);
+
+            let snap = ConfigSnapshot::load_strict(&paths).unwrap();
+            assert_eq!(snap.config.data.language, UiLanguage::System);
+            if schema_ver > CURRENT_CONFIG_SCHEMA_VERSION {
+                assert!(matches!(
+                    snap.ensure_writable(),
+                    Err(ZevanError::ConfigNewerVersion(_))
+                ));
+            }
+        }
     }
 }

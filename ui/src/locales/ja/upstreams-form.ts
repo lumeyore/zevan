@@ -1,0 +1,333 @@
+import type { UpstreamsFormMessages } from '@/locales/types';
+
+export const jaUpstreamsForm: UpstreamsFormMessages = {
+  'upstreamsForm.paste.urlWithHeadersOne': '{transport} を認識 · ヘッダー {count} 件',
+  'upstreamsForm.paste.urlWithHeadersOther': '{transport} を認識 · ヘッダー {count} 件',
+  'upstreamsForm.paste.urlSimple': '{transport} URL を認識しました',
+  'upstreamsForm.paste.urlWithName': '{transport} を認識 · {name}',
+  'upstreamsForm.paste.jsonWithName': 'MCP 設定を認識 · {name}（{transport}）',
+  'upstreamsForm.paste.jsonGeneric': '{transport} JSON 設定を認識しました',
+  'upstreamsForm.paste.jsonMulti': '{count} 件のサービスを検出 · {name} を入力しました',
+  'upstreamsForm.paste.cmdBase': 'STDIO を認識 · {command}',
+  'upstreamsForm.paste.cmdArgsOne': '引数 {count} 件',
+  'upstreamsForm.paste.cmdArgsOther': '引数 {count} 件',
+  'upstreamsForm.paste.cmdEnvOne': '環境変数 {count} 件',
+  'upstreamsForm.paste.cmdEnvOther': '環境変数 {count} 件',
+  'upstreamsForm.paste.listSep': '、',
+  'upstreamsForm.paste.formJsonFilled': 'MCP JSON 設定を解析して入力しました',
+  'upstreamsForm.paste.unrecognizedTitle': 'クリップボードの内容を認識できませんでした',
+  'upstreamsForm.paste.unrecognizedDesc': 'mcpServers JSON・STDIO コマンド・サービス URL に対応',
+
+  'upstreamsForm.cmd.singleLine': '1 行編集',
+  'upstreamsForm.cmd.multiLine': '複数行編集',
+  'upstreamsForm.cmd.lockedMultilineTip':
+    '引数に改行が含まれるため、設定保持のため複数行編集で固定されています',
+  'upstreamsForm.cmd.chipCmdTip': 'コマンド：{command}（クリックで複数行編集）',
+  'upstreamsForm.cmd.chipArgTip': '{arg}（クリックで複数行編集）',
+  'upstreamsForm.cmd.removeArgAria': '引数 {arg} を削除',
+  'upstreamsForm.cmd.emptyStringLabel': '空文字列',
+  'upstreamsForm.cmd.executableLabel': '実行コマンド',
+  'upstreamsForm.cmd.argsPerLineLabel': '引数（1 行につき 1 つ）',
+
+  'upstreamsForm.kv.missingKey': 'キー名が空の項目があります。入力するか行を削除してください',
+  'upstreamsForm.kv.keyHasSpaces': 'キー名 "{key}" に空白は含められません',
+  'upstreamsForm.kv.duplicateKey': 'キー名 "{key}" が重複しています',
+  'upstreamsForm.kv.splitFilledOne': '{label} を {count} 件入力しました',
+  'upstreamsForm.kv.splitFilledOther': '{label} を自動分割して {count} 件入力しました',
+  'upstreamsForm.kv.pasteInvalid':
+    'クリップボードから有効な {label} を検出できません（KEY=VAL または JSON に対応）',
+  'upstreamsForm.kv.pastedOne': '{label} を {count} 件入力しました',
+  'upstreamsForm.kv.pastedOther': '{label} を {count} 件入力しました',
+  'upstreamsForm.kv.maskBtn': 'マスク',
+  'upstreamsForm.kv.plaintextBtn': '平文',
+  'upstreamsForm.kv.pasteBtn': '貼り付け',
+  'upstreamsForm.kv.keyInputAria': '{label} キー {index}',
+  'upstreamsForm.kv.valueInputAria': '{label} 値 {index}',
+  'upstreamsForm.kv.maskedValueTip': '右上の「平文」をクリックすると機密値を表示・編集できます',
+  'upstreamsForm.kv.deleteRowAria': '{label} の {index} 行目を削除',
+
+  'upstreamsForm.json.placeholder':
+    'mcpServers JSON や単体サービス設定を貼り付けるか、右上の「サンプル ▾」から挿入してください',
+  'upstreamsForm.json.pasteHint': 'Ctrl+V で直接貼り付けてください',
+  'upstreamsForm.json.multiPrompt':
+    '{count} 件のサービスを検出しました。取り込む 1 件を選択してください：',
+  'upstreamsForm.json.multiGroupAria': '取り込むサービスを選択',
+  'upstreamsForm.json.fieldTip':
+    'mcpServers ラッパー・名前付きオブジェクト・単体 command/url に対応。フォームとリアルタイム同期します',
+  'upstreamsForm.json.maskPreview': 'マスク表示',
+  'upstreamsForm.json.editPlaintext': '平文で編集',
+  'upstreamsForm.json.copiedRedacted': 'マスク済み JSON をコピーしました',
+  'upstreamsForm.json.copiedPlain': 'JSON 設定をコピーしました',
+  'upstreamsForm.json.examplesBtn': 'サンプル',
+  'upstreamsForm.json.exampleStdio': 'STDIO サンプル',
+  'upstreamsForm.json.exampleHttp': 'HTTP サンプル',
+  'upstreamsForm.json.maskedErrorBanner':
+    '現在の設定に検証エラーがあります。右上の「平文で編集」から修正してください。',
+  'upstreamsForm.json.maskedReadonlyNote':
+    '認証情報はマスク済み（読み取り専用）です。右上の「平文で編集」から変更できます',
+  'upstreamsForm.json.recognizedService': '{transport} サービスとして認識されました',
+  'upstreamsForm.json.editKeyIgnored':
+    '編集モードでは主キー "{name}" が維持されるため、JSON のキー名 "{rawName}" は無視されました',
+  'upstreamsForm.json.redactPreviewFailed': 'マスクプレビューの生成に失敗しました',
+  'upstreamsForm.json.redactPreviewLoading': 'マスクプレビューを生成中…',
+  'upstreamsForm.json.slugRequired': 'サービス名を入力してください',
+  'upstreamsForm.json.slugLength': 'サービス名は 1〜16 文字で指定してください',
+  'upstreamsForm.json.slugEdgeHyphen': 'サービス名の先頭または末尾にハイフンは使えません',
+  'upstreamsForm.json.slugChars': 'サービス名は小文字英数字とハイフンのみ使用できます',
+  'upstreamsForm.json.slugReserved': '予約名 zevan はサービス名に使用できません',
+  'upstreamsForm.json.iconMustBeString': 'フィールド "icon" は文字列である必要があります',
+  'upstreamsForm.json.iconLength': 'フィールド "icon" は 1〜32 文字で指定してください',
+  'upstreamsForm.json.iconEdgeHyphen': 'フィールド "icon" の先頭・末尾にハイフンは使えません',
+  'upstreamsForm.json.iconChars': 'フィールド "icon" は小文字英数字とハイフンのみ使用できます',
+  'upstreamsForm.json.fieldMustBeObject':
+    'フィールド "{field}" は JSON オブジェクトである必要があります',
+  'upstreamsForm.json.fieldEntryMustBeString':
+    'フィールド "{field}.{key}" の値は文字列である必要があります',
+  'upstreamsForm.json.fieldMustBeStringArray':
+    'フィールド "{field}" は文字列配列である必要があります',
+  'upstreamsForm.json.fieldItemMustBeString':
+    'フィールド "{field}[{index}]" は文字列である必要があります',
+  'upstreamsForm.json.fieldMustBeString': 'フィールド "{field}" は文字列である必要があります',
+  'upstreamsForm.json.fieldMustBeBoolean': 'フィールド "{field}" は真偽値である必要があります',
+  'upstreamsForm.json.fieldMustBePositive':
+    'フィールド "{field}" は 0 より大きい数値である必要があります',
+  'upstreamsForm.json.fieldMustBeNonNegative':
+    'フィールド "{field}" は 0 以上の数値である必要があります',
+  'upstreamsForm.json.fieldEnumMustBeString':
+    'フィールド "{field}" は文字列（{hint}）である必要があります',
+  'upstreamsForm.json.fieldEnumInvalid': 'フィールド "{field}" の値 "{value}" は無効です（{hint}）',
+  'upstreamsForm.json.unsupportedTransport':
+    '未対応のトランスポート "{type}" です（stdio・http・sse のみ対応）',
+  'upstreamsForm.json.bothCommandAndUrl':
+    'command と url は同時に指定できません。いずれか 1 つを選択してください',
+  'upstreamsForm.json.missingEndpoint':
+    '必須項目が不足しています：STDIO は command、HTTP/SSE は url が必要です',
+  'upstreamsForm.json.invalidShare':
+    'フィールド "share" の値 "{value}" は無効です（session・project・global のみ対応）',
+  'upstreamsForm.json.timeoutMustBePositive': 'タイムアウトは 0 より大きい数値である必要があります',
+  'upstreamsForm.json.toolsMustBeObject':
+    'フィールド "tools" は allow / deny を持つオブジェクトである必要があります',
+  'upstreamsForm.json.agentsMustBeObject':
+    'フィールド "agents" は only 配列を持つオブジェクトである必要があります',
+  'upstreamsForm.json.sleepPolicyHint': 'on_demand・always_on・manual',
+  'upstreamsForm.json.managedRuntimeHint': 'binary・python・node・docker',
+  'upstreamsForm.json.dockerModeHint': 'managed・attach・compose',
+  'upstreamsForm.json.stdioNeedsCommand': 'STDIO サービスには空でない "command" が必要です',
+  'upstreamsForm.json.remoteNeedsUrl': '{transport} サービスには空でない "url" が必要です',
+  'upstreamsForm.json.urlSchemeError': 'サービス "url" は http:// または https:// で始めてください',
+  'upstreamsForm.json.invalidFormat': '形式が不正です',
+  'upstreamsForm.json.rootMustBeObject': 'ルートは JSON オブジェクトである必要があります',
+  'upstreamsForm.json.wrapperMustBeObject':
+    '"{wrapper}" フィールドは JSON オブジェクトである必要があります',
+  'upstreamsForm.json.wrapperEmpty': '"{wrapper}" にサービス設定が含まれていません',
+  'upstreamsForm.json.entryMustBeObject':
+    'サービス "{key}" の設定は JSON オブジェクトである必要があります',
+  'upstreamsForm.json.emptyObject':
+    'JSON オブジェクトが空です。command（STDIO）または url（HTTP/SSE）を入力してください',
+  'upstreamsForm.json.missingEndpointAlt':
+    '必須項目が不足しています：STDIO は command、HTTP/SSE は url が必要です',
+
+  'upstreamsForm.fields.sleep5m': '5 分',
+  'upstreamsForm.fields.sleep10mDefault': '10 分（既定）',
+  'upstreamsForm.fields.sleep30m': '30 分',
+  'upstreamsForm.fields.sleepCustom': 'カスタマイズ…',
+  'upstreamsForm.fields.sleepManual': '手動起動/停止',
+  'upstreamsForm.fields.runtimeBinary': 'ローカル実行ファイル',
+  'upstreamsForm.fields.idleMinutesError':
+    'アイドルスリープ時間は 1〜1440 の整数で入力してください（空欄は既定 10 分）',
+  'upstreamsForm.fields.urlRequired': 'サービス URL を入力してください',
+  'upstreamsForm.fields.urlSchemeError':
+    'URL は http://、https://、または環境変数テンプレートで始めてください',
+  'upstreamsForm.fields.tooltipAria': '{label}の説明',
+  'upstreamsForm.fields.transportLabel': '通信プロトコル',
+  'upstreamsForm.fields.transportTip':
+    'STDIO：ローカル CLI プロセス；Streamable HTTP：ローカル/リモート HTTP；SSE：旧式ストリーム接続',
+  'upstreamsForm.fields.customIdleMinutesAria': 'カスタムアイドルスリープ時間（分）',
+  'upstreamsForm.fields.minuteCompact': 'm',
+  'upstreamsForm.fields.minuteFull': '分間',
+
+  'upstreamsForm.model.summaryTimeout': 'タイムアウト {sec}s',
+  'upstreamsForm.model.summaryShareAuto': '共有自動',
+  'upstreamsForm.model.summaryCustomCwd': '作業フォルダ指定',
+  'upstreamsForm.model.summaryToolFilter': 'ツールフィルタ',
+  'upstreamsForm.model.summaryStartTimeout': '起動タイムアウト {sec}s',
+  'upstreamsForm.model.summaryAutoRestart': '自動再起動',
+  'upstreamsForm.model.summaryNoAutoRestart': '自動再起動なし',
+  'upstreamsForm.model.summaryReadyProbe': '準備プローブ',
+  'upstreamsForm.model.summaryHasDesc': '説明あり',
+  'upstreamsForm.model.errManagedCommand': 'マネージド起動コマンドを入力してください',
+  'upstreamsForm.model.errDockerContainer': '接続するコンテナ名または ID を入力してください',
+  'upstreamsForm.model.errComposeFiles': 'Compose ファイルパスを 1 つ以上入力してください',
+  'upstreamsForm.model.errDockerImage': 'Docker イメージ名を入力してください',
+  'upstreamsForm.model.errCommand': '起動コマンドを入力してください',
+  'upstreamsForm.model.errReadyUrl':
+    '準備プローブ URL は http://、https://、または環境変数テンプレートで始めてください',
+  'upstreamsForm.model.errSelectOneMulti':
+    'このドロワーでは 1 件の MCP サービスのみ設定できます。上から 1 件選択してください',
+  'upstreamsForm.model.errJsonEmpty': 'MCP サービスの JSON 設定を入力または貼り付けてください',
+
+  'upstreamsForm.form.displayAlias': '表示名',
+  'upstreamsForm.form.displayAliasTip':
+    '画面表示用のわかりやすい名前です。ツール名のプレフィックスには影響しません',
+  'upstreamsForm.form.collapseAliasAria': '表示名を隠す',
+  'upstreamsForm.form.displayAliasPlaceholder': '任意（例: ローカル文書検索）',
+  'upstreamsForm.form.commandLabel': '起動コマンド',
+  'upstreamsForm.form.commandTip':
+    '1 行コマンドの自動引数分割や mcpServers JSON 貼り付けに対応。引用符や空白パスも保持します',
+  'upstreamsForm.form.envLabel': '環境変数',
+  'upstreamsForm.form.envTip': `複数行の .env（KEY=VAL）や JSON の貼り付けに対応。\${env:変数} 参照は常に平文表示されます`,
+  'upstreamsForm.form.addEnvBtn': '環境変数を追加',
+  'upstreamsForm.form.idleSleepLabel': 'アイドルスリープ',
+  'upstreamsForm.form.stdioIdleTip':
+    'STDIO は Zevan がローカル管理します：一定時間無通信で自動停止してリソースを解放し、次回呼び出し時に復帰します',
+  'upstreamsForm.form.managedByZevanBadge': 'Zevan ローカル管理',
+  'upstreamsForm.form.urlLabel': 'サービス URL',
+  'upstreamsForm.form.urlTip': '標準の mcpServers JSON をそのまま貼り付けて自動入力できます',
+  'upstreamsForm.form.headersTip': `複数行の Key: Value や JSON の貼り付けに対応。\${env:変数} 参照は常に平文表示されます`,
+  'upstreamsForm.form.addHeaderBtn': 'ヘッダーを追加',
+  'upstreamsForm.form.visibilityLabel': 'クライアント公開範囲',
+  'upstreamsForm.form.visibilityTip':
+    'クライアント単位でツール一覧と呼び出しを分離します（優先順位：トークン紐づけ > トークン名 > clientInfo）',
+  'upstreamsForm.form.advancedTitle': '詳細設定',
+  'upstreamsForm.form.shareScopeLabel': '共有範囲',
+  'upstreamsForm.form.shareScopeTip': '自動 / セッション専用 / プロジェクト共有 / グローバル共有',
+  'upstreamsForm.form.timeoutSecLabel': 'タイムアウト（秒）',
+  'upstreamsForm.form.timeoutSecTip': 'プロセス起動または MCP ハンドシェイクの最大待機秒数',
+  'upstreamsForm.form.cwdLabel': '作業ディレクトリ',
+  'upstreamsForm.form.cwdStdioTip': `子プロセスの作業ディレクトリ。\${projectRoot} と \${project} に対応`,
+  'upstreamsForm.form.cwdManagedTip': `\${projectRoot} と \${serviceDataDir} に対応`,
+  'upstreamsForm.form.descLabel': '用途メモ',
+  'upstreamsForm.form.descTip':
+    'サービスの主な役割を簡潔に記載。自動プロジェクトルーティングで優先表示',
+  'upstreamsForm.form.descPlaceholder': '任意：サービスの用途を 1 行で説明',
+  'upstreamsForm.form.allowListLabel': 'ツール許可リスト',
+  'upstreamsForm.form.allowListTip': 'ワイルドカード * に対応。空欄ですべて許可',
+  'upstreamsForm.form.allowListPlaceholder': '空欄ですべて許可',
+  'upstreamsForm.form.denyListLabel': 'ツール拒否リスト',
+  'upstreamsForm.form.denyListTip': 'ワイルドカード * に対応。拒否リストが許可リストに優先',
+  'upstreamsForm.form.managedParamsTitle': 'マネージド実行パラメータ',
+  'upstreamsForm.form.copiedVarToast': '変数 {var} をコピーしました',
+  'upstreamsForm.form.copyDataDirTip': 'クリックしてサービスデータディレクトリ変数をコピー',
+  'upstreamsForm.form.dockerNetworkLabel': 'コンテナネットワーク',
+  'upstreamsForm.form.dockerNetworkTip':
+    'Docker HostConfig.NetworkMode に対応。空欄で既定ネットワーク',
+  'upstreamsForm.form.dockerNetworkPlaceholder': '任意（例: bridge / host / my-net）',
+  'upstreamsForm.form.dockerCmdLabel': 'コンテナ起動引数（Cmd）',
+  'upstreamsForm.form.dockerCmdTip': '1 行につき 1 引数。イメージ名以降の既定 Cmd を上書きします',
+  'upstreamsForm.form.composeServicesLabel': 'Compose サブサービス',
+  'upstreamsForm.form.composeServicesTip':
+    '空欄でスタック全体を制御。サービス名を指定すると対象のみ制御します',
+  'upstreamsForm.form.composeServicesPlaceholder': '任意（空白・カンマ区切り、空欄で全体）',
+  'upstreamsForm.form.readyUrlLabel': '準備プローブ URL',
+  'upstreamsForm.form.readyUrlTip':
+    '空欄でサービス URL を確認。専用のヘルスチェック URL がある場合に指定します',
+  'upstreamsForm.form.readyUrlPlaceholder': '任意（例: http://127.0.0.1:8080/health）',
+  'upstreamsForm.form.startTimeoutLabel': '起動タイムアウト（秒）',
+  'upstreamsForm.form.startTimeoutTip': '範囲 1–600、既定 30',
+  'upstreamsForm.form.stopGraceLabel': '終了猶予（秒）',
+  'upstreamsForm.form.stopGraceTip': '範囲 1–120、既定 5',
+  'upstreamsForm.form.autoRestartAria': '異常終了時の自動再起動を切り替え',
+  'upstreamsForm.form.autoRestartLabel': '異常時の自動再起動',
+  'upstreamsForm.form.maxRestartsPrefix': '最大',
+  'upstreamsForm.form.maxRestartsSuffix': '回',
+  'upstreamsForm.form.enableServiceLabel': 'このサービスを有効化',
+  'upstreamsForm.form.enableServiceTip':
+    '無効化すると実行を停止しツールを非表示にしますが、設定は保持されます',
+
+  'upstreamsForm.managed.dockerModeManaged': 'イメージ管理',
+  'upstreamsForm.managed.dockerModeAttach': '既存コンテナ',
+  'upstreamsForm.managed.dockerModeCompose': 'Compose 構成',
+  'upstreamsForm.managed.toggleLabel': 'Zevan でプロセス / コンテナを管理',
+  'upstreamsForm.managed.toggleTip':
+    'オンにするとローカルのプロセスやコンテナを自動起動・管理します。リモートや外部起動済みのサービスはオフのままで構いません',
+  'upstreamsForm.managed.toggleAria': 'Zevan でプロセスまたはコンテナを管理',
+  'upstreamsForm.managed.runtimeLabel': '実行環境',
+  'upstreamsForm.managed.idleTip':
+    '無通信タイムアウトで自動停止してリソースを解放。常時稼働はゲートウェイ起動時に開始します',
+  'upstreamsForm.managed.commandTip':
+    '1 行入力・貼り付けで引数を自動分割します。右側から複数行編集へ切り替え可能です',
+  'upstreamsForm.managed.dockerAccessLabel': 'コンテナ方式',
+  'upstreamsForm.managed.dockerAccessTip':
+    'イメージ管理：単一コンテナを自動作成；既存コンテナ：既存コンテナの起動/停止のみ実行；Compose 構成：複数コンテナを up -d / stop（ボリューム保持）。',
+  'upstreamsForm.managed.dockerAccessAria': 'Docker コンテナ方式',
+  'upstreamsForm.managed.dockerImageLabel': 'Docker イメージ',
+  'upstreamsForm.managed.dockerContainerNameLabel': 'コンテナ名',
+  'upstreamsForm.managed.dockerContainerNameTip': '空欄でサービス名から固定名を自動生成します',
+  'upstreamsForm.managed.dockerContainerNamePlaceholder': '任意（空欄で自動命名）',
+  'upstreamsForm.managed.dockerPortsLabel': 'ポート割り当て',
+  'upstreamsForm.managed.dockerPortsTip': '1 行につき 1 件。127.0.0.1 へのバインドを推奨します',
+  'upstreamsForm.managed.dockerVolumesLabel': 'ボリュームマウント',
+  'upstreamsForm.managed.dockerVolumesTip': `\${serviceDataDir}:/data と \${projectRoot}:/workspace に対応`,
+  'upstreamsForm.managed.attachContainerLabel': '既存コンテナ名または ID',
+  'upstreamsForm.managed.composeFilesLabel': 'Compose ファイル',
+  'upstreamsForm.managed.composeFilesTip':
+    '1 行につき 1 つの compose.yml パス。複数ファイルは順に上書き適用されます',
+  'upstreamsForm.managed.pickFilesBtn': 'ファイル選択',
+  'upstreamsForm.managed.composeProjectLabel': 'プロジェクト名',
+  'upstreamsForm.managed.composeProjectTip':
+    'docker compose -p に対応。空欄でファイル内の name または親ディレクトリ名を使用',
+  'upstreamsForm.managed.composeProjectPlaceholder': '空欄で自動判定',
+  'upstreamsForm.managed.composeEnvFileLabel': '環境ファイル (.env)',
+  'upstreamsForm.managed.composeEnvFileTip':
+    '--env-file に対応。空欄で compose と同階層の .env を読み込みます',
+  'upstreamsForm.managed.composeEnvFilePlaceholder': '任意（空欄で既定の .env）',
+  'upstreamsForm.managed.attachEnvNote':
+    '既存コンテナへの接続は start / stop のみ実行し、環境変数はコンテナ側で管理されます',
+  'upstreamsForm.managed.composeEnvNote':
+    'スリープ時は compose stop のみ実行しコンテナやボリュームは削除しません。環境変数は Compose と .env で管理されます',
+  'upstreamsForm.managed.envLabel': 'マネージド環境変数',
+  'upstreamsForm.managed.envTip': `管理対象のプロセスやコンテナに注入する環境変数。.env/JSON 貼り付け、\${serviceDataDir}、\${env:変数} に対応`,
+  'upstreamsForm.managed.preflightHeader': '環境事前チェックと起動コマンド確認',
+  'upstreamsForm.managed.preflightChecking': 'チェック中…',
+  'upstreamsForm.managed.preflightBtn': '事前チェック',
+  'upstreamsForm.managed.preflightOk': '環境と起動パラメータは利用可能です',
+  'upstreamsForm.managed.preflightFailedDefault': '環境事前チェックに失敗しました',
+  'upstreamsForm.managed.portBusy': 'ポート {port} は使用中',
+  'upstreamsForm.managed.portFree': 'ポート {port} は空き',
+  'upstreamsForm.managed.launchCommandLabel': '起動コマンド',
+  'upstreamsForm.managed.copiedCommandToast': '事前チェックの起動コマンドをコピーしました',
+  'upstreamsForm.managed.sleepBehavior': 'スリープ動作：{command}',
+  'upstreamsForm.managed.dataDir': 'データディレクトリ：{dir}',
+
+  'upstreamsForm.sheet.editAria': 'サービス {name} を編集',
+  'upstreamsForm.sheet.configModeAria': 'MCP 設定モード',
+  'upstreamsForm.sheet.tabForm': 'フォーム設定',
+  'upstreamsForm.sheet.tabJson': 'JSON 設定',
+  'upstreamsForm.sheet.smartPaste': 'スマート貼り付け',
+  'upstreamsForm.sheet.scopeLabel': 'スコープ',
+  'upstreamsForm.sheet.scopeTip':
+    'グローバルは常に表示。プロジェクト単位は /gateway のディレクトリ自動判定または専用 URL で公開されます',
+  'upstreamsForm.sheet.serviceNameLabel': 'サービス名',
+  'upstreamsForm.sheet.serviceNameTipJson':
+    'ツール名プレフィックス（名前__ツール名）、小文字英数字とハイフン（1〜16 文字）。空欄時は JSON 内の名前を使用',
+  'upstreamsForm.sheet.serviceNameTipForm':
+    'ツール名プレフィックス（名前__ツール名）、小文字英数字とハイフン（1〜16 文字）',
+  'upstreamsForm.sheet.deleteServiceBtn': 'サービスを削除',
+  'upstreamsForm.sheet.saveFailedBtn': '保存失敗',
+  'upstreamsForm.sheet.dirtyDotTip': '未保存の変更があります',
+  'upstreamsForm.sheet.saveConfigBtn': '設定を保存',
+  'upstreamsForm.sheet.discardTitle': '未保存の変更を破棄しますか？',
+  'upstreamsForm.sheet.discardDesc': '閉じると現在の編集内容は保存されません。',
+  'upstreamsForm.sheet.keepEditingBtn': '編集を続ける',
+  'upstreamsForm.sheet.discardConfirmBtn': '変更を破棄',
+  'upstreamsForm.sheet.deleteTitle': '{name} を削除',
+  'upstreamsForm.sheet.deleteDesc':
+    '削除すると実行中のインスタンスが停止され、旧設定は自動バックアップされます。',
+  'upstreamsForm.sheet.deleteConfirmBtn': '削除を確認',
+  'upstreamsForm.sheet.deletingBtn': '削除中…',
+
+  'upstreamsForm.actions.preflightPassedToast': 'マネージド環境の事前チェックに合格しました',
+  'upstreamsForm.actions.preflightFailedToast': 'マネージド環境の事前チェックに失敗しました',
+  'upstreamsForm.actions.preflightCheckHint': '起動コマンドとポート状態を確認してください',
+  'upstreamsForm.actions.preflightReqFailed': '事前チェックリクエストに失敗しました',
+  'upstreamsForm.actions.handshakePassed': 'ハンドシェイク成功 ({duration})',
+  'upstreamsForm.actions.detectedToolsOne': '{count} 個のツールを検出',
+  'upstreamsForm.actions.detectedToolsOther': '{count} 個のツールを検出',
+  'upstreamsForm.actions.testFailed': '接続テストに失敗しました',
+  'upstreamsForm.actions.testReqError': 'テストリクエストエラー',
+  'upstreamsForm.actions.savedProbing': '保存しました。バックグラウンドでツールを取得中…',
+  'upstreamsForm.actions.savedToast': '設定を保存しました',
+  'upstreamsForm.actions.saveFailedToast': '保存失敗',
+  'upstreamsForm.actions.deletedToast': 'サービス {name} を削除しました',
+  'upstreamsForm.actions.deleteFailedToast': '削除失敗',
+};

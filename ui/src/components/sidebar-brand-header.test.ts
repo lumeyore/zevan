@@ -1,47 +1,64 @@
-import {
-  type ComponentType,
-  createElement,
-  isValidElement,
-  type ReactElement,
-  type ReactNode,
-} from 'react';
+import { act, type ComponentType, createElement, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
-import { Tooltip, type TooltipProps, TooltipProvider } from '@/components/motion/tooltip';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_GATEWAY_URL,
   SIDEBAR_COLLAPSED_WIDTH_PX,
   SIDEBAR_EXPANDED_WIDTH_PX,
   SidebarBrandHeader,
+  type SidebarBrandHeaderProps,
 } from '@/components/sidebar-brand-header';
 import { searchCommands } from '@/lib/command-search';
+import { installMiniDom, type MiniElement } from '@/test-utils/mini-dom';
 
-const Provider = TooltipProvider as ComponentType<{ delay?: number; children?: ReactNode }>;
+const capturedTooltips: Array<{ content?: ReactNode; disabled?: boolean }> = [];
 
-/** 深度收集 React 元素树中符合断言的节点 */
-function collectElements(
-  node: ReactNode,
-  predicate: (el: ReactElement<Record<string, unknown>>) => boolean,
-  out: Array<ReactElement<Record<string, unknown>>> = [],
-): Array<ReactElement<Record<string, unknown>>> {
-  if (Array.isArray(node)) {
-    for (const item of node) {
-      collectElements(item, predicate, out);
-    }
-    return out;
-  }
-  if (!isValidElement(node)) return out;
-  const el = node as ReactElement<Record<string, unknown>>;
-  if (predicate(el)) {
-    out.push(el);
-  }
-  if ('children' in el.props) {
-    collectElements(el.props.children as ReactNode, predicate, out);
-  }
-  return out;
-}
+vi.mock('@/components/motion/tooltip', () => ({
+  TooltipProvider: ({ children }: { children?: ReactNode }) => children ?? null,
+  Tooltip: ({
+    content,
+    disabled,
+    children,
+  }: {
+    content?: ReactNode;
+    disabled?: boolean;
+    children?: ReactNode;
+  }) => {
+    capturedTooltips.push({ content, disabled });
+    return children ?? null;
+  },
+}));
+
+const Provider = (({ children }: { delay?: number; children?: ReactNode }) =>
+  children ?? null) as ComponentType<{ delay?: number; children?: ReactNode }>;
 
 describe('sidebar minimal brand header', () => {
+  const cleanups: Array<() => void> = [];
+
+  afterEach(() => {
+    while (cleanups.length > 0) cleanups.pop()?.();
+  });
+
+  function mountHeader(props: SidebarBrandHeaderProps): {
+    host: MiniElement;
+    tooltips: Array<{ content?: ReactNode; disabled?: boolean }>;
+  } {
+    capturedTooltips.length = 0;
+    const env = installMiniDom({ rafMode: 'noop', canvasContext: false });
+    const host = env.doc.createElement('div');
+    env.doc.body.appendChild(host);
+    const root = createRoot(host as unknown as HTMLElement);
+    cleanups.push(() => {
+      act(() => root.unmount());
+      env.cleanup();
+    });
+    act(() => {
+      root.render(createElement(SidebarBrandHeader, props));
+    });
+    return { host, tooltips: [...capturedTooltips] };
+  }
+
   it('renders frameless single-row header without endpoint text row in expanded state', () => {
     const html = renderToStaticMarkup(
       createElement(
@@ -110,7 +127,7 @@ describe('sidebar minimal brand header', () => {
 
   it('binds gateway url copy tooltip and click handler on status badge without drag interference', () => {
     const onCopyGatewayUrl = vi.fn();
-    const tree = SidebarBrandHeader({
+    const { host, tooltips } = mountHeader({
       collapsed: false,
       connected: true,
       gatewayUrl: DEFAULT_GATEWAY_URL,
@@ -119,23 +136,20 @@ describe('sidebar minimal brand header', () => {
       onCopyGatewayUrl,
     });
 
-    const tooltips = collectElements(tree, (el) => el.type === Tooltip) as Array<
-      ReactElement<TooltipProps>
-    >;
     expect(tooltips).toHaveLength(2);
-    expect(tooltips[0]?.props.disabled).toBe(true);
-    expect(tooltips[1]?.props.content).toBe(`${DEFAULT_GATEWAY_URL} · 点击复制`);
-    expect(tooltips[1]?.props.disabled).toBeUndefined();
+    expect(tooltips[0]?.disabled).toBe(true);
+    expect(tooltips[1]?.content).toBe(`${DEFAULT_GATEWAY_URL} · 点击复制`);
+    expect(tooltips[1]?.disabled).toBeUndefined();
 
-    const badges = collectElements(
-      tree,
-      (el) => el.type === 'button' && el.props['data-testid'] === 'sidebar-brand-status-badge',
+    const badge = host.findFirst(
+      (el) =>
+        el.tagName === 'BUTTON' && el.getAttribute('data-testid') === 'sidebar-brand-status-badge',
     );
-    const badge = badges[0];
-    expect(badge).toBeDefined();
-    expect(badge?.props['data-tauri-no-drag']).toBe(true);
-    if (!badge) throw new Error('missing status badge');
-    (badge.props.onClick as () => void)();
+    expect(badge).not.toBeNull();
+    expect(badge?.hasAttribute('data-tauri-no-drag')).toBe(true);
+    act(() => {
+      badge?.click();
+    });
     expect(onCopyGatewayUrl).toHaveBeenCalledTimes(1);
   });
 
@@ -160,7 +174,7 @@ describe('sidebar minimal brand header', () => {
     expect(html).toContain('data-testid="sidebar-brand-collapsed-copy"');
     expect(html).not.toContain('>Zevan<');
 
-    const connectedTree = SidebarBrandHeader({
+    const { host: connectedHost, tooltips: connectedTooltips } = mountHeader({
       collapsed: true,
       connected: true,
       gatewayUrl: DEFAULT_GATEWAY_URL,
@@ -168,25 +182,23 @@ describe('sidebar minimal brand header', () => {
       collapsedDotClassName: 'opacity-100',
       onCopyGatewayUrl,
     });
-    const connectedTooltips = collectElements(connectedTree, (el) => el.type === Tooltip) as Array<
-      ReactElement<TooltipProps>
-    >;
     expect(connectedTooltips).toHaveLength(1);
-    expect(connectedTooltips[0]?.props.disabled).toBe(false);
-    expect(connectedTooltips[0]?.props.content).toBe(`Zevan · 运行中 · ${DEFAULT_GATEWAY_URL}`);
+    expect(connectedTooltips[0]?.disabled).toBe(false);
+    expect(connectedTooltips[0]?.content).toBe(`Zevan · 运行中 · ${DEFAULT_GATEWAY_URL}`);
 
-    const collapsedButtons = collectElements(
-      connectedTree,
-      (el) => el.type === 'button' && el.props['data-testid'] === 'sidebar-brand-collapsed-copy',
+    const collapsedButton = connectedHost.findFirst(
+      (el) =>
+        el.tagName === 'BUTTON' &&
+        el.getAttribute('data-testid') === 'sidebar-brand-collapsed-copy',
     );
-    const collapsedButton = collapsedButtons[0];
-    expect(collapsedButton).toBeDefined();
-    expect(collapsedButton?.props['data-tauri-no-drag']).toBe(true);
-    if (!collapsedButton) throw new Error('missing collapsed copy button');
-    (collapsedButton.props.onClick as () => void)();
+    expect(collapsedButton).not.toBeNull();
+    expect(collapsedButton?.hasAttribute('data-tauri-no-drag')).toBe(true);
+    act(() => {
+      collapsedButton?.click();
+    });
     expect(onCopyGatewayUrl).toHaveBeenCalledTimes(1);
 
-    const disconnectedTree = SidebarBrandHeader({
+    const { tooltips: disconnectedTooltips } = mountHeader({
       collapsed: true,
       connected: false,
       gatewayUrl: DEFAULT_GATEWAY_URL,
@@ -194,11 +206,7 @@ describe('sidebar minimal brand header', () => {
       collapsedDotClassName: 'opacity-100',
       onCopyGatewayUrl: () => {},
     });
-    const disconnectedTooltips = collectElements(
-      disconnectedTree,
-      (el) => el.type === Tooltip,
-    ) as Array<ReactElement<TooltipProps>>;
-    expect(disconnectedTooltips[0]?.props.content).toBe('Zevan · 正在连接本地网关');
+    expect(disconnectedTooltips[0]?.content).toBe('Zevan · 正在连接本地网关');
   });
 
   it('matches copy gateway command across Chinese and English keywords', () => {

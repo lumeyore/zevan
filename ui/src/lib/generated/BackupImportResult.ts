@@ -3,6 +3,6 @@ import type { BackupDiffBucket } from "./BackupDiffBucket";
 import type { BackupMode } from "./BackupMode";
 
 /**
- * 导入接口响应结构
+ * Import API response payload.
  */
 export type BackupImportResult = { ok: boolean, mode: BackupMode, backupDir: string, global: BackupDiffBucket, projects: BackupDiffBucket, projectUpstreams: BackupDiffBucket, probedCount: number, };

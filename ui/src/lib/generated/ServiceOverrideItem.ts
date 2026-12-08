@@ -2,6 +2,6 @@
 import type { OverrideScopeType } from "./OverrideScopeType";
 
 /**
- * 服务级工具覆写列表条目
+ * Service-level tool override list item.
  */
 export type ServiceOverrideItem = { serviceId: string, originalToolName: string, scopeType: OverrideScopeType, scopeId: string | null, aliasSuffix: string | null, description: string | null, updatedAt: number, orphaned: boolean, };

@@ -1,4 +1,4 @@
-//! 调用日志筛选条件编译、关键词转义、状态分组计数与有界异步写入队列
+//! Call log filter compilation, LIKE escaping, status count aggregation, and bounded async write queue.
 
 use std::{
     collections::VecDeque,
@@ -18,10 +18,10 @@ use crate::error::{ZevanError, ZevanResult};
 
 use super::{CallRecord, CallStatus, MAX_CALL_FILTER_BIND_PARAMS, truncate_error_1kb};
 
-/// 调用审计异步写入队列容量上限
+/// Capacity limit of the asynchronous call audit write queue.
 pub(crate) const CALL_AUDIT_QUEUE_CAPACITY: usize = 2048;
 
-/// 待异步批量落库的调用审计记录
+/// Owned call audit record queued for batched asynchronous persistence.
 #[derive(Debug, Clone)]
 pub(crate) struct OwnedCallRecord {
     pub ts: i64,
@@ -42,7 +42,7 @@ pub(crate) struct OwnedCallRecord {
 }
 
 impl OwnedCallRecord {
-    /// 填充当前时间戳并截断过长错误文本
+    /// Populates a default timestamp and truncates overly long error messages.
     pub(crate) fn finalized(mut self) -> Self {
         if self.ts == 0 {
             self.ts = Utc::now().timestamp();
@@ -52,7 +52,7 @@ impl OwnedCallRecord {
     }
 }
 
-/// 有界调用审计异步缓冲队列
+/// Bounded asynchronous buffer queue for call audit records.
 pub(crate) struct CallAuditQueue {
     capacity: usize,
     pending: Mutex<VecDeque<OwnedCallRecord>>,
@@ -68,7 +68,7 @@ impl Default for CallAuditQueue {
 }
 
 impl CallAuditQueue {
-    /// 创建指定容量上限的调用审计队列
+    /// Creates a call audit queue with the given capacity limit.
     pub(crate) fn with_capacity(capacity: usize) -> Self {
         Self {
             capacity: capacity.max(1),
@@ -79,13 +79,15 @@ impl CallAuditQueue {
         }
     }
 
-    /// 非阻塞入队，超限时丢弃并计数
+    /// Enqueues a record without blocking, dropping and counting overflow when full.
     pub(crate) fn enqueue(&self, rec: OwnedCallRecord) -> bool {
         let mut guard = self.pending.lock();
         if guard.len() >= self.capacity {
             let dropped = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
             if dropped == 1 || dropped.is_multiple_of(100) {
-                tracing::warn!("调用审计写入队列已满（累计丢弃 {dropped} 条），跳过非关键审计落库");
+                tracing::warn!(
+                    "call audit write queue is full ({dropped} dropped total); skipping non-critical audit record"
+                );
             }
             return false;
         }
@@ -96,7 +98,7 @@ impl CallAuditQueue {
         true
     }
 
-    /// 一次性取出全部待落库调用记录
+    /// Drains all currently queued call records at once.
     pub(crate) fn drain(&self) -> Vec<OwnedCallRecord> {
         let mut guard = self.pending.lock();
         if guard.is_empty() {
@@ -107,7 +109,7 @@ impl CallAuditQueue {
         batch
     }
 
-    /// 丢弃尚未落库的调用记录并返回丢弃数量
+    /// Discards all unpersisted queued call records and returns the dropped count.
     pub(crate) fn clear(&self) -> usize {
         let mut guard = self.pending.lock();
         let count = guard.len();
@@ -116,24 +118,24 @@ impl CallAuditQueue {
         count
     }
 
-    /// 无锁判断缓冲队列是否为空
+    /// Returns whether the queue is empty without acquiring the mutex.
     pub(crate) fn is_empty(&self) -> bool {
         self.pending_len.load(Ordering::Acquire) == 0
     }
 
-    /// 返回新入队通知句柄
+    /// Returns the notification handle signaled when records are enqueued.
     pub(crate) fn notifier(&self) -> Arc<Notify> {
         self.notify.clone()
     }
 
-    /// 返回队列超限累计丢弃条数
+    /// Returns the cumulative count of records dropped due to queue overflow.
     #[cfg(test)]
     pub(crate) fn dropped_count(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
     }
 }
 
-/// 按状态分布计数直接派生总数，命中已知状态时免去额外 COUNT 查询
+/// Derives total count directly from status counts to avoid an extra COUNT query for known statuses.
 pub(super) fn resolve_total_from_status_counts(
     counts: &CallStatusCounts,
     status_filter: Option<&str>,
@@ -153,27 +155,27 @@ pub(super) fn resolve_total_from_status_counts(
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CallFilter {
-    /// 是否包含全局作用域调用记录
+    /// Include global-scope call records.
     pub include_global: bool,
-    /// 多选具名项目 ID 列表
+    /// Multi-select named project IDs.
     pub projects: Vec<String>,
-    /// 多选客户端匹配值列表
+    /// Multi-select client matching terms.
     pub clients: Vec<String>,
-    /// 多选上游服务名列表
+    /// Multi-select upstream service names.
     pub upstreams: Vec<String>,
     pub status: Option<String>,
-    /// 工具名、上游或报错关键词
+    /// Keyword matching tool name, upstream, or error message.
     pub keyword: Option<String>,
     pub since: Option<i64>,
     pub until: Option<i64>,
     pub page: Option<usize>,
     pub page_size: Option<usize>,
     pub limit: Option<usize>,
-    /// 排除的项目 ID 列表
+    /// Project IDs to exclude.
     pub excluded_projects: Vec<String>,
 }
 
-/// 调用日志各状态分组计数
+/// Per-status call count breakdown.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -203,7 +205,7 @@ pub(crate) struct CallPage {
     pub status_counts: CallStatusCounts,
 }
 
-/// 收集非空去重小写筛选词
+/// Collects non-empty deduplicated lowercase filter terms.
 pub(super) fn collect_normalized_terms(items: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for raw in items {
@@ -218,7 +220,7 @@ pub(super) fn collect_normalized_terms(items: &[String]) -> Vec<String> {
     out
 }
 
-/// 转义 SQL LIKE 通配符与转义符
+/// Escapes SQL LIKE wildcards and the escape character.
 fn escape_like_pattern(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
@@ -230,24 +232,24 @@ fn escape_like_pattern(raw: &str) -> String {
     out
 }
 
-/// 编译后的参数化 `calls` 查询条件与绑定值
+/// Compiled parameterized WHERE clause and bind values for querying `calls`.
 pub(super) struct CompiledCallWhere {
     pub(super) sql: String,
     pub(super) params: Vec<SqlValue>,
 }
 
 impl CompiledCallWhere {
-    /// 编译完整调用筛选子句
+    /// Compiles the full call filter WHERE clause.
     pub(super) fn from_filter(filter: &CallFilter) -> ZevanResult<Self> {
         Self::build(filter, true)
     }
 
-    /// 编译忽略状态条件的筛选子句
+    /// Compiles the call filter WHERE clause omitting the status predicate.
     pub(super) fn from_filter_without_status(filter: &CallFilter) -> ZevanResult<Self> {
         Self::build(filter, false)
     }
 
-    /// 按筛选器组装参数化 SQL 子句并校验绑定上限
+    /// Builds parameterized SQL clauses from a filter while enforcing the bind-parameter cap.
     fn build(filter: &CallFilter, include_status: bool) -> ZevanResult<Self> {
         let mut clauses: Vec<String> = Vec::new();
         let mut params: Vec<SqlValue> = Vec::new();
@@ -327,7 +329,7 @@ impl CompiledCallWhere {
 
         if params.len() > MAX_CALL_FILTER_BIND_PARAMS {
             return Err(ZevanError::Validation(format!(
-                "筛选条件过多，单次最多支持 {MAX_CALL_FILTER_BIND_PARAMS} 项"
+                "too many filter conditions ({MAX_CALL_FILTER_BIND_PARAMS} max per query)"
             )));
         }
 
@@ -339,7 +341,7 @@ impl CompiledCallWhere {
         Ok(Self { sql, params })
     }
 
-    /// 绑定文本列表并返回位置占位符串
+    /// Binds text values into SQL parameters and returns a positional placeholder list.
     pub(super) fn push_text_in(params: &mut Vec<SqlValue>, values: &[String]) -> String {
         let mut placeholders = Vec::with_capacity(values.len());
         for val in values {
@@ -350,7 +352,7 @@ impl CompiledCallWhere {
     }
 }
 
-/// 映射调用记录查询行
+/// Maps a SQLite row into a `CallRecord`.
 pub(super) fn map_call_record_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CallRecord> {
     Ok(CallRecord {
         id: r.get(0)?,
@@ -366,7 +368,7 @@ pub(super) fn map_call_record_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Cal
     })
 }
 
-/// 按非状态筛选条件统计调用状态分布
+/// Aggregates per-status call counts using all non-status filter predicates.
 pub(super) fn query_status_counts(
     conn: &Connection,
     filter: &CallFilter,
@@ -441,7 +443,7 @@ mod tests {
         insert("feishu", "send_msg", CallStatus::Blocked, Some("denied"));
         insert("feishu", "read_doc", CallStatus::Cancelled, None);
 
-        // 验证百分号字面转义不会误匹配其他工具
+        // Verify literal percent sign escaping does not match unrelated tools
         let pct_page = store
             .query_calls_page(&CallFilter {
                 keyword: Some("100%".into()),
@@ -451,7 +453,7 @@ mod tests {
         assert_eq!(pct_page.items.len(), 1);
         assert_eq!(pct_page.items[0].tool, "search_100%_code");
 
-        // 验证带 status 过滤时 status_counts 仍返回当前维度下全状态计数
+        // Verify status_counts still reports all statuses under the current scope when filtered by status
         let github_errors = store
             .query_calls_page(&CallFilter {
                 upstreams: vec!["github".into()],
@@ -467,7 +469,7 @@ mod tests {
         assert_eq!(github_errors.status_counts.blocked, 0);
         assert_eq!(github_errors.status_counts.cancelled, 0);
 
-        // 验证按报错文本关键词检索
+        // Verify keyword search matches error text
         let err_page = store
             .query_calls_page(&CallFilter {
                 keyword: Some("timeout".into()),

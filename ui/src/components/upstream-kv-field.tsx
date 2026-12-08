@@ -3,30 +3,33 @@ import { type ClipboardEvent, useEffect, useRef } from 'react';
 import { Button } from '@/components/ui/button';
 import { FieldError, Input } from '@/components/ui/input';
 import { FieldLabel, SHEET_FOCUS_RING } from '@/components/upstream-sheet-fields';
+import type { ResolvedLanguage } from '@/lib/api';
 import { parseKvInput } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
+import { translateForLocale } from '@/lib/locale-store';
 import { containsRedactedMarker, REDACTED_MASK } from '@/lib/redact';
 import { appToast, readClipboardText } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
 export interface KvRow {
-  // 行唯一标识
+  // Unique row identifier
   id: string;
-  // 键名
+  // Key name
   key: string;
-  // 真实值
+  // Raw value
   value: string;
-  // 来源为原配置脱敏敏感值且未改动
+  // Whether untouched redacted secret from original config
   maskedOriginal?: boolean;
-  // 脱敏展示文本
+  // Redacted display text
   maskedDisplay?: string;
 }
 
 export interface KvRowsMapResult {
-  // 解析后的键值对象
+  // Parsed key-value object
   map: Record<string, string>;
-  // 有效键值项数
+  // Valid key-value entry count
   count: number;
-  // 行内校验错误
+  // Inline validation error
   error: string | null;
 }
 
@@ -34,18 +37,18 @@ const TEMPLATE_REF_RE = /^\$\{[^}]+\}$/;
 
 let kvRowSeq = 0;
 
-/** 生成行级稳定唯一标识 */
+/** Generate a stable row-level unique identifier */
 export function nextKvRowId(): string {
   kvRowSeq += 1;
   return `kv-${kvRowSeq}`;
 }
 
-/** 判断键值文本是否为模板变量引用 */
+/** Check whether a value string is a template variable reference */
 export function isTemplateVariableRef(value: string): boolean {
   return TEMPLATE_REF_RE.test(value.trim());
 }
 
-/** 将后端键值表与脱敏副本转换为结构化编辑行 */
+/** Convert backend key-value map and redacted copy into structured edit rows */
 export function kvMapToRows(
   map?: Record<string, string>,
   redactedMap?: Record<string, string>,
@@ -65,7 +68,7 @@ export function kvMapToRows(
   });
 }
 
-/** 将草稿键值文本转换为结构化编辑行，并保留未改动脱敏占位符的原值 */
+/** Convert draft key-value text into structured rows while preserving untouched redacted secrets */
 export function kvTextToRows(
   raw: string,
   originalMap?: Record<string, string>,
@@ -107,11 +110,12 @@ export function kvTextToRows(
   });
 }
 
-/** 将结构化键值行汇总为提交对象并无损保留未改动脱敏原值 */
+/** Assemble structured key-value rows into submission object without losing untouched redacted secrets */
 export function kvRowsToMap(
   rows: readonly KvRow[],
   originalMap?: Record<string, string>,
   originalRedactedMap?: Record<string, string>,
+  locale?: ResolvedLanguage,
 ): KvRowsMapResult {
   const map: Record<string, string> = {};
   for (const row of rows) {
@@ -119,13 +123,25 @@ export function kvRowsToMap(
     const hasVal = row.value.length > 0;
     if (!key && !hasVal) continue;
     if (!key) {
-      return { map: {}, count: 0, error: '存在未填写键名的条目，请补全键名或删除该行' };
+      return {
+        map: {},
+        count: 0,
+        error: translateForLocale('upstreamsForm.kv.missingKey', undefined, locale),
+      };
     }
     if (/\s/.test(key)) {
-      return { map: {}, count: 0, error: `键名 "${key}" 不能包含空格` };
+      return {
+        map: {},
+        count: 0,
+        error: translateForLocale('upstreamsForm.kv.keyHasSpaces', { key }, locale),
+      };
     }
     if (Object.hasOwn(map, key)) {
-      return { map: {}, count: 0, error: `存在重复键名 "${key}"` };
+      return {
+        map: {},
+        count: 0,
+        error: translateForLocale('upstreamsForm.kv.duplicateKey', { key }, locale),
+      };
     }
 
     let resolvedVal = row.value;
@@ -141,7 +157,7 @@ export function kvRowsToMap(
   return { map, count: Object.keys(map).length, error: null };
 }
 
-/** 解析粘贴文本中的多行 .env、Header 或 JSON 对象 */
+/** Parse pasted multiline .env, Header, or JSON object text */
 export function parseKvPasteText(
   raw: string,
   targetField: 'key' | 'value' | 'button',
@@ -175,7 +191,7 @@ export function parseKvPasteText(
   return null;
 }
 
-/** 将粘贴解析出的键值条目合并进现有行列表 */
+/** Merge parsed pasted key-value entries into existing rows */
 export function mergeKvPasteIntoRows(
   rows: readonly KvRow[],
   rowIndex: number | null,
@@ -227,7 +243,7 @@ export interface KeyValueRowsFieldProps {
   onChange: (nextRows: KvRow[], markSecretsEdited?: boolean) => void;
 }
 
-/** 渲染结构化紧凑 Key/Value 键值行编辑器，支持批量粘贴与敏感值掩码保护 */
+/** Render compact structured key-value row editor with batch paste and secret masking */
 export function KeyValueRowsField({
   label,
   tip,
@@ -243,6 +259,7 @@ export function KeyValueRowsField({
   onToggleSecrets,
   onChange,
 }: KeyValueRowsFieldProps) {
+  const { t, plural } = useI18n();
   const keyInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
   const pendingFocusIdRef = useRef<string | null>(null);
 
@@ -316,7 +333,16 @@ export function KeyValueRowsField({
     const next = mergeKvPasteIntoRows(rows, index, entries);
     onChange(next, true);
     if (entries.length > 1) {
-      appToast.success(`已自动拆分填充 ${entries.length} 项${label}`);
+      appToast.success(
+        plural(
+          entries.length,
+          {
+            one: t('upstreamsForm.kv.splitFilledOne'),
+            other: t('upstreamsForm.kv.splitFilledOther'),
+          },
+          { count: entries.length, label },
+        ),
+      );
     }
   };
 
@@ -325,11 +351,20 @@ export function KeyValueRowsField({
     if (!raw) return;
     const entries = parseKvPasteText(raw, 'button', '');
     if (!entries) {
-      appToast.error(`剪贴板中未识别到有效${label}（支持 KEY=VAL 或 JSON 对象）`);
+      appToast.error(t('upstreamsForm.kv.pasteInvalid', { label }));
       return;
     }
     onChange(mergeKvPasteIntoRows(rows, null, entries), true);
-    appToast.success(`已填充 ${entries.length} 项${label}`);
+    appToast.success(
+      plural(
+        entries.length,
+        {
+          one: t('upstreamsForm.kv.pastedOne'),
+          other: t('upstreamsForm.kv.pastedOther'),
+        },
+        { count: entries.length, label },
+      ),
+    );
   };
 
   return (
@@ -353,7 +388,7 @@ export function KeyValueRowsField({
               className="h-6 rounded-[6px] px-1.5 text-[0.6875rem]"
             >
               {showSecrets ? <EyeSlash className="size-3.5" /> : <Eye className="size-3.5" />}
-              {showSecrets ? '遮罩' : '明文'}
+              {showSecrets ? t('upstreamsForm.kv.maskBtn') : t('upstreamsForm.kv.plaintextBtn')}
             </Button>
           )}
           <Button
@@ -364,7 +399,7 @@ export function KeyValueRowsField({
             className="h-6 rounded-[6px] px-1.5 text-[0.6875rem]"
           >
             <FileText className="size-3.5" />
-            粘贴
+            {t('upstreamsForm.kv.pasteBtn')}
           </Button>
         </div>
       </div>
@@ -395,7 +430,7 @@ export function KeyValueRowsField({
                   }}
                   value={row.key}
                   readOnly={isMasked}
-                  aria-label={`${label} 键名 ${idx + 1}`}
+                  aria-label={t('upstreamsForm.kv.keyInputAria', { label, index: idx + 1 })}
                   placeholder={keyPlaceholder}
                   onPaste={isMasked ? undefined : (e) => handleRowPaste(idx, 'key', e)}
                   onChange={
@@ -409,8 +444,8 @@ export function KeyValueRowsField({
                 <Input
                   value={isMasked ? maskedText : row.value}
                   readOnly={isMasked}
-                  aria-label={`${label} 值 ${idx + 1}`}
-                  title={isMasked ? '点击右上角「明文」查看或编辑敏感值' : undefined}
+                  aria-label={t('upstreamsForm.kv.valueInputAria', { label, index: idx + 1 })}
+                  title={isMasked ? t('upstreamsForm.kv.maskedValueTip') : undefined}
                   placeholder={valuePlaceholder}
                   onPaste={isMasked ? undefined : (e) => handleRowPaste(idx, 'value', e)}
                   onChange={
@@ -423,7 +458,7 @@ export function KeyValueRowsField({
                 />
                 <button
                   type="button"
-                  aria-label={`删除${label}第 ${idx + 1} 行`}
+                  aria-label={t('upstreamsForm.kv.deleteRowAria', { label, index: idx + 1 })}
                   onClick={() => handleRemoveRow(idx)}
                   className={cn(
                     'grid size-7 shrink-0 place-items-center rounded-[6px] text-ink-3 transition-colors hover:bg-destructive/10 hover:text-destructive cursor-pointer',

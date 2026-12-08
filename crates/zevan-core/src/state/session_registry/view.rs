@@ -1,4 +1,4 @@
-//! 项目改名迁移及自动路由切项写回原语，不依赖同级状态子模块
+//! Project rename migration and auto-routing project switch write-back primitives.
 
 use std::{
     sync::{
@@ -18,7 +18,7 @@ use super::{
     build_inline_session_id, canonical_client_identity,
 };
 
-/// 自动切项写回结果
+/// Result of an auto-routing project switch.
 pub(crate) struct AutoSwitchOutcome {
     pub handles: AutoSessionNotifyHandles,
     pub created_inline_id: Option<String>,
@@ -26,7 +26,7 @@ pub(crate) struct AutoSwitchOutcome {
     pub cleared_pending: bool,
 }
 
-/// 构造无状态内联会话对象
+/// Constructs a stateless inline session record.
 pub(super) fn make_inline_session(
     reg: SessionRegistration,
     now_ts: i64,
@@ -59,14 +59,14 @@ pub(super) fn make_inline_session(
     }
 }
 
-/// 自动路由切项后的通知句柄集合
+/// Notification handles collected after an auto-routing project switch.
 #[derive(Default)]
 pub struct AutoSessionNotifyHandles {
     pub peers: Vec<Peer<RoleServer>>,
     pub subscription_sinks: Vec<SubscriptionSink>,
 }
 
-/// 自动项目路由切项调用上下文
+/// Parameters for switching the active project of an auto-routing session.
 pub struct AutoProjectSwitchParams<'a> {
     pub session_id: &'a str,
     pub agent: &'a str,
@@ -76,7 +76,7 @@ pub struct AutoProjectSwitchParams<'a> {
     pub new_view: Arc<SessionView>,
 }
 
-/// 切换自动路由会话与长流项目绑定
+/// Switches the active project binding of an auto-routing session and its streams.
 pub(super) fn set_auto_session_project(
     reg: &SessionRegistry,
     params: AutoProjectSwitchParams<'_>,
@@ -203,7 +203,7 @@ pub(super) fn set_auto_session_project(
     }
 }
 
-/// 项目改名时迁移会话、长流与近期活跃记录中的项目 ID
+/// Migrates project IDs across sessions, streams, and recent activity after a project rename.
 pub(super) fn migrate_renamed_project(reg: &SessionRegistry, old_id: &str, new_id: &str) {
     {
         let rename_epoch = reg.next_view_epoch();
@@ -380,7 +380,7 @@ mod tests {
         let view_1 = build_session_view_for_context(&snap, &store, None, "claude-code", true);
         let json_1 = serde_json::to_string(&view_1.tools).unwrap();
 
-        // 模拟第三方上游休眠唤醒后返回颠倒顺序的工具列表与 Schema 键序
+        // Simulate a third-party upstream returning reversed tool and schema key order after waking
         let t_a_2 = Tool::new(
             "alpha_get",
             "get alpha",
@@ -424,7 +424,7 @@ mod tests {
                 "glob-svc__zeta_list"
             ]
         );
-        // 核对嵌套 properties 键按字母序排列
+        // Verify nested properties keys are sorted alphabetically
         let alpha_tool = &view_2.tools[2];
         let props = alpha_tool
             .input_schema
@@ -446,7 +446,7 @@ mod tests {
             .into_owned();
         let empty_schema = Arc::new(Map::new());
 
-        // 构造超过 6 个工具，确保示例截断且高频调用会改变新建会话的示例顺序
+        // Create more than 6 tools so sample truncation applies and frequency shifts fresh session order
         let tools: Vec<Tool> = [
             "query_a",
             "search_b",
@@ -499,7 +499,7 @@ mod tests {
             initial_view,
         );
 
-        // 写入大量 drop_legacy 近期调用，改变 30 天频次排序
+        // Record many recent drop_legacy calls to shift the 30-day frequency ranking
         for _ in 0..8 {
             store
                 .record_call(&NewCallRecord {
@@ -521,7 +521,7 @@ mod tests {
                 .unwrap();
         }
 
-        // 在线会话重算必须冻结原 project_index 文案且不触发 list_changed
+        // Active session recomputation must freeze the original project_index without triggering list_changed
         let updates =
             prepare_recompute_updates(collect_recompute_inputs(&reg, &snap), &snap, &store);
         assert_eq!(updates.len(), 1);
@@ -535,7 +535,7 @@ mod tests {
             .unwrap();
         assert_eq!(recomputed_desc, initial_desc);
 
-        // 新建会话应感知最新 30 天高频调用并包含 drop_legacy
+        // Fresh sessions observe the updated 30-day call frequencies and include drop_legacy
         let fresh_view = build_session_view_for_context(&snap, &store, None, "claude-code", true);
         let fresh_desc = fresh_view
             .tools
@@ -545,7 +545,7 @@ mod tests {
             .unwrap();
         assert!(fresh_desc.contains("drop_legacy"));
 
-        // 项目描述真实变化时，在线会话必须解冻并刷新 project_index 且标记 changed
+        // Genuine project description edits unfreeze and refresh project_index with changed=true
         let mut updated_proj = pdoc.data.clone();
         updated_proj.description = Some("核心风控与数据检索".into());
         save_versioned_json(
@@ -615,7 +615,7 @@ mod tests {
             initial_view,
         );
 
-        // 模拟离线服务恢复但重新拉取的工具一字未变：绝不强推 list_changed
+        // Simulate an offline service recovering with identical tools: must not emit list_changed
         store
             .upsert_catalog(&CatalogEntry {
                 fingerprint: fp.clone(),
@@ -632,7 +632,7 @@ mod tests {
         assert_eq!(unchanged.len(), 1);
         assert!(!unchanged[0].changed);
 
-        // 恢复后目录真实新增工具时：必须标记 changed 推送 list_changed
+        // When recovery genuinely adds a new tool: must mark changed and emit list_changed
         store
             .upsert_catalog(&CatalogEntry {
                 fingerprint: fp,

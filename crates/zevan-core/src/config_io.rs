@@ -1,11 +1,17 @@
-//! 配置文件版本化读写、高版本只读拦截、备份滚动与原子落盘
+//! Versioned config file I/O, newer-schema read-only guards, backup rotation, and atomic writes.
 
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
+    sync::{
+        Arc, LazyLock, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use chrono::Utc;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -19,7 +25,48 @@ use crate::{
 
 const MAX_BACKUPS_PER_FILE: usize = 20;
 
-/// 校验修订号、保留 20 份备份并原子写回配置
+static PATH_LOCKS: LazyLock<Mutex<HashMap<String, Weak<Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static BACKUP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Normalizes a filesystem path into a canonical per-path mutex key.
+fn normalize_path_lock_key(path: &Path) -> String {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| {
+        if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+            && let Ok(canon_parent) = fs::canonicalize(parent)
+        {
+            canon_parent.join(name)
+        } else {
+            path.to_path_buf()
+        }
+    });
+    let raw = resolved.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let normalized = stripped.replace('\\', "/");
+    if cfg!(windows) {
+        normalized.to_ascii_lowercase()
+    } else {
+        normalized
+    }
+}
+
+fn acquire_path_lock_by_key(key: String) -> Arc<Mutex<()>> {
+    let mut map = PATH_LOCKS.lock();
+    map.retain(|_, weak| weak.strong_count() > 0);
+    if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+        return existing;
+    }
+    let lock = Arc::new(Mutex::new(()));
+    map.insert(key, Arc::downgrade(&lock));
+    lock
+}
+
+/// Acquires the in-process mutex for a normalized filesystem path without retaining dead entries.
+pub(crate) fn acquire_path_lock(path: &Path) -> Arc<Mutex<()>> {
+    acquire_path_lock_by_key(normalize_path_lock_key(path))
+}
+
+/// Verifies revision, rotates up to 20 backups, and atomically writes config JSON.
 pub fn save_versioned_json<T: Serialize>(
     target: &Path,
     backups_dir: &Path,
@@ -27,6 +74,9 @@ pub fn save_versioned_json<T: Serialize>(
     expected_revision: Option<&str>,
     value: &T,
 ) -> ZevanResult<String> {
+    let target_lock = acquire_path_lock(target);
+    let _guard = target_lock.lock();
+
     if target.exists() {
         let current_bytes = fs::read(target)?;
         check_disk_schema_writable(target, &current_bytes)?;
@@ -47,7 +97,7 @@ pub fn save_versioned_json<T: Serialize>(
     Ok(sha256_hex(&serialized))
 }
 
-/// 重命名并保存项目配置文件
+/// Renames and atomically saves a project configuration file.
 pub(crate) fn rename_and_save_project_json<T: Serialize>(
     old_target: &Path,
     new_target: &Path,
@@ -57,9 +107,27 @@ pub(crate) fn rename_and_save_project_json<T: Serialize>(
     expected_revision: Option<&str>,
     value: &T,
 ) -> ZevanResult<String> {
+    let old_key = normalize_path_lock_key(old_target);
+    let new_key = normalize_path_lock_key(new_target);
+    let (first_lock, second_lock) = if old_key == new_key {
+        (acquire_path_lock_by_key(old_key), None)
+    } else if old_key < new_key {
+        (
+            acquire_path_lock_by_key(old_key),
+            Some(acquire_path_lock_by_key(new_key)),
+        )
+    } else {
+        (
+            acquire_path_lock_by_key(new_key),
+            Some(acquire_path_lock_by_key(old_key)),
+        )
+    };
+    let _first_guard = first_lock.lock();
+    let _second_guard = second_lock.as_ref().map(|lock| lock.lock());
+
     if !old_target.exists() {
         return Err(ZevanError::NotFound(format!(
-            "项目 `{old_project_id}` 不存在"
+            "project `{old_project_id}` not found"
         )));
     }
     let current_bytes = fs::read(old_target)?;
@@ -75,7 +143,7 @@ pub(crate) fn rename_and_save_project_json<T: Serialize>(
         old_project_id != new_project_id && old_project_id.eq_ignore_ascii_case(new_project_id);
     if !case_only_rename && new_target.exists() {
         return Err(ZevanError::Conflict(format!(
-            "项目 ID `{new_project_id}` 已存在"
+            "project ID `{new_project_id}` already exists"
         )));
     }
 
@@ -93,7 +161,7 @@ pub(crate) fn rename_and_save_project_json<T: Serialize>(
         fs::create_dir_all(parent)?;
     }
 
-    // 临时文件名含 `.tmp.`，配置监听器据此忽略
+    // Temp filename contains `.tmp.` so the config watcher ignores it
     let new_tmp = new_target.with_file_name(format!(
         ".{new_project_id}.rename.tmp.{}",
         uuid::Uuid::new_v4()
@@ -129,15 +197,20 @@ pub(crate) fn rename_and_save_project_json<T: Serialize>(
     Ok(new_rev)
 }
 
-/// 校验修订号与版本闸并备份删除项目配置文件
+/// Verifies revision and schema guard, backs up, and deletes a project manifest file.
 pub(crate) fn delete_project_file(
     target: &Path,
     backups_dir: &Path,
     project_id: &str,
     expected_revision: Option<&str>,
 ) -> ZevanResult<()> {
+    let target_lock = acquire_path_lock(target);
+    let _guard = target_lock.lock();
+
     if !target.exists() {
-        return Err(ZevanError::NotFound(format!("项目 `{project_id}` 不存在")));
+        return Err(ZevanError::NotFound(format!(
+            "project `{project_id}` not found"
+        )));
     }
     let current_bytes = fs::read(target)?;
     check_disk_schema_writable(target, &current_bytes)?;
@@ -156,11 +229,11 @@ pub(crate) fn delete_project_file(
     Ok(())
 }
 
-/// 读取 JSON 对象顶层 schemaVersion，字段缺失按 1 处理
+/// Reads top-level `schemaVersion` from a JSON object, defaulting to 1 when omitted.
 pub(crate) fn extract_schema_version(raw: &serde_json::Value, path: &Path) -> ZevanResult<u32> {
     let Some(obj) = raw.as_object() else {
         return Err(ZevanError::Validation(format!(
-            "配置文件根节点必须为 JSON 对象 ({})",
+            "config root must be a JSON object ({})",
             path.display()
         )));
     };
@@ -169,16 +242,19 @@ pub(crate) fn extract_schema_version(raw: &serde_json::Value, path: &Path) -> Ze
         Some(val) => {
             let Some(n) = val.as_u64() else {
                 return Err(ZevanError::Validation(format!(
-                    "配置文件 schemaVersion 必须为正整数 ({})",
+                    "config schemaVersion must be a positive integer ({})",
                     path.display()
                 )));
             };
             let ver = u32::try_from(n).map_err(|_| {
-                ZevanError::Validation(format!("配置文件 schemaVersion 越界 ({})", path.display()))
+                ZevanError::Validation(format!(
+                    "config schemaVersion out of range ({})",
+                    path.display()
+                ))
             })?;
             if ver == 0 {
                 return Err(ZevanError::Validation(format!(
-                    "配置文件 schemaVersion 必须大于 0 ({})",
+                    "config schemaVersion must be greater than 0 ({})",
                     path.display()
                 )));
             }
@@ -187,7 +263,7 @@ pub(crate) fn extract_schema_version(raw: &serde_json::Value, path: &Path) -> Ze
     }
 }
 
-/// 拦截对高于当前支持版本配置文件的写回操作
+/// Blocks writes to config files whose on-disk schema version exceeds what this binary supports.
 fn check_disk_schema_writable(target: &Path, bytes: &[u8]) -> ZevanResult<()> {
     let file_name = target.file_name().and_then(|s| s.to_str());
     let is_project_file = target
@@ -215,13 +291,13 @@ fn check_disk_schema_writable(target: &Path, bytes: &[u8]) -> ZevanResult<()> {
         && disk_ver > max_ver
     {
         return Err(ZevanError::ConfigNewerVersion(format!(
-            "{display_label} 版本 v{disk_ver} 高于当前程序支持版本 v{max_ver}"
+            "{display_label} version v{disk_ver} is newer than supported v{max_ver}"
         )));
     }
     Ok(())
 }
 
-/// 按目标版本顺序执行 JSON 值迁移并写回目标 schemaVersion
+/// Runs sequential JSON value migrations and writes the target `schemaVersion`.
 pub(crate) fn run_value_migrations(
     raw: &mut serde_json::Value,
     version: u32,
@@ -243,7 +319,7 @@ pub(crate) fn run_value_migrations(
     }
 }
 
-/// 按 schemaVersion 依次执行迁移并反序列化配置对象
+/// Applies schema migrations in order and deserializes the configuration object.
 pub(crate) fn apply_schema_migrations(
     raw: &mut serde_json::Value,
     path: &Path,
@@ -258,13 +334,13 @@ pub(crate) fn apply_schema_migrations(
             path = %path.display(),
             file_version = version,
             supported_version = current_version,
-            "配置文件版本高于当前程序支持版本，将以只读保护模式运行并拒绝保存"
+            "config schema version is newer than supported; running in read-only mode and refusing writes"
         );
     }
     Ok(version)
 }
 
-/// 读取并按需迁移带 schemaVersion 的 JSON 配置文件
+/// Reads and migrates a schema-versioned JSON configuration file.
 pub(crate) fn read_schema_versioned_json<T: for<'de> Deserialize<'de>>(
     path: &Path,
     current_version: u32,
@@ -273,20 +349,26 @@ pub(crate) fn read_schema_versioned_json<T: for<'de> Deserialize<'de>>(
     let bytes = fs::read(path)?;
     let rev = sha256_hex(&bytes);
     let text = std::str::from_utf8(&bytes).map_err(|e| {
-        ZevanError::Validation(format!("文件不是合法 UTF-8 ({}): {e}", path.display()))
+        ZevanError::Validation(format!("file is not valid UTF-8 ({}): {e}", path.display()))
     })?;
     let without_bom = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut raw: serde_json::Value = serde_json::from_str(without_bom).map_err(|e| {
-        ZevanError::Validation(format!("解析配置文件失败 ({}): {e}", path.display()))
+        ZevanError::Validation(format!(
+            "failed to parse config file ({}): {e}",
+            path.display()
+        ))
     })?;
     apply_schema_migrations(&mut raw, path, current_version, migrations)?;
     let parsed: T = serde_json::from_value(raw).map_err(|e| {
-        ZevanError::Validation(format!("解析配置文件失败 ({}): {e}", path.display()))
+        ZevanError::Validation(format!(
+            "failed to parse config file ({}): {e}",
+            path.display()
+        ))
     })?;
     Ok((parsed, rev))
 }
 
-/// 解析原子写入最终文件路径
+/// Resolves the final target path for atomic writes, following symlinks.
 fn resolve_atomic_write_target(target: &Path) -> ZevanResult<PathBuf> {
     let mut current = target.to_path_buf();
     for _ in 0..16 {
@@ -310,12 +392,12 @@ fn resolve_atomic_write_target(target: &Path) -> ZevanResult<PathBuf> {
         }
     }
     Err(ZevanError::Validation(format!(
-        "目标路径存在过深或循环符号链接: {}",
+        "target path has overly deep or cyclic symlinks: {}",
         target.display()
     )))
 }
 
-/// 以私密权限创建新文件并同步落盘
+/// Creates a new file with private permissions and fsyncs its contents.
 fn write_private_new_file(path: &Path, bytes: &[u8], final_mode: Option<u32>) -> ZevanResult<()> {
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create_new(true);
@@ -348,7 +430,7 @@ fn write_private_new_file(path: &Path, bytes: &[u8], final_mode: Option<u32>) ->
     Ok(())
 }
 
-/// 原子写入文件内容并同步落盘
+/// Atomically writes file bytes and fsyncs to disk.
 pub(crate) fn atomic_write(target: &Path, bytes: &[u8]) -> ZevanResult<()> {
     let effective_target = resolve_atomic_write_target(target)?;
     if let Some(parent) = effective_target.parent()
@@ -395,10 +477,11 @@ fn create_backup(backups_dir: &Path, prefix: &str, content: &[u8]) -> ZevanResul
         let _ = fs::set_permissions(backups_dir, fs::Permissions::from_mode(0o700));
     }
     let ts = Utc::now().format("%Y%m%dT%H%M%S%.3fZ");
-    let file_name = format!("{prefix}.{ts}.json");
+    let seq = BACKUP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = format!("{prefix}.{ts}-{seq:08}.json");
     atomic_write(&backups_dir.join(file_name), content)?;
 
-    // 每个逻辑文件只保留最近 20 份备份
+    // Retain only the 20 most recent backups per logical file
     let match_prefix = format!("{prefix}.");
     let mut matched: Vec<PathBuf> = fs::read_dir(backups_dir)?
         .filter_map(Result::ok)
@@ -417,4 +500,113 @@ fn create_backup(backups_dir: &Path, prefix: &str, content: &[u8]) -> ZevanResul
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Barrier;
+
+    use super::*;
+
+    #[test]
+    fn concurrent_save_versioned_json_same_revision_allows_only_one_winner() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("config.json");
+        let backups = dir.path().join("backups");
+
+        let rev0 = save_versioned_json(
+            &target,
+            &backups,
+            "config",
+            None,
+            &serde_json::json!({"schemaVersion": 1, "step": 0}),
+        )
+        .unwrap();
+
+        let barrier = Arc::new(Barrier::new(2));
+        let mut handles = Vec::new();
+        for step in [1u32, 2u32] {
+            let b = Arc::clone(&barrier);
+            let t = target.clone();
+            let bk = backups.clone();
+            let r = rev0.clone();
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                save_versioned_json(
+                    &t,
+                    &bk,
+                    "config",
+                    Some(&r),
+                    &serde_json::json!({"schemaVersion": 1, "step": step}),
+                )
+            }));
+        }
+
+        let results: Vec<ZevanResult<String>> = handles
+            .into_iter()
+            .map(|h| h.join().expect("writer thread panicked"))
+            .collect();
+        let ok_revs: Vec<&str> = results
+            .iter()
+            .filter_map(|r| r.as_ref().ok().map(String::as_str))
+            .collect();
+        let conflicts = results
+            .iter()
+            .filter(|r| matches!(r, Err(ZevanError::RevisionConflict)))
+            .count();
+
+        assert_eq!(ok_revs.len(), 1, "exactly one concurrent writer must win");
+        assert_eq!(conflicts, 1, "second concurrent writer must hit conflict");
+        assert_eq!(sha256_hex(&fs::read(&target).unwrap()), ok_revs[0]);
+    }
+
+    #[test]
+    fn rapid_backups_never_collide_and_rotate_to_retention_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let backups = dir.path().join("backups");
+
+        create_backup(&backups, "config", b"{\"v\":1}\n").unwrap();
+        create_backup(&backups, "config", b"{\"v\":2}\n").unwrap();
+
+        let names_after_two: Vec<String> = fs::read_dir(&backups)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names_after_two.len(),
+            2,
+            "back-to-back backups in the same millisecond must keep distinct files"
+        );
+
+        for i in 3..=25u32 {
+            create_backup(&backups, "config", format!("{{\"v\":{i}}}\n").as_bytes()).unwrap();
+        }
+        let mut remaining: Vec<PathBuf> = fs::read_dir(&backups)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .collect();
+        remaining.sort();
+        assert_eq!(remaining.len(), MAX_BACKUPS_PER_FILE);
+        assert_eq!(
+            fs::read_to_string(remaining.last().unwrap()).unwrap(),
+            "{\"v\":25}\n"
+        );
+    }
+
+    #[test]
+    fn path_lock_table_reclaims_released_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let ephemeral = dir.path().join("ephemeral-project.json");
+        let key = normalize_path_lock_key(&ephemeral);
+        {
+            let lock = acquire_path_lock(&ephemeral);
+            let _guard = lock.lock();
+            assert!(PATH_LOCKS.lock().contains_key(&key));
+        }
+        // Acquiring any lock sweeps dropped weak entries
+        let _other = acquire_path_lock(&dir.path().join("other.json"));
+        assert!(!PATH_LOCKS.lock().contains_key(&key));
+    }
 }

@@ -1,4 +1,4 @@
-//! 上游服务与工具覆写接口响应 DTO
+//! Response and request DTOs for upstream services and tool overrides.
 
 use serde::Serialize;
 #[cfg(test)]
@@ -18,7 +18,7 @@ use crate::{
 
 use super::{CallRecordDto, UpstreamHealth, UpstreamStatus};
 
-/// 上游服务列表摘要条目
+/// Summary item in the upstream services list.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -52,7 +52,7 @@ pub(crate) struct UpstreamSummary {
     pub definition: UpstreamDef,
 }
 
-/// 上游列表接口响应
+/// Response for listing upstream services.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -61,7 +61,7 @@ pub(crate) struct UpstreamsListResponse {
     pub items: Vec<UpstreamSummary>,
 }
 
-/// 上游详情单工具条目
+/// Single tool entry in upstream detail responses.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -90,7 +90,7 @@ pub(crate) struct UpstreamToolItem {
     pub failed_7d: i64,
 }
 
-/// 上游使用位置与近七天调用分布
+/// Upstream usage locations and 7-day call breakdown.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -101,7 +101,7 @@ pub(crate) struct UpstreamWhereUsed {
     pub actual_calls_7d: Vec<UsageGroupRow>,
 }
 
-/// 单个上游详情接口响应
+/// Response for fetching a single upstream's details.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -128,7 +128,7 @@ pub(crate) struct UpstreamDetail {
     pub recent_errors: Vec<CallRecordDto>,
 }
 
-/// 创建或更新上游响应
+/// Response for creating or updating an upstream.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -138,7 +138,7 @@ pub(crate) struct SaveUpstreamResponse {
     pub auto_probing: bool,
 }
 
-/// 删除上游响应
+/// Response for deleting an upstream.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -147,7 +147,7 @@ pub(crate) struct DeleteUpstreamResponse {
     pub revision: String,
 }
 
-/// 上游运行日志查询响应
+/// Response for querying upstream runtime logs.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -160,7 +160,7 @@ pub(crate) struct UpstreamLogsResponse {
     pub capacity: usize,
 }
 
-/// 清空上游运行日志响应
+/// Response for clearing upstream runtime logs.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -170,7 +170,7 @@ pub(crate) struct ClearUpstreamLogsResponse {
     pub name: String,
 }
 
-/// 上游生命周期启停休眠操作响应
+/// Response for upstream lifecycle start, stop, or sleep actions.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -186,7 +186,7 @@ pub(crate) struct UpstreamLifecycleActionResponse {
     pub was_running: Option<bool>,
 }
 
-/// 一键休眠全部上游响应
+/// Response for putting all running upstreams to sleep.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -195,7 +195,7 @@ pub(crate) struct SleepAllUpstreamsResponse {
     pub slept_count: usize,
 }
 
-/// 管理端单工具试运行响应
+/// Response for admin single-tool playground execution.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(TS), ts(rename = "CallUpstreamToolResult"))]
@@ -219,7 +219,7 @@ pub(crate) struct PlaygroundToolCallResponse {
     pub error: Option<String>,
 }
 
-/// 运行中上游实例列表响应
+/// Response for listing running upstream instances.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -227,7 +227,7 @@ pub(crate) struct InstancesListResponse {
     pub items: Vec<InstanceInfoDto>,
 }
 
-/// 单工具覆写解析上下文视图
+/// Resolution context view for a single tool override.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -235,7 +235,7 @@ pub(crate) struct ToolOverrideContextView {
     pub client_id: Option<String>,
 }
 
-/// 单工具覆写对应的上游原始定义视图
+/// Raw upstream tool definition view for a tool override.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -245,7 +245,7 @@ pub(crate) struct ToolOverrideUpstreamView {
     pub estimated_tokens: usize,
 }
 
-/// 单工具作用域覆写分组视图
+/// Scoped override group view for a single tool.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -254,7 +254,7 @@ pub(crate) struct ToolOverrideScopesView {
     pub clients: Vec<ToolOverrideRecord>,
 }
 
-/// 单工具覆写详情接口响应
+/// Response for fetching override details of a single tool.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -271,7 +271,7 @@ pub(crate) struct ToolOverridesDetailResponse {
     pub effective: ResolvedToolOverride,
 }
 
-/// 保存单条工具覆写响应
+/// Response for saving a tool override.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -283,7 +283,7 @@ pub(crate) struct UpsertToolOverrideResponse {
     pub effective: ResolvedToolOverride,
 }
 
-/// 删除或清理工具覆写响应
+/// Response for deleting or cleaning tool overrides.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -293,7 +293,7 @@ pub(crate) struct RemovedOverridesResponse {
     pub revision: String,
 }
 
-/// 工具覆写实时预览响应
+/// Response for real-time tool override preview.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -306,7 +306,7 @@ pub(crate) struct PreviewToolOverrideResponse {
     pub delta_from_upstream: isize,
 }
 
-/// 服务级工具覆写列表条目
+/// Service-level tool override list item.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -322,7 +322,7 @@ pub(crate) struct ServiceOverrideItem {
     pub orphaned: bool,
 }
 
-/// 服务下全部工具覆写列表响应
+/// Response for listing all tool overrides under a service.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -333,7 +333,7 @@ pub(crate) struct ServiceOverridesListResponse {
     pub items: Vec<ServiceOverrideItem>,
 }
 
-/// 一键休眠全部上游请求体
+/// Request body for putting all running upstreams to sleep.
 #[derive(Default, serde::Deserialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -342,14 +342,14 @@ pub(crate) struct SleepAllPayload {
     pub include_always_on: Option<bool>,
 }
 
-/// 停止指定运行实例请求体
+/// Request body for stopping a specific running instance.
 #[derive(serde::Deserialize)]
 #[cfg_attr(test, derive(TS))]
 pub(crate) struct StopInstancePayload {
     pub key: String,
 }
 
-/// 上游配置草稿脱敏预览请求体
+/// Request body for previewing a redacted upstream config draft.
 #[derive(Debug, Clone, serde::Deserialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -357,7 +357,7 @@ pub(crate) struct RedactUpstreamPreviewPayload {
     pub definition: UpstreamDef,
 }
 
-/// 上游配置草稿脱敏预览响应
+/// Response for previewing a redacted upstream config draft.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]

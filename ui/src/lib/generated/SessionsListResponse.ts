@@ -3,6 +3,6 @@ import type { ActiveSession } from "./ActiveSession";
 import type { SessionRecord } from "./SessionRecord";
 
 /**
- * 在线与近期会话列表响应
+ * Response for listing active and recent sessions.
  */
 export type SessionsListResponse = { online: Array<ActiveSession>, recent: Array<SessionRecord>, };

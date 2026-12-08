@@ -1,4 +1,4 @@
-//! 配置包导出脱敏、导入预检与快照恢复
+//! Configuration backup bundle export redaction, import preview, and pre-import snapshot restore.
 
 use std::{collections::HashSet, fs, path::Path};
 
@@ -15,10 +15,11 @@ use crate::{
         validate_project_id, validate_project_manifest,
     },
     error::{ZevanError, ZevanResult},
+    i18n::UiLanguage,
     redact::{REDACTED_PLACEHOLDER, UpstreamRedactMode, redact_upstream_def},
 };
 
-/// 当前备份包版本号
+/// Current backup bundle schema version.
 pub(crate) const BACKUP_SCHEMA_VERSION: u32 = 1;
 const BACKUP_MIGRATIONS: &[SchemaMigrationFn] = &[];
 
@@ -26,127 +27,102 @@ const _: () = assert!(
     BACKUP_SCHEMA_VERSION >= 1 && BACKUP_MIGRATIONS.len() == (BACKUP_SCHEMA_VERSION - 1) as usize
 );
 
-/// 敏感字段脱敏占位符
+/// Redacted placeholder for sensitive fields in backup bundles.
 pub(crate) const BACKUP_REDACTED_PLACEHOLDER: &str = REDACTED_PLACEHOLDER;
 
-/// 导入合并策略枚举
+/// Merge strategy for backup bundle imports.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum BackupMode {
-    // 增量合并策略
+    // Incremental merge strategy
     #[default]
     Merge,
-    // 同名覆盖策略
+    // Overwrite existing items with the same name
     Overwrite,
 }
 
-/// 导出与导入配置包
+/// Exported and imported configuration bundle.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct BackupBundle {
-    // 配置包版本号
     #[serde(default)]
     pub schema_version: Option<u32>,
-    // 导出时间字符串
     #[serde(default)]
     pub exported_at: String,
-    // 脱敏导出标记
     #[serde(default)]
     pub redacted: bool,
-    // 全局上游配置清单
+    /// Preferred UI language (`None` in legacy backups falls back to `"system"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub language: Option<UiLanguage>,
     #[serde(default)]
     pub global: GlobalManifest,
-    // 项目上游配置表
     #[serde(default)]
     pub projects: IndexMap<String, ProjectManifest>,
 }
 
-/// 预检与导入请求体
+/// Preview and import request payload.
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct BackupActionPayload {
-    // 待导入配置包
     pub backup: BackupBundle,
-    // 导入合并模式
     #[serde(default)]
     #[cfg_attr(test, ts(as = "Option<BackupMode>", optional))]
     pub mode: BackupMode,
 }
 
-/// 单类资源差异分组
+/// Diff summary bucket for a single resource category.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "BackupDiffBucket"))]
 pub(crate) struct DiffBucket {
-    // 新增项名称列表
     pub added: Vec<String>,
-    // 覆盖项名称列表
     pub overwritten: Vec<String>,
-    // 跳过项名称列表
     pub skipped: Vec<String>,
 }
 
-/// 导入预检响应结构
+/// Import preview response payload.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "BackupPreviewResult"))]
 pub(crate) struct BackupPreviewResponse {
-    // 导入合并模式
     pub mode: BackupMode,
-    // 全局服务差异
     pub global: DiffBucket,
-    // 项目配置差异
     pub projects: DiffBucket,
-    // 项目专属服务差异
     pub project_upstreams: DiffBucket,
-    // 脱敏占位符总数
     pub redacted_field_count: usize,
-    // 风险提示列表
     pub warnings: Vec<String>,
 }
 
-/// 导入落盘内部结果
+/// Internal result of writing a backup import to disk.
 #[derive(Debug, Clone)]
 pub(crate) struct BackupImportOutcome {
-    // 导入合并模式
     pub mode: BackupMode,
-    // 快照备份相对目录
     pub backup_dir: String,
-    // 全局服务变更
     pub global: DiffBucket,
-    // 项目配置变更
     pub projects: DiffBucket,
-    // 项目专属服务变更
     pub project_upstreams: DiffBucket,
-    // 需重算探测的上游
     pub changed_upstreams: Vec<(String, String)>,
 }
 
-/// 导入接口响应结构
+/// Import API response payload.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "BackupImportResult"))]
 pub(crate) struct BackupImportResponse {
-    // 执行成功标记
     pub ok: bool,
-    // 导入合并模式
     pub mode: BackupMode,
-    // 快照备份相对目录
     pub backup_dir: String,
-    // 全局服务变更
     pub global: DiffBucket,
-    // 项目配置变更
     pub projects: DiffBucket,
-    // 项目专属服务变更
     pub project_upstreams: DiffBucket,
-    // 触发异步探测数量
     pub probed_count: usize,
 }
 
-/// 转换单个上游映射表
+/// Converts an upstream map for backup export, optionally redacting secrets.
 fn export_upstreams_map(
     upstreams: &IndexMap<String, UpstreamDef>,
     redact: bool,
@@ -164,12 +140,12 @@ fn export_upstreams_map(
         .collect()
 }
 
-/// 构建配置导出包
+/// Builds a structured configuration export bundle.
 pub(crate) fn build_export_bundle(snap: &ConfigSnapshot, redact: bool) -> BackupBundle {
-    // 转换全局上游集合
+    // Export global upstreams
     let global_upstreams = export_upstreams_map(&snap.global.data.upstreams, redact);
 
-    // 转换项目配置集合
+    // Export project manifests
     let mut projects = IndexMap::new();
     for (pid, pdoc) in &snap.projects {
         let mut manifest = pdoc.data.clone();
@@ -181,6 +157,7 @@ pub(crate) fn build_export_bundle(snap: &ConfigSnapshot, redact: bool) -> Backup
         schema_version: Some(BACKUP_SCHEMA_VERSION),
         exported_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         redacted: redact,
+        language: Some(snap.config.data.language),
         global: GlobalManifest {
             upstreams: global_upstreams,
             ..GlobalManifest::default()
@@ -189,25 +166,28 @@ pub(crate) fn build_export_bundle(snap: &ConfigSnapshot, redact: bool) -> Backup
     }
 }
 
-/// 脱敏单个上游定义
+/// Redacts sensitive fields in a single upstream definition for backup export.
 pub(crate) fn redact_upstream_for_backup(def: &UpstreamDef) -> UpstreamDef {
     redact_upstream_def(def, UpstreamRedactMode::Backup)
 }
 
-/// 解析备份操作请求体
+/// Parses a backup action request payload from raw request bytes.
 pub(crate) fn parse_backup_action_payload(body: &[u8]) -> ZevanResult<BackupActionPayload> {
     if body.iter().all(|b| b.is_ascii_whitespace()) {
-        return Err(ZevanError::Validation("请求体不能为空".into()));
+        return Err(ZevanError::Validation(
+            "request body cannot be empty".into(),
+        ));
     }
-    let mut raw: serde_json::Value = serde_json::from_slice(body)
-        .map_err(|e| ZevanError::Validation(format!("配置包请求格式非法: {e}")))?;
+    let mut raw: serde_json::Value = serde_json::from_slice(body).map_err(|e| {
+        ZevanError::Validation(format!("invalid backup bundle request format: {e}"))
+    })?;
     if let Some(backup_val) = raw.get_mut("backup")
         && let Some(ver) = backup_val
             .get("schemaVersion")
             .and_then(serde_json::Value::as_u64)
         && let Ok(ver_u32) = u32::try_from(ver)
     {
-        ensure_supported_schema_version(ver_u32, BACKUP_SCHEMA_VERSION, "配置包")?;
+        ensure_supported_schema_version(ver_u32, BACKUP_SCHEMA_VERSION, "backup bundle")?;
         run_value_migrations(
             backup_val,
             ver_u32,
@@ -216,10 +196,10 @@ pub(crate) fn parse_backup_action_payload(body: &[u8]) -> ZevanResult<BackupActi
         );
     }
     serde_json::from_value::<BackupActionPayload>(raw)
-        .map_err(|e| ZevanError::Validation(format!("配置包请求格式非法: {e}")))
+        .map_err(|e| ZevanError::Validation(format!("invalid backup bundle request format: {e}")))
 }
 
-/// 校验单个作用域下的上游键去空白唯一性与定义合法性
+/// Validates upstream names for uniqueness after trimming and validates each upstream definition.
 fn validate_backup_upstreams(
     upstreams: &IndexMap<String, UpstreamDef>,
     is_global: bool,
@@ -231,36 +211,36 @@ fn validate_backup_upstreams(
         def.validate(name, is_global)?;
         if !seen.insert(name) {
             return Err(ZevanError::Validation(format!(
-                "{scope_label}存在重复的上游名称 `{name}`"
+                "{scope_label} contains duplicate upstream name `{name}`"
             )));
         }
     }
     Ok(())
 }
 
-/// 校验清单版本不超过程序支持上限
+/// Ensures the schema version does not exceed the version supported by this binary.
 fn ensure_supported_schema_version(actual: u32, supported: u32, label: &str) -> ZevanResult<()> {
     if actual > supported {
         return Err(ZevanError::ConfigNewerVersion(format!(
-            "{label}版本 schemaVersion={actual} 高于当前程序支持版本 {supported}"
+            "{label} schemaVersion={actual} is newer than supported version {supported}"
         )));
     }
     Ok(())
 }
 
-/// 校验备份包结构版本
+/// Validates the backup bundle schema version and manifest contents.
 pub(crate) fn validate_backup_bundle(bundle: &BackupBundle) -> ZevanResult<()> {
     match bundle.schema_version {
         Some(BACKUP_SCHEMA_VERSION) => {}
         Some(other) => {
-            ensure_supported_schema_version(other, BACKUP_SCHEMA_VERSION, "配置包")?;
+            ensure_supported_schema_version(other, BACKUP_SCHEMA_VERSION, "backup bundle")?;
             return Err(ZevanError::Validation(format!(
-                "不支持的配置包版本 schemaVersion={other}，当前仅支持版本 {BACKUP_SCHEMA_VERSION}"
+                "unsupported backup bundle schemaVersion={other}; only version {BACKUP_SCHEMA_VERSION} is supported"
             )));
         }
         None => {
             return Err(ZevanError::Validation(
-                "配置包缺少 schemaVersion 字段".into(),
+                "backup bundle is missing schemaVersion".into(),
             ));
         }
     }
@@ -268,9 +248,9 @@ pub(crate) fn validate_backup_bundle(bundle: &BackupBundle) -> ZevanResult<()> {
     ensure_supported_schema_version(
         bundle.global.schema_version,
         CURRENT_GLOBAL_SCHEMA_VERSION,
-        "全局清单",
+        "global manifest",
     )?;
-    validate_backup_upstreams(&bundle.global.upstreams, true, "配置包全局服务")?;
+    validate_backup_upstreams(&bundle.global.upstreams, true, "backup global services")?;
 
     let mut seen_lower = HashSet::new();
     for (raw_pid, manifest) in &bundle.projects {
@@ -279,35 +259,35 @@ pub(crate) fn validate_backup_bundle(bundle: &BackupBundle) -> ZevanResult<()> {
         ensure_supported_schema_version(
             manifest.schema_version,
             CURRENT_PROJECT_SCHEMA_VERSION,
-            &format!("项目 `{pid}` 清单"),
+            &format!("project `{pid}` manifest"),
         )?;
         let lower_pid = pid.to_ascii_lowercase();
         if !seen_lower.insert(lower_pid) {
             return Err(ZevanError::Validation(format!(
-                "配置包内存在大小写冲突的项目 ID `{pid}`"
+                "backup bundle contains case-conflicting project ID `{pid}`"
             )));
         }
         if manifest.root.trim().is_empty() {
             return Err(ZevanError::Validation(format!(
-                "项目 `{pid}` 的根目录 root 不能为空"
+                "project `{pid}` root cannot be empty"
             )));
         }
         if let Some(ref raw_color) = manifest.color
             && normalize_token_color(raw_color).is_none()
         {
             return Err(ZevanError::Validation(format!(
-                "项目 `{pid}` 的色标 `{raw_color}` 非法，仅支持 #RRGGBB"
+                "project `{pid}` has invalid color `{raw_color}`; expected #RRGGBB"
             )));
         }
-        validate_backup_upstreams(&manifest.upstreams, false, &format!("项目 `{pid}` "))?;
+        validate_backup_upstreams(&manifest.upstreams, false, &format!("project `{pid}`"))?;
     }
 
     Ok(())
 }
 
-/// 统计备份脱敏字段数
+/// Counts redacted sensitive fields across the entire backup bundle.
 pub(crate) fn count_redacted_fields(bundle: &BackupBundle) -> usize {
-    // 累加全局与项目计数
+    // Sum counts across global and project upstreams
     let global_count: usize = bundle
         .global
         .upstreams
@@ -323,7 +303,7 @@ pub(crate) fn count_redacted_fields(bundle: &BackupBundle) -> usize {
     global_count + proj_count
 }
 
-/// 统计单上游脱敏字段，禁用通配省略确保新增字段同步评估
+/// Counts redacted fields in an upstream definition with exhaustive destructuring.
 fn count_upstream_redacted_fields(def: &UpstreamDef) -> usize {
     let UpstreamDef {
         title: _,
@@ -412,16 +392,16 @@ fn count_upstream_redacted_fields(def: &UpstreamDef) -> usize {
     env_hits + header_hits + arg_hits + url_hits + managed_hits
 }
 
-/// 计算导入预检摘要
+/// Computes a read-only diff preview for importing a backup bundle.
 pub(crate) fn preview_backup(
     snap: &ConfigSnapshot,
     bundle: &BackupBundle,
     mode: BackupMode,
 ) -> ZevanResult<BackupPreviewResponse> {
-    // 校验输入配置包
+    // Validate incoming backup bundle
     validate_backup_bundle(bundle)?;
 
-    // 对比全局服务差异
+    // Diff global upstreams
     let mut global_diff = DiffBucket::default();
     for raw_name in bundle.global.upstreams.keys() {
         let name = raw_name.trim().to_string();
@@ -435,7 +415,7 @@ pub(crate) fn preview_backup(
         }
     }
 
-    // 对比项目与专属服务
+    // Diff projects and project-scoped upstreams
     let mut proj_diff = DiffBucket::default();
     let mut proj_up_diff = DiffBucket::default();
     for (raw_pid, incoming_proj) in &bundle.projects {
@@ -477,12 +457,12 @@ pub(crate) fn preview_backup(
         }
     }
 
-    // 汇总脱敏数与提示
+    // Aggregate redacted field counts and warnings
     let redacted_field_count = count_redacted_fields(bundle);
     let mut warnings = Vec::new();
     if redacted_field_count > 0 {
         warnings.push(format!(
-            "包含 {redacted_field_count} 处脱敏占位符（{BACKUP_REDACTED_PLACEHOLDER}），导入后请到对应服务补填密钥"
+            "Contains {redacted_field_count} redacted placeholder(s) ({BACKUP_REDACTED_PLACEHOLDER}); fill in real secrets on each service after importing"
         ));
     }
     if mode == BackupMode::Overwrite
@@ -490,7 +470,10 @@ pub(crate) fn preview_backup(
             || !proj_diff.overwritten.is_empty()
             || !proj_up_diff.overwritten.is_empty())
     {
-        warnings.push("覆盖同名项将替换本机同名服务与项目配置，未提及的现有配置保持不变".into());
+        warnings.push(
+            "Overwrite mode replaces local services and projects with matching names; unmentioned items remain unchanged"
+                .into(),
+        );
     }
 
     Ok(BackupPreviewResponse {
@@ -503,12 +486,12 @@ pub(crate) fn preview_backup(
     })
 }
 
-/// 规范化备份导入中的可选项目色标
+/// Normalizes an optional project hex color during backup import.
 fn normalize_backup_project_color(raw: Option<&str>) -> Option<String> {
     normalize_optional_text(raw).map(|text| normalize_token_color(&text).unwrap_or(text))
 }
 
-/// 规范化单个上游定义
+/// Normalizes optional text and visibility rules on an imported upstream definition.
 fn normalize_upstream(mut def: UpstreamDef, cfg: &AppConfig) -> UpstreamDef {
     def.description = normalize_optional_text(def.description.as_deref());
     def.icon = normalize_optional_text(def.icon.as_deref());
@@ -516,9 +499,9 @@ fn normalize_upstream(mut def: UpstreamDef, cfg: &AppConfig) -> UpstreamDef {
     def
 }
 
-/// 创建导入前目录快照
+/// Creates a directory snapshot of current manifests before importing a backup.
 fn create_pre_import_snapshot(paths: &DataPaths) -> ZevanResult<String> {
-    // 生成唯一快照目录名
+    // Generate a unique snapshot directory name
     fs::create_dir_all(&paths.backups_dir)?;
     let base_name = format!("pre-import-{}", Local::now().format("%Y%m%d-%H%M%S"));
     let mut folder_name = base_name.clone();
@@ -528,7 +511,7 @@ fn create_pre_import_snapshot(paths: &DataPaths) -> ZevanResult<String> {
         suffix += 1;
     }
 
-    // 复制全局与项目文件
+    // Copy global and project manifest files
     let snapshot_dir = paths.backups_dir.join(&folder_name);
     let snapshot_projects_dir = snapshot_dir.join("projects");
     fs::create_dir_all(&snapshot_projects_dir)?;
@@ -550,7 +533,7 @@ fn create_pre_import_snapshot(paths: &DataPaths) -> ZevanResult<String> {
     Ok(format!("backups/{folder_name}"))
 }
 
-/// 检查项目目录是否已存在大小写冲突的配置文件
+/// Checks whether the projects directory already contains a case-colliding manifest file.
 pub(crate) fn has_case_insensitive_project_file(projects_dir: &Path, project_id: &str) -> bool {
     let target = format!("{}.json", project_id.to_ascii_lowercase());
     let Ok(entries) = fs::read_dir(projects_dir) else {
@@ -564,7 +547,7 @@ pub(crate) fn has_case_insensitive_project_file(projects_dir: &Path, project_id:
     })
 }
 
-/// 落盘前预检全局与项目文件修订号及新建项目大小写冲突
+/// Prechecks manifest revision conflicts and case-insensitive project creation collisions before writing.
 pub(crate) fn precheck_manifest_revisions<'a>(
     paths: &DataPaths,
     snap: &ConfigSnapshot,
@@ -597,17 +580,17 @@ pub(crate) fn precheck_manifest_revisions<'a>(
     Ok(())
 }
 
-/// 执行配置包导入落盘
+/// Executes a backup bundle import and persists updated manifests to disk.
 pub(crate) fn execute_backup_import(
     paths: &DataPaths,
     snap: &ConfigSnapshot,
     bundle: &BackupBundle,
     mode: BackupMode,
 ) -> ZevanResult<BackupImportOutcome> {
-    // 校验备份包合法性
+    // Validate backup bundle
     validate_backup_bundle(bundle)?;
 
-    // 合并全局上游配置
+    // Merge global upstreams
     let mut next_global = snap.global.data.clone();
     let mut global_dirty = false;
     let mut global_diff = DiffBucket::default();
@@ -636,7 +619,7 @@ pub(crate) fn execute_backup_import(
         }
     }
 
-    // 合并项目与专属服务
+    // Merge projects and project-scoped upstreams
     let mut pending_projects: IndexMap<String, ProjectManifest> = IndexMap::new();
     let mut proj_diff = DiffBucket::default();
     let mut proj_up_diff = DiffBucket::default();
@@ -700,7 +683,7 @@ pub(crate) fn execute_backup_import(
                         changed_upstreams.push((local_pid.clone(), uname));
                     }
 
-                    // 覆盖变更项目根路径时，将指纹受影响的未提及已启用远程上游一并纳入重探测
+                    // Include untouched enabled remote upstreams for re-probe when overwrite changes the project root
                     if merged_proj.root != old_root {
                         for (uname, def) in &merged_proj.upstreams {
                             if touched_upstreams.contains(uname)
@@ -748,8 +731,24 @@ pub(crate) fn execute_backup_import(
         }
     }
 
-    // 落盘前校验只读版本保护、修订号与大小写文件冲突
+    let next_lang = match (mode, bundle.language) {
+        (BackupMode::Overwrite, Some(lang)) if lang != snap.config.data.language => Some(lang),
+        (BackupMode::Merge, Some(lang))
+            if snap.config.data.language == UiLanguage::System && lang != UiLanguage::System =>
+        {
+            Some(lang)
+        }
+        _ => None,
+    };
+
+    // Precheck read-only version guard, revisions, and case-insensitive filename conflicts.
     snap.ensure_writable()?;
+    if next_lang.is_some()
+        && (!paths.config_file.exists()
+            || sha256_hex(&fs::read(&paths.config_file)?) != snap.config.revision)
+    {
+        return Err(ZevanError::RevisionConflict);
+    }
     precheck_manifest_revisions(
         paths,
         snap,
@@ -757,8 +756,19 @@ pub(crate) fn execute_backup_import(
         pending_projects.keys().map(String::as_str),
     )?;
 
-    // 先生成快照再带修订号校验写盘
+    // Snapshot existing files, then write with revision checks.
     let backup_dir = create_pre_import_snapshot(paths)?;
+    if let Some(lang) = next_lang {
+        let mut next_cfg = snap.config.data.clone();
+        next_cfg.language = lang;
+        save_versioned_json(
+            &paths.config_file,
+            &paths.backups_dir,
+            "config",
+            Some(snap.config.revision.as_str()),
+            &next_cfg,
+        )?;
+    }
     if global_dirty {
         save_versioned_json(
             &paths.global_file,
@@ -803,7 +813,7 @@ mod tests {
         redact_url_with(raw_url, BACKUP_REDACTED_PLACEHOLDER, false, true)
     }
 
-    /// 构造测试用远程上游
+    /// Builds a sample remote HTTP upstream for tests.
     fn sample_http_upstream(url: &str, api_key: &str, auth_header: &str) -> UpstreamDef {
         let mut env = BTreeMap::new();
         env.insert("CUSTOM_ENV_KEY".into(), api_key.into());
@@ -822,7 +832,7 @@ mod tests {
         }
     }
 
-    /// 校验导出脱敏与原值保留且不含令牌
+    /// Verifies export redacts secrets by default, preserves plaintext when disabled, and omits tokens.
     #[test]
     fn export_redacts_secrets_by_default_and_excludes_tokens() {
         let dir = tempfile::tempdir().unwrap();
@@ -868,7 +878,7 @@ mod tests {
             },
         );
 
-        // 验证脱敏导出
+        // Verify redacted export
         let redacted_bundle = build_export_bundle(&snap, true);
         assert_eq!(redacted_bundle.schema_version, Some(1));
         assert!(redacted_bundle.redacted);
@@ -907,7 +917,7 @@ mod tests {
         );
         assert_eq!(count_redacted_fields(&redacted_bundle), 7);
 
-        // 验证明文导出
+        // Verify plaintext export
         let plain_bundle = build_export_bundle(&snap, false);
         assert!(!plain_bundle.redacted);
         let plain_json = serde_json::to_string(&plain_bundle).unwrap();
@@ -926,7 +936,7 @@ mod tests {
         assert_eq!(count_redacted_fields(&plain_bundle), 0);
     }
 
-    /// 校验非法版本号与非法结构拦截
+    /// Verifies unsupported schema versions and invalid upstream definitions are rejected.
     #[test]
     fn validate_rejects_unsupported_schema_version_and_invalid_defs() {
         let dir = tempfile::tempdir().unwrap();
@@ -937,6 +947,7 @@ mod tests {
             schema_version: Some(2),
             exported_at: String::new(),
             redacted: false,
+            language: None,
             global: GlobalManifest::default(),
             projects: IndexMap::new(),
         };
@@ -947,20 +958,21 @@ mod tests {
             schema_version: None,
             exported_at: String::new(),
             redacted: false,
+            language: None,
             global: GlobalManifest::default(),
             projects: IndexMap::new(),
         };
         assert!(preview_backup(&snap, &missing_ver, BackupMode::Merge).is_err());
     }
 
-    /// 校验增量合并与覆盖同名且保留其余配置
+    /// Verifies merge and overwrite preserve unmentioned local items and create a pre-import snapshot.
     #[test]
     fn merge_and_overwrite_preserve_unmentioned_local_items_and_create_snapshot() {
         let dir = tempfile::tempdir().unwrap();
         let paths = DataPaths::from_root(dir.path().to_path_buf());
         let _ = ConfigSnapshot::load_or_init(&paths).unwrap();
 
-        // 写入本机初始全局与项目
+        // Seed initial local global and project manifests
         let mut local_global = GlobalManifest::default();
         local_global.upstreams.insert(
             "shared-srv".into(),
@@ -1021,7 +1033,7 @@ mod tests {
 
         let snap1 = ConfigSnapshot::load_strict(&paths).unwrap();
 
-        // 构造待导入备份包
+        // Build incoming backup bundle
         let mut bkp_global = GlobalManifest::default();
         bkp_global.upstreams.insert(
             "shared-srv".into(),
@@ -1070,11 +1082,12 @@ mod tests {
             schema_version: Some(1),
             exported_at: "2026-11-29T12:00:00Z".into(),
             redacted: true,
+            language: None,
             global: bkp_global,
             projects: bkp_projects,
         };
 
-        // 执行增量合并并核验
+        // Run incremental merge and verify
         let merge_preview = preview_backup(&snap1, &bundle, BackupMode::Merge).unwrap();
         assert_eq!(merge_preview.global.added, vec!["added-srv"]);
         assert_eq!(merge_preview.global.skipped, vec!["shared-srv"]);
@@ -1141,7 +1154,7 @@ mod tests {
         );
         assert!(snap2.projects.contains_key("untouched"));
 
-        // 执行同名覆盖并核验
+        // Run overwrite import and verify
         let over_out =
             execute_backup_import(&paths, &snap2, &bundle, BackupMode::Overwrite).unwrap();
         assert!(
@@ -1188,7 +1201,7 @@ mod tests {
         assert!(snap3.projects.contains_key("untouched"));
     }
 
-    /// 校验错误文本中的网址凭据与查询值脱敏
+    /// Verifies URL userinfo and query values are masked in error text.
     #[test]
     fn redact_error_text_masks_url_userinfo_and_all_query_values() {
         let reqwest_err = "Streamable HTTP MCP 握手失败: Client error: error sending request for url (https://alice:test-secret-pw@mcp.example.com/mcp?api_key=test-secret-123&k=demo_q&raw_tok): connection refused";
@@ -1207,7 +1220,7 @@ mod tests {
             assert!(!clean.contains(leaked), "leaked `{leaked}` in {clean}");
         }
 
-        // 校验纯令牌用户信息与中文标点截断
+        // Verify bare-token userinfo and truncation before CJK punctuation
         let mixed = "连接 http://test-secret-tok@127.0.0.1:9999/sse?token=demo_456，随后重试 HTTPS://mcp.example.com/v2?code=demo_789";
         let clean_mixed = redact_error_text(mixed);
         assert_eq!(
@@ -1215,7 +1228,7 @@ mod tests {
             "连接 http://<REDACTED>@127.0.0.1:9999/sse?token=<REDACTED>，随后重试 HTTPS://mcp.example.com/v2?code=<REDACTED>"
         );
 
-        // 校验锚点凭据脱敏与普通锚点保留
+        // Verify fragment credential masking while preserving plain fragments
         assert_eq!(
             redact_url_credentials("http://127.0.0.1:18765/ui/#token=zv_adm_test_secret&tab=calls"),
             "http://127.0.0.1:18765/ui/#token=<REDACTED>&tab=calls"
@@ -1229,11 +1242,11 @@ mod tests {
             "跳转失败 http://127.0.0.1:18765/ui/#token=<REDACTED>"
         );
 
-        // 校验无网址纯文本原样保留
+        // Verify plain text without URLs is preserved unchanged
         assert_eq!(redact_error_text("连接超时"), "连接超时");
     }
 
-    /// 校验默认导出对单段令牌 userinfo、模板引用与命令行短标志的脱敏策略
+    /// Verifies default export masking for single-token userinfo, template refs, and short CLI flags.
     #[test]
     fn redact_url_credentials_and_backup_args_cover_userinfo_and_templates() {
         assert_eq!(
@@ -1296,7 +1309,7 @@ mod tests {
         );
     }
 
-    /// 校验配置包导入按自定义客户端别名规范化并拒绝去空白重名上游
+    /// Verifies backup import normalizes custom client aliases and rejects duplicate trimmed upstream keys.
     #[test]
     fn backup_import_normalizes_custom_agent_aliases_and_rejects_trimmed_duplicate_keys() {
         let dir = tempfile::tempdir().unwrap();
@@ -1309,7 +1322,7 @@ mod tests {
             },
         );
 
-        // 去空白后重名的全局上游键应被校验拒绝
+        // Reject global upstream keys that collide after trimming whitespace
         let mut dup_global = IndexMap::new();
         dup_global.insert(
             "demo".into(),
@@ -1323,6 +1336,7 @@ mod tests {
             schema_version: Some(BACKUP_SCHEMA_VERSION),
             exported_at: "2026-01-01T00:00:00Z".into(),
             redacted: true,
+            language: None,
             global: GlobalManifest {
                 upstreams: dup_global,
                 ..GlobalManifest::default()
@@ -1331,7 +1345,7 @@ mod tests {
         };
         assert!(validate_backup_bundle(&dup_bundle).is_err());
 
-        // 含自定义别名的可见性白名单应在导入时归一化为规范 agent ID
+        // Normalize custom aliases in visibility allowlists to canonical agent IDs on import
         let mut def = UpstreamDef::test_http("http://127.0.0.1:19901/mcp");
         def.agents.only = vec!["My Custom IDE".into()];
         let mut global_upstreams = IndexMap::new();
@@ -1340,6 +1354,7 @@ mod tests {
             schema_version: Some(BACKUP_SCHEMA_VERSION),
             exported_at: "2026-01-01T00:00:00Z".into(),
             redacted: true,
+            language: None,
             global: GlobalManifest {
                 upstreams: global_upstreams,
                 ..GlobalManifest::default()
@@ -1354,7 +1369,7 @@ mod tests {
         );
     }
 
-    /// 校验配置包导入执行修订号冲突预检且 Overwrite 变更 root 时重探测受影响远程上游
+    /// Verifies backup import prechecks revisions and re-probes untouched remote upstreams on root change.
     #[test]
     fn backup_import_checks_revisions_and_reprobes_untouched_remote_on_root_change() {
         let dir = tempfile::tempdir().unwrap();
@@ -1398,7 +1413,7 @@ mod tests {
 
         let stale_snap = ConfigSnapshot::load_strict(&paths).unwrap();
 
-        // 外部并发修改项目文件后，持陈旧快照导入应返回 RevisionConflict
+        // Concurrent external edit to project file must trigger RevisionConflict on stale snapshot
         let mut concurrent = local_proj.clone();
         concurrent.name = "Alpha Concurrent".into();
         save_versioned_json(
@@ -1424,6 +1439,7 @@ mod tests {
             schema_version: Some(BACKUP_SCHEMA_VERSION),
             exported_at: "2026-01-01T00:00:00Z".into(),
             redacted: false,
+            language: None,
             global: GlobalManifest::default(),
             projects: overwrite_projects,
         };
@@ -1436,7 +1452,7 @@ mod tests {
         );
         assert!(matches!(conflict, Err(ZevanError::RevisionConflict)));
 
-        // 基于最新快照执行 Overwrite，变更 root 后未提及的已启用远程上游进入 changed_upstreams，停用/STDIO 不进入
+        // Overwrite changing root adds untouched enabled remote upstreams to changed_upstreams, excluding disabled/STDIO
         let fresh_snap = ConfigSnapshot::load_strict(&paths).unwrap();
         let outcome = execute_backup_import(
             &paths,
@@ -1471,11 +1487,107 @@ mod tests {
             schema_version: Some(BACKUP_SCHEMA_VERSION),
             exported_at: "2026-01-01T00:00:00Z".into(),
             redacted: true,
+            language: None,
             global: GlobalManifest::default(),
             projects: IndexMap::new(),
         };
         bundle.global.schema_version = CURRENT_GLOBAL_SCHEMA_VERSION + 1;
         let err = validate_backup_bundle(&bundle).expect_err("newer global schema must fail");
         assert!(matches!(err, ZevanError::ConfigNewerVersion(_)));
+    }
+
+    #[test]
+    fn backup_export_and_import_preserve_language_and_support_legacy_bundles() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::from_root(dir.path().to_path_buf());
+        let mut snap = ConfigSnapshot::load_or_init(&paths).unwrap();
+        snap.config.data.language = UiLanguage::De;
+        save_versioned_json(
+            &paths.config_file,
+            &paths.backups_dir,
+            "config",
+            Some(&snap.config.revision),
+            &snap.config.data,
+        )
+        .unwrap();
+        let snap_de = ConfigSnapshot::load_strict(&paths).unwrap();
+
+        let exported = build_export_bundle(&snap_de, true);
+        assert_eq!(exported.language, Some(UiLanguage::De));
+
+        // Legacy backup JSON without `language` deserializes cleanly and keeps local language.
+        let legacy_payload = serde_json::json!({
+            "mode": "merge",
+            "backup": {
+                "schemaVersion": 1,
+                "exportedAt": "2026-12-01T00:00:00Z",
+                "redacted": true,
+                "global": { "schemaVersion": 1, "upstreams": {} },
+                "projects": {}
+            }
+        });
+        let parsed =
+            parse_backup_action_payload(&serde_json::to_vec(&legacy_payload).unwrap()).unwrap();
+        assert_eq!(
+            parsed.backup.language.unwrap_or_default(),
+            UiLanguage::System
+        );
+        execute_backup_import(&paths, &snap_de, &parsed.backup, BackupMode::Merge).unwrap();
+        let after_legacy = ConfigSnapshot::load_strict(&paths).unwrap();
+        assert_eq!(after_legacy.config.data.language, UiLanguage::De);
+
+        // Merge keeps an explicit local language even when the backup carries a different one.
+        let mut ko_bundle = exported.clone();
+        ko_bundle.language = Some(UiLanguage::Ko);
+        execute_backup_import(&paths, &after_legacy, &ko_bundle, BackupMode::Merge).unwrap();
+        let after_merge_keep = ConfigSnapshot::load_strict(&paths).unwrap();
+        assert_eq!(after_merge_keep.config.data.language, UiLanguage::De);
+
+        // Overwrite import with explicit `language` updates config.json.
+        let mut fr_bundle = exported.clone();
+        fr_bundle.language = Some(UiLanguage::Fr);
+        execute_backup_import(&paths, &after_merge_keep, &fr_bundle, BackupMode::Overwrite)
+            .unwrap();
+        let after_overwrite = ConfigSnapshot::load_strict(&paths).unwrap();
+        assert_eq!(after_overwrite.config.data.language, UiLanguage::Fr);
+
+        // Merge adopts an explicit backup language when the local setting is `system`.
+        let mut reset_cfg = after_overwrite.config.data.clone();
+        reset_cfg.language = UiLanguage::System;
+        save_versioned_json(
+            &paths.config_file,
+            &paths.backups_dir,
+            "config",
+            Some(&after_overwrite.config.revision),
+            &reset_cfg,
+        )
+        .unwrap();
+        let snap_system = ConfigSnapshot::load_strict(&paths).unwrap();
+        let mut ja_bundle = exported;
+        ja_bundle.language = Some(UiLanguage::Ja);
+        execute_backup_import(&paths, &snap_system, &ja_bundle, BackupMode::Merge).unwrap();
+        let after_merge_adopt = ConfigSnapshot::load_strict(&paths).unwrap();
+        assert_eq!(after_merge_adopt.config.data.language, UiLanguage::Ja);
+
+        // Invalid `language` values in backup bundles are rejected with validation errors.
+        for bad_lang in ["pt-BR", "zh_CN", ""] {
+            let invalid_payload = serde_json::json!({
+                "mode": "overwrite",
+                "backup": {
+                    "schemaVersion": 1,
+                    "exportedAt": "2026-12-01T00:00:00Z",
+                    "redacted": true,
+                    "language": bad_lang,
+                    "global": { "schemaVersion": 1, "upstreams": {} },
+                    "projects": {}
+                }
+            });
+            let err = parse_backup_action_payload(&serde_json::to_vec(&invalid_payload).unwrap())
+                .expect_err("invalid backup language must fail validation");
+            assert!(
+                matches!(err, ZevanError::Validation(_)),
+                "expected Validation error for `{bad_lang}`, got: {err:?}"
+            );
+        }
     }
 }

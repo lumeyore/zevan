@@ -77,21 +77,21 @@ describe('upstream-health 5-state model', () => {
       { scope: 'gamma', enabled: true, transport: 'http', managed: false, status: 'failed' },
     ] as const;
 
-    // 仅含 stdio / 托管远程离线时，仍提示离线数但 recheckableRemoteCount 为 0（不展示重检按钮）
+    // When only stdio / managed remotes are offline, still report offlineCount with recheckableRemoteCount = 0
     expect(summarizeScopedOfflineUpstreams(items, 'alpha')).toEqual({
       offlineCount: 2,
       recheckableRemoteCount: 0,
       recheckScopes: [],
     });
 
-    // project 筛选仅对有离线非托管远程的项目作用域重检，绝不越界包含 global
+    // Project filter rechecks only project scopes with offline unmanaged remotes and never includes global
     expect(summarizeScopedOfflineUpstreams(items, 'project')).toEqual({
       offlineCount: 4,
       recheckableRemoteCount: 2,
       recheckScopes: ['beta', 'gamma'],
     });
 
-    // all 筛选统一发 [undefined] 走后端全量重检；global 仅发 ['global']
+    // All filter sends [undefined] for global backend recheck; global sends ['global'] only
     expect(summarizeScopedOfflineUpstreams(items, 'all')).toEqual({
       offlineCount: 5,
       recheckableRemoteCount: 3,
@@ -110,7 +110,7 @@ describe('upstream-health 5-state model', () => {
       ]),
     ).toEqual({ checked: 3, recovered: 1, stillFailed: 2 });
 
-    // countOfflineProjectRemotes 正确透传 managed 标记，托管远程离线不计入非托管远程重检数
+    // countOfflineProjectRemotes forwards managed flag so managed remotes are excluded from recheck count
     const detail = {
       id: 'alpha',
       manifest: {

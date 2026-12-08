@@ -1,7 +1,7 @@
-//! 旧版 MCP HTTP+SSE 客户端传输层实现
+//! Legacy MCP HTTP+SSE client transport implementation.
 //!
-//! 先 `GET` 订阅 SSE 读取 `event: endpoint` 地址
-//! 后续 JSON-RPC 消息 `POST` 至该地址并经事件流收包
+//! Subscribes via `GET` to receive `event: endpoint` from the SSE stream,
+//! then `POST`s JSON-RPC messages to that endpoint and reads responses from the stream.
 
 use std::{
     collections::BTreeMap,
@@ -26,7 +26,7 @@ use url::Url;
 
 use crate::redact::redact_error_text;
 
-/// 返回进程内共享 HTTP 客户端，复用连接池与 TLS 根证书
+/// Returns the process-wide shared HTTP client reusing connection pools and TLS roots.
 pub(crate) fn shared_http_client() -> Result<&'static reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     CLIENT
@@ -44,15 +44,15 @@ pub(crate) fn shared_http_client() -> Result<&'static reqwest::Client, String> {
 
 #[derive(Debug, Error)]
 pub(crate) enum LegacySseError {
-    #[error("SSE URL 非法: {0}")]
+    #[error("invalid SSE URL: {0}")]
     InvalidUrl(String),
-    #[error("SSE 请求头非法: {0}")]
+    #[error("invalid SSE header: {0}")]
     InvalidHeader(String),
-    #[error("SSE 连接失败: {0}")]
+    #[error("SSE connection failed: {0}")]
     Connect(String),
-    #[error("SSE 端点握手超时或提前断开")]
+    #[error("SSE endpoint handshake timed out or disconnected early")]
     EndpointClosed,
-    #[error("SSE POST 发送失败: {0}")]
+    #[error("SSE POST request failed: {0}")]
     PostFailed(String),
 }
 
@@ -73,7 +73,7 @@ pub(crate) struct LegacySseClientTransport {
 }
 
 impl LegacySseClientTransport {
-    /// 建立旧版 HTTP+SSE 连接并限制底层连接超时
+    /// Connects a legacy HTTP+SSE transport with an explicit connection timeout.
     pub(crate) fn connect_with_timeout(
         raw_url: &str,
         custom_headers: &BTreeMap<String, String>,
@@ -127,7 +127,7 @@ impl LegacySseClientTransport {
                     }
                     Err(_) => {
                         let _ = endpoint_tx.send(EndpointState::Failed(format!(
-                            "SSE 连接超时（>{}s）",
+                            "SSE connection timed out (>{}s)",
                             connect_timeout.as_secs().max(1)
                         )));
                         return;
@@ -153,7 +153,7 @@ impl LegacySseClientTransport {
                 let Some(ev_res) = next_ev else {
                     if matches!(&*endpoint_tx.borrow(), EndpointState::Pending) {
                         let _ = endpoint_tx.send(EndpointState::Failed(
-                            "SSE 流在收到 endpoint 事件前关闭".into(),
+                            "SSE stream closed before receiving endpoint event".into(),
                         ));
                     }
                     break;
@@ -165,7 +165,7 @@ impl LegacySseClientTransport {
                         if matches!(&*endpoint_tx.borrow(), EndpointState::Pending) {
                             let _ = endpoint_tx.send(EndpointState::Failed(err_text.clone()));
                         }
-                        tracing::debug!("SSE 读取结束: {err_text}");
+                        tracing::debug!("SSE read ended: {err_text}");
                         break;
                     }
                 };
@@ -266,7 +266,7 @@ impl Transport<RoleClient> for LegacySseClientTransport {
                 )));
             }
 
-            // 兼容少量实现直接在 POST 响应体返回 JSON-RPC 消息
+            // Support servers that return a JSON-RPC message directly in the POST response body
             if let Ok(bytes) = resp.bytes().await
                 && !bytes.is_empty()
                 && let Ok(msg) = serde_json::from_slice::<ServerJsonRpcMessage>(&bytes)
@@ -297,21 +297,21 @@ impl Drop for LegacySseClientTransport {
     }
 }
 
-/// 解析并校验 SSE 回调端点与订阅地址同源
+/// Resolves the SSE callback endpoint and enforces same-origin matching with the subscription URL.
 fn resolve_same_origin_endpoint(sse_url: &Url, raw_endpoint: &str) -> Result<Url, String> {
     let resolved = sse_url.join(raw_endpoint).map_err(|e| {
         let safe_ep = redact_error_text(raw_endpoint);
         let safe_err = redact_error_text(&e.to_string());
-        format!("解析 endpoint 地址失败 `{safe_ep}`: {safe_err}")
+        format!("failed to parse endpoint URL `{safe_ep}`: {safe_err}")
     })?;
     if !matches!(resolved.scheme(), "http" | "https") {
         return Err(format!(
-            "安全限制：拒绝非 HTTP(S) 协议的 SSE endpoint `{}`",
+            "security policy: rejected non-HTTP(S) SSE endpoint scheme `{}`",
             resolved.scheme()
         ));
     }
     if resolved.origin() != sse_url.origin() {
-        return Err("安全限制：拒绝跨源 SSE endpoint 地址".into());
+        return Err("security policy: rejected cross-origin SSE endpoint".into());
     }
     Ok(resolved)
 }
@@ -320,7 +320,7 @@ fn resolve_same_origin_endpoint(sse_url: &Url, raw_endpoint: &str) -> Result<Url
 mod tests {
     use super::*;
 
-    /// 校验同源相对与绝对端点放行且跨源与非法协议拒绝
+    /// Verifies same-origin relative/absolute endpoints are accepted while cross-origin and non-HTTP schemes are rejected.
     #[test]
     fn resolve_same_origin_endpoint_enforces_scheme_and_origin() {
         let base = Url::parse("https://mcp.example.com:8443/v1/sse").unwrap();
@@ -345,13 +345,13 @@ mod tests {
             "https://mcp.example.com:8443/api/messages?id=1"
         );
 
-        // 跨主机拒绝
+        // Reject cross-host endpoints
         assert!(resolve_same_origin_endpoint(&base, "https://evil.example.com:8443/msg").is_err());
-        // 跨端口拒绝
+        // Reject cross-port endpoints
         assert!(resolve_same_origin_endpoint(&base, "https://mcp.example.com:9443/msg").is_err());
-        // 跨协议拒绝
+        // Reject cross-scheme endpoints
         assert!(resolve_same_origin_endpoint(&base, "http://mcp.example.com:8443/msg").is_err());
-        // 非 http(s) 协议拒绝
+        // Reject non-http(s) schemes
         assert!(resolve_same_origin_endpoint(&base, "file:///etc/passwd").is_err());
         assert!(resolve_same_origin_endpoint(&base, "ws://mcp.example.com:8443/msg").is_err());
         assert!(resolve_same_origin_endpoint(&base, "javascript:alert(1)").is_err());

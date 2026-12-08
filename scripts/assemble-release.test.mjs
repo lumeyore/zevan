@@ -20,17 +20,17 @@ const SAMPLE_VERSION = '0.2.0-rc0';
 const SAMPLE_TAG = `v${SAMPLE_VERSION}`;
 const SAMPLE_PUB_DATE = '2026-12-06T08:00:00Z';
 const SAMPLE_CHANGELOG = [
-  '# 变更日志',
+  '# Changelog',
   '',
   '## [0.2.0-rc0] - 2026-12-04',
   '',
-  '### 新增',
-  '- 支持三平台安装包与单文件便携版。',
+  '### Added',
+  '- Support cross-platform installers and standalone portable builds.',
   '',
   '## [0.1.0] - 2026-12-01',
   '',
-  '### 新增',
-  '- 初始版本。',
+  '### Added',
+  '- Initial release.',
   '',
 ].join('\n');
 
@@ -81,7 +81,7 @@ function makeFixture({ version = SAMPLE_VERSION, signed = true, changelog = SAMP
   return { root, stageDir, assetsDir, metaDir, changelogPath, notesOut, spec };
 }
 
-test('完整 6 平台签名发布通过并生成 latest.json、release-notes.md 与 SHA256SUMS.txt', () => {
+test('complete 6-platform signed release generates latest.json, release-notes.md, and SHA256SUMS.txt', () => {
   const fx = makeFixture({ signed: true });
   const warnings = [];
   const res = assembleRelease({
@@ -100,7 +100,7 @@ test('完整 6 平台签名发布通过并生成 latest.json、release-notes.md 
   assert.equal(res.assetCount, 21);
 
   const notes = fs.readFileSync(fx.notesOut, 'utf8');
-  assert.equal(notes, '### 新增\n- 支持三平台安装包与单文件便携版。\n');
+  assert.equal(notes, '### Added\n- Support cross-platform installers and standalone portable builds.\n');
 
   const manifest = JSON.parse(fs.readFileSync(path.join(fx.assetsDir, 'latest.json'), 'utf8'));
   assert.equal(manifest.version, SAMPLE_VERSION);
@@ -127,7 +127,7 @@ test('完整 6 平台签名发布通过并生成 latest.json、release-notes.md 
   }
 });
 
-test('缺失任意安装包或便携单文件均阻断发布', () => {
+test('missing any installer or standalone portable asset blocks release', () => {
   const spec = expectedReleaseSpec(SAMPLE_VERSION);
   for (const required of [...spec.baseAssets, ...spec.signedOnlyAssets]) {
     const fx = makeFixture({ signed: true });
@@ -146,25 +146,25 @@ test('缺失任意安装包或便携单文件均阻断发布', () => {
   }
 });
 
-test('禁用 zip 便携包、架构冲突、错误命名与更新清单错配均阻断发布', () => {
+test('forbidden zip archive, arch conflict, invalid naming, and manifest mismatch block release', () => {
   const cases = [
     {
-      name: '禁止存在 .zip 便携包',
+      name: 'reject .zip portable archive',
       mutate: (fx) => fs.writeFileSync(path.join(fx.assetsDir, `Zevan_${SAMPLE_VERSION}_x64-portable.zip`), 'zip'),
       match: /Forbidden \.zip/,
     },
     {
-      name: '禁止未带架构的 macOS Zevan.app.tar.gz',
+      name: 'reject unarch-qualified macOS Zevan.app.tar.gz',
       mutate: (fx) => fs.writeFileSync(path.join(fx.assetsDir, 'Zevan.app.tar.gz'), 'tar'),
       match: /Unexpected \.tar\.gz/,
     },
     {
-      name: '禁止出现额外架构安装包冲突',
+      name: 'reject extra conflicting arch installer',
       mutate: (fx) => fs.writeFileSync(path.join(fx.assetsDir, `Zevan_${SAMPLE_VERSION}_x86_64.dmg`), 'dmg'),
       match: /Unexpected or conflicting/,
     },
     {
-      name: '禁止 Windows 更新器指向便携版 exe',
+      name: 'reject Windows updater URL pointing to portable exe',
       mutate: (fx) => {
         const metaPath = path.join(fx.metaDir, 'windows-x86_64.json');
         const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
@@ -174,14 +174,14 @@ test('禁用 zip 便携包、架构冲突、错误命名与更新清单错配均
       match: /must not reference portable executable/,
     },
     {
-      name: '签名文件内容与元数据不一致时阻断',
+      name: 'reject mismatched signature file and metadata',
       mutate: (fx) => {
         fs.writeFileSync(path.join(fx.assetsDir, `Zevan_${SAMPLE_VERSION}_amd64.AppImage.sig`), 'tampered-sig\n');
       },
       match: /signature content mismatch/i,
     },
     {
-      name: '文件大小与元数据不一致时阻断',
+      name: 'reject mismatched file size and metadata',
       mutate: (fx) => {
         const metaPath = path.join(fx.metaDir, 'darwin-aarch64.json');
         const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
@@ -191,7 +191,7 @@ test('禁用 zip 便携包、架构冲突、错误命名与更新清单错配均
       match: /size mismatch/i,
     },
     {
-      name: '0 字节损坏产物阻断',
+      name: 'reject 0-byte corrupted artifact',
       mutate: (fx) => fs.writeFileSync(path.join(fx.assetsDir, `Zevan_${SAMPLE_VERSION}_arm64-portable.exe`), ''),
       match: /empty \(0 bytes\)/,
     },
@@ -214,7 +214,7 @@ test('禁用 zip 便携包、架构冲突、错误命名与更新清单错配均
   }
 });
 
-test('签名残缺（1–5 平台或孤立 .sig）阻断发布，全无签名优雅跳过 latest.json', () => {
+test('partial signatures (1-5 platforms or stray .sig) block release; fully unsigned skips latest.json', () => {
   for (const keepCount of [1, 2, 5]) {
     const fx = makeFixture({ signed: true });
     for (const platform of UPDATER_PLATFORMS.slice(keepCount)) {
@@ -264,10 +264,10 @@ test('签名残缺（1–5 平台或孤立 .sig）阻断发布，全无签名优
   assert.match(warnings[0], /skipping latest\.json/);
 });
 
-test('CHANGELOG.md 提取与 CLI 端到端参数校验', () => {
+test('CHANGELOG.md extraction and CLI end-to-end argument validation', () => {
   const crlfLog = SAMPLE_CHANGELOG.replace(/\n/g, '\r\n');
-  assert.equal(extractChangelogNotes(crlfLog, '0.2.0-rc0'), '### 新增\n- 支持三平台安装包与单文件便携版。');
-  assert.equal(extractChangelogNotes(crlfLog, 'v0.1.0'), '### 新增\n- 初始版本。');
+  assert.equal(extractChangelogNotes(crlfLog, '0.2.0-rc0'), '### Added\n- Support cross-platform installers and standalone portable builds.');
+  assert.equal(extractChangelogNotes(crlfLog, 'v0.1.0'), '### Added\n- Initial release.');
   assert.throws(() => extractChangelogNotes(crlfLog, '9.9.9'), /Missing CHANGELOG\.md section/);
   assert.throws(() => extractChangelogNotes('## [0.3.0]\n\n## [0.2.0]\n- ok\n', '0.3.0'), /Empty CHANGELOG\.md/);
 
@@ -299,7 +299,7 @@ test('CHANGELOG.md 提取与 CLI 端到端参数校验', () => {
   assert.ok(fs.existsSync(path.join(fx.assetsDir, 'SHA256SUMS.txt')));
 });
 
-test('多平台图标文件头、尺寸与 ICNS 容器结构完整合规', () => {
+test('multi-platform icon headers, dimensions, and ICNS container structure are valid', () => {
   const iconsDir = path.join(REPO_ROOT, 'apps', 'zevan-desktop', 'icons');
   const pngMagic = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
   const readPngSize = (buf) => {
@@ -344,7 +344,7 @@ test('多平台图标文件头、尺寸与 ICNS 容器结构完整合规', () =>
   ]);
 });
 
-test('tauri.conf.json 与平台打包配置元数据完整有效', () => {
+test('tauri.conf.json and platform bundle configs have valid metadata', () => {
   const desktopDir = path.join(REPO_ROOT, 'apps', 'zevan-desktop');
   const conf = JSON.parse(fs.readFileSync(path.join(desktopDir, 'tauri.conf.json'), 'utf8'));
   const bundle = conf.bundle;

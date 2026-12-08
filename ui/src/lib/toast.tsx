@@ -4,8 +4,9 @@ import {
   type ToastInput,
   useAnimatedToastStack,
 } from '@/components/motion/animated-toast-stack';
-import { CACHE_PROTECTION_TOAST_HINT, isFreezeSessionToolsEnabled } from '@/lib/cache-protection';
+import { getCacheProtectionToastHint, isFreezeSessionToolsEnabled } from '@/lib/cache-protection';
 import { formatRecheckOfflineFeedback } from '@/lib/format';
+import { translate } from '@/lib/locale-store';
 
 type ToastListener = (input: ToastInput) => void;
 const listeners = new Set<ToastListener>();
@@ -25,9 +26,8 @@ export const appToast = {
       emitToast({ title, description, status: 'success', duration: 1800 });
       return;
     }
-    const nextDesc = description
-      ? `${description} · ${CACHE_PROTECTION_TOAST_HINT}`
-      : CACHE_PROTECTION_TOAST_HINT;
+    const hint = getCacheProtectionToastHint();
+    const nextDesc = description ? `${description} · ${hint}` : hint;
     emitToast({ title, description: nextDesc, status: 'success', duration: 3000 });
   },
   error(title: string, description?: string) {
@@ -41,39 +41,38 @@ export const appToast = {
   },
 };
 
-export async function copyWithToast(text: string, label = '已复制到剪贴板'): Promise<boolean> {
+export async function copyWithToast(text: string, label?: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
-    appToast.success(label);
+    appToast.success(label ?? translate('common.copiedToClipboard'));
     return true;
   } catch {
-    appToast.error('复制失败，请手动复制文本');
+    appToast.error(translate('common.copyFailed'));
     return false;
   }
 }
 
-/** 读取剪贴板纯文本并在失败或为空时弹出统一提示 */
-export async function readClipboardText(
-  fallbackHint = '请直接粘贴至输入框',
-): Promise<string | null> {
+/** Reads plain text from clipboard and shows localized toast feedback on error or empty text. */
+export async function readClipboardText(fallbackHint?: string): Promise<string | null> {
+  const hint = fallbackHint ?? translate('common.clipboardPasteHint');
   if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
-    appToast.error(`当前环境不支持读取剪贴板，${fallbackHint}`);
+    appToast.error(translate('common.clipboardUnsupported', { hint }));
     return null;
   }
   try {
     const raw = await navigator.clipboard.readText();
     if (!raw.trim()) {
-      appToast.error('剪贴板为空');
+      appToast.error(translate('common.clipboardEmpty'));
       return null;
     }
     return raw;
   } catch {
-    appToast.error(`无法读取剪贴板，${fallbackHint}`);
+    appToast.error(translate('common.clipboardReadFailed', { hint }));
     return null;
   }
 }
 
-/** 推送离线重检结果通知 */
+/** Push toast notification for offline remote recheck results */
 export function notifyRecheckOfflineResult(result: {
   checked: number;
   recovered: number;
@@ -87,7 +86,7 @@ export function notifyRecheckOfflineResult(result: {
   }
 }
 
-/** 管理短时复制成功反馈态 */
+/** Manage transient copy-success feedback state */
 export function useCopyFeedback(resetMs = 1600) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -100,7 +99,7 @@ export function useCopyFeedback(resetMs = 1600) {
   useEffect(() => () => clearTimeout(timerRef.current), []);
 
   const copy = useCallback(
-    async (text: string, label = '已复制到剪贴板'): Promise<boolean> => {
+    async (text: string, label?: string): Promise<boolean> => {
       if (!text) return false;
       const ok = await copyWithToast(text, label);
       if (!ok) return false;
@@ -137,11 +136,6 @@ export function ToastHost() {
       position="top-center"
       fixed
       className="top-2"
-      labels={{
-        dismiss: '关闭通知',
-        region: '通知消息',
-        more: '还有 {count} 条',
-      }}
       classNames={{
         surface:
           'rounded-[10px] bg-popover text-popover-foreground ring-1 ring-border-strong/70 shadow-[0_8px_24px_-10px_rgba(15,23,42,0.16)] dark:shadow-[0_10px_28px_-10px_rgba(0,0,0,0.45)]',

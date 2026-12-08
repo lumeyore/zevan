@@ -1,7 +1,6 @@
-//! 桌面端更新检查与外链白名单模块
+//! Desktop updater orchestration: check, download, signature verify, and install.
 
 use std::{
-    process::Command,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -9,22 +8,25 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-
 use serde::{Deserialize, Serialize};
-use tauri::{
-    AppHandle, Emitter,
-    utils::{config::BundleType, platform::bundle_type},
-};
+use tauri::{AppHandle, Emitter};
 use tauri_plugin_updater::UpdaterExt;
 
-use crate::DesktopState;
+use crate::{
+    DesktopState,
+    updater_policy::{
+        ERR_DOWNLOAD_FAILED, ERR_INSTALL_LAUNCH_FAILED, ERR_NETWORK_TIMEOUT,
+        ERR_PACKAGE_VERIFY_FAILED, ERR_SIGNATURE_INVALID, REPO_URL_PREFIX, build_release_url,
+        current_updater_platform_key, ensure_in_app_auto_install_supported,
+        format_manifest_status_error, format_network_error, format_release_api_status_error,
+        format_updater_check_error, format_updater_download_error,
+        is_missing_manifest_error_message, is_newer_version, parse_remote_semver, updater_error,
+        validate_external_url,
+    },
+};
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub(crate) use crate::updater_policy::open_whitelisted_url;
 
-pub(crate) const REPO_URL_PREFIX: &str = "https://github.com/lumeyore/zevan";
 pub(crate) const UPDATER_LATEST_JSON_URL: &str =
     "https://github.com/lumeyore/zevan/releases/latest/download/latest.json";
 pub(crate) const GITHUB_LATEST_RELEASE_API_URL: &str =
@@ -32,78 +34,58 @@ pub(crate) const GITHUB_LATEST_RELEASE_API_URL: &str =
 pub(crate) const UPDATE_PROGRESS_EVENT: &str = "zevan://update-download-progress";
 const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// 待下载或已就绪更新缓存
+/// Cache for a pending or downloaded app update.
 pub(crate) struct PendingUpdate {
-    // 发现的远端更新句柄
+    // Discovered remote update handle
     pub update: tauri_plugin_updater::Update,
-    // 已下载并验签的包体
+    // Downloaded and signature-verified package bytes
     pub downloaded_bytes: Option<Vec<u8>>,
 }
 
-/// 检查更新返回结构
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct UpdateCheckResult {
-    // 当前应用版本号
     pub current_version: String,
-    // 远端最新版本号
     pub latest_version: String,
-    // 是否存在可升级版本
     pub has_update: bool,
-    // 更新摘要内容
     pub notes: Option<String>,
-    // 远端发布日期
     pub pub_date: Option<String>,
-    // 更新包预估字节数
     pub download_size: Option<u64>,
-    // 是否支持应用内安装
     pub can_auto_install: bool,
-    // 对应发行页链接
     pub release_url: String,
 }
 
-/// 更新包下载进度事件载荷
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct UpdateDownloadProgress {
-    // 已下载字节数
     pub downloaded: u64,
-    // 总字节数
     pub total: Option<u64>,
-    // 下载百分比进度
     pub percent: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
 struct FallbackLatestManifest {
-    // 远端版本号
     version: String,
-    // 更新说明
     notes: Option<String>,
-    // 发布日期
     pub_date: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct GithubLatestRelease {
-    // 发行标签名
     tag_name: String,
-    // 发行说明正文
     body: Option<String>,
-    // 发布时间
     published_at: Option<String>,
-    // 发行页地址
     html_url: Option<String>,
 }
 
-/// 读取编译期注入更新公钥
+/// Reads the updater public key injected at compile time.
 pub(crate) fn compile_time_updater_pubkey() -> Option<&'static str> {
     option_env!("ZEVAN_UPDATER_PUBKEY")
         .map(str::trim)
         .filter(|s| !s.is_empty())
 }
 
-/// 解析当前生效的更新公钥
+/// Resolves the active updater public key.
 pub(crate) fn resolve_effective_pubkey(config_pubkey: Option<&str>) -> Option<String> {
     if let Some(key) = compile_time_updater_pubkey() {
         return Some(key.to_string());
@@ -114,7 +96,7 @@ pub(crate) fn resolve_effective_pubkey(config_pubkey: Option<&str>) -> Option<St
         .map(ToString::to_string)
 }
 
-/// 读取配置中的更新公钥
+/// Reads the updater public key from Tauri config.
 pub(crate) fn read_config_updater_pubkey(app: &AppHandle) -> Option<String> {
     app.config()
         .plugins
@@ -127,190 +109,7 @@ pub(crate) fn read_config_updater_pubkey(app: &AppHandle) -> Option<String> {
         .map(ToString::to_string)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ParsedSemver {
-    // 主版本号
-    major: u64,
-    // 次版本号
-    minor: u64,
-    // 修订版本号
-    patch: u64,
-    // 预发布标识列表
-    pre: Vec<String>,
-}
-
-/// 解析语义化版本号
-fn parse_semver(raw: &str) -> Option<ParsedSemver> {
-    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
-    if trimmed.is_empty() {
-        return None;
-    }
-    let without_build = trimmed.split('+').next().unwrap_or("");
-    let (core, pre_part) = match without_build.split_once('-') {
-        Some((c, p)) => (c, Some(p)),
-        None => (without_build, None),
-    };
-    let mut nums = core.split('.');
-    let major = nums.next()?.parse::<u64>().ok()?;
-    let minor = nums.next()?.parse::<u64>().ok()?;
-    let patch = nums.next()?.parse::<u64>().ok()?;
-    if nums.next().is_some() {
-        return None;
-    }
-    let pre = match pre_part {
-        Some(p) if !p.is_empty() => p.split('.').map(ToString::to_string).collect(),
-        Some(_) => return None,
-        None => Vec::new(),
-    };
-    Some(ParsedSemver {
-        major,
-        minor,
-        patch,
-        pre,
-    })
-}
-
-/// 比较预发布标识优先级
-fn compare_pre_identifiers(a: &[String], b: &[String]) -> std::cmp::Ordering {
-    match (a.is_empty(), b.is_empty()) {
-        (true, true) => return std::cmp::Ordering::Equal,
-        (true, false) => return std::cmp::Ordering::Greater,
-        (false, true) => return std::cmp::Ordering::Less,
-        (false, false) => {}
-    }
-    for (seg_a, seg_b) in a.iter().zip(b.iter()) {
-        let ord = match (seg_a.parse::<u64>(), seg_b.parse::<u64>()) {
-            (Ok(na), Ok(nb)) => na.cmp(&nb),
-            (Ok(_), Err(_)) => std::cmp::Ordering::Less,
-            (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
-            (Err(_), Err(_)) => seg_a.cmp(seg_b),
-        };
-        if ord != std::cmp::Ordering::Equal {
-            return ord;
-        }
-    }
-    a.len().cmp(&b.len())
-}
-
-/// 判断候选版本是否高于当前版本
-pub(crate) fn is_newer_version(current: &str, candidate: &str) -> bool {
-    let (Some(cur), Some(cand)) = (parse_semver(current), parse_semver(candidate)) else {
-        return false;
-    };
-    let core_ord = (cand.major, cand.minor, cand.patch).cmp(&(cur.major, cur.minor, cur.patch));
-    if core_ord != std::cmp::Ordering::Equal {
-        return core_ord == std::cmp::Ordering::Greater;
-    }
-    compare_pre_identifiers(&cand.pre, &cur.pre) == std::cmp::Ordering::Greater
-}
-
-/// 校验外链是否命中仓库白名单
-pub(crate) fn validate_external_url(raw: &str) -> Result<url::Url, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("外链地址不能为空".into());
-    }
-    if trimmed
-        .chars()
-        .any(|c| c.is_control() || c.is_whitespace() || c == '"')
-    {
-        return Err("外链地址包含非法字符".into());
-    }
-    let parsed = url::Url::parse(trimmed).map_err(|_| "外链地址格式无效".to_string())?;
-    if parsed.scheme() != "https" {
-        return Err("仅允许打开 HTTPS 协议链接".into());
-    }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("外链地址不允许包含凭据信息".into());
-    }
-    if parsed.host_str() != Some("github.com") {
-        return Err("外链域名不在允许白名单内".into());
-    }
-    if parsed.port().is_some() {
-        return Err("外链不允许指定非标准端口".into());
-    }
-    let path = parsed.path();
-    let allowed = path == "/lumeyore/zevan" || path.starts_with("/lumeyore/zevan/");
-    if !allowed {
-        return Err("仅允许访问 Zevan 官方仓库页面".into());
-    }
-    Ok(parsed)
-}
-
-/// 调用系统浏览器打开白名单链接
-pub(crate) fn open_whitelisted_url(raw: &str) -> Result<(), String> {
-    let parsed = validate_external_url(raw)?;
-    let target = parsed.as_str();
-
-    #[cfg(windows)]
-    {
-        let mut cmd = Command::new("rundll32.exe");
-        cmd.creation_flags(CREATE_NO_WINDOW)
-            .args(["url.dll,FileProtocolHandler", target]);
-        cmd.spawn()
-            .map_err(|e| format!("拉起系统默认浏览器失败: {e}"))?;
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    {
-        #[cfg(target_os = "macos")]
-        let program = "open";
-        #[cfg(not(target_os = "macos"))]
-        let program = "xdg-open";
-
-        let mut child = Command::new(program)
-            .arg(target)
-            .spawn()
-            .map_err(|e| format!("拉起系统默认浏览器失败: {e}"))?;
-        let _ = std::thread::Builder::new()
-            .name("zevan-open-url-reaper".into())
-            .spawn(move || {
-                let _ = child.wait();
-            });
-        Ok(())
-    }
-}
-
-/// 判定指定系统与打包形态是否支持应用内自动更新
-fn supports_in_app_auto_install(os: &str, bundle: Option<&BundleType>) -> bool {
-    matches!(
-        (os, bundle),
-        ("macos", Some(BundleType::App))
-            | ("windows", Some(BundleType::Nsis))
-            | ("linux", Some(BundleType::AppImage))
-    )
-}
-
-/// 校验当前运行态是否允许执行应用内自动更新
-fn ensure_in_app_auto_install_supported() -> Result<(), String> {
-    if supports_in_app_auto_install(std::env::consts::OS, bundle_type().as_ref()) {
-        Ok(())
-    } else {
-        Err("当前安装包格式不支持应用内自动更新，请前往 GitHub Releases 手动下载更新".into())
-    }
-}
-
-/// 按系统与架构映射更新清单平台键
-fn updater_platform_key_for(os: &str, arch: &str) -> Option<&'static str> {
-    match (os, arch) {
-        ("windows", "x86_64") => Some("windows-x86_64"),
-        ("windows", "aarch64") => Some("windows-aarch64"),
-        ("windows", "x86") => Some("windows-i686"),
-        ("linux", "x86_64") => Some("linux-x86_64"),
-        ("linux", "aarch64") => Some("linux-aarch64"),
-        ("macos", "x86_64") => Some("darwin-x86_64"),
-        ("macos", "aarch64") => Some("darwin-aarch64"),
-        _ => None,
-    }
-}
-
-/// 返回当前运行环境对应的更新平台键
-fn current_updater_platform_key() -> &'static str {
-    updater_platform_key_for(std::env::consts::OS, std::env::consts::ARCH).unwrap_or("unknown")
-}
-
-/// 按平台键提取更新包预估字节数
+/// Extracts the estimated package byte size for the given platform key.
 fn extract_platform_download_size(raw_json: &serde_json::Value, platform_key: &str) -> Option<u64> {
     if let Some(platform_size) = raw_json
         .get("platforms")
@@ -325,17 +124,7 @@ fn extract_platform_download_size(raw_json: &serde_json::Value, platform_key: &s
         .filter(|&n| n > 0)
 }
 
-/// 构造发行页地址
-fn build_release_url(latest_version: &str, has_update: bool) -> String {
-    if has_update {
-        let clean = latest_version.trim().trim_start_matches(['v', 'V']);
-        format!("{REPO_URL_PREFIX}/releases/tag/v{clean}")
-    } else {
-        format!("{REPO_URL_PREFIX}/releases/latest")
-    }
-}
-
-/// 判断更新器错误是否可降级检查
+/// Determines whether an updater check error should fall back to GitHub Releases API.
 fn should_fallback_on_updater_error(err: &tauri_plugin_updater::Error) -> bool {
     match err {
         tauri_plugin_updater::Error::ReleaseNotFound
@@ -350,140 +139,33 @@ fn should_fallback_on_updater_error(err: &tauri_plugin_updater::Error) -> bool {
     }
 }
 
-/// 归一化并校验远端语义化版本号
-fn parse_remote_semver(raw: &str, source_label: &str) -> Result<String, String> {
-    let latest = raw.trim().trim_start_matches(['v', 'V']).to_string();
-    if parse_semver(&latest).is_none() {
-        return Err(format!(
-            "{source_label}中的版本号格式无效，无法完成更新校验"
-        ));
-    }
-    Ok(latest)
-}
-
-/// 匹配远端清单缺失错误文本
-fn is_missing_manifest_error_message(msg: &str) -> bool {
-    let lower = msg.to_ascii_lowercase();
-    lower.contains("valid release json")
-        || lower.contains("release not found")
-        || lower.contains("updater manifest")
-        || lower.contains("404")
-}
-
-/// 格式化网络请求失败提示
-fn format_network_error(prefix: &str, err: &reqwest::Error) -> String {
-    if err.is_timeout() {
-        return format!("{prefix}：连接超时，请检查网络或代理设置后重试");
-    }
-    if err.is_connect() {
-        return format!("{prefix}：无法连接到 GitHub，请检查网络连接或代理配置");
-    }
-    if let Some(status) = err.status() {
-        return match status {
-            reqwest::StatusCode::NOT_FOUND => {
-                "暂未找到公开发行版本，仓库可能尚未公开或未发布 Release".into()
-            }
-            reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS => {
-                format!("{prefix}：GitHub 接口请求频率受限，请稍后再试或前往发行页查看")
-            }
-            s if s.is_server_error() => {
-                format!(
-                    "{prefix}：远端服务暂时不可用（HTTP {}），请稍后再试",
-                    s.as_u16()
-                )
-            }
-            s => format!(
-                "{prefix}：远端返回异常状态（HTTP {}），请稍后重试",
-                s.as_u16()
-            ),
-        };
-    }
-    format!("{prefix}：网络请求异常，请检查网络连接后重试")
-}
-
-/// 格式化更新清单状态码提示
-fn format_manifest_status_error(status: reqwest::StatusCode) -> String {
-    match status {
-        reqwest::StatusCode::NOT_FOUND => {
-            "暂未找到公开发行版本，仓库可能尚未公开或未发布 Release".into()
-        }
-        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS => {
-            "访问更新清单受限或触发频率限制，请稍后再试或前往发行页查看".into()
-        }
-        s if s.is_server_error() => {
-            format!("更新服务暂时不可用（HTTP {}），请稍后再试", s.as_u16())
-        }
-        s => format!("获取更新清单失败（HTTP {}），请稍后重试", s.as_u16()),
-    }
-}
-
-/// 格式化发行版接口状态码提示
-fn format_release_api_status_error(status: reqwest::StatusCode) -> String {
-    match status {
-        reqwest::StatusCode::NOT_FOUND => {
-            "暂未找到公开发行版本，仓库可能尚未公开或未发布 Release".into()
-        }
-        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::TOO_MANY_REQUESTS => {
-            "GitHub 接口请求频率受限，请稍后再试或前往发行页查看".into()
-        }
-        s if s.is_server_error() => {
-            format!("GitHub 服务暂时不可用（HTTP {}），请稍后再试", s.as_u16())
-        }
-        s => format!("获取发行版信息失败（HTTP {}），请稍后重试", s.as_u16()),
-    }
-}
-
-/// 格式化更新器检查失败提示
-fn format_updater_check_error(err: &tauri_plugin_updater::Error) -> String {
-    match err {
-        tauri_plugin_updater::Error::Reqwest(req_err) => {
-            format_network_error("检查更新失败", req_err)
-        }
-        tauri_plugin_updater::Error::Network(msg) => {
-            let lower = msg.to_ascii_lowercase();
-            if lower.contains("403") || lower.contains("429") || lower.contains("rate limit") {
-                "GitHub 接口请求频率受限，请稍后再试或前往发行页查看".into()
-            } else {
-                "检查更新失败：网络请求异常，请检查网络连接后重试".into()
-            }
-        }
-        tauri_plugin_updater::Error::EmptyEndpoints => "更新配置缺少远端地址".into(),
-        tauri_plugin_updater::Error::InsecureTransportProtocol => {
-            "更新源地址必须使用 HTTPS 协议".into()
-        }
-        tauri_plugin_updater::Error::SignedVersionMismatch { .. } => {
-            "更新包签名版本与清单不一致，已中止检查".into()
-        }
-        tauri_plugin_updater::Error::MissingSignedVersion => {
-            "更新包签名缺少版本声明，无法校验".into()
-        }
-        _ => "检查更新失败，请检查网络连接或前往发行页查看".into(),
-    }
-}
-
-/// 执行无公钥降级更新检查
+/// Fallback update check without a signing pubkey.
 async fn check_update_fallback(current_version: &str) -> Result<UpdateCheckResult, String> {
     let client = reqwest::Client::builder()
         .timeout(UPDATE_CHECK_TIMEOUT)
         .user_agent(format!("Zevan/{current_version}"))
         .build()
-        .map_err(|_| "初始化网络客户端失败，请稍后重试".to_string())?;
+        .map_err(|_| updater_error(ERR_NETWORK_TIMEOUT, "failed to initialize HTTP client"))?;
 
     let resp = client
         .get(UPDATER_LATEST_JSON_URL)
         .header(reqwest::header::ACCEPT, "application/json")
         .send()
         .await
-        .map_err(|e| format_network_error("请求更新清单失败", &e))?;
+        .map_err(|e| format_network_error("failed to request update manifest", &e))?;
 
     if resp.status().is_success() {
-        let raw_json: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|_| "解析更新清单失败，远端返回内容格式无效".to_string())?;
-        let manifest: FallbackLatestManifest = serde_json::from_value(raw_json.clone())
-            .map_err(|_| "解析更新清单失败，远端返回内容格式无效".to_string())?;
-        let latest = parse_remote_semver(&manifest.version, "更新清单")?;
+        let raw_json: serde_json::Value = resp.json().await.map_err(|_| {
+            updater_error(
+                ERR_PACKAGE_VERIFY_FAILED,
+                "invalid update manifest JSON payload",
+            )
+        })?;
+        let manifest: FallbackLatestManifest =
+            serde_json::from_value(raw_json.clone()).map_err(|_| {
+                updater_error(ERR_PACKAGE_VERIFY_FAILED, "invalid update manifest schema")
+            })?;
+        let latest = parse_remote_semver(&manifest.version, "update manifest")?;
         let has_update = is_newer_version(current_version, &latest);
         let download_size =
             extract_platform_download_size(&raw_json, current_updater_platform_key());
@@ -505,17 +187,19 @@ async fn check_update_fallback(current_version: &str) -> Result<UpdateCheckResul
             .header(reqwest::header::ACCEPT, "application/vnd.github+json")
             .send()
             .await
-            .map_err(|e| format_network_error("请求发行版信息失败", &e))?;
+            .map_err(|e| format_network_error("failed to request GitHub release info", &e))?;
 
         if !api_resp.status().is_success() {
             return Err(format_release_api_status_error(api_resp.status()));
         }
 
-        let rel: GithubLatestRelease = api_resp
-            .json()
-            .await
-            .map_err(|_| "解析发行版信息失败，远端返回内容格式无效".to_string())?;
-        let latest = parse_remote_semver(&rel.tag_name, "发行版信息")?;
+        let rel: GithubLatestRelease = api_resp.json().await.map_err(|_| {
+            updater_error(
+                ERR_PACKAGE_VERIFY_FAILED,
+                "invalid GitHub release JSON payload",
+            )
+        })?;
+        let latest = parse_remote_semver(&rel.tag_name, "GitHub release")?;
         let has_update = is_newer_version(current_version, &latest);
         let fallback_url = build_release_url(&latest, has_update);
         let release_url = rel
@@ -540,7 +224,7 @@ async fn check_update_fallback(current_version: &str) -> Result<UpdateCheckResul
     Err(format_manifest_status_error(resp.status()))
 }
 
-/// 检查桌面端应用更新
+/// Checks for desktop application updates.
 pub(crate) async fn check_app_update_impl(
     app: &AppHandle,
     state: &Arc<DesktopState>,
@@ -561,12 +245,19 @@ pub(crate) async fn check_app_update_impl(
         .timeout(UPDATE_CHECK_TIMEOUT)
         .pubkey(effective_pubkey)
         .build()
-        .map_err(|e| format!("初始化更新器失败: {e}"))?;
+        .map_err(|e| {
+            updater_error(
+                ERR_PACKAGE_VERIFY_FAILED,
+                format!("failed to initialize updater: {e}"),
+            )
+        })?;
 
     let checked = match updater.check().await {
         Ok(found) => found,
         Err(err) if should_fallback_on_updater_error(&err) => {
-            tracing::info!("更新器未获取到有效清单，降级查询发行版接口: {err}");
+            tracing::info!(
+                "updater did not find a valid manifest; falling back to releases API: {err}"
+            );
             *state.pending_update.lock().await = None;
             return check_update_fallback(&current_version).await;
         }
@@ -624,7 +315,7 @@ pub(crate) async fn check_app_update_impl(
     }
 }
 
-/// 流式下载并验签待安装更新包
+/// Streams, downloads, and verifies the pending update package.
 pub(crate) async fn download_app_update_impl(
     app: &AppHandle,
     state: &Arc<DesktopState>,
@@ -633,7 +324,10 @@ pub(crate) async fn download_app_update_impl(
     let update = {
         let guard = state.pending_update.lock().await;
         let Some(pending) = guard.as_ref() else {
-            return Err("当前没有待下载的更新，请先检查更新".into());
+            return Err(updater_error(
+                ERR_DOWNLOAD_FAILED,
+                "no pending update available; check for updates first",
+            ));
         };
         pending.update.clone()
     };
@@ -700,7 +394,7 @@ pub(crate) async fn download_app_update_impl(
             },
         )
         .await
-        .map_err(|e| format!("下载或校验更新包失败: {e}"))?;
+        .map_err(|e| format_updater_download_error(&e))?;
 
     let size = bytes.len() as u64;
     let mut guard = state.pending_update.lock().await;
@@ -717,7 +411,7 @@ pub(crate) async fn download_app_update_impl(
     Ok(size)
 }
 
-/// 优雅停机后安装已下载更新包
+/// Stops the gateway gracefully and installs the downloaded update package.
 pub(crate) async fn install_downloaded_update_impl(
     app: &AppHandle,
     state: &Arc<DesktopState>,
@@ -726,11 +420,17 @@ pub(crate) async fn install_downloaded_update_impl(
     let (update, bytes) = {
         let mut guard = state.pending_update.lock().await;
         let Some(mut pending) = guard.take() else {
-            return Err("当前没有已下载的更新包，请先检查并下载".into());
+            return Err(updater_error(
+                ERR_PACKAGE_VERIFY_FAILED,
+                "no downloaded update package; check and download first",
+            ));
         };
         let Some(bytes) = pending.downloaded_bytes.take() else {
             *guard = Some(pending);
-            return Err("更新包尚未下载完成，请先下载".into());
+            return Err(updater_error(
+                ERR_PACKAGE_VERIFY_FAILED,
+                "update package has not finished downloading",
+            ));
         };
         (pending.update, bytes)
     };
@@ -740,7 +440,10 @@ pub(crate) async fn install_downloaded_update_impl(
             update,
             downloaded_bytes: None,
         });
-        return Err(format!("更新包签名校验失败: {err}"));
+        return Err(updater_error(
+            ERR_SIGNATURE_INVALID,
+            format!("update signature verification failed: {err}"),
+        ));
     }
 
     if !crate::shutdown_gateway_for_exit(app, state).await {
@@ -748,7 +451,10 @@ pub(crate) async fn install_downloaded_update_impl(
             update,
             downloaded_bytes: Some(bytes),
         });
-        return Err("应用正在退出或安装中，请勿重复操作".into());
+        return Err(updater_error(
+            ERR_INSTALL_LAUNCH_FAILED,
+            "application is already exiting or installing an update",
+        ));
     }
 
     if let Err(err) = update.install(&bytes) {
@@ -760,11 +466,19 @@ pub(crate) async fn install_downloaded_update_impl(
         let app_for_ui = app.clone();
         let _ = app.run_on_main_thread(move || crate::show_or_recreate_main_window(&app_for_ui));
         return match recover_res {
-            Ok(()) => Err(format!("启动更新安装程序失败: {err}")),
+            Ok(()) => Err(updater_error(
+                ERR_INSTALL_LAUNCH_FAILED,
+                format!("failed to launch update installer: {err}"),
+            )),
             Err(recover_err) => {
-                tracing::error!("更新安装失败后恢复网关异常: {recover_err}");
-                Err(format!(
-                    "启动更新安装程序失败: {err}；恢复网关失败，请重启应用: {recover_err}"
+                tracing::error!(
+                    "failed to recover gateway after aborted update install: {recover_err}"
+                );
+                Err(updater_error(
+                    ERR_INSTALL_LAUNCH_FAILED,
+                    format!(
+                        "failed to launch update installer: {err}; gateway recovery also failed: {recover_err}"
+                    ),
                 ))
             }
         };
@@ -784,8 +498,13 @@ pub(crate) async fn install_downloaded_update_impl(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::updater_policy::{
+        ERR_INVALID_URL, ERR_RATE_LIMITED, ERR_UNSUPPORTED_PLATFORM, supports_in_app_auto_install,
+        updater_platform_key_for,
+    };
+    use tauri::utils::{config::BundleType, platform::bundle_type};
 
-    /// 校验外链白名单拦截与合法路径放行
+    /// Verifies external URL allowlist rejection and valid path acceptance.
     #[test]
     fn validate_external_url_enforces_strict_repo_whitelist() {
         assert!(validate_external_url("https://github.com/lumeyore/zevan").is_ok());
@@ -795,12 +514,12 @@ mod tests {
         );
         assert!(validate_external_url("https://github.com/lumeyore/zevan/issues/new").is_ok());
 
-        // 拦截非 HTTPS 与伪造协议注入
+        // Block non-HTTPS schemes and forged protocol injection
         assert!(validate_external_url("http://github.com/lumeyore/zevan").is_err());
         assert!(validate_external_url("file:///C:/Windows/System32/calc.exe").is_err());
         assert!(validate_external_url("javascript:alert(1)").is_err());
 
-        // 拦截域名混淆、其他仓库与路径穿越
+        // Block domain spoofing, other repositories, and path traversal
         assert!(validate_external_url("https://github.com.evil.example/lumeyore/zevan").is_err());
         assert!(validate_external_url("https://github.com/lumeyore/zevan-evil").is_err());
         assert!(validate_external_url("https://github.com/lumeyore/other").is_err());
@@ -808,13 +527,13 @@ mod tests {
         assert!(validate_external_url("https://user@github.com/lumeyore/zevan").is_err());
         assert!(validate_external_url("https://github.com:8443/lumeyore/zevan").is_err());
 
-        // 拦截空白、引号与控制字符
+        // Block whitespace, quotes, and control characters
         assert!(validate_external_url("").is_err());
         assert!(validate_external_url("https://github.com/lumeyore/zevan\" & calc").is_err());
         assert!(validate_external_url("https://github.com/lumeyore/zevan\ncalc").is_err());
     }
 
-    /// 校验语义化版本号比较规则
+    /// Verifies semantic version comparison rules.
     #[test]
     fn is_newer_version_handles_semver_and_prereleases() {
         assert!(is_newer_version("0.1.1", "0.2.0"));
@@ -832,7 +551,7 @@ mod tests {
         assert!(!is_newer_version("invalid", "0.2.0"));
     }
 
-    /// 校验更新公钥解析优先级与空值回退
+    /// Verifies updater public key resolution priority and empty fallbacks.
     #[test]
     fn resolve_effective_pubkey_skips_blank_values() {
         if compile_time_updater_pubkey().is_none() {
@@ -846,7 +565,7 @@ mod tests {
         }
     }
 
-    /// 校验双平台清单按架构提取包体积与兼容回退
+    /// Verifies cross-platform manifest size extraction by arch and fallback handling.
     #[test]
     fn extract_platform_download_size_handles_dual_arch_and_fallback() {
         let dual_arch_raw = r#"{
@@ -944,7 +663,7 @@ mod tests {
         );
     }
 
-    /// 校验更新器插件可正常反序列化带体积的双平台清单
+    /// Verifies the updater plugin deserializes multi-platform manifests with sizes.
     #[test]
     fn tauri_updater_deserializes_dual_arch_manifest_with_platform_sizes() {
         let raw = r#"{
@@ -981,7 +700,7 @@ mod tests {
         );
     }
 
-    /// 校验当前系统与目标架构的平台键映射
+    /// Verifies platform key mapping for OS and target architecture.
     #[test]
     fn updater_platform_key_maps_supported_targets() {
         assert_eq!(
@@ -1024,7 +743,7 @@ mod tests {
         assert_eq!(current_updater_platform_key(), "darwin-aarch64");
     }
 
-    /// 校验更新器远端清单缺失错误触发降级判定
+    /// Verifies missing remote manifest errors trigger updater fallback.
     #[test]
     fn updater_error_fallback_classification() {
         assert!(should_fallback_on_updater_error(
@@ -1047,7 +766,7 @@ mod tests {
             "Could not fetch a valid release JSON from the remote"
         ));
 
-        // 校验本地配置、IO、签名及普通网络错误不误判为清单缺失
+        // Ensure local config, IO, signature, and generic network errors are not misclassified as missing manifest
         assert!(!should_fallback_on_updater_error(
             &tauri_plugin_updater::Error::EmptyEndpoints
         ));
@@ -1058,6 +777,15 @@ mod tests {
             &tauri_plugin_updater::Error::MissingSignedVersion
         ));
         assert!(!should_fallback_on_updater_error(
+            &tauri_plugin_updater::Error::SignedVersionMismatch {
+                signed: "0.2.0".into(),
+                announced: "0.2.1".into(),
+            }
+        ));
+        assert!(!should_fallback_on_updater_error(
+            &tauri_plugin_updater::Error::SignatureUtf8("bad-signature".into())
+        ));
+        assert!(!should_fallback_on_updater_error(
             &tauri_plugin_updater::Error::Io(std::io::Error::other("404 fake io error"))
         ));
         assert!(!should_fallback_on_updater_error(
@@ -1065,65 +793,141 @@ mod tests {
         ));
     }
 
-    /// 校验降级路径拒绝非法 Semver 版本串
     #[test]
     fn parse_remote_semver_rejects_non_semver_strings() {
         assert_eq!(
-            parse_remote_semver(" v0.3.0-rc.1 ", "更新清单").unwrap(),
+            parse_remote_semver(" v0.3.0-rc.1 ", "update manifest").unwrap(),
             "0.3.0-rc.1"
         );
         for bad in ["", "   ", "latest", "not-a-version", "0.3", "v0.3.0-"] {
-            let err = parse_remote_semver(bad, "发行版信息").unwrap_err();
+            let err = parse_remote_semver(bad, "GitHub release").unwrap_err();
             assert!(
-                err.contains("版本号格式无效"),
+                err.starts_with(&format!("[{ERR_PACKAGE_VERIFY_FAILED}]")),
                 "unexpected err for `{bad}`: {err}"
             );
         }
     }
 
-    /// 校验更新状态码与错误中文提示映射
     #[test]
-    fn status_and_updater_errors_map_to_chinese_messages() {
-        assert_eq!(
-            format_release_api_status_error(reqwest::StatusCode::NOT_FOUND),
-            "暂未找到公开发行版本，仓库可能尚未公开或未发布 Release"
+    fn updater_errors_emit_all_eight_structured_codes() {
+        // 1. UPDATER_NETWORK_TIMEOUT
+        assert!(
+            format_updater_check_error(&tauri_plugin_updater::Error::Network(
+                "dns lookup failed".into()
+            ))
+            .starts_with(&format!("[{ERR_NETWORK_TIMEOUT}]"))
         );
         assert!(
-            format_release_api_status_error(reqwest::StatusCode::FORBIDDEN).contains("频率受限")
+            format_release_api_status_error(reqwest::StatusCode::BAD_GATEWAY)
+                .starts_with(&format!("[{ERR_NETWORK_TIMEOUT}]"))
         );
-        assert!(
-            format_release_api_status_error(reqwest::StatusCode::TOO_MANY_REQUESTS)
-                .contains("频率受限")
-        );
-        assert!(
-            format_release_api_status_error(reqwest::StatusCode::BAD_GATEWAY).contains("HTTP 502")
-        );
-
-        assert!(format_manifest_status_error(reqwest::StatusCode::FORBIDDEN).contains("频率限制"));
         assert!(
             format_manifest_status_error(reqwest::StatusCode::SERVICE_UNAVAILABLE)
                 .contains("HTTP 503")
         );
 
+        // 2. UPDATER_RATE_LIMITED
+        assert!(
+            format_release_api_status_error(reqwest::StatusCode::FORBIDDEN)
+                .starts_with(&format!("[{ERR_RATE_LIMITED}]"))
+        );
+        assert!(
+            format_release_api_status_error(reqwest::StatusCode::TOO_MANY_REQUESTS)
+                .starts_with(&format!("[{ERR_RATE_LIMITED}]"))
+        );
+        assert!(
+            format_manifest_status_error(reqwest::StatusCode::FORBIDDEN)
+                .starts_with(&format!("[{ERR_RATE_LIMITED}]"))
+        );
         assert!(
             format_updater_check_error(&tauri_plugin_updater::Error::Network(
                 "403 API rate limit exceeded".into()
             ))
-            .contains("频率受限")
+            .starts_with(&format!("[{ERR_RATE_LIMITED}]"))
+        );
+
+        // 3. UPDATER_DOWNLOAD_FAILED
+        assert!(
+            format_updater_download_error(&tauri_plugin_updater::Error::Network(
+                "connection reset".into()
+            ))
+            .starts_with(&format!("[{ERR_DOWNLOAD_FAILED}]"))
+        );
+        // Typed classification must not misclassify non-signature I/O errors by substring
+        assert!(
+            format_updater_download_error(&tauri_plugin_updater::Error::Io(std::io::Error::other(
+                "temporary signature cache io error"
+            )))
+            .starts_with(&format!("[{ERR_DOWNLOAD_FAILED}]"))
         );
         assert!(
-            format_updater_check_error(&tauri_plugin_updater::Error::Network(
-                "dns lookup failed".into()
-            ))
-            .contains("网络请求异常")
+            format_manifest_status_error(reqwest::StatusCode::BAD_REQUEST)
+                .starts_with(&format!("[{ERR_DOWNLOAD_FAILED}]"))
+        );
+
+        // 4. UPDATER_SIGNATURE_INVALID
+        for err in [
+            tauri_plugin_updater::Error::MissingSignedVersion,
+            tauri_plugin_updater::Error::SignedVersionMismatch {
+                signed: "0.2.0".into(),
+                announced: "0.2.1".into(),
+            },
+            tauri_plugin_updater::Error::SignatureUtf8("corrupted-base64".into()),
+        ] {
+            assert!(
+                format_updater_check_error(&err).starts_with(&format!("[{ERR_SIGNATURE_INVALID}]")),
+                "check error must map to {ERR_SIGNATURE_INVALID}: {err}"
+            );
+            assert!(
+                format_updater_download_error(&err)
+                    .starts_with(&format!("[{ERR_SIGNATURE_INVALID}]")),
+                "download error must map to {ERR_SIGNATURE_INVALID}: {err}"
+            );
+        }
+
+        // 5. UPDATER_INVALID_URL
+        assert!(
+            validate_external_url("http://github.com/lumeyore/zevan")
+                .unwrap_err()
+                .starts_with(&format!("[{ERR_INVALID_URL}]"))
         );
         assert!(
             format_updater_check_error(&tauri_plugin_updater::Error::InsecureTransportProtocol)
-                .contains("HTTPS")
+                .starts_with(&format!("[{ERR_INVALID_URL}]"))
         );
+        assert!(
+            format_updater_check_error(&tauri_plugin_updater::Error::EmptyEndpoints)
+                .starts_with(&format!("[{ERR_INVALID_URL}]"))
+        );
+
+        // 6. UPDATER_INSTALL_LAUNCH_FAILED
+        assert!(
+            updater_error(ERR_INSTALL_LAUNCH_FAILED, "spawn failed")
+                .starts_with("[UPDATER_INSTALL_LAUNCH_FAILED]")
+        );
+
+        // 7. UPDATER_PACKAGE_VERIFY_FAILED
+        assert!(
+            format_release_api_status_error(reqwest::StatusCode::NOT_FOUND)
+                .starts_with(&format!("[{ERR_PACKAGE_VERIFY_FAILED}]"))
+        );
+
+        // 8. UPDATER_UNSUPPORTED_PLATFORM
+        if !supports_in_app_auto_install(std::env::consts::OS, bundle_type().as_ref()) {
+            assert!(
+                ensure_in_app_auto_install_supported()
+                    .unwrap_err()
+                    .starts_with(&format!("[{ERR_UNSUPPORTED_PLATFORM}]"))
+            );
+        } else {
+            assert!(
+                updater_error(ERR_UNSUPPORTED_PLATFORM, "unsupported")
+                    .starts_with("[UPDATER_UNSUPPORTED_PLATFORM]")
+            );
+        }
     }
 
-    /// 校验三平台应用内自动更新支持矩阵
+    /// Verifies the in-app auto-update support matrix across all three platforms.
     #[test]
     fn supports_in_app_auto_install_restricts_to_supported_bundles() {
         let cases = [

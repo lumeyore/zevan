@@ -4,23 +4,23 @@ import { Tooltip } from '@/components/motion/tooltip';
 import { cn } from '@/lib/utils';
 
 export interface InfoTooltipProps {
-  // 气泡说明内容
+  // Tooltip content
   content: React.ReactNode;
-  // 无障碍按钮标签
+  // Accessible button label
   ariaLabel: string;
-  // 气泡弹出方向
+  // Tooltip placement side
   side?: 'top' | 'right' | 'bottom' | 'left';
-  // 气泡与触发器间距
+  // Offset between tooltip and trigger
   sideOffset?: number;
-  // 阻止点击与按键冒泡
+  // Stop click and key event propagation
   stopPropagation?: boolean;
-  // 禁止窗口拖拽标记
+  // Disable window drag region flag
   noDrag?: boolean;
-  // 触发按钮附加类名
+  // Extra class name for trigger button
   className?: string;
 }
 
-/** 渲染全站统一圆圈信息提示图标 */
+/** Render unified circular info tooltip trigger icon */
 export function InfoTooltip({
   content,
   ariaLabel,

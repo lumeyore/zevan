@@ -1,96 +1,96 @@
-# 减熵审查准则与设计权衡裁决
+# Entropy Reduction Criteria and Design Trade-Off Rules
 
-本文档定义 Zevan 代码审查中的架构质量判据、抽象必要性检验与原则冲突裁决规则。审查涉及新模块抽取、公共函数提炼、状态管理或跨文件重构时加载。
-
----
-
-## 1. 质量属性判据
-
-逐项对照改动是否提升了系统内聚度，还是增加了新的隐式复杂度。以下七项可作为缺陷判据：
-
-1. **单一事实来源**
-   - 每项配置默认值、色板键值、预设客户端标识、路由地址拼接规则和权限判定逻辑，都应只有一处权威定义。
-   - 警惕前后端各写死一份相同默认值，或同一份服务端列表在多个状态容器里各自维护并手工同步。
-
-2. **唯一标准实现**
-   - 同一业务语义只保留一套标准实现。例如敏感字段脱敏、上游端点文本格式化、二次确认弹窗、管理接口 401 令牌刷新重试，都不应在页面或接口层再写平行副本。
-   - 因外部兼容需求保留的入口，兼容层应直接转发至唯一标准实现，不在兼容分支内复制业务逻辑。
-
-3. **深模块**
-   - 好的模块用简短、稳定的公开接口隐藏复杂的内部状态机与并发控制，例如 `OfflineRecheckTracker`、配置原子写回 `save_versioned_json`。
-   - 警惕接口签名比实现本身还复杂的浅模块：透传 7–10 个位置参数的包装函数，只做一层名称转译的辅助结构，或只被调用一次却拆成独立文件的单行 React Hook。
-
-4. **高内聚、低耦合**
-   - 保持单向依赖：`apps/zevan-desktop → crates/zevan-core → crates/zevan-import`，前端为 `App → pages → components → lib`。
-   - 禁止反向引用，例如底层 `store` 反向依赖上层会话 ID 拼装规则，或子组件反向 `import` 顶层 `App.tsx`。
-   - 每份共享可变状态都要有明确的唯一写入者。避免把强关联的不变量拆散在多把独立的公开锁中，由外部调用方自行维护。
-
-5. **删除优先于累加**
-   - 引入新实现替代旧逻辑时，在同一改动内迁移全部调用方并删除旧实现，不遗留新旧双轨或无调用方的死导出。
-   - 不保留已停用的旧代码块，也不保留永远不会执行的“兼容旧前端或旧后端”分支。内嵌管理台由 `rust-embed` 与后端同版本发布。
-   - 本地配置与数据库演进采用追加版本迁移与只读版本闸，不写降级逻辑；外部对端的协议兼容保持不变。
-
-6. **测试精简与夹具复用**
-   - 测试优先通过公共数据工厂、测试夹具与表驱动或参数化用例收口同类场景，避免跨用例复制相同的网关启动、配置构造与渲染样板。
-   - 新增测试文件须遵守 `scripts/entropy-baseline.json` 的 `newTestFileMax` 上限，既有超长测试文件在棘轮约束下只减不增。
-   - 降熵只能靠提炼复用与表驱动合并实现，严禁通过删除、跳过或放宽核心业务、安全与受保护契约断言来凑短。
-
-7. **超长文件防膨胀**
-   - 控制单方法与单文件规模，新增生产文件须控制在 `newFileMax` 上限以内。
-   - 大改动触及既有超长热点文件时，优先按清晰内聚子职责拆分为子模块或目录模块，保持对外导出契约不变，并同步向下收紧 `scripts/entropy-baseline.json` 棘轮基线。
-   - 拆分须通过 Deletion Test 检验，只消除真实重复与局部复杂度，禁止为满足行数上限而制造只透传参数的浅层包装。
+This document defines architectural quality criteria, the abstraction necessity test, and principle conflict resolution rules for Zevan code reviews. Load it when a change extracts new modules, introduces shared helpers, alters state management, or refactors across files.
 
 ---
 
-## 2. 可选建议
+## 1. Quality Criteria
 
-以下两项不作为常规缺陷判据，在报告的「可选」级别提出：
+Evaluate whether a change raises system cohesion or introduces hidden complexity. All seven criteria below serve as defect standards:
 
-- **变更局部性**：新增配置字段或筛选条件时，改动宜收敛在对应的模型、存储与表单位置。改一个结构体字段需要机械修改数十处全字段字面量时，可以建议补充语义化构造函数或测试夹具。
-- **架构规范可执行化**：已纳入防呆底线的跨界约束，包括核心状态穷尽枚举、敏感结构显式逐字段脱敏以及重构同步更新门禁路径，按 `references/zevan-audit-checklist.md` 第 4 节直接判为缺陷；其余尚属演进方向的可执行化收口，例如收窄 Rust 模块可见性至私有或 `pub(crate)`、补充 `Cargo.toml` lints、`clippy.toml` 或 `ui/biome.json` 规则，保留在「可选」级别提出。
+1. **Single Source of Truth**
+   - Every config default, palette key, preset client identifier, route URL builder, and permission predicate should have one authoritative definition.
+   - Watch for backend and frontend hardcoding identical defaults separately, or the same server list being duplicated and manually synchronized across multiple state containers.
 
----
+2. **Single Standard Implementation**
+   - Maintain one canonical implementation per business semantic. Sensitive field redaction, upstream endpoint formatting, confirmation dialogs, and 401 admin token refresh retries should never be re-implemented in parallel across pages or handlers.
+   - Compatibility entrypoints kept for external peers must delegate directly to the canonical implementation instead of duplicating business logic.
 
-## 3. Deletion Test 抽象必要性检验
+3. **Deep Modules**
+   - Good modules conceal complex state machines or concurrency control behind small, stable public interfaces, such as `OfflineRecheckTracker` or atomic config persistence in `save_versioned_json`.
+   - Watch for shallow modules whose interface is noisier than their implementation: wrappers forwarding 7–10 positional arguments, helper structs that only rename fields, or single-line React hooks extracted into standalone files for a single call site.
 
-对改动中新增的每一个结构体、Trait、中间层函数、自定义 Hook 或包装组件执行以下检验：
+4. **High Cohesion, Low Coupling**
+   - Keep dependencies strictly one-way: `apps/zevan-desktop → crates/zevan-core → crates/zevan-import`, and `App → pages → components → lib` on the frontend.
+   - Forbid reverse references, such as low-level `store` depending on upper session ID formatting, or a child component importing `App.tsx`.
+   - Give every piece of shared mutable state a clear single writer. Avoid scattering tightly coupled invariants across multiple public locks that external callers must coordinate manually.
 
-> **如果直接删除这一层抽象，原本的复杂性是彻底消失了，还是扩散到了所有调用方？**
+5. **Delete Over Accumulate**
+   - When introducing a replacement for legacy logic, migrate all call sites and delete the old implementation in the same change; leave no dual tracks or unused dead exports.
+   - Never retain disabled legacy code or unreachable branches meant to stay compatible with an older frontend or backend; the embedded admin UI ships lockstep with the backend via `rust-embed`.
+   - Local configs and SQLite evolve through append-only version migrations and read-only newer-version gates without downgrade code; external peer compatibility remains preserved.
 
-- **应当保留**：删掉它会导致调用方重复处理锁顺序、修订号校验、超时取消、错误转换或复杂状态同步。
-- **应当消除**：删掉它之后，调用方只需直接调用底层已有函数，代码反而更短、跳转更少。
+6. **Lean Tests and Fixture Reuse**
+   - Consolidate similar test cases through shared data factories, fixtures, and table-driven or parameterized tests instead of copying identical gateway startup, config setup, and rendering boilerplate.
+   - Keep new test files within `newTestFileMax` in `scripts/entropy-baseline.json`, and keep existing oversized test files strictly non-growing under the ratchet.
+   - Reduce test size only by extracting shared helpers and consolidating table-driven cases; never delete, skip, or relax business, security, or protected-contract assertions to save lines.
 
----
-
-## 4. 原则冲突裁决规则
-
-当两项原则发生冲突时，按以下优先级裁决。
-
-### 4.1 边界独立优先于形式去重
-
-当“消除相似代码”与“保持不同协议或业务域边界独立”冲突时，优先保护边界独立。
-
-- **正例**：`stdio`、Streamable HTTP 与旧版 HTTP+SSE 三种上游传输的握手细节各有协议特性，保持各自独立分支，比强行抽成带大量布尔开关的万能连接器更清晰。
-- **反例**：为了少写几行字段赋值，让两个语义无关的接口共用同一个请求载荷结构体，并混入无效的可选字段。
-
-### 4.2 契约与运行安全优先于结构洁癖
-
-建议删除某段看似冗余或反直觉的逻辑前，先核查其历史成因与调用链路：
-
-- MCP 协议兼容细节，例如补齐 `ResultType::COMPLETE`、兼容 MCP 2025-03-26 `roots` 能力。
-- Windows 后台窗口唤醒置顶还原，以及子进程 `JobObject` 与 Unix `ProcessGroup` 回收。
-
-上述兼容与安全逻辑不得以“精简代码”为由删除。
+7. **Preventing Oversized File Bloat**
+   - Keep individual functions and files bounded, and keep new production files within `newFileMax`.
+   - When major changes touch an existing oversized hotspot file, split along clear cohesive sub-responsibilities into submodules or directory modules while preserving public exports, and ratchet down `scripts/entropy-baseline.json` in the same change.
+   - Every split must pass the Deletion Test and remove genuine duplication or local complexity; never create pass-through wrappers solely to slip under line caps.
 
 ---
 
-## 5. 常见反模式
+## 2. Optional Suggestions
 
-审查中遇到以下模式，通常应标记为问题，除非符合第 4 节的冲突裁决规则。
+The two items below are not regular defect criteria and belong under the `Optional` tier in review reports:
 
-| 类别 | 违规模式 | 正确做法 |
+- **Change locality**: adding a config field or filter should stay localized to its model, storage, and form code. If adding a struct field forces mechanical edits across dozens of full-struct literals, suggest a semantic constructor or test builder.
+- **Executable architecture rules**: baseline guardrails—exhaustive core status enums, compile-time exhaustive redaction, and syncing gate paths during refactors—are graded directly as defects per Section 4 of `references/zevan-audit-checklist.md`. Broader hardening ideas—such as narrowing Rust visibility to private or `pub(crate)`, or adding new `Cargo.toml` lints, `clippy.toml`, or `ui/biome.json` rules—belong in the `Optional` tier.
+
+---
+
+## 3. Deletion Test
+
+Run this test on every new struct, trait, helper function, custom hook, or wrapper component introduced in a diff:
+
+> **If this abstraction layer were deleted outright, would the underlying complexity vanish completely, or would it spill across all callers?**
+
+- **Keep**: removing it forces callers to duplicate lock ordering, revision validation, timeout cancellation, error translation, or non-trivial state synchronization.
+- **Remove**: removing it lets callers invoke existing underlying primitives directly with less code and fewer indirections.
+
+---
+
+## 4. Principle Conflict Resolution Rules
+
+Resolve tensions between principles using this priority order:
+
+### 4.1 Boundary Independence Over Mechanical Deduplication
+
+When removing similar-looking code conflicts with preserving distinct protocol or domain boundaries, protect boundary independence.
+
+- **Good**: keeping handshake branches separate for `stdio`, Streamable HTTP, and legacy HTTP+SSE transports is clearer than forcing them into one boolean-heavy universal connector.
+- **Bad**: sharing one request payload struct with mismatched optional fields between two unrelated endpoints merely to save a few lines of field assignment.
+
+### 4.2 Contracts and Runtime Safety Over Structural Purism
+
+Before recommending deletion of seemingly redundant or counterintuitive code, check its historical cause and call chain:
+
+- MCP protocol compatibility details, such as supplying `ResultType::COMPLETE` or handling MCP `2025-03-26` `roots` capabilities.
+- Windows background window foreground restoration, and child process cleanup via Windows `JobObject` and Unix `ProcessGroup`.
+
+Never remove such compatibility or safety logic in the name of code simplification.
+
+---
+
+## 5. Common Anti-Patterns
+
+Flag the following patterns as defects unless explicitly justified under Section 4:
+
+| Category | Anti-Pattern | Expected Practice |
 |---|---|---|
-| **防御过度** | 对内部已校验通过的参数层层重复判空；用多层 `try-catch` 或 `let _ = ...` 静默吞掉真实的写盘或落库错误并返回假正常值 | 在系统入口边界做一次严格校验并转为确定类型；内部逻辑直接信任类型约束；关键失败至少记录 `tracing::warn!` 或向上返回明确错误 |
-| **并发与锁** | 持有 `std::sync::RwLock` 或 `Mutex` 跨越 `.await`；在高频会话写锁内同步执行多表 SQLite I/O | 先在块作用域内克隆所需快照或键集合并立即释锁，在锁外完成 I/O 或异步调用后再短暂加锁写回 |
-| **资源泄漏** | `tokio::spawn` 的常驻任务循环未监听 `CancellationToken`，持有 `Arc<GatewayState>` 导致 `shutdown` 后状态无法释放 | 后台循环统一通过 `tokio::select!` 监听关闭令牌；流式响应与探测任务使用 RAII Drop Guard 收敛状态 |
-| **弱化测试** | 为使测试通过而删除、跳过或放宽既有业务断言；依赖没有同步依据的固定 `sleep` 等待异步结果 | 保持既有业务断言不变；新增逻辑补充面向公开接口输入输出与持久化副作用的行为测试；异步断言优先轮询确定性状态或事件 |
+| **Over-defensiveness** | Re-checking already validated internal parameters at every layer; swallowing genuine disk or DB write failures via nested `try-catch` or `let _ = ...` and returning fake success | Validate strictly once at system boundaries into strong types; trust internal type invariants; log `tracing::warn!` at minimum or propagate clear errors on critical failures |
+| **Concurrency & locks** | Holding `std::sync::RwLock` or `Mutex` guards across `.await`; running multi-table SQLite I/O inside a hot session write lock | Clone the needed snapshot or key set in a short block and release the lock immediately, do I/O or async work outside the lock, then re-acquire briefly to commit |
+| **Resource leaks** | Long-lived `tokio::spawn` loops ignoring `CancellationToken` while holding `Arc<GatewayState>`, preventing state release after `shutdown` | Listen for shutdown via `tokio::select!` in all background loops; use RAII drop guards for streaming responses and probe tasks |
+| **Weakened tests** | Deleting, skipping, or loosening existing business assertions to make tests pass; relying on arbitrary fixed `sleep` durations without synchronization | Keep existing assertions intact; add behavioral tests covering public inputs, outputs, and persisted side effects; poll deterministic state or events instead of blind sleeps |

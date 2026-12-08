@@ -1,5 +1,19 @@
-import type { CallRecord, CallStatusCounts, ToolAnnotations, UpstreamSummary } from '@/lib/api';
+import type {
+  CallRecord,
+  CallStatusCounts,
+  ResolvedLanguage,
+  ToolAnnotations,
+  UpstreamSummary,
+} from '@/lib/api';
 import { findPresetClient } from '@/lib/format';
+import { getActiveLocale, translate, translateForLocale } from '@/lib/locale-store';
+
+export const BUILTIN_GATEWAY_UPSTREAM = 'zevan';
+
+/** Check whether an upstream identifier refers to the built-in gateway marker. */
+export function isBuiltinGatewayUpstream(upstream?: string | null): boolean {
+  return (upstream || '').trim().toLowerCase() === BUILTIN_GATEWAY_UPSTREAM;
+}
 
 export const STATUS_VARIANTS: Record<
   string,
@@ -12,12 +26,38 @@ export const STATUS_VARIANTS: Record<
   blocked: 'blocked',
 };
 
+/** Resolve localized status label for a call record status. */
+export function getCallStatusLabel(status: string): string {
+  switch (status) {
+    case 'ok':
+      return '200 OK';
+    case 'tool_error':
+      return translate('calls.status.toolError');
+    case 'failed':
+      return translate('calls.status.failed');
+    case 'blocked':
+      return translate('calls.status.blocked');
+    case 'cancelled':
+      return translate('calls.status.cancelled');
+    default:
+      return status;
+  }
+}
+
 export const STATUS_LABELS: Record<string, string> = {
   ok: '200 OK',
-  tool_error: '工具错误',
-  failed: '调用失败',
-  blocked: '已拦截',
-  cancelled: '已取消',
+  get tool_error() {
+    return translate('calls.status.toolError');
+  },
+  get failed() {
+    return translate('calls.status.failed');
+  },
+  get blocked() {
+    return translate('calls.status.blocked');
+  },
+  get cancelled() {
+    return translate('calls.status.cancelled');
+  },
 };
 
 export const STATUS_DOT_CLASSES: Record<string, string> = {
@@ -62,7 +102,7 @@ export interface CallsCacheEntry {
   pageSize: number;
 }
 
-/** 构造同筛选条件调用记录缓存键 */
+/** Build cache key for call log queries with identical filters */
 export function buildCallsCacheKey(q: CallQueryState): string {
   return `calls:${JSON.stringify([q.projects, q.clients, q.upstreams, q.keyword.trim(), q.status, q.rangeSec, q.page, q.pageSize])}`;
 }
@@ -87,25 +127,25 @@ export interface CallUpstreamTargetResolution {
   disabledReason?: string;
 }
 
-/** 解析调用日志表格耗时列的文字样式类名 */
+/** Resolve text style class for the duration column in call logs */
 export function resolveCallDurationClassName(status: string): string {
   return status === 'ok'
     ? 'font-normal text-emerald-500 dark:text-emerald-400'
     : 'font-normal text-ink-2';
 }
 
-/** 格式化分栏模式紧凑时分秒时间文本 */
-export function formatCallTimeCompact(ts?: number | null): string {
+/** Format compact 24-hour HH:mm:ss timestamp for split-pane call rows. */
+export function formatCallTimeCompact(ts?: number | null, locale?: ResolvedLanguage): string {
   if (!ts) return '—';
-  return new Date(ts * 1000).toLocaleTimeString('zh-CN', {
+  return new Date(ts * 1000).toLocaleTimeString(locale ?? getActiveLocale(), {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
-    hour12: false,
+    hourCycle: 'h23',
   });
 }
 
-/** 判断重放工具是否属于需要二次确认的写操作 */
+/** Determine whether replaying a tool requires write-operation confirmation */
 export function isWriteReplayTool(toolName: string, annotations?: ToolAnnotations | null): boolean {
   if (annotations?.destructiveHint === true) return true;
   if (annotations?.readOnlyHint === true) return false;
@@ -114,12 +154,12 @@ export function isWriteReplayTool(toolName: string, annotations?: ToolAnnotation
   );
 }
 
-/** 返回传给上游试运行接口的原始工具名 */
+/** Return raw upstream tool name for playground execution */
 export function resolveCallOriginalToolName(_upstream: string, tool: string): string {
   return tool.trim();
 }
 
-/** 格式化分栏模式与审计头部展示的服务工具全名 */
+/** Format full service/tool display name for split view and audit header */
 export function formatCallCombinedToolName(upstream: string, tool: string): string {
   const cleanUp = (upstream || '').trim();
   const cleanTool = (tool || '').trim();
@@ -128,20 +168,24 @@ export function formatCallCombinedToolName(upstream: string, tool: string): stri
   return `${cleanUp}__${cleanTool}`;
 }
 
-/** 解析调用记录对应的当前托管服务作用域与重放可用性 */
+/** Resolve managed service scope and replay availability for a call record */
 export function resolveCallUpstreamTarget(
-  call: { project: string; upstream: string },
+  call: { project: string; upstream: string } | null | undefined,
   upstreams: UpstreamSummary[],
   upstreamsLoaded = true,
   upstreamsLoadError?: string | null,
+  locale?: ResolvedLanguage,
 ): CallUpstreamTargetResolution {
+  if (!call) {
+    return { canReplay: false, canOpenUpstream: false, scope: 'global' };
+  }
   const cleanUp = (call.upstream || '').trim();
   if (!cleanUp || cleanUp === 'zevan') {
     return {
       canReplay: false,
       canOpenUpstream: false,
       scope: 'global',
-      disabledReason: '网关内置元工具不支持试运行重放或服务详情跳转',
+      disabledReason: translateForLocale('calls.target.builtinDisabled', undefined, locale),
     };
   }
   const preferredScope = call.project.trim() || 'global';
@@ -151,8 +195,8 @@ export function resolveCallUpstreamTarget(
       canOpenUpstream: false,
       scope: preferredScope,
       disabledReason: upstreamsLoadError
-        ? '服务索引加载失败，请重试加载后再重新请求或查看服务'
-        : '正在加载服务索引，请稍候',
+        ? translateForLocale('calls.target.indexLoadFailed', undefined, locale)
+        : translateForLocale('calls.target.indexLoading', undefined, locale),
     };
   }
   const exactMatch = upstreams.find((u) => u.scope === preferredScope && u.name === cleanUp);
@@ -166,7 +210,7 @@ export function resolveCallUpstreamTarget(
       canReplay: false,
       canOpenUpstream: false,
       scope: preferredScope,
-      disabledReason: `服务 ${cleanUp} 已删除或不在当前托管列表中`,
+      disabledReason: translateForLocale('calls.target.upstreamDeleted', { name: cleanUp }, locale),
     };
   }
   if (!matched.enabled) {
@@ -174,13 +218,17 @@ export function resolveCallUpstreamTarget(
       canReplay: false,
       canOpenUpstream: true,
       scope: matched.scope,
-      disabledReason: `服务 ${cleanUp} 当前已停用，请先启用服务后再重新请求`,
+      disabledReason: translateForLocale(
+        'calls.target.upstreamDisabled',
+        { name: cleanUp },
+        locale,
+      ),
     };
   }
   return { canReplay: true, canOpenUpstream: true, scope: matched.scope };
 }
 
-/** 生成最多 7 槽位页码，页数多时折叠省略号 */
+/** Generate up to 7 pagination slots with ellipsis collapsing for large page counts */
 export function buildPaginationTokens(currentPage: number, totalPages: number): PaginationToken[] {
   if (totalPages <= 1) return [1];
   if (totalPages <= 7) return Array.from({ length: totalPages }, (_, index) => index + 1);
@@ -210,7 +258,7 @@ export function buildPaginationTokens(currentPage: number, totalPages: number): 
 const CALLS_INSPECTOR_DRAWER_ATTR = 'data-calls-inspector-drawer';
 const CALLS_INSPECTOR_DRAWER_SELECTOR = `[${CALLS_INSPECTOR_DRAWER_ATTR}]`;
 
-/** 判断焦点元素是否拦截日志上下方向键切换 */
+/** Check whether the focused element should intercept Up/Down arrow navigation */
 export function shouldBlockCallListArrowNavigation(active: HTMLElement | null): boolean {
   if (!active) return false;
   const tag = active.tagName;
@@ -226,7 +274,7 @@ export function shouldBlockCallListArrowNavigation(active: HTMLElement | null): 
   return !isInspectorDrawer;
 }
 
-/** 格式化调用入参或出参文本为缩进 JSON */
+/** Format call request or response payload text as indented JSON */
 export function formatPayloadText(raw: string): { text: string; language: string } {
   try {
     return { text: JSON.stringify(JSON.parse(raw), null, 2), language: 'json' };
@@ -235,14 +283,14 @@ export function formatPayloadText(raw: string): { text: string; language: string
   }
 }
 
-/** 格式化载荷字节大小为可读单位 */
+/** Format payload byte size into human-readable units */
 export function formatBytesSize(bytes?: number | null): string {
   if (!bytes || bytes <= 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;
   return `${(bytes / 1024).toFixed(1)} KB`;
 }
 
-/** 归一化客户端自由输入为标准预设标识或原始名称 */
+/** Normalize free-text client input to a preset key or raw name */
 export function normalizeClientQueryInput(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
@@ -250,17 +298,17 @@ export function normalizeClientQueryInput(raw: string): string {
   return preset ? preset.id : trimmed;
 }
 
-/** 归一化服务自由输入 */
+/** Normalize free-text upstream filter input using stable protocol markers. */
 export function normalizeUpstreamQueryInput(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  if (trimmed === '网关内置' || trimmed === '网关内置 (zevan)') return 'zevan';
+  if (trimmed.toLowerCase() === BUILTIN_GATEWAY_UPSTREAM) return BUILTIN_GATEWAY_UPSTREAM;
   return trimmed;
 }
 
 const DRILLDOWN_ERROR_STATUSES = ['tool_error', 'failed', 'blocked'] as const;
 
-/** 解析从工具失败钻取调用日志时应优先激活的异常状态标签 */
+/** Resolve initial failure status tab when drilling down from tool failure counts */
 export function resolveDrilldownErrorStatus(
   items: ReadonlyArray<Pick<CallRecord, 'status'>>,
   statusCounts?: CallStatusCounts | null,

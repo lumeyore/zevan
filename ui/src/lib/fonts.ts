@@ -1,3 +1,5 @@
+import type { ResolvedLanguage } from '@/lib/locale-core';
+import { getActiveLocale, translateForLocale } from '@/lib/locale-store';
 import {
   isTauriDesktop,
   listDesktopSystemFonts,
@@ -6,30 +8,33 @@ import {
 } from '@/lib/tauri';
 import { buildFontStack, sanitizeCustomFontName } from '@/lib/theme';
 
-export const DEFAULT_FONT_LABEL = '微软雅黑';
+/** Returns the localized label for the system-default font option. */
+export function getDefaultFontLabel(locale: ResolvedLanguage = getActiveLocale()): string {
+  return translateForLocale('settings.font.systemDefault', undefined, locale);
+}
 
 export type FontListSource = 'desktop' | 'browser-local' | 'browser-fallback';
 
 export interface LoadedSystemFonts {
-  // 已去重排序的系统字体列表
+  // Deduplicated and sorted system font list
   fonts: SystemFontOption[];
-  // 字体列表采集来源
+  // Source of font list discovery
   source: FontListSource;
 }
 
 interface LocalFontData {
-  // 浏览器本地字体族名
+  // Browser local font family name
   family: string;
 }
 
 declare global {
   interface Window {
-    // Chromium 本地字体访问接口
+    // Chromium Local Font Access API
     queryLocalFonts?: () => Promise<LocalFontData[]>;
   }
 }
 
-// 浏览器模式常见字体候选清单
+// Common font candidates for browser fallback mode
 const BROWSER_FALLBACK_CANDIDATES: SystemFontOption[] = [
   { family: 'Microsoft YaHei UI', label: '微软雅黑 UI', isCjk: true },
   { family: 'Microsoft YaHei', label: '微软雅黑', isCjk: true },
@@ -76,7 +81,7 @@ const BROWSER_FALLBACK_CANDIDATES: SystemFontOption[] = [
   { family: 'Verdana', label: 'Verdana', isCjk: false },
 ];
 
-// 常见中文字体展示名映射
+// Display name map for common Chinese fonts
 const KNOWN_FONT_META: Record<string, { label: string; isCjk: boolean }> = Object.fromEntries(
   BROWSER_FALLBACK_CANDIDATES.map((item) => [
     item.family.toLowerCase(),
@@ -84,7 +89,7 @@ const KNOWN_FONT_META: Record<string, { label: string; isCjk: boolean }> = Objec
   ]),
 );
 
-// 浏览器模式符号字体黑名单
+// Symbol font blocklist for browser mode
 const EXCLUDED_BROWSER_FAMILIES = new Set([
   'bookshelf symbol 7',
   'dingbats',
@@ -105,7 +110,7 @@ const EXCLUDED_BROWSER_FAMILIES = new Set([
   'zapf dingbats',
 ]);
 
-// 常用中文字体置顶顺序
+// Priority order for pinned Chinese fonts
 const PREFERRED_CJK_ORDER = [
   'microsoft yahei ui',
   'microsoft yahei',
@@ -134,51 +139,51 @@ let cachedLoadedFonts: LoadedSystemFonts | null = null;
 let inFlightLoadedFonts: Promise<LoadedSystemFonts> | null = null;
 
 export interface VirtualWindowParams {
-  // 列表总条目数
+  // Total item count
   totalCount: number;
-  // 固定单行高度像素值
+  // Fixed row height in pixels
   itemHeight: number;
-  // 容器当前滚动纵坐标
+  // Current vertical scroll offset of container
   scrollTop: number;
-  // 可视区域高度像素值
+  // Viewport height in pixels
   viewportHeight: number;
-  // 上下缓冲条目数
+  // Overscan item count above and below viewport
   overscan: number;
-  // 列表顶部内边距像素值
+  // List top padding in pixels
   paddingTop?: number;
 }
 
 export interface VirtualWindowResult {
-  // 渲染起始索引
+  // First rendered item index
   startIndex: number;
-  // 渲染结束索引，空列表为 -1
+  // Last rendered item index (-1 when list is empty)
   endIndex: number;
-  // 列表内容总高度像素值
+  // Total list content height in pixels
   totalHeight: number;
-  // 首渲染项纵向偏移像素值
+  // Vertical offset in pixels of first rendered item
   offsetY: number;
 }
 
 export interface ScrollToIndexParams {
-  // 目标条目索引
+  // Target item index
   index: number;
-  // 列表总条目数
+  // Total item count
   totalCount: number;
-  // 固定单行高度像素值
+  // Fixed row height in pixels
   itemHeight: number;
-  // 当前滚动纵坐标
+  // Current vertical scroll offset
   currentScrollTop: number;
-  // 可视区域高度像素值
+  // Viewport height in pixels
   viewportHeight: number;
-  // 定位对齐策略
+  // Scroll alignment strategy
   align: 'nearest' | 'center';
-  // 列表顶部内边距像素值
+  // List top padding in pixels
   paddingTop?: number;
-  // 列表底部内边距像素值
+  // List bottom padding in pixels
   paddingBottom?: number;
 }
 
-/** 计算固定行高虚拟列表的可见渲染区间 */
+/** Compute visible render range for a fixed-row-height virtual list */
 export function computeVirtualWindow({
   totalCount,
   itemHeight,
@@ -212,7 +217,7 @@ export function computeVirtualWindow({
   };
 }
 
-/** 计算将目标索引滚入可视区所需的纵坐标 */
+/** Compute vertical scroll offset needed to bring target index into view */
 export function computeScrollTopForIndex({
   index,
   totalCount,
@@ -253,9 +258,43 @@ export function computeScrollTopForIndex({
   return Math.max(0, Math.min(maxScrollTop, currentScrollTop));
 }
 
-/** 归一化、去重并排序浏览器采集的字体条目 */
+/** Returns whether a locale should display localized Chinese labels for fallback CJK fonts. */
+function usesChineseFontLabels(locale: ResolvedLanguage): boolean {
+  return locale === 'zh-CN' || locale === 'zh-TW';
+}
+
+/** Resolves the browser-mode display label for a font family according to the active locale. */
+function resolveBrowserFontLabel(
+  family: string,
+  metaLabel: string | undefined,
+  locale: ResolvedLanguage,
+): string {
+  if (metaLabel && usesChineseFontLabels(locale)) {
+    return metaLabel;
+  }
+  return family;
+}
+
+/** Localizes browser-discovered font labels for the active UI locale while keeping desktop names intact. */
+export function localizeBrowserFontOptions(
+  fonts: ReadonlyArray<SystemFontOption>,
+  source: FontListSource,
+  locale: ResolvedLanguage = getActiveLocale(),
+): SystemFontOption[] {
+  if (source === 'desktop') {
+    return fonts as SystemFontOption[];
+  }
+  return fonts.map((opt) => {
+    const meta = KNOWN_FONT_META[opt.family.toLowerCase()];
+    const label = resolveBrowserFontLabel(opt.family, meta?.label, locale);
+    return label === opt.label ? opt : { ...opt, label };
+  });
+}
+
+/** Normalize, deduplicate, and sort browser-collected font entries */
 export function normalizeBrowserFontData(
   entries: ReadonlyArray<{ family: string }>,
+  locale: ResolvedLanguage = getActiveLocale(),
 ): SystemFontOption[] {
   const seen = new Map<string, SystemFontOption>();
 
@@ -271,16 +310,19 @@ export function normalizeBrowserFontData(
     const meta = KNOWN_FONT_META[key];
     seen.set(key, {
       family,
-      label: meta?.label ?? family,
+      label: resolveBrowserFontLabel(family, meta?.label, locale),
       isCjk: meta?.isCjk ?? CJK_CHAR_RE.test(family),
     });
   }
 
-  return sortSystemFonts(Array.from(seen.values()));
+  return sortSystemFonts(Array.from(seen.values()), locale);
 }
 
-/** 按常用中文字体、其他东亚字体与字母序排序 */
-export function sortSystemFonts(fonts: ReadonlyArray<SystemFontOption>): SystemFontOption[] {
+/** Sorts fonts by preferred CJK order, CJK grouping, and active-locale alphabetical order. */
+export function sortSystemFonts(
+  fonts: ReadonlyArray<SystemFontOption>,
+  locale: ResolvedLanguage = getActiveLocale(),
+): SystemFontOption[] {
   return [...fonts].sort((a, b) => {
     const aLower = a.family.toLowerCase();
     const bLower = b.family.toLowerCase();
@@ -293,13 +335,13 @@ export function sortSystemFonts(fonts: ReadonlyArray<SystemFontOption>): SystemF
     if (aHasPref && bHasPref && aPref !== bPref) return aPref - bPref;
     if (a.isCjk !== b.isCjk) return a.isCjk ? -1 : 1;
 
-    const labelCmp = a.label.toLowerCase().localeCompare(b.label.toLowerCase(), 'zh-CN');
+    const labelCmp = a.label.toLowerCase().localeCompare(b.label.toLowerCase(), locale);
     if (labelCmp !== 0) return labelCmp;
-    return aLower.localeCompare(bLower);
+    return aLower.localeCompare(bLower, locale);
   });
 }
 
-/** 按中文展示名与英文族名过滤系统字体列表 */
+/** Filter system font list by localized display name and family name */
 export function filterSystemFonts(
   fonts: ReadonlyArray<SystemFontOption>,
   query: string,
@@ -312,19 +354,52 @@ export function filterSystemFonts(
   );
 }
 
-/** 判断搜索词是否匹配固定默认微软雅黑条目 */
-export function matchesDefaultFontQuery(query: string): boolean {
+/** Returns whether a search query matches the system-default font entry. */
+export function matchesDefaultFontQuery(
+  query: string,
+  locale: ResolvedLanguage = getActiveLocale(),
+): boolean {
   const keyword = query.trim().toLowerCase();
   if (!keyword) return true;
+  const label = getDefaultFontLabel(locale).toLowerCase();
+  const extra = translateForLocale(
+    'settings.font.defaultKeywords',
+    undefined,
+    locale,
+  ).toLowerCase();
   return (
-    DEFAULT_FONT_LABEL.includes(keyword) ||
-    '默认'.includes(keyword) ||
-    'microsoft yahei ui'.includes(keyword) ||
-    'microsoft yahei'.includes(keyword)
+    label.includes(keyword) ||
+    extra.includes(keyword) ||
+    'system default'.includes(keyword) ||
+    'default'.includes(keyword)
   );
 }
 
-/** 在系统字体列表中精确查找对应项 */
+/** Selectable row union rendered by the searchable font picker. */
+export type SelectableFontItem =
+  | { kind: 'default' }
+  | { kind: 'font'; option: SystemFontOption }
+  | { kind: 'custom'; family: string };
+
+/** Find the index of the currently selected font in the candidate list. */
+export function findSelectedFontItemIndex(
+  items: ReadonlyArray<SelectableFontItem>,
+  cleanValue: string,
+): number {
+  if (!cleanValue) {
+    return items.findIndex((item) => item.kind === 'default');
+  }
+  const targetLower = cleanValue.toLowerCase();
+  const byFamily = items.findIndex(
+    (item) => item.kind === 'font' && item.option.family.toLowerCase() === targetLower,
+  );
+  if (byFamily !== -1) return byFamily;
+  return items.findIndex(
+    (item) => item.kind === 'font' && item.option.label.toLowerCase() === targetLower,
+  );
+}
+
+/** Find an exact font entry in the system font list */
 export function findMatchingSystemFont(
   fonts: ReadonlyArray<SystemFontOption>,
   target: string,
@@ -338,12 +413,15 @@ export function findMatchingSystemFont(
   );
 }
 
-/** 生成用于预览单条字体的 CSS 字体栈 */
-export function resolveFontPreviewStack(family: string): string {
-  return buildFontStack(family);
+/** Builds a CSS font stack for previewing a single font entry. */
+export function resolveFontPreviewStack(
+  family: string,
+  locale: ResolvedLanguage = getActiveLocale(),
+): string {
+  return buildFontStack(family, locale);
 }
 
-/** 检测单个候选字体在当前浏览器中是否真实可渲染 */
+/** Probe whether a single candidate font renders distinctly in the current browser */
 function isBrowserFontRenderable(
   candidate: SystemFontOption,
   ctx: CanvasRenderingContext2D | null,
@@ -385,7 +463,7 @@ function isBrowserFontRenderable(
   return false;
 }
 
-/** 构造用于浏览器本地字体检测的画布基线宽度 */
+/** Build canvas baseline widths for browser local font probing */
 function createCanvasProbeContext(): {
   ctx: CanvasRenderingContext2D;
   baselineWidths: { latin: Record<string, number>; cjk: Record<string, number> };
@@ -410,7 +488,7 @@ function createCanvasProbeContext(): {
   }
 }
 
-/** 在不主动弹窗的前提下查询已授权的浏览器本地字体 */
+/** Query already-granted browser local fonts without triggering a permission prompt */
 async function tryQueryGrantedLocalFonts(): Promise<SystemFontOption[] | null> {
   if (typeof window === 'undefined' || typeof window.queryLocalFonts !== 'function') {
     return null;
@@ -432,19 +510,19 @@ async function tryQueryGrantedLocalFonts(): Promise<SystemFontOption[] | null> {
   }
 }
 
-/** 同步读取已缓存的系统字体列表 */
+/** Synchronously read the cached system font list */
 export function getCachedSystemFonts(): LoadedSystemFonts | null {
   return cachedLoadedFonts;
 }
 
-/** 清空系统字体模块缓存供单元测试使用 */
+/** Clear cached system fonts for unit tests */
 export function resetSystemFontsCacheForTests(): void {
   cachedLoadedFonts = null;
   inFlightLoadedFonts = null;
   resetDesktopSystemFontsCacheForTests();
 }
 
-/** 采集当前运行环境可用的系统字体列表 */
+/** Collect available system fonts for the current runtime environment */
 export async function loadAvailableSystemFonts(): Promise<LoadedSystemFonts> {
   if (cachedLoadedFonts) {
     return cachedLoadedFonts;
@@ -473,12 +551,16 @@ export async function loadAvailableSystemFonts(): Promise<LoadedSystemFonts> {
       return result;
     }
 
+    const activeLocale = getActiveLocale();
     const probe = createCanvasProbeContext();
     const detected = BROWSER_FALLBACK_CANDIDATES.filter((candidate) =>
       isBrowserFontRenderable(candidate, probe?.ctx ?? null, probe?.baselineWidths ?? null),
-    );
+    ).map((candidate) => ({
+      ...candidate,
+      label: resolveBrowserFontLabel(candidate.family, candidate.label, activeLocale),
+    }));
     const result: LoadedSystemFonts = {
-      fonts: sortSystemFonts(detected),
+      fonts: sortSystemFonts(detected, activeLocale),
       source: 'browser-fallback',
     };
     if (!desktopEnv) {

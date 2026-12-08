@@ -47,7 +47,7 @@ describe('tool-trim pure helpers', () => {
 
   it('enforces cold-start protection with 24h age or 10+ 7d calls gate', () => {
     const nowSec = 1_700_100_000;
-    // 未满 24h 且 7 日调用不足 10 次时触发冷启动保护
+    // Trigger cold-start protection under 24h with fewer than 10 calls in 7 days
     const lowTrafficYoung = evaluateZeroCallTrimEligibility({
       tools: SAMPLE_TOOLS.map((t) => (t.calls7d > 0 ? { ...t, calls7d: 2 } : t)),
       catalogFetchedAt: nowSec - 3600,
@@ -56,7 +56,7 @@ describe('tool-trim pure helpers', () => {
     expect(lowTrafficYoung.eligible).toBe(false);
     expect(lowTrafficYoung.hasUnusedPendingGate).toBe(true);
 
-    // 未满 24h 但首日重度使用（7 日累计调用 >= 10 次）直接放行
+    // Allow under 24h when heavy first-day usage reaches >= 10 calls in 7 days
     const heavyTrafficYoung = evaluateZeroCallTrimEligibility({
       tools: SAMPLE_TOOLS,
       catalogFetchedAt: nowSec - 3600,
@@ -68,7 +68,7 @@ describe('tool-trim pure helpers', () => {
     expect(heavyTrafficYoung.zeroCallTools).toEqual(['heavy_unused']);
     expect(heavyTrafficYoung.savedTokens).toBe(2400);
 
-    // 运行满 24h 但完全无调用记录时依然禁止一键停用
+    // Keep bulk disable blocked after 24h if there are zero recorded calls
     const zeroHistory = evaluateZeroCallTrimEligibility({
       tools: SAMPLE_TOOLS.map((t) => ({ ...t, calls7d: 0 })),
       catalogFetchedAt: nowSec - COLD_START_MIN_AGE_SEC - 10,
@@ -77,7 +77,7 @@ describe('tool-trim pure helpers', () => {
     expect(zeroHistory.eligible).toBe(false);
     expect(zeroHistory.hasUnusedPendingGate).toBe(true);
 
-    // 运行满 24h 且有至少 1 次调用记录时放行
+    // Allow after 24h once at least 1 call is recorded
     const matureLowTraffic = evaluateZeroCallTrimEligibility({
       tools: SAMPLE_TOOLS.map((t) =>
         t.originalName === 'search_docs' ? { ...t, calls7d: 1 } : { ...t, calls7d: 0 },
@@ -139,7 +139,7 @@ describe('tool-trim pure helpers', () => {
       sort: 'default',
       enabledMap,
     });
-    // 复用原对象引用，避免破坏行级 React.memo
+    // Reuse original object references to preserve row-level React.memo
     expect(allItems[0]).toBe(SAMPLE_TOOLS[0]);
     expect(allItems[1]).toBe(SAMPLE_TOOLS[1]);
   });

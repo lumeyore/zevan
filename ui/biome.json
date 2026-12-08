@@ -35,8 +35,8 @@
           "level": "error",
           "options": {
             "deniedGlobals": {
-              "fetch": "请统一通过 @/lib/api 访问网关接口，禁止组件直接调用 fetch",
-              "EventSource": "请统一通过 @/lib/api 的 subscribeGatewayEvents 订阅事件流"
+              "fetch": "Use @/lib/api for gateway requests instead of calling fetch directly in components",
+              "EventSource": "Use subscribeGatewayEvents from @/lib/api to subscribe to event streams"
             }
           }
         }
@@ -49,32 +49,32 @@
               {
                 "object": "window",
                 "property": "fetch",
-                "message": "请统一通过 @/lib/api 访问网关接口，禁止组件直接调用 fetch"
+                "message": "Use @/lib/api for gateway requests instead of calling fetch directly in components"
               },
               {
                 "object": "globalThis",
                 "property": "fetch",
-                "message": "请统一通过 @/lib/api 访问网关接口，禁止组件直接调用 fetch"
+                "message": "Use @/lib/api for gateway requests instead of calling fetch directly in components"
               },
               {
                 "object": "self",
                 "property": "fetch",
-                "message": "请统一通过 @/lib/api 访问网关接口，禁止组件直接调用 fetch"
+                "message": "Use @/lib/api for gateway requests instead of calling fetch directly in components"
               },
               {
                 "object": "window",
                 "property": "EventSource",
-                "message": "请统一通过 @/lib/api 的 subscribeGatewayEvents 订阅事件流"
+                "message": "Use subscribeGatewayEvents from @/lib/api to subscribe to event streams"
               },
               {
                 "object": "globalThis",
                 "property": "EventSource",
-                "message": "请统一通过 @/lib/api 的 subscribeGatewayEvents 订阅事件流"
+                "message": "Use subscribeGatewayEvents from @/lib/api to subscribe to event streams"
               },
               {
                 "object": "self",
                 "property": "EventSource",
-                "message": "请统一通过 @/lib/api 的 subscribeGatewayEvents 订阅事件流"
+                "message": "Use subscribeGatewayEvents from @/lib/api to subscribe to event streams"
               }
             ]
           }

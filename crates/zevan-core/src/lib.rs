@@ -7,6 +7,7 @@ pub(crate) mod config_io;
 pub(crate) mod desktop;
 pub(crate) mod docker;
 pub(crate) mod error;
+pub(crate) mod i18n;
 pub(crate) mod managed;
 pub(crate) mod mcp_routing;
 pub(crate) mod mcp_server;
@@ -42,6 +43,7 @@ pub use crate::desktop::{
 };
 pub use crate::docker::{DockerClient, DockerCreateSpec};
 pub use crate::error::{ErrorCode, ZevanError, ZevanResult};
+pub use crate::i18n::{ResolvedLanguage, UiLanguage, detect_system_locale, normalize_locale};
 pub use crate::managed::{LifecycleState, ManagedRuntimeManager, ServiceLogStore};
 pub use crate::naming::{SessionView, build_session_view_for_context};
 pub use crate::process_memory::trim_current_process_working_set;
@@ -55,21 +57,21 @@ pub use crate::tool_overrides::{estimate_schema_value_tokens, validate_tool_over
 pub use crate::upstream::SharedUpstreamPool;
 pub use zevan_import::redact::redact_error_text;
 
-/// 启动异步探测 HTTP/SSE 上游的默认超时秒数
+/// Default timeout in seconds for asynchronous startup probes of HTTP/SSE upstreams.
 pub const DEFAULT_STARTUP_PROBE_TIMEOUT_SEC: u64 = 5;
 
-/// 网关启动探测与离线复检配置项
+/// Startup probing and offline recheck options for launching the gateway.
 #[derive(Debug, Clone)]
 pub struct GatewayStartOptions {
-    /// 启动后异步探测已启用 HTTP/SSE 上游开关
+    /// Enable asynchronous startup probing of enabled HTTP/SSE upstreams.
     pub startup_probe: bool,
-    /// 启动轻量探测单次超时秒数，受上游超时约束
+    /// Per-upstream timeout cap in seconds for startup probes.
     pub startup_probe_timeout_sec: u64,
-    /// 离线远程 HTTP/SSE 上游后台退避复检开关
+    /// Enable background backoff rechecking of offline remote HTTP/SSE upstreams.
     pub offline_recheck: bool,
-    /// 后台静默复检的退避调度配置
+    /// Backoff schedule for background offline rechecks.
     pub offline_recheck_backoff: OfflineRecheckBackoff,
-    /// 配置与目录变更会话重算防抖时长，None 使用默认 3 秒
+    /// Debounce window for session reconciliation on config/catalog changes (`None` uses 3s).
     pub reconcile_debounce: Option<Duration>,
 }
 
@@ -85,7 +87,7 @@ impl Default for GatewayStartOptions {
     }
 }
 
-/// 已启动的网关生命周期控制句柄
+/// Lifecycle control handle for a running gateway instance.
 pub struct RunningGateway {
     pub state: Arc<GatewayState>,
     pub listen_addr: SocketAddr,
@@ -97,7 +99,7 @@ pub struct RunningGateway {
     offline_recheck_handle: Option<tokio::task::JoinHandle<()>>,
 }
 
-/// 优雅关闭等待上限
+/// Maximum wait duration for graceful HTTP server shutdown.
 const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 impl RunningGateway {
@@ -115,15 +117,15 @@ impl RunningGateway {
             .await
             .is_err()
         {
-            tracing::warn!("HTTP 服务优雅关闭超时，中止监听任务");
+            tracing::warn!("HTTP server graceful shutdown timed out; aborting listener task");
             join_handle.abort();
             let _ = join_handle.await;
         }
         if let Err(err) = self.state.store.flush_call_audit() {
-            tracing::warn!("关停时刷写调用审计队列失败: {err}");
+            tracing::warn!("failed to flush call audit queue on shutdown: {err}");
         }
         if let Err(err) = self.state.store.flush_rejected() {
-            tracing::warn!("关停时刷写被拒请求聚合计数失败: {err}");
+            tracing::warn!("failed to flush rejected request counters on shutdown: {err}");
         }
     }
 
@@ -132,12 +134,12 @@ impl RunningGateway {
     }
 }
 
-/// 使用默认选项在指定数据目录启动网关
+/// Starts the gateway in the specified data directory with default options.
 pub async fn start_gateway(data_dir: Option<PathBuf>) -> ZevanResult<RunningGateway> {
     start_gateway_with_options(data_dir, GatewayStartOptions::default()).await
 }
 
-/// 按给定选项在指定数据目录启动 zevan HTTP 网关
+/// Starts the Zevan HTTP gateway in the specified data directory with custom options.
 pub async fn start_gateway_with_options(
     data_dir: Option<PathBuf>,
     options: GatewayStartOptions,
@@ -171,11 +173,11 @@ pub async fn start_gateway_with_options(
             server_ct.cancelled().await;
         });
         if let Err(err) = serve_fut.await {
-            tracing::error!("zevan HTTP 服务异常退出: {err}");
+            tracing::error!("zevan HTTP server exited abnormally: {err}");
         }
     });
 
-    // 开始监听后派发启动探测与离线复检任务
+    // Spawn startup probes and offline recheck loop once the listener is bound
     let startup_probe_handle = if options.startup_probe {
         let timeout_cap = Duration::from_secs(options.startup_probe_timeout_sec.max(1));
         Some(state.spawn_startup_http_probes(shutdown_ct.clone(), timeout_cap))
@@ -211,7 +213,7 @@ pub async fn start_gateway_with_options(
 mod tests {
     use super::*;
 
-    /// 校验端口冲突启动失败时不误关其他实例活跃会话
+    /// Verifies a port-conflict startup failure preserves another instance's active sessions.
     #[tokio::test]
     async fn start_gateway_port_conflict_preserves_active_sessions_and_cleans_up() {
         let dir = tempfile::tempdir().unwrap();
@@ -231,7 +233,7 @@ mod tests {
         )
         .unwrap();
 
-        // 模拟另一本机实例写入的活跃会话
+        // Seed an active session written by another running instance
         let store = store::ZevanStore::open(&paths.db_file).unwrap();
         store
             .record_session_start("active-peer-sess", "", "claude-code", "claude-code", "1.0")
@@ -255,7 +257,7 @@ mod tests {
             error::ZevanError::Io(ref io_err) if io_err.kind() == std::io::ErrorKind::AddrInUse
         ));
 
-        // 端口冲突失败后绝不将既有实例活跃会话标为 server_restart
+        // Port conflict failure must never mark existing active sessions as server_restart
         let check_store = store::ZevanStore::open(&paths.db_file).unwrap();
         let sessions = check_store.list_recent_sessions(10).unwrap();
         assert_eq!(sessions.len(), 1);

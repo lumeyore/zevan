@@ -2,6 +2,6 @@
 import type { ServiceOverrideItem } from "./ServiceOverrideItem";
 
 /**
- * 服务下全部工具覆写列表响应
+ * Response for listing all tool overrides under a service.
  */
 export type ServiceOverridesListResponse = { revision: string, serviceId: string, orphanedCount: number, items: Array<ServiceOverrideItem>, };

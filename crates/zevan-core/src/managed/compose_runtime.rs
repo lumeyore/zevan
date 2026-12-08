@@ -1,4 +1,4 @@
-//! Docker Compose 多容器栈托管启动、安全停机、状态监视与日志采集
+//! Docker Compose multi-container stack startup, safe stopping, monitoring, and log collection.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -33,20 +33,20 @@ const COMPOSE_FILE_READ_LIMIT: u64 = 64 * 1024;
 const COMPOSE_VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_LOG_CONTAINERS_PER_TICK: usize = 4;
 
-/// 展开并校验后的 Docker Compose 执行规格
+/// Expanded and validated Docker Compose execution specification.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ComposeCommandSpec {
     pub files: Vec<String>,
-    /// 用于 Docker Engine API 标签查询与状态展示的归一化项目名
+    /// Normalized project name used for Docker Engine label queries and status display.
     pub project: String,
-    /// 用户显式填写的 `-p` 参数值，留空时不向 CLI 强制附加 `-p`
+    /// Explicit `-p` override; omitted from CLI arguments when `None`.
     pub explicit_project: Option<String>,
     pub env_file: Option<String>,
     pub services: Vec<String>,
     pub env: BTreeMap<String, String>,
 }
 
-/// 按 Docker Compose 规范归一化项目名称为小写字母、数字、`-` 与 `_`
+/// Normalizes a Compose project name to lowercase ASCII alphanumerics, `-`, and `_`.
 pub(crate) fn normalize_compose_project_name(raw: &str) -> String {
     let filtered: String = raw
         .trim()
@@ -62,7 +62,7 @@ pub(crate) fn normalize_compose_project_name(raw: &str) -> String {
         .to_string()
 }
 
-/// 从 Compose YAML 文本提取顶层 `name:` 字段并归一化
+/// Extracts and normalizes the top-level `name:` field from Compose YAML text.
 pub(crate) fn extract_compose_top_level_name(content: &str) -> Option<String> {
     for (idx, raw_line) in content.lines().enumerate() {
         let line = if idx == 0 {
@@ -104,7 +104,7 @@ pub(crate) fn extract_compose_top_level_name(content: &str) -> Option<String> {
     None
 }
 
-/// 读取首个 Compose 文件前 64KB 提取顶层 `name:`
+/// Reads the first 64 KiB of the primary Compose file to extract a top-level `name:`.
 fn read_compose_file_top_level_name(path: &Path) -> Option<String> {
     let file = File::open(path).ok()?;
     let mut reader = BufReader::new(file.take(COMPOSE_FILE_READ_LIMIT));
@@ -113,7 +113,7 @@ fn read_compose_file_top_level_name(path: &Path) -> Option<String> {
     extract_compose_top_level_name(&buf)
 }
 
-/// 解析 Compose 项目名称：显式 `-p` > 首文件顶层 `name:` > 首文件父目录名 > 默认服务标识
+/// Resolves Compose project name: explicit `-p` > top-level `name:` > parent directory > service default.
 pub(crate) fn resolve_compose_project_name(
     explicit_project: Option<&str>,
     compose_files: &[String],
@@ -151,36 +151,36 @@ pub(crate) fn resolve_compose_project_name(
     (fallback, None)
 }
 
-/// 校验 Compose 规格参数合法性，可选检查磁盘文件存在性
+/// Validates Compose specification parameters and optionally checks file existence on disk.
 pub(crate) fn validate_compose_spec(
     spec: &ComposeCommandSpec,
     check_files_exist: bool,
 ) -> Result<(), String> {
     if spec.files.is_empty() {
-        return Err("Docker compose 模式必须至少填写一个编排文件路径".into());
+        return Err("Docker compose mode requires at least one compose file path".into());
     }
     for file in &spec.files {
-        validate_compose_path_token(file, "Compose 编排文件路径")?;
+        validate_compose_path_token(file, "Compose file path")?;
         if check_files_exist && !Path::new(file).is_file() {
-            return Err(format!("Compose 编排文件不存在: {file}"));
+            return Err(format!("Compose file not found: {file}"));
         }
     }
     if let Some(ref env_file) = spec.env_file {
-        validate_compose_path_token(env_file, "Compose 环境文件路径")?;
+        validate_compose_path_token(env_file, "Compose env file path")?;
         if check_files_exist && !Path::new(env_file).is_file() {
-            return Err(format!("Compose 环境文件不存在: {env_file}"));
+            return Err(format!("Compose env file not found: {env_file}"));
         }
     }
     if let Some(ref project) = spec.explicit_project {
-        validate_compose_identifier(project, "Compose 项目名称")?;
+        validate_compose_identifier(project, "Compose project name")?;
     }
     for svc in &spec.services {
-        validate_compose_identifier(svc, "Compose 子服务名称")?;
+        validate_compose_identifier(svc, "Compose service name")?;
     }
     Ok(())
 }
 
-/// 构造 `docker compose` 公共前缀参数
+/// Builds common `docker compose` prefix arguments.
 fn build_compose_common_args(spec: &ComposeCommandSpec) -> Vec<String> {
     let mut args = vec!["compose".to_string()];
     if let Some(ref project) = spec.explicit_project {
@@ -198,7 +198,7 @@ fn build_compose_common_args(spec: &ComposeCommandSpec) -> Vec<String> {
     args
 }
 
-/// 构造 `docker compose ... up -d [services...]` 参数数组
+/// Builds `docker compose ... up -d [services...]` arguments.
 pub(crate) fn build_compose_up_args(spec: &ComposeCommandSpec) -> Vec<String> {
     let mut args = build_compose_common_args(spec);
     args.push("up".to_string());
@@ -207,7 +207,7 @@ pub(crate) fn build_compose_up_args(spec: &ComposeCommandSpec) -> Vec<String> {
     args
 }
 
-/// 构造 `docker compose ... stop -t <grace> [services...]` 参数数组，严禁生成 `down` 或 `-v`
+/// Builds `docker compose ... stop -t <grace> [services...]` arguments; never emits `down` or `-v`.
 pub(crate) fn build_compose_stop_args(
     spec: &ComposeCommandSpec,
     stop_grace_sec: u64,
@@ -220,7 +220,7 @@ pub(crate) fn build_compose_stop_args(
     args
 }
 
-/// 解析首个 Compose 文件所在目录作为工作目录
+/// Resolves the directory of the first Compose file as working directory.
 fn resolve_compose_work_dir(spec: &ComposeCommandSpec) -> Option<PathBuf> {
     let first = spec.files.first()?;
     let raw = Path::new(first);
@@ -231,7 +231,7 @@ fn resolve_compose_work_dir(spec: &ComposeCommandSpec) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-/// 构造无黑窗 `docker` 子进程命令对象，严格使用参数数组不经过 Shell
+/// Builds a windowless `docker` subprocess command using direct argument vectors without a shell.
 fn build_docker_cli_command(
     args: &[String],
     work_dir: Option<&Path>,
@@ -259,25 +259,25 @@ fn build_docker_cli_command(
     cmd
 }
 
-/// 检查本机 `docker compose version` 是否可用
+/// Checks whether local `docker compose version` is available.
 pub(crate) async fn check_docker_compose_available() -> Result<String, String> {
     let args = vec!["compose".to_string(), "version".to_string()];
     let empty_env = BTreeMap::new();
     let mut cmd = build_docker_cli_command(&args, None, &empty_env);
     let output = tokio::time::timeout(COMPOSE_VERSION_TIMEOUT, cmd.output())
         .await
-        .map_err(|_| "检测 docker compose 版本超时（>5s）".to_string())?
-        .map_err(|e| format!("无法执行 docker compose（请确认 Docker CLI 在 PATH 中）: {e}"))?;
+        .map_err(|_| "checking docker compose version timed out (>5s)".to_string())?
+        .map_err(|e| format!("failed to run docker compose (verify Docker CLI is in PATH): {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let detail = redact_error_text(stderr.trim());
-        return Err(format!("docker compose 不可用: {detail}"));
+        return Err(format!("docker compose is unavailable: {detail}"));
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     Ok(stdout.lines().next().unwrap_or("").trim().to_string())
 }
 
-/// 按可选子服务白名单过滤 Compose 容器列表
+/// Filters Compose containers by an optional service allowlist.
 pub(crate) fn filter_compose_containers(
     containers: Vec<DockerContainerSummary>,
     services: &[String],
@@ -295,7 +295,7 @@ pub(crate) fn filter_compose_containers(
         .collect()
 }
 
-/// 挑选需优先采集日志的容器（目标发布端口 > 非运行态 > 首个运行中容器）
+/// Selects priority containers for log tailing (published target port > non-running > first running).
 fn select_log_containers(
     containers: &[DockerContainerSummary],
     target_port: Option<u16>,
@@ -327,7 +327,7 @@ fn select_log_containers(
     selected
 }
 
-/// 将命令标准输出与错误流按行写入脱敏环形日志缓冲
+/// Writes CLI stdout and stderr lines into the redacted ring log buffer.
 fn record_cli_output_to_logs(
     logs: &ServiceLogStore,
     scope: &str,
@@ -349,7 +349,7 @@ fn record_cli_output_to_logs(
     }
 }
 
-/// 单次非破坏性探测目标服务是否已健康就绪
+/// Performs a single non-destructive readiness probe against the target endpoint.
 async fn probe_endpoint_once(upstream_url: &str, ready_url: Option<&str>) -> bool {
     if let Some(health_url) = ready_url.map(str::trim).filter(|s| !s.is_empty()) {
         if let Ok(http_client) = crate::sse_client::shared_http_client()
@@ -374,7 +374,7 @@ async fn probe_endpoint_once(upstream_url: &str, ready_url: Option<&str>) -> boo
     false
 }
 
-/// 执行 `docker compose stop` 优雅停止整组或指定子服务，绝不删除容器与数据卷
+/// Gracefully stops a Compose stack or subset of services via `docker compose stop` without removing containers or volumes.
 pub(super) async fn stop_compose_stack(
     spec: &ComposeCommandSpec,
     stop_grace_sec: u64,
@@ -383,7 +383,10 @@ pub(super) async fn stop_compose_stack(
     name: &str,
 ) {
     if let Err(err) = validate_compose_spec(spec, false) {
-        tracing::warn!("跳过非法 Compose 停止规格 `{}`: {err}", spec.project);
+        tracing::warn!(
+            "skipping invalid Compose stop spec `{}`: {err}",
+            spec.project
+        );
         return;
     }
     let args = build_compose_stop_args(spec, stop_grace_sec);
@@ -396,23 +399,26 @@ pub(super) async fn stop_compose_stack(
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 tracing::warn!(
-                    "停止 Compose 栈 `{}` 返回非零退出码: {}",
+                    "stopping Compose stack `{}` returned non-zero exit code: {}",
                     spec.project,
                     redact_error_text(stderr.trim())
                 );
             }
         }
         Ok(Err(err)) => {
-            tracing::warn!("执行 docker compose stop `{}` 失败: {err}", spec.project);
+            tracing::warn!(
+                "failed to run docker compose stop `{}`: {err}",
+                spec.project
+            );
         }
         Err(_) => {
-            tracing::warn!("停止 Compose 栈 `{}` 超时", spec.project);
+            tracing::warn!("stopping Compose stack `{}` timed out", spec.project);
         }
     }
 }
 
 impl ManagedRuntimeManager {
-    /// 启动或幂等接管 Docker Compose 多容器栈并挂载 Engine API 监视与日志采集
+    /// Starts or idempotently adopts a Docker Compose stack and attaches Engine API monitoring and log collection.
     pub(super) async fn start_compose_stack_locked(
         self: &Arc<Self>,
         ctx: LaunchContext<'_>,
@@ -432,7 +438,7 @@ impl ManagedRuntimeManager {
         } = ctx;
 
         if start_cancel.is_cancelled() {
-            return Err("已取消等待托管服务就绪".into());
+            return Err("cancelled while waiting for managed service readiness".into());
         }
 
         let spec = ComposeCommandSpec {
@@ -468,7 +474,7 @@ impl ManagedRuntimeManager {
         let start_deadline = Instant::now() + start_timeout;
         let mut started_by_zevan = false;
 
-        // 已有运行中容器且目标端点已健康就绪时直接幂等接管
+        // Idempotently adopt the stack when containers are already running and the endpoint responds
         let already_ready = existing_running_count > 0
             && probe_endpoint_once(&plan.upstream_url, plan.ready_url.as_deref()).await;
 
@@ -477,7 +483,9 @@ impl ManagedRuntimeManager {
                 && let Some(port) = plan.target_port
                 && !check_local_port_available(port).await
             {
-                let msg = format!("端口 {port} 已被外部进程占用，无法启动 Compose 服务 `{name}`");
+                let msg = format!(
+                    "port {port} is occupied by an external process; cannot start Compose service `{name}`"
+                );
                 self.mark_failed(scope, name, &msg);
                 return Err(msg);
             }
@@ -486,7 +494,7 @@ impl ManagedRuntimeManager {
             let mut cmd = build_docker_cli_command(&up_args, work_dir.as_deref(), &spec.env);
             let child = cmd.spawn().map_err(|e| {
                 let msg = redact_error_text(&format!(
-                    "执行 docker compose up -d 失败（请确认 Docker Compose 已安装）: {e}"
+                    "failed to execute docker compose up -d (verify Docker Compose is installed): {e}"
                 ));
                 self.mark_failed(scope, name, &msg);
                 msg
@@ -500,7 +508,7 @@ impl ManagedRuntimeManager {
                     stop_compose_stack(&spec, managed.stop_grace_sec, &self.logs, scope, name)
                         .await;
                 }
-                return Err("已取消等待托管服务就绪".into());
+                return Err("cancelled while waiting for managed service readiness".into());
             };
             match output_res {
                 Ok(Ok(output)) => {
@@ -516,18 +524,20 @@ impl ManagedRuntimeManager {
                         let detail = redact_error_text(stderr.trim());
                         let msg = if detail.is_empty() {
                             format!(
-                                "docker compose up -d 退出失败（状态 {:?}）",
+                                "docker compose up -d exited with error (status {:?})",
                                 output.status.code()
                             )
                         } else {
-                            format!("docker compose up -d 失败: {detail}")
+                            format!("docker compose up -d failed: {detail}")
                         };
                         self.mark_failed(scope, name, &msg);
                         return Err(msg);
                     }
                 }
                 Ok(Err(err)) => {
-                    let msg = redact_error_text(&format!("等待 docker compose up -d 失败: {err}"));
+                    let msg = redact_error_text(&format!(
+                        "failed waiting for docker compose up -d: {err}"
+                    ));
                     self.mark_failed(scope, name, &msg);
                     return Err(msg);
                 }
@@ -537,7 +547,7 @@ impl ManagedRuntimeManager {
                             .await;
                     }
                     let msg = format!(
-                        "docker compose up -d 执行超时（>{}s）",
+                        "docker compose up -d timed out (>{}s)",
                         start_timeout.as_secs().max(1)
                     );
                     self.mark_failed(scope, name, &msg);
@@ -591,7 +601,7 @@ impl ManagedRuntimeManager {
             });
         }
 
-        // 通过 Docker Engine API 轻量监视栈内容器状态与日志，不反复拉起 CLI 子进程
+        // Monitor stack containers and logs via Docker Engine API without spawning periodic CLI subprocesses
         let mgr = Arc::clone(self);
         let logs = self.logs.clone();
         let watch_client = client.clone();
@@ -635,7 +645,7 @@ impl ManagedRuntimeManager {
                             }
                         }
 
-                        // 清理已不存在容器的游标防止常驻内存增长
+                        // Prune log cursors for removed containers to bound memory usage
                         cursors.retain(|cid, _| filtered.iter().any(|c| &c.id == cid));
                         let multi_container = filtered.len() > 1;
                         let log_targets = select_log_containers(&filtered, target_port);
@@ -668,7 +678,7 @@ impl ManagedRuntimeManager {
                             watch_exited.store(true, Ordering::Release);
                             if watch_ready.load(Ordering::Acquire) {
                                 let detail = if filtered.is_empty() {
-                                    format!("Compose 项目 `{}` 下所有目标容器已被移除", watch_spec.project)
+                                    format!("all target containers under Compose project `{}` were removed", watch_spec.project)
                                 } else {
                                     let summary: Vec<String> = filtered
                                         .iter()
@@ -679,7 +689,7 @@ impl ManagedRuntimeManager {
                                         })
                                         .collect();
                                     format!(
-                                        "Compose 项目 `{}` 全部容器已退出（{}）",
+                                        "all containers in Compose project `{}` exited ({})",
                                         watch_spec.project,
                                         summary.join(", ")
                                     )
@@ -748,7 +758,7 @@ impl ManagedRuntimeManager {
             if started_by_zevan {
                 stop_compose_stack(&spec, managed.stop_grace_sec, &self.logs, scope, name).await;
             }
-            return Err("已取消等待托管服务就绪".into());
+            return Err("cancelled while waiting for managed service readiness".into());
         }
 
         ready_reached.store(true, Ordering::Release);

@@ -25,10 +25,10 @@ test('parseArgs handles defaults, help flag, and rejects invalid arguments', () 
   assert.equal(authOpts.endpoint, '/api/v1/overview');
   assert.equal(authOpts.iterations, 20);
 
-  assert.throws(() => parseArgs(['--unknown-flag']), /未知参数/);
-  assert.throws(() => parseArgs(['--iterations', '0']), /超出允许范围/);
-  assert.throws(() => parseArgs(['--gateway-url', 'ftp://127.0.0.1:18765']), /仅支持 http\/https/);
-  assert.throws(() => parseArgs(['--endpoint', 'health']), /必须以 \//);
+  assert.throws(() => parseArgs(['--unknown-flag']), /Unknown argument/);
+  assert.throws(() => parseArgs(['--iterations', '0']), /out of allowed range/);
+  assert.throws(() => parseArgs(['--gateway-url', 'ftp://127.0.0.1:18765']), /only supports http\/https/);
+  assert.throws(() => parseArgs(['--endpoint', 'health']), /must start with \//);
 });
 
 test('CLI prints help with exit code 0 and rejects invalid flag with non-zero exit', () => {
@@ -38,7 +38,7 @@ test('CLI prints help with exit code 0 and rejects invalid flag with non-zero ex
 
   const badRes = spawnSync(process.execPath, [SCRIPT_PATH, '--bogus'], { encoding: 'utf8' });
   assert.notEqual(badRes.status, 0);
-  assert.match(badRes.stderr, /未知参数/);
+  assert.match(badRes.stderr, /Unknown argument/);
 });
 
 test('percentile and computeLatencyStats return deterministic values', () => {

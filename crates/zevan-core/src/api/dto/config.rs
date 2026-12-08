@@ -1,4 +1,4 @@
-//! 项目、令牌、客户端接入、设置与导入接口响应 DTO
+//! Response DTOs for projects, tokens, client setup, settings, and config import endpoints.
 
 use indexmap::IndexMap;
 use serde::Serialize;
@@ -9,6 +9,7 @@ use crate::{
     client_setup::{ClientConfigSnapshot, ClientSetupStatus, ClientSnapshotListItem},
     config::{AppConfig, UpstreamDef},
     desktop::AutostartStatus,
+    i18n::ResolvedLanguage,
     secret::SecretToken,
     state::ActiveSessionDto,
     store::UsageGroupRow,
@@ -16,7 +17,7 @@ use crate::{
 
 use super::RecentCallSummary;
 
-/// 项目列表摘要条目
+/// Summary item in the projects list.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(TS), ts(optional_fields = nullable))]
@@ -36,7 +37,7 @@ pub(crate) struct ProjectSummary {
     pub entry_url: String,
 }
 
-/// 项目列表响应
+/// Response for listing projects.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -44,7 +45,7 @@ pub(crate) struct ProjectsListResponse {
     pub items: Vec<ProjectSummary>,
 }
 
-/// 创建或更新项目响应
+/// Response for creating or updating a project.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -54,7 +55,7 @@ pub(crate) struct ProjectMutationResponse {
     pub revision: String,
 }
 
-/// 项目详情中的清单视图
+/// Manifest view embedded in project detail responses.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -68,7 +69,7 @@ pub(crate) struct ProjectManifestView {
     pub upstreams: IndexMap<String, UpstreamDef>,
 }
 
-/// 单个项目详情响应
+/// Response for fetching a single project's details.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -84,7 +85,7 @@ pub(crate) struct ProjectDetail {
     pub known_agents: Vec<String>,
 }
 
-/// 令牌管理列表中的入口令牌条目
+/// Entry token item in the access token list.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -99,7 +100,7 @@ pub(crate) struct EntryTokenDetail {
     pub color: String,
 }
 
-/// 访问令牌管理查询响应
+/// Response for listing access tokens.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -112,7 +113,7 @@ pub(crate) struct TokensResponse {
     pub entry_tokens: Vec<EntryTokenDetail>,
 }
 
-/// 创建入口令牌响应
+/// Response for creating an entry token.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -122,7 +123,7 @@ pub(crate) struct CreateEntryTokenResponse {
     pub item: EntryTokenDetail,
 }
 
-/// 更新后的入口令牌摘要
+/// Summary of an updated entry token.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -135,7 +136,7 @@ pub(crate) struct UpdatedEntryTokenItem {
     pub color: String,
 }
 
-/// 更新入口令牌响应
+/// Response for updating an entry token.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -145,7 +146,7 @@ pub(crate) struct UpdateEntryTokenResponse {
     pub item: UpdatedEntryTokenItem,
 }
 
-/// 删除入口令牌响应
+/// Response for deleting an entry token.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -154,7 +155,7 @@ pub(crate) struct DeleteEntryTokenResponse {
     pub revision: String,
 }
 
-/// 客户端一键接入探测状态响应
+/// Response for probing one-click client setup status.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -163,7 +164,7 @@ pub(crate) struct ClientsStatusResponse {
     pub items: Vec<ClientSetupStatus>,
 }
 
-/// 客户端一键接入只读预检响应
+/// Response for read-only preview of one-click client setup.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(TS), ts(rename = "PreviewClientResult"))]
@@ -177,7 +178,7 @@ pub(crate) struct PreviewClientResponse {
     pub reusable_old_mcps: Vec<String>,
 }
 
-/// 客户端一键接入写入响应
+/// Response for applying one-click client setup.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(TS), ts(rename = "ApplyClientResult"))]
@@ -191,7 +192,7 @@ pub(crate) struct ApplyClientResponse {
     pub unchanged: bool,
 }
 
-/// 客户端配置快照列表响应
+/// Response for listing client configuration snapshots.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -199,7 +200,7 @@ pub(crate) struct ClientSnapshotsListResponse {
     pub items: Vec<ClientSnapshotListItem>,
 }
 
-/// 删除或清空客户端快照响应
+/// Response for deleting or clearing client snapshots.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(TS), ts(rename = "DeleteSnapshotsResult"))]
@@ -211,7 +212,7 @@ pub(crate) struct DeleteSnapshotsResponse {
     pub id: Option<String>,
 }
 
-/// 恢复客户端配置快照响应
+/// Response for restoring a client configuration snapshot.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(TS), ts(rename = "RestoreSnapshotResult"))]
@@ -227,7 +228,7 @@ pub(crate) struct RestoreSnapshotResponse {
     pub backup_created: bool,
 }
 
-/// 全局运行设置查询响应
+/// Response for querying global runtime settings.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -237,13 +238,15 @@ pub(crate) struct SettingsResponse {
     pub version: &'static str,
     pub repository_url: &'static str,
     pub config: AppConfig,
+    /// Read-only effective locale resolved from `config.language` and native OS locale
+    pub resolved_language: ResolvedLanguage,
     pub freeze_session_tools: bool,
     pub frozen_pending_sessions: usize,
     pub seen_client_names: Vec<String>,
     pub autostart: AutostartStatus,
 }
 
-/// 更新开机自启响应
+/// Response for updating launch-at-login state.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -254,7 +257,7 @@ pub(crate) struct UpdateAutostartResponse {
     pub reason: Option<String>,
 }
 
-/// 更新全局设置响应
+/// Response for updating global settings.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -262,9 +265,11 @@ pub(crate) struct UpdateSettingsResult {
     pub ok: bool,
     pub revision: String,
     pub restart_required: bool,
+    /// Effective locale resolved after persisting settings
+    pub resolved_language: ResolvedLanguage,
 }
 
-/// 令牌轮换响应
+/// Response for rotating an access token.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]
@@ -275,7 +280,7 @@ pub(crate) struct RotateTokenResponse {
     pub revision: String,
 }
 
-/// 应用本地配置导入响应
+/// Response for applying local configuration imports.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(rename_all = "camelCase")]

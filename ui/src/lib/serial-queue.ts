@@ -1,4 +1,4 @@
-/** 创建按顺序串行执行异步写任务的队列函数 */
+/** Create a queue function that runs asynchronous write tasks serially in order */
 export function createSerialWriteQueue<TState>(getLatest: () => TState | null) {
   let chain: Promise<void> = Promise.resolve();
 

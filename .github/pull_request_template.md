@@ -1,34 +1,21 @@
-## 改动说明
+<!-- Feel free to write in English or Chinese. / 英文或中文填写均可。 -->
 
-<!-- 改了什么，为什么改 -->
+## Summary
 
-## 关联 Issue
+<!-- What changed and why -->
 
-<!-- 例如 Closes #123，没有可以删掉本节 -->
+## Related Issue
 
-## 改动类型
+<!-- e.g. Closes #123 (remove if not applicable) -->
 
-- [ ] Bug 修复
-- [ ] 新功能
-- [ ] 破坏性变更，现有用法、配置或本地数据需要调整
-- [ ] 重构，不改变行为
-- [ ] 文档
-- [ ] 测试、构建或 CI
+## Testing
 
-## 测试方式
+<!-- Commands run locally and key verification results; attach screenshots for UI changes -->
 
-<!-- 说明如何验证这次改动，列出本地运行的检查命令和结果 -->
+## Checklist
 
-## 截图
-
-<!-- 界面改动请附截图，没有可以删掉本节 -->
-
-## 检查清单
-
-- [ ] 已阅读[贡献指南](https://github.com/lumeyore/zevan/blob/master/docs/CONTRIBUTING.md)
-- [ ] PR 标题符合提交信息规范
-- [ ] 已按改动范围在本地通过检查和测试
-- [ ] 新功能或 Bug 修复已附带测试
-- [ ] 不包含令牌、密钥、本机路径等敏感信息
-- [ ] 涉及受保护契约或数据格式变更时，已在描述中说明影响以及是否需要重建
-- [ ] 使用 AI 辅助时，已审阅全部改动
+- [ ] Read the [Contributing Guide](https://github.com/lumeyore/zevan/blob/master/docs/CONTRIBUTING.md)
+- [ ] PR title follows Conventional Commits
+- [ ] Local checks and tests pass for the affected scope (new tests added for features or fixes)
+- [ ] No secrets, tokens, or local user paths included
+- [ ] Protected contract or persistence format impacts documented (if applicable)

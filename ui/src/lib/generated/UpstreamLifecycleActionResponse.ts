@@ -4,6 +4,6 @@ import type { UpstreamHealth } from "./UpstreamHealth";
 import type { UpstreamStatus } from "./UpstreamStatus";
 
 /**
- * 上游生命周期启停休眠操作响应
+ * Response for upstream lifecycle start, stop, or sleep actions.
  */
 export type UpstreamLifecycleActionResponse = { ok: boolean, scope: string, name: string, status: UpstreamStatus, health: UpstreamHealth, lifecycle: ServiceLifecycleSnapshot, wasRunning?: boolean, };

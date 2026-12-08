@@ -74,7 +74,7 @@ describe('RouteTopology cold-start and real-time flight DOM reconciliation regre
       });
     };
 
-    // 阶段 1 & 2：冷启动空态挂载 -> 首帧 starting 唤醒态
+    // Stage 1 & 2: cold empty mount -> initial starting/waking state
     renderTopology([], []);
     expect(container.textContent).toContain('暂无客户端连接');
     expect(container.textContent).not.toContain('路由拓扑视图暂时无法显示');
@@ -82,7 +82,7 @@ describe('RouteTopology cold-start and real-time flight DOM reconciliation regre
     renderTopology([SAMPLE_CLIENT], [makeOverviewServer({ status: 'starting' })]);
     expect(container.textContent).toContain('启动中…');
 
-    // 阶段 3：唤醒期间叠加 SSE upstream_waking + call_started，验证 FlightTextSlot 隔离
+    // Stage 3: overlay SSE upstream_waking + call_started while waking to verify FlightTextSlot isolation
     act(() => {
       sseListener?.({
         type: 'upstream_waking',
@@ -110,7 +110,7 @@ describe('RouteTopology cold-start and real-time flight DOM reconciliation regre
     const firstBaseSlot = container.querySelector('[data-flight-base]');
     expect(firstBaseSlot?.style.display).toBe('none');
 
-    // 阶段 4：完成唤醒切至 running，不出现 React removeChild 异常
+    // Stage 4: transition from waking to running without React removeChild errors
     act(() => {
       sseListener?.({
         type: 'upstream_status_changed',
@@ -134,7 +134,7 @@ describe('RouteTopology cold-start and real-time flight DOM reconciliation regre
     renderTopology([SAMPLE_CLIENT], [makeOverviewServer({ status: 'running' })]);
     expect(container.textContent).not.toContain('路由拓扑视图暂时无法显示');
 
-    // 阶段 5：高频连续 SSE 脉冲插入、完成、拦截与过期清理
+    // Stage 5: high-frequency SSE pulse insertion, completion, blocking, and expiry cleanup
     for (let i = 0; i < 12; i += 1) {
       nowMs += 80;
       const callId = `burst-${i}`;
@@ -188,7 +188,7 @@ describe('RouteTopology cold-start and real-time flight DOM reconciliation regre
     expect(container.textContent).not.toContain('路由拓扑视图暂时无法显示');
     expect(container.textContent).toContain('68 ms');
 
-    // 阶段 6：主题切换与完整卸载重挂载
+    // Stage 6: theme toggle and full unmount/remount cycle
     act(() => {
       env.setSystemDark(true);
     });

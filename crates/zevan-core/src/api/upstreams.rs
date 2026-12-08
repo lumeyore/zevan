@@ -1,4 +1,4 @@
-//! 上游服务、连通测试与实例接口
+//! Upstream service management, connectivity testing, and instance endpoints.
 
 use std::{
     collections::HashMap,
@@ -46,7 +46,7 @@ use super::{
     resolve_upstream_call_scope,
 };
 
-/// 收集定义了同名项目专属上游以覆盖全局上游的项目列表
+/// Collects project IDs that shadow a global upstream with a same-name project upstream.
 fn shadowed_projects_for_global_upstream(snap: &ConfigSnapshot, upstream: &str) -> Vec<String> {
     snap.projects
         .iter()
@@ -57,31 +57,29 @@ fn shadowed_projects_for_global_upstream(snap: &ConfigSnapshot, upstream: &str) 
 
 const ADMIN_TOOL_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// 已解析作用域上游信息
+/// Resolved upstream definition with its owning manifest context.
 pub(super) struct ScopedUpstream {
-    // 上游定义
+    // Upstream definition
     pub(super) def: UpstreamDef,
-    // 清单修订号
+    // Owning manifest revision
     pub(super) revision: String,
-    // 所属项目ID
+    // Owning project ID
     pub(super) project_id: Option<String>,
-    // 项目根目录
+    // Owning project root directory
     pub(super) project_root: Option<String>,
 }
 
-/// 按作用域加载上游定义与上下文
+/// Loads an upstream definition and scope context by scope and name.
 pub(super) fn load_scoped_upstream(
     snap: &ConfigSnapshot,
     scope: &str,
     name: &str,
 ) -> ZevanResult<ScopedUpstream> {
     if scope == "global" {
-        let def = snap
-            .global
-            .data
-            .upstreams
-            .get(name)
-            .ok_or_else(|| ZevanError::NotFound(format!("全局上游 `{name}` 不存在")))?;
+        let def =
+            snap.global.data.upstreams.get(name).ok_or_else(|| {
+                ZevanError::NotFound(format!("global upstream `{name}` not found"))
+            })?;
         return Ok(ScopedUpstream {
             def: def.clone(),
             revision: snap.global.revision.clone(),
@@ -92,12 +90,10 @@ pub(super) fn load_scoped_upstream(
     let pdoc = snap
         .projects
         .get(scope)
-        .ok_or_else(|| ZevanError::NotFound(format!("项目 `{scope}` 不存在")))?;
-    let def = pdoc
-        .data
-        .upstreams
-        .get(name)
-        .ok_or_else(|| ZevanError::NotFound(format!("项目 `{scope}` 中不存在上游 `{name}`")))?;
+        .ok_or_else(|| ZevanError::NotFound(format!("project `{scope}` not found")))?;
+    let def = pdoc.data.upstreams.get(name).ok_or_else(|| {
+        ZevanError::NotFound(format!("upstream `{name}` not found in project `{scope}`"))
+    })?;
     Ok(ScopedUpstream {
         def: def.clone(),
         revision: pdoc.revision.clone(),
@@ -106,16 +102,16 @@ pub(super) fn load_scoped_upstream(
     })
 }
 
-/// 上游列表与详情可选的覆写解析上下文参数
+/// Optional override resolution context parameters for upstream list and detail views.
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct UpstreamViewQuery {
-    // 客户端标识，兼容 clientId 与 client
+    // Client identifier accepting both clientId and client
     #[serde(alias = "client")]
     client_id: Option<String>,
 }
 
-/// 查询全部上游摘要列表
+/// Lists summary entries for all configured upstreams.
 pub(super) async fn list_upstreams(
     State(state): State<Arc<GatewayState>>,
     Query(q): Query<UpstreamViewQuery>,
@@ -303,7 +299,7 @@ fn build_upstream_summary_item(
     }
 }
 
-/// 查询单个上游详情
+/// Returns detailed metadata, tools, and stats for a single upstream.
 pub(super) async fn get_upstream_detail(
     State(state): State<Arc<GatewayState>>,
     Path((scope, name)): Path<(String, String)>,
@@ -391,7 +387,7 @@ pub(super) async fn get_upstream_detail(
             .map(|p| p.data.disabled_tools.as_slice())
             .unwrap_or(&[])
     };
-    // 单遍扫描工具目录同时构建详情并累加启用工具 Token 汇总
+    // Single pass over the tool catalog to build tool details and sum enabled token estimates
     let mut token_totals = ServiceTokenTotals::default();
     let tools_detail: Vec<_> = catalog
         .as_ref()
@@ -531,7 +527,7 @@ pub(super) struct UpsertUpstreamPayload {
     definition: UpstreamDef,
 }
 
-/// 创建上游服务定义
+/// Creates a new upstream service definition.
 pub(super) async fn create_upstream(
     State(state): State<Arc<GatewayState>>,
     Json(payload): Json<UpsertUpstreamPayload>,
@@ -545,7 +541,7 @@ pub(super) async fn create_upstream(
     let name = payload
         .name
         .as_deref()
-        .ok_or_else(|| ZevanError::Validation("必须提供上游名称 name".into()))?
+        .ok_or_else(|| ZevanError::Validation("upstream `name` is required".into()))?
         .trim()
         .to_string();
 
@@ -560,7 +556,7 @@ pub(super) async fn create_upstream(
     .await
 }
 
-/// 更新上游服务定义
+/// Updates an existing upstream service definition.
 pub(super) async fn update_upstream(
     State(state): State<Arc<GatewayState>>,
     Path((scope, name)): Path<(String, String)>,
@@ -577,7 +573,7 @@ pub(super) async fn update_upstream(
     .await
 }
 
-/// 判断两次上游定义是否仅变更了展示图标字段
+/// Returns whether two upstream definitions differ only in their display icon.
 fn only_icon_changed(prev: &UpstreamDef, next: &UpstreamDef) -> bool {
     if prev.icon == next.icon {
         return false;
@@ -616,7 +612,9 @@ async fn save_upstream_entry(
         def.validate(name, true)?;
         let mut manifest: GlobalManifest = snap.global.data.clone();
         if is_create && manifest.upstreams.contains_key(name) {
-            return Err(ZevanError::Validation(format!("全局上游 `{name}` 已存在")));
+            return Err(ZevanError::Validation(format!(
+                "global upstream `{name}` already exists"
+            )));
         }
         manifest.upstreams.insert(name.to_string(), def);
         save_versioned_json(
@@ -631,11 +629,11 @@ async fn save_upstream_entry(
         let pdoc = snap
             .projects
             .get(scope)
-            .ok_or_else(|| ZevanError::NotFound(format!("项目 `{scope}` 不存在")))?;
+            .ok_or_else(|| ZevanError::NotFound(format!("project `{scope}` not found")))?;
         let mut manifest: ProjectManifest = pdoc.data.clone();
         if is_create && manifest.upstreams.contains_key(name) {
             return Err(ZevanError::Validation(format!(
-                "项目 `{scope}` 中已存在上游 `{name}`"
+                "upstream `{name}` already exists in project `{scope}`"
             )));
         }
         manifest.upstreams.insert(name.to_string(), def);
@@ -669,7 +667,7 @@ async fn save_upstream_entry(
     }))
 }
 
-/// 删除上游服务定义
+/// Deletes an upstream service definition.
 pub(super) async fn delete_upstream(
     State(state): State<Arc<GatewayState>>,
     Path((scope, name)): Path<(String, String)>,
@@ -680,7 +678,9 @@ pub(super) async fn delete_upstream(
     let new_rev = if scope == "global" {
         let mut manifest = snap.global.data.clone();
         if manifest.upstreams.shift_remove(&name).is_none() {
-            return Err(ZevanError::NotFound(format!("全局上游 `{name}` 不存在")));
+            return Err(ZevanError::NotFound(format!(
+                "global upstream `{name}` not found"
+            )));
         }
         save_versioned_json(
             &state.paths.global_file,
@@ -693,11 +693,11 @@ pub(super) async fn delete_upstream(
         let pdoc = snap
             .projects
             .get(&scope)
-            .ok_or_else(|| ZevanError::NotFound(format!("项目 `{scope}` 不存在")))?;
+            .ok_or_else(|| ZevanError::NotFound(format!("project `{scope}` not found")))?;
         let mut manifest = pdoc.data.clone();
         if manifest.upstreams.shift_remove(&name).is_none() {
             return Err(ZevanError::NotFound(format!(
-                "项目 `{scope}` 中不存在上游 `{name}`"
+                "upstream `{name}` not found in project `{scope}`"
             )));
         }
         save_versioned_json(
@@ -733,7 +733,7 @@ pub(super) struct TestUpstreamPayload {
     project_root: Option<String>,
 }
 
-/// 测试上游服务连通性
+/// Tests connectivity and tool discovery for an upstream service.
 pub(super) async fn test_upstream(
     State(state): State<Arc<GatewayState>>,
     Json(payload): Json<TestUpstreamPayload>,
@@ -802,7 +802,7 @@ pub(super) async fn test_upstream(
             instructions: None,
             tools: vec![],
             stderr_tail: vec![],
-            error: Some("测试已取消".into()),
+            error: Some("connection test cancelled".into()),
         },
     };
 
@@ -831,7 +831,7 @@ pub(super) struct RecheckOfflineParams {
     active_only: bool,
 }
 
-/// 手动重检离线远程服务
+/// Manually rechecks offline remote upstreams.
 pub(super) async fn recheck_offline_upstreams(
     State(state): State<Arc<GatewayState>>,
     Query(query): Query<RecheckOfflineParams>,
@@ -859,7 +859,7 @@ pub(super) struct LogTailQuery {
     keyword: Option<String>,
 }
 
-/// 读取服务运行日志环形缓冲，兼容历史磁盘日志尾部
+/// Reads the service runtime log ring buffer with fallback to legacy disk log tails.
 pub(super) async fn get_upstream_logs(
     State(state): State<Arc<GatewayState>>,
     Path((scope, name)): Path<(String, String)>,
@@ -915,7 +915,7 @@ pub(super) async fn get_upstream_logs(
     }))
 }
 
-/// 清空指定服务的内存环形日志与历史磁盘日志
+/// Clears in-memory ring logs and legacy disk logs for a service.
 pub(super) async fn clear_upstream_logs(
     State(state): State<Arc<GatewayState>>,
     Path((scope, name)): Path<(String, String)>,
@@ -943,7 +943,7 @@ pub(super) struct ManagedPreflightPayload {
     project_root: Option<String>,
 }
 
-/// 托管运行方式命令装配与环境预检接口
+/// Handles command assembly and environment preflight checks for managed upstreams.
 pub(super) async fn preflight_managed_upstream_handler(
     State(state): State<Arc<GatewayState>>,
     Json(payload): Json<ManagedPreflightPayload>,
@@ -975,10 +975,10 @@ pub(super) async fn preflight_managed_upstream_handler(
     let effective_name = if raw_name.is_empty() {
         "preview"
     } else {
-        validate_slug(raw_name, 16, "上游名称")?;
+        validate_slug(raw_name, 16, "upstream name")?;
         if raw_name.eq_ignore_ascii_case("zevan") {
             return Err(ZevanError::Validation(
-                "上游名称不能使用保留名称 `zevan`".into(),
+                "upstream name cannot use reserved name `zevan`".into(),
             ));
         }
         raw_name
@@ -1019,28 +1019,24 @@ fn extract_playground_tool_error(res: &rmcp::model::CallToolResult) -> String {
     {
         return text;
     }
-    "工具返回错误（isError: true）".to_string()
+    "tool returned an error (isError: true)".to_string()
 }
 
-/// 管理端单工具试运行接口
+/// Executes a single upstream tool from the admin playground.
 pub(super) async fn call_upstream_tool_admin(
     State(state): State<Arc<GatewayState>>,
     Path((scope, name)): Path<(String, String)>,
     body: axum::body::Bytes,
 ) -> ZevanResult<impl IntoResponse> {
     if body.iter().all(|b| b.is_ascii_whitespace()) {
-        return Err(ZevanError::Validation(
-            "请求体不能为空，需包含 toolName 字段".into(),
-        ));
+        return Err(ZevanError::Validation("body requires `toolName`".into()));
     }
     let payload: CallUpstreamToolAdminPayload = serde_json::from_slice(&body)
-        .map_err(|e| ZevanError::Validation(format!("请求体 JSON 格式非法: {e}")))?;
+        .map_err(|e| ZevanError::Validation(format!("invalid JSON request body: {e}")))?;
 
     let tool_name = payload.tool_name.trim();
     if tool_name.is_empty() {
-        return Err(ZevanError::Validation(
-            "工具名称 `toolName` 不能为空".into(),
-        ));
+        return Err(ZevanError::Validation("`toolName` cannot be empty".into()));
     }
 
     let args_obj = match payload.arguments {
@@ -1048,7 +1044,7 @@ pub(super) async fn call_upstream_tool_admin(
         Some(serde_json::Value::Object(map)) => map,
         Some(_) => {
             return Err(ZevanError::Validation(
-                "入参 `arguments` 必须为 JSON 对象（例如 `{}`）".into(),
+                "`arguments` must be a JSON object".into(),
             ));
         }
     };
@@ -1063,7 +1059,7 @@ pub(super) async fn call_upstream_tool_admin(
 
     if !def.enabled {
         return Err(ZevanError::Validation(format!(
-            "上游服务 `{name}` 当前已停用，请先启用该服务后再试运行工具"
+            "upstream `{name}` is disabled; enable it before testing tools"
         )));
     }
 
@@ -1117,8 +1113,11 @@ pub(super) async fn call_upstream_tool_admin(
         other => {
             let err_msg = match other {
                 Ok(UpstreamCallOutcome::Failed(msg)) => msg,
-                Ok(UpstreamCallOutcome::Cancelled) => "试运行已取消".into(),
-                _ => format!("工具试运行超时（>{}s）", ADMIN_TOOL_CALL_TIMEOUT.as_secs()),
+                Ok(UpstreamCallOutcome::Cancelled) => "playground call cancelled".into(),
+                _ => format!(
+                    "playground timed out (>{}s)",
+                    ADMIN_TOOL_CALL_TIMEOUT.as_secs()
+                ),
             };
             dto::PlaygroundToolCallResponse {
                 ok: false,
@@ -1140,14 +1139,14 @@ pub(super) async fn call_upstream_tool_admin(
     Ok(Json(response))
 }
 
-/// 查询运行中的上游实例
+/// Lists currently running upstream instances.
 pub(super) async fn list_instances(State(state): State<Arc<GatewayState>>) -> impl IntoResponse {
     let mut items = state.upstream_pool.list_instances();
     super::enrich_instances_client_names(&state, &mut items).await;
     Json(dto::InstancesListResponse { items })
 }
 
-/// 返回未保存上游配置草稿的脱敏副本
+/// Returns a redacted copy of an unsaved upstream configuration draft.
 pub(super) async fn redact_upstream_preview(
     Json(payload): Json<dto::RedactUpstreamPreviewPayload>,
 ) -> impl IntoResponse {
@@ -1156,7 +1155,7 @@ pub(super) async fn redact_upstream_preview(
     })
 }
 
-/// 停止指定运行实例
+/// Stops a specific running upstream instance.
 pub(super) async fn stop_instance(
     State(state): State<Arc<GatewayState>>,
     Json(payload): Json<dto::StopInstancePayload>,
@@ -1254,7 +1253,7 @@ mod tests {
         let empty_err = CallToolResult::error(vec![]);
         assert_eq!(
             extract_playground_tool_error(&empty_err),
-            "工具返回错误（isError: true）"
+            "tool returned an error (isError: true)"
         );
 
         let payload: CallUpstreamToolAdminPayload = serde_json::from_value(json!({
@@ -1282,7 +1281,9 @@ mod tests {
 
     #[tokio::test]
     async fn upstream_readiness_summary_tracks_enabled_stdio_and_http_states() {
-        use crate::{desktop::format_tray_status_summary, store::CatalogEntry};
+        use crate::{
+            desktop::format_tray_status_summary, i18n::ResolvedLanguage, store::CatalogEntry,
+        };
 
         let dir = tempfile::tempdir().unwrap();
         let paths = DataPaths::from_root(dir.path().to_path_buf());
@@ -1292,8 +1293,12 @@ mod tests {
         assert_eq!(initial.ready, 0);
         assert_eq!(initial.total, 0);
         assert_eq!(
-            format_tray_status_summary(18765, Some(initial)),
+            format_tray_status_summary(18765, Some(initial), ResolvedLanguage::ZhCn),
             "网关运行中 · 端口 18765"
+        );
+        assert_eq!(
+            format_tray_status_summary(18765, Some(initial), ResolvedLanguage::En),
+            "Gateway running · Port 18765"
         );
 
         let stdio_cached = UpstreamDef {
@@ -1350,11 +1355,15 @@ mod tests {
         assert_eq!(summary.ready, 1);
         assert_eq!(summary.total, 2);
         assert_eq!(
-            format_tray_status_summary(18765, Some(summary)),
+            format_tray_status_summary(18765, Some(summary), ResolvedLanguage::ZhCn),
             "服务就绪：1/2 · 端口 18765"
         );
+        assert_eq!(
+            format_tray_status_summary(18765, Some(summary), ResolvedLanguage::En),
+            "Ready: 1/2 · Port 18765"
+        );
 
-        // 未登记或含路径穿越的上游名禁止读取日志
+        // Unregistered or path-traversal upstream names must be rejected from log reads
         std::fs::write(paths.logs_dir.join("zevan.log"), "secret-log-line\n").unwrap();
         let err = get_upstream_logs(
             State(state.clone()),
@@ -1368,7 +1377,7 @@ mod tests {
         assert!(err.is_err());
     }
 
-    /// 校验上游可见性互斥与摘要返回
+    /// Verifies upstream visibility mutual exclusion, normalization, and summary exposure.
     #[tokio::test]
     async fn upstream_visibility_rules_validate_normalize_and_expose_in_summary() {
         use axum::{
@@ -1410,7 +1419,7 @@ mod tests {
             }
         };
 
-        // 保存时裁剪、别名归一化并去重
+        // Trim, normalize aliases, and deduplicate visibility rules on save
         let valid_def = UpstreamDef {
             transport: TransportKind::Http,
             url: Some("http://127.0.0.1:19888/mcp".into()),
@@ -1445,7 +1454,7 @@ mod tests {
             json!(["cursor", "kiro-cli"])
         );
 
-        // 清空白名单后恢复全部客户端可见
+        // Clearing the allowlist restores visibility for all clients
         let all_visible_def = UpstreamDef {
             agents: AgentVisibilityRules::default(),
             ..valid_def
@@ -1467,7 +1476,7 @@ mod tests {
         assert!(visible_all.iter().any(|v| v == "claude-code"));
     }
 
-    /// 校验上游图标与工具注解在管理面接口与预览中的透出及单改图标跳过重探
+    /// Verifies upstream icons and tool annotations roundtrip and icon-only edits skip re-probing.
     #[tokio::test]
     async fn upstream_icon_and_tool_annotations_roundtrip_across_endpoints() {
         use axum::{
@@ -1557,7 +1566,7 @@ mod tests {
         assert_eq!(st_create, StatusCode::OK);
         let rev = created["revision"].as_str().unwrap().to_string();
 
-        // 校验列表、详情与总览均透出 icon 且工具详情透出 camelCase annotations
+        // Verify list, detail, and overview expose icon and tool details expose camelCase annotations
         let (_, list_json) = send(Method::GET, "/upstreams", None).await;
         assert_eq!(list_json["items"][0]["icon"], "database");
 
@@ -1580,7 +1589,7 @@ mod tests {
         let (_, ov_json) = send(Method::GET, "/overview", None).await;
         assert_eq!(ov_json["servers"][0]["icon"], "database");
 
-        // 仅修改 icon 时不触发自动重探且原目录缓存继续命中
+        // Changing only icon skips auto-probe and preserves the cached catalog hit
         let mut icon_only = def.clone();
         icon_only.icon = Some("globe".into());
         let (st_put, put_json) = send(
@@ -1602,7 +1611,7 @@ mod tests {
         state.shutdown_ct.cancel();
     }
 
-    /// 校验同名全局与项目上游统计与错误隔离，以及测试接口非法作用域拦截
+    /// Verifies scope isolation for same-name upstream stats/errors and invalid scope rejection on test.
     #[tokio::test]
     async fn same_name_upstream_stats_isolate_scopes_and_test_rejects_invalid_scope() {
         use axum::{
@@ -1724,7 +1733,7 @@ mod tests {
                 .unwrap();
         };
 
-        // global 与 beta 应归属 global/memory；alpha 专属调用必须严格隔离到 alpha/memory
+        // global and beta calls belong to global/memory; alpha calls must stay isolated to alpha/memory
         record("", CallStatus::Ok, None);
         record("beta", CallStatus::Failed, Some("global-boom"));
         record("alpha", CallStatus::Ok, None);
@@ -1751,7 +1760,7 @@ mod tests {
             }
         };
 
-        // 列表 7 日统计分离
+        // 7-day call stats in list response remain isolated by scope
         let (_, list_json) = send(Method::GET, "/upstreams", None).await;
         let items = list_json["items"].as_array().unwrap();
         let g_item = items
@@ -1767,7 +1776,7 @@ mod tests {
         assert_eq!(a_item["calls7d"], 3);
         assert_eq!(a_item["failed7d"], 2);
 
-        // 详情工具统计、实际调用归属与近期错误分离
+        // Detail tool stats, call attribution, and recent errors remain isolated by scope
         let (_, g_detail) = send(Method::GET, "/upstreams/global/memory", None).await;
         assert_eq!(g_detail["tools"][0]["calls7d"], 2);
         assert_eq!(g_detail["tools"][0]["failed7d"], 1);
@@ -1784,7 +1793,7 @@ mod tests {
         assert_eq!(a_errs.len(), 2);
         assert!(a_errs.iter().all(|e| e["project"] == "alpha"));
 
-        // 内联草稿非法 scope 必须返回 400
+        // Inline draft with invalid scope must return 400
         for bad_scope in ["", "   ", "../bad", "a/b"] {
             let (st, _) = send(
                 Method::POST,
@@ -1809,7 +1818,7 @@ mod tests {
         state.shutdown_ct.cancel();
     }
 
-    /// 校验 test_upstream 归并大小写项目 ID、归一化 projectRoot 且草稿不写盘目录缓存
+    /// Verifies test_upstream normalizes scope/projectRoot and skips catalog persistence for drafts.
     #[tokio::test]
     async fn test_upstream_normalizes_scope_root_and_skips_catalog_persist_for_drafts() {
         use axum::{
@@ -1903,7 +1912,7 @@ mod tests {
 
         let app = admin_api_routes().with_state(state.clone());
 
-        // 未保存草稿（不同 headers/root）不应写盘目录缓存或记录验活
+        // Unsaved draft (different headers/root) must not persist catalog cache or record liveness
         let draft_resp = app
             .clone()
             .oneshot(
@@ -1942,7 +1951,7 @@ mod tests {
                 .is_none()
         );
 
-        // 大小写不同 scope + 反斜杠 projectRoot 归一化后与已保存指纹一致，写入目录与验活
+        // Different-case scope + backslash projectRoot normalize to match the saved fingerprint and persist catalog/liveness
         let saved_resp = app
             .oneshot(
                 Request::builder()
@@ -1985,7 +1994,7 @@ mod tests {
         let _ = srv_handle.await;
     }
 
-    /// 校验上游脱敏预览接口对草稿凭据执行统一脱敏并保留模板变量
+    /// Verifies upstream redaction preview masks draft secrets while preserving template variables.
     #[tokio::test]
     async fn redact_upstream_preview_masks_draft_secrets_and_preserves_templates() {
         use axum::{

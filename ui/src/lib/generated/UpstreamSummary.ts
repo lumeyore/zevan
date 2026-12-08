@@ -9,6 +9,6 @@ import type { UpstreamHealth } from "./UpstreamHealth";
 import type { UpstreamStatus } from "./UpstreamStatus";
 
 /**
- * 上游服务列表摘要条目
+ * Summary item in the upstream services list.
  */
 export type UpstreamSummary = { serviceId: string, scope: string, name: string, title: string | null, description: string | null, icon: string | null, transport: TransportKind, share: ShareScope, enabled: boolean, managed: boolean, sleepPolicy: SleepPolicy, idleSleepSec: number, status: UpstreamStatus, health: UpstreamHealth, lifecycle: ServiceLifecycleSnapshot, exposedTools: number, totalTools: number, estimatedTokens: number, originalEstimatedTokens: number, runningInstances: number, calls7d: number, failed7d: number, agents: AgentVisibilityRules, definition: UpstreamDef, };

@@ -1,4 +1,4 @@
-//! 敏感凭据识别与多场景统一脱敏工具
+//! Sensitive credential detection and unified redaction across display, backup, and storage.
 
 use std::collections::BTreeMap;
 
@@ -12,19 +12,19 @@ pub(crate) use zevan_import::redact::{
 };
 pub(crate) use zevan_import::redact::{is_sensitive_payload_key, redact_secret_map};
 
-/// 管理页展示脱敏掩码
+/// Mask string used for admin UI display redaction.
 pub(crate) const DISPLAY_REDACTED_MASK: &str = "••••••••";
-/// 载荷字段脱敏占位符
+/// Placeholder string used for persisted payload redaction.
 pub(crate) const PAYLOAD_REDACTED_VALUE: &str = "[REDACTED]";
-/// 单字符串预截断扫描窗口，保留两倍落库上限以完整覆盖边界内凭据
+/// Pre-truncation scan window for single strings (2x storage limit to cover boundary secrets).
 const MAX_STRING_REDACT_WINDOW_BYTES: usize = MAX_CALL_PAYLOAD_BYTES * 2;
 
-/// 上游配置脱敏模式
+/// Redaction target mode for upstream definitions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UpstreamRedactMode {
-    /// 管理页列表与详情展示脱敏
+    /// Redaction for admin UI list and detail views.
     Display,
-    /// 配置包备份导出脱敏
+    /// Redaction for configuration backup exports.
     Backup,
 }
 
@@ -53,7 +53,7 @@ impl UpstreamRedactMode {
     }
 }
 
-/// 逐字段脱敏 Docker 托管子配置
+/// Redacts sensitive fields in a managed Docker sub-configuration.
 pub(crate) fn redact_managed_docker_config(
     docker: &ManagedDockerConfig,
     mode: UpstreamRedactMode,
@@ -86,7 +86,7 @@ pub(crate) fn redact_managed_docker_config(
     }
 }
 
-/// 逐字段脱敏托管运行时配置
+/// Redacts sensitive fields in a managed runtime configuration.
 pub(crate) fn redact_managed_config(
     managed: &ManagedUpstreamConfig,
     mode: UpstreamRedactMode,
@@ -125,7 +125,7 @@ pub(crate) fn redact_managed_config(
     }
 }
 
-/// 逐字段脱敏上游配置，禁用通配省略以由编译器强制覆盖新增字段
+/// Redacts an upstream definition with exhaustive destructuring so new fields require explicit handling.
 pub(crate) fn redact_upstream_def(def: &UpstreamDef, mode: UpstreamRedactMode) -> UpstreamDef {
     let UpstreamDef {
         title,
@@ -171,7 +171,7 @@ pub(crate) fn redact_upstream_def(def: &UpstreamDef, mode: UpstreamRedactMode) -
     }
 }
 
-/// 递归脱敏 JSON 载荷并限制超大字符串扫描窗口
+/// Recursively redacts JSON payloads while bounding scan windows for oversized strings.
 fn redact_and_bound_json_value(
     value: &mut serde_json::Value,
     extra_trimmed_bytes: &mut usize,
@@ -209,7 +209,7 @@ fn redact_and_bound_json_value(
     }
 }
 
-/// 落库前按所有权原地脱敏调用载荷并按 32 KB UTF-8 截断
+/// Redacts a call payload in place and truncates it to the 32 KiB UTF-8 storage budget.
 pub(crate) fn prepare_payload_for_storage(mut value: serde_json::Value) -> Option<PreparedPayload> {
     let mut extra_trimmed_bytes = 0usize;
     let mut any_pre_trimmed = false;
@@ -321,7 +321,7 @@ mod tests {
         assert!(trunc.json.len() <= MAX_CALL_PAYLOAD_BYTES);
         assert!(std::str::from_utf8(trunc.json.as_bytes()).is_ok());
 
-        // 超大字符串载荷预截断仍保持边界内凭据 100% 脱敏且保留原始字节数
+        // Pre-truncation still redacts secrets inside the boundary window and preserves original byte length
         let boundary_secret = format!(
             "{} Authorization: Bearer sk-boundary-secret-99999999 {}",
             "a".repeat(MAX_CALL_PAYLOAD_BYTES - 48),

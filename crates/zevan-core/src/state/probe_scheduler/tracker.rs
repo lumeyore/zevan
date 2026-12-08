@@ -1,4 +1,4 @@
-//! 不含锁的离线退避跟踪器、自动探活令牌表与退避参数类型，不依赖同级状态子模块
+//! Lock-free offline backoff tracker, auto-probe token table, and backoff types without sibling state dependencies.
 
 use std::{
     collections::HashMap,
@@ -8,24 +8,24 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-/// 离线远程上游默认退避间隔秒数，按 `30s -> 60s -> 120s` 封顶
+/// Default offline recheck backoff intervals in seconds (`30s -> 60s -> 120s` cap).
 pub const DEFAULT_OFFLINE_RECHECK_INTERVALS_SEC: [u64; 3] = [30, 60, 120];
 
-/// 上游作用域唯一键 `(scope, name)`
+/// Unique scoped upstream key `(scope, name)`.
 pub(crate) type ScopedUpstreamKey = (String, String);
 
-/// 单条到期离线复检任务，含目标键、在途代次与取消令牌
+/// Single due offline recheck task with target key, in-flight epoch, and cancellation token.
 pub(crate) type DueRecheckTask = (ScopedUpstreamKey, u64, CancellationToken);
 
-/// 离线复检同步结果，含到期任务、最早下次到期时间与待锁外取消令牌
+/// Offline sync result containing due tasks, earliest next deadline, and stale tokens to cancel lock-free.
 pub(crate) type DueRecheckBatch = (Vec<DueRecheckTask>, Option<Instant>, Vec<CancellationToken>);
 
-/// 离线 HTTP/SSE 上游后台复检退避参数
+/// Backoff schedule configuration for background offline HTTP/SSE rechecks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OfflineRecheckBackoff {
-    /// 退避间隔序列，超长后封顶于末尾项
+    /// Sequence of backoff intervals; steps beyond the end clamp to the last entry.
     pub intervals: Vec<Duration>,
-    /// 单次复检探测超时上限
+    /// Timeout cap for each individual recheck probe.
     pub probe_timeout_cap: Duration,
 }
 
@@ -42,7 +42,7 @@ impl Default for OfflineRecheckBackoff {
 }
 
 impl OfflineRecheckBackoff {
-    /// 按给定间隔序列与默认 5s 超时构造退避策略
+    /// Constructs a backoff policy with custom intervals and the default 5-second timeout cap.
     pub fn with_intervals<I>(intervals: I) -> Self
     where
         I: IntoIterator<Item = Duration>,
@@ -53,7 +53,7 @@ impl OfflineRecheckBackoff {
         }
     }
 
-    /// 计算 `step` 步退避时长，从 0 起算，空序列取 30s
+    /// Computes the backoff duration for 0-based `step`, defaulting to 30s when empty.
     pub fn interval_for_step(&self, step: usize) -> Duration {
         let raw = match self.intervals.len() {
             0 => Duration::from_secs(DEFAULT_OFFLINE_RECHECK_INTERVALS_SEC[0]),
@@ -62,13 +62,13 @@ impl OfflineRecheckBackoff {
         raw.max(Duration::from_millis(5))
     }
 
-    /// 空闲巡检周期，上限 1s，短间隔下匹配首档间隔
+    /// Returns the idle poll interval, capped at 1s or matching the first tier when shorter.
     pub(crate) fn idle_poll_interval(&self) -> Duration {
         self.interval_for_step(0).min(Duration::from_secs(1))
     }
 }
 
-/// 手动一键重检离线服务的汇总结果
+/// Summary statistics returned by a manual offline upstream recheck.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "RecheckOfflineResult"))]
@@ -78,7 +78,7 @@ pub struct RecheckOfflineStats {
     pub still_failed: usize,
 }
 
-/// 单个离线或待检测远程上游的退避调度记录
+/// Backoff scheduling state for a single offline or unverified remote upstream.
 #[derive(Debug, Clone)]
 pub(crate) struct BackoffScheduleEntry {
     pub step: usize,
@@ -87,7 +87,7 @@ pub(crate) struct BackoffScheduleEntry {
     pub catalog_fp: String,
 }
 
-/// 不含锁的自动探活令牌表，维护单调递增令牌序号与按作用域取消
+/// Lock-free auto-probe token table tracking monotonic token IDs and scope-wide cancellation.
 #[derive(Debug, Default)]
 pub(crate) struct AutoProbeTokenTable {
     tokens: HashMap<ScopedUpstreamKey, (u64, CancellationToken)>,
@@ -95,12 +95,12 @@ pub(crate) struct AutoProbeTokenTable {
 }
 
 impl AutoProbeTokenTable {
-    /// 构造空的自动探活令牌表
+    /// Constructs an empty auto-probe token table.
     pub(crate) fn new() -> Self {
         Self::default()
     }
 
-    /// 签发新令牌并替换旧记录，返回新序号与需在锁外取消的旧令牌
+    /// Issues a new token replacing any prior entry and returns the new ID plus any replaced token.
     pub(crate) fn issue(
         &mut self,
         key: ScopedUpstreamKey,
@@ -112,7 +112,7 @@ impl AutoProbeTokenTable {
         (token_id, prev.map(|(_, ct)| ct))
     }
 
-    /// 仅当序号匹配时移除令牌，返回是否发生清理
+    /// Removes a token only if its sequence ID matches, returning whether it was removed.
     pub(crate) fn release_if_current(&mut self, key: &ScopedUpstreamKey, token_id: u64) -> bool {
         if self.tokens.get(key).is_some_and(|(id, _)| *id == token_id) {
             self.tokens.remove(key);
@@ -122,12 +122,12 @@ impl AutoProbeTokenTable {
         }
     }
 
-    /// 移除并返回单个上游的取消令牌
+    /// Removes and returns the cancellation token for a single upstream.
     pub(crate) fn remove_key(&mut self, key: &ScopedUpstreamKey) -> Option<CancellationToken> {
         self.tokens.remove(key).map(|(_, ct)| ct)
     }
 
-    /// 移除指定作用域全部令牌并返回待取消列表
+    /// Removes all tokens belonging to a scope and returns them for lock-free cancellation.
     pub(crate) fn remove_scope(&mut self, target_scope: &str) -> Vec<CancellationToken> {
         let mut cancelled = Vec::new();
         self.tokens.retain(|(scope, _), (_, ct)| {
@@ -147,7 +147,7 @@ impl AutoProbeTokenTable {
     }
 }
 
-/// 不含锁的离线或待检测 HTTP/SSE 上游退避状态跟踪器
+/// Lock-free backoff state tracker for offline or unverified HTTP/SSE upstreams.
 #[derive(Debug)]
 pub(crate) struct OfflineRecheckTracker {
     backoff: OfflineRecheckBackoff,
@@ -156,7 +156,7 @@ pub(crate) struct OfflineRecheckTracker {
 }
 
 impl OfflineRecheckTracker {
-    /// 按给定退避策略构造跟踪器
+    /// Constructs a tracker with the given backoff schedule.
     pub(crate) fn new(backoff: OfflineRecheckBackoff) -> Self {
         Self {
             backoff,
@@ -165,12 +165,12 @@ impl OfflineRecheckTracker {
         }
     }
 
-    /// 更新退避策略
+    /// Replaces the active backoff schedule.
     pub(crate) fn set_backoff(&mut self, backoff: OfflineRecheckBackoff) {
         self.backoff = backoff;
     }
 
-    /// 读取当前退避策略
+    /// Returns a reference to the active backoff schedule.
     pub(crate) fn backoff(&self) -> &OfflineRecheckBackoff {
         &self.backoff
     }
@@ -182,7 +182,7 @@ impl OfflineRecheckTracker {
             .map(|e| e.step)
     }
 
-    /// 同步离线远程上游集合，返回到期任务、最早下次到期时间与待取消旧令牌
+    /// Syncs the active offline set and returns due tasks, next deadline, and stale tokens to cancel.
     pub(crate) fn sync_and_collect_due(
         &mut self,
         active_offline: &HashMap<ScopedUpstreamKey, String>,
@@ -245,7 +245,7 @@ impl OfflineRecheckTracker {
         (due, earliest_due, to_cancel)
     }
 
-    /// 探通恢复后清除退避记录并返回需取消的在途令牌
+    /// Clears backoff tracking after recovery and returns any in-flight token to cancel.
     pub(crate) fn on_recheck_recovered(
         &mut self,
         key: &ScopedUpstreamKey,
@@ -255,7 +255,7 @@ impl OfflineRecheckTracker {
             .and_then(|prev| prev.in_flight.map(|(_, ct)| ct))
     }
 
-    /// 复检失败且在途代数匹配时推进退避步数
+    /// Advances backoff step when a recheck fails and its in-flight epoch still matches.
     pub(crate) fn on_recheck_still_failed(
         &mut self,
         key: &ScopedUpstreamKey,
@@ -273,7 +273,7 @@ impl OfflineRecheckTracker {
         entry.next_due = now + self.backoff.interval_for_step(entry.step);
     }
 
-    /// 跳过写回时释放 `in_flight` 标记，不递增退避步数
+    /// Clears the `in_flight` flag after a skipped write-back without advancing backoff step.
     pub(crate) fn on_recheck_skipped(&mut self, key: &ScopedUpstreamKey, epoch: u64, now: Instant) {
         let Some(entry) = self.entries.get_mut(key) else {
             return;
@@ -288,7 +288,7 @@ impl OfflineRecheckTracker {
         }
     }
 
-    /// 重置指定上游退避步数并返回旧在途令牌
+    /// Resets backoff step for an upstream and returns any replaced in-flight token.
     pub(crate) fn reset_key(
         &mut self,
         scope: &str,
@@ -316,7 +316,7 @@ impl OfflineRecheckTracker {
         old_ct
     }
 
-    /// 清理指定作用域退避记录并返回需取消的全部在途令牌
+    /// Clears all backoff entries for a scope and returns their in-flight tokens to cancel.
     pub(crate) fn remove_scope(&mut self, target_scope: &str) -> Vec<CancellationToken> {
         let mut to_cancel = Vec::new();
         self.entries.retain(|(scope, _), entry| {

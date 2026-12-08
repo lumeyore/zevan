@@ -1,4 +1,4 @@
-//! 桌面端静默参数、托盘摘要与 Windows 自启注册
+//! Desktop silent launch flags, tray readiness summary, and Windows autostart registration.
 
 use std::path::{Path, PathBuf};
 
@@ -8,17 +8,18 @@ use crate::{
     api::dto::UpstreamStatus,
     config::TransportKind,
     error::{ZevanError, ZevanResult},
+    i18n::ResolvedLanguage,
 };
 
-/// Windows 当前用户开机自启注册表路径
+/// Windows current-user Run registry subkey path.
 #[cfg(windows)]
 pub(crate) const WINDOWS_RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
-/// Zevan 在 Windows 启动项中的键名
+/// Registry value name for Zevan under Windows autostart.
 #[cfg(windows)]
 pub(crate) const WINDOWS_AUTOSTART_VALUE_NAME: &str = "Zevan";
 
-/// 已启用上游服务的就绪统计摘要
+/// Readiness summary counts for enabled upstream services.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpstreamReadinessSummary {
@@ -26,7 +27,7 @@ pub struct UpstreamReadinessSummary {
     pub total: usize,
 }
 
-/// 系统真实的开机自启注册状态回执
+/// Live OS autostart registration status.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
@@ -37,7 +38,7 @@ pub(crate) struct AutostartStatus {
     pub reason: Option<String>,
 }
 
-/// 判断启动参数是否含 `--minimized`、`--silent` 或 `--background`
+/// Returns whether launch arguments include `--minimized`, `--silent`, or `--background`.
 pub fn should_start_minimized<I, S>(args: I) -> bool
 where
     I: IntoIterator<Item = S>,
@@ -51,8 +52,8 @@ where
     })
 }
 
-/// 判定单个已启用上游是否计入托盘就绪数
-/// `running`、`ready`、`sleeping` 及 `Stdio` 的 `standby` 计入就绪
+/// Returns whether an enabled upstream counts as ready in the tray summary.
+/// Counts `running`, `ready`, `sleeping`, and `Stdio` `standby` as ready.
 pub(crate) fn is_upstream_ready_for_tray(transport: TransportKind, status: UpstreamStatus) -> bool {
     match status {
         UpstreamStatus::Running | UpstreamStatus::Ready | UpstreamStatus::Sleeping => true,
@@ -67,23 +68,41 @@ pub(crate) fn is_upstream_ready_for_tray(transport: TransportKind, status: Upstr
     }
 }
 
-/// 格式化系统托盘只读状态摘要文案
-/// - 存在已启用服务时展示 `服务就绪：X/Y · 端口 <port>`
-/// - 未加载或无启用服务时回退为 `网关运行中 · 端口 <port>`
-pub fn format_tray_status_summary(port: u16, counts: Option<UpstreamReadinessSummary>) -> String {
+/// Formats the localized read-only system tray status summary for all 8 supported languages.
+pub fn format_tray_status_summary(
+    port: u16,
+    counts: Option<UpstreamReadinessSummary>,
+    lang: ResolvedLanguage,
+) -> String {
     match counts {
         Some(c) if c.total > 0 => {
-            format!(
-                "服务就绪：{}/{} · 端口 {port}",
-                c.ready.min(c.total),
-                c.total
-            )
+            let ready = c.ready.min(c.total);
+            let total = c.total;
+            match lang {
+                ResolvedLanguage::ZhCn => format!("服务就绪：{ready}/{total} · 端口 {port}"),
+                ResolvedLanguage::En => format!("Ready: {ready}/{total} · Port {port}"),
+                ResolvedLanguage::ZhTw => format!("服務就緒：{ready}/{total} · 連接埠 {port}"),
+                ResolvedLanguage::Ja => format!("準備完了：{ready}/{total} · ポート {port}"),
+                ResolvedLanguage::Ko => format!("준비됨: {ready}/{total} · 포트 {port}"),
+                ResolvedLanguage::De => format!("Bereit: {ready}/{total} · Port {port}"),
+                ResolvedLanguage::Fr => format!("Prêt : {ready}/{total} · Port {port}"),
+                ResolvedLanguage::Es => format!("Listo: {ready}/{total} · Puerto {port}"),
+            }
         }
-        _ => format!("网关运行中 · 端口 {port}"),
+        _ => match lang {
+            ResolvedLanguage::ZhCn => format!("网关运行中 · 端口 {port}"),
+            ResolvedLanguage::En => format!("Gateway running · Port {port}"),
+            ResolvedLanguage::ZhTw => format!("閘道執行中 · 連接埠 {port}"),
+            ResolvedLanguage::Ja => format!("ゲートウェイ稼働中 · ポート {port}"),
+            ResolvedLanguage::Ko => format!("게이트웨이 실행 중 · 포트 {port}"),
+            ResolvedLanguage::De => format!("Gateway aktiv · Port {port}"),
+            ResolvedLanguage::Fr => format!("Passerelle active · Port {port}"),
+            ResolvedLanguage::Es => format!("Pasarela activa · Puerto {port}"),
+        },
     }
 }
 
-/// 提取启动命令中的可执行路径
+/// Extracts the executable path from a Windows startup command string.
 #[cfg(any(windows, test))]
 fn extract_command_exe_path(command: &str) -> Option<&str> {
     let trimmed = command.trim();
@@ -98,16 +117,16 @@ fn extract_command_exe_path(command: &str) -> Option<&str> {
     trimmed.split_whitespace().next()
 }
 
-/// 剥离扩展盘符前缀并规整路径文本
+/// Strips extended-length prefixes and normalizes a Windows executable path.
 #[cfg(any(windows, test))]
 fn normalize_windows_exe_path(exe_path: &Path) -> ZevanResult<String> {
     let raw = exe_path
         .to_str()
-        .ok_or_else(|| ZevanError::Validation("桌面端可执行文件路径不是有效 UTF-8".into()))?
+        .ok_or_else(|| ZevanError::Validation("desktop executable path is not valid UTF-8".into()))?
         .trim();
     if raw.is_empty() {
         return Err(ZevanError::Validation(
-            "桌面端可执行文件路径不能为空".into(),
+            "desktop executable path cannot be empty".into(),
         ));
     }
     let normalized = match raw.strip_prefix(r"\\?\") {
@@ -116,13 +135,13 @@ fn normalize_windows_exe_path(exe_path: &Path) -> ZevanResult<String> {
     };
     if normalized.contains('"') || normalized.contains('\0') {
         return Err(ZevanError::Validation(format!(
-            "桌面端可执行文件路径包含非法字符: `{normalized}`"
+            "desktop executable path contains invalid characters: `{normalized}`"
         )));
     }
     Ok(normalized.to_string())
 }
 
-/// 计算需自愈重写的开机自启命令
+/// Computes a healed autostart command when the registered path drifted from the current executable.
 #[cfg(any(windows, test))]
 pub(crate) fn compute_healed_autostart_command(
     existing_command: &str,
@@ -148,7 +167,7 @@ pub(crate) fn compute_healed_autostart_command(
     Ok(Some(format!("\"{current_normalized}\" --minimized")))
 }
 
-/// 启动时按需自愈开机自启路径
+/// Self-heals the Windows autostart registry path on startup when needed.
 pub fn heal_autostart_if_needed(current_exe: &Path) -> ZevanResult<bool> {
     #[cfg(windows)]
     {
@@ -182,15 +201,15 @@ fn heal_autostart_in_subkey(
     Ok(true)
 }
 
-/// 生成 Windows 开机自启命令
+/// Formats the Windows Run registry command line for launching minimized.
 #[cfg(any(windows, test))]
 pub(crate) fn format_windows_autostart_command(exe_path: &Path) -> ZevanResult<String> {
     let normalized = normalize_windows_exe_path(exe_path)?;
     Ok(format!("\"{normalized}\" --minimized"))
 }
 
-/// 解析桌面端可执行文件路径
-/// 优先用注入路径，CLI 仅在同目录存在 `zevan-desktop` 时启用
+/// Resolves the desktop executable path.
+/// Prefers an explicit override; CLI mode uses a sibling `zevan-desktop` binary when present.
 pub(crate) fn resolve_desktop_executable(configured: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = configured
         && !p.as_os_str().is_empty()
@@ -216,7 +235,7 @@ pub(crate) fn resolve_desktop_executable(configured: Option<&Path>) -> Option<Pa
     sibling.is_file().then_some(sibling)
 }
 
-/// 读取当前系统真实的开机自启状态
+/// Reads the live OS launch-at-login registration status.
 pub(crate) fn query_autostart_status(configured_exe: Option<&Path>) -> AutostartStatus {
     #[cfg(windows)]
     {
@@ -224,7 +243,7 @@ pub(crate) fn query_autostart_status(configured_exe: Option<&Path>) -> Autostart
             return AutostartStatus {
                 supported: false,
                 enabled: false,
-                reason: Some("当前未检测到桌面端可执行程序 zevan-desktop.exe".into()),
+                reason: Some("Desktop executable zevan-desktop.exe was not found".into()),
             };
         };
 
@@ -242,7 +261,7 @@ pub(crate) fn query_autostart_status(configured_exe: Option<&Path>) -> Autostart
             Err(err) => AutostartStatus {
                 supported: false,
                 enabled: false,
-                reason: Some(format!("读取注册表启动项失败: {err}")),
+                reason: Some(format!("Failed to read startup registry entry: {err}")),
             },
         }
     }
@@ -253,12 +272,12 @@ pub(crate) fn query_autostart_status(configured_exe: Option<&Path>) -> Autostart
         AutostartStatus {
             supported: false,
             enabled: false,
-            reason: Some("当前操作系统暂不支持开机自动启动（仅支持 Windows）".into()),
+            reason: Some("Autostart on login is currently supported only on Windows".into()),
         }
     }
 }
 
-/// 切换开机自启开关并返回更新后的真实状态
+/// Toggles OS launch-at-login registration and returns the updated status.
 pub(crate) fn set_autostart_enabled(
     configured_exe: Option<&Path>,
     enabled: bool,
@@ -266,7 +285,7 @@ pub(crate) fn set_autostart_enabled(
     #[cfg(windows)]
     {
         let exe_path = resolve_desktop_executable(configured_exe).ok_or_else(|| {
-            ZevanError::Validation("当前未检测到桌面端可执行程序 zevan-desktop.exe".into())
+            ZevanError::Validation("Desktop executable zevan-desktop.exe was not found".into())
         })?;
 
         if enabled {
@@ -283,7 +302,7 @@ pub(crate) fn set_autostart_enabled(
     {
         let _ = (configured_exe, enabled);
         Err(ZevanError::Validation(
-            "当前操作系统暂不支持开机自动启动（仅支持 Windows）".into(),
+            "Autostart on login is currently supported only on Windows".into(),
         ))
     }
 }
@@ -300,13 +319,19 @@ fn read_hkcu_run_entry(subkey_path: &str, value_name: &str) -> ZevanResult<Optio
     let subkey = match hkcu.open_subkey_with_flags(subkey_path, KEY_READ) {
         Ok(k) => k,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(ZevanError::Internal(format!("打开注册表键失败: {e}"))),
+        Err(e) => {
+            return Err(ZevanError::Internal(format!(
+                "failed to open registry key: {e}"
+            )));
+        }
     };
 
     match subkey.get_value::<String, _>(value_name) {
         Ok(val) => Ok(Some(val)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(ZevanError::Internal(format!("读取注册表键值失败: {e}"))),
+        Err(e) => Err(ZevanError::Internal(format!(
+            "failed to read registry value: {e}"
+        ))),
     }
 }
 
@@ -315,12 +340,12 @@ fn write_hkcu_run_entry(subkey_path: &str, value_name: &str, command: &str) -> Z
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let (subkey, _) = hkcu
-        .create_subkey(subkey_path)
-        .map_err(|e| ZevanError::Internal(format!("创建或打开注册表 Run 键失败: {e}")))?;
-    subkey
-        .set_value(value_name, &command)
-        .map_err(|e| ZevanError::Internal(format!("写入开机自启注册表项失败: {e}")))?;
+    let (subkey, _) = hkcu.create_subkey(subkey_path).map_err(|e| {
+        ZevanError::Internal(format!("failed to create or open Run registry key: {e}"))
+    })?;
+    subkey.set_value(value_name, &command).map_err(|e| {
+        ZevanError::Internal(format!("failed to write autostart registry entry: {e}"))
+    })?;
     Ok(())
 }
 
@@ -336,14 +361,18 @@ fn delete_hkcu_run_entry(subkey_path: &str, value_name: &str) -> ZevanResult<()>
     let subkey = match hkcu.open_subkey_with_flags(subkey_path, KEY_SET_VALUE) {
         Ok(k) => k,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(ZevanError::Internal(format!("打开注册表 Run 键失败: {e}"))),
+        Err(e) => {
+            return Err(ZevanError::Internal(format!(
+                "failed to open Run registry key: {e}"
+            )));
+        }
     };
 
     match subkey.delete_value(value_name) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
         Err(e) => Err(ZevanError::Internal(format!(
-            "删除开机自启注册表项失败: {e}"
+            "failed to delete autostart registry entry: {e}"
         ))),
     }
 }
@@ -352,7 +381,7 @@ fn delete_hkcu_run_entry(subkey_path: &str, value_name: &str) -> ZevanResult<()>
 mod tests {
     use super::*;
 
-    /// 校验静默启动参数解析兼容 `--minimized`、`--silent` 与 `--background`
+    /// Verifies silent launch flag parsing accepts `--minimized`, `--silent`, and `--background`.
     #[test]
     fn parse_minimized_and_silent_launch_flags() {
         assert!(!should_start_minimized(["C:\\Zevan\\zevan-desktop.exe"]));
@@ -376,7 +405,7 @@ mod tests {
         assert!(should_start_minimized(["zevan-desktop", "--background"]));
     }
 
-    /// 校验 Windows 自启命令格式化与非法引号拦截
+    /// Verifies Windows autostart command quoting and rejection of embedded quotes.
     #[test]
     fn format_windows_autostart_command_quotes_paths_with_spaces() {
         let plain = Path::new(r"C:\Zevan\zevan-desktop.exe");
@@ -404,41 +433,101 @@ mod tests {
         );
     }
 
-    /// 校验托盘状态摘要格式化与上游就绪判定
     #[test]
     fn format_tray_status_summary_and_readiness_rules() {
         assert_eq!(
-            format_tray_status_summary(18765, None),
+            format_tray_status_summary(18765, None, ResolvedLanguage::ZhCn),
             "网关运行中 · 端口 18765"
         );
         assert_eq!(
             format_tray_status_summary(
                 18765,
-                Some(UpstreamReadinessSummary { ready: 0, total: 0 })
+                Some(UpstreamReadinessSummary { ready: 0, total: 0 }),
+                ResolvedLanguage::ZhCn
             ),
             "网关运行中 · 端口 18765"
         );
         assert_eq!(
             format_tray_status_summary(
                 18765,
-                Some(UpstreamReadinessSummary { ready: 0, total: 4 })
+                Some(UpstreamReadinessSummary { ready: 0, total: 4 }),
+                ResolvedLanguage::ZhCn
             ),
             "服务就绪：0/4 · 端口 18765"
         );
         assert_eq!(
             format_tray_status_summary(
                 18765,
-                Some(UpstreamReadinessSummary { ready: 3, total: 4 })
+                Some(UpstreamReadinessSummary { ready: 3, total: 4 }),
+                ResolvedLanguage::ZhCn
             ),
             "服务就绪：3/4 · 端口 18765"
         );
         assert_eq!(
             format_tray_status_summary(
                 19800,
-                Some(UpstreamReadinessSummary { ready: 6, total: 4 })
+                Some(UpstreamReadinessSummary { ready: 6, total: 4 }),
+                ResolvedLanguage::ZhCn
             ),
             "服务就绪：4/4 · 端口 19800"
         );
+
+        let all_cases = [
+            (
+                ResolvedLanguage::En,
+                "Ready: 2/5 · Port 18765",
+                "Gateway running · Port 18765",
+            ),
+            (
+                ResolvedLanguage::ZhCn,
+                "服务就绪：2/5 · 端口 18765",
+                "网关运行中 · 端口 18765",
+            ),
+            (
+                ResolvedLanguage::ZhTw,
+                "服務就緒：2/5 · 連接埠 18765",
+                "閘道執行中 · 連接埠 18765",
+            ),
+            (
+                ResolvedLanguage::Ja,
+                "準備完了：2/5 · ポート 18765",
+                "ゲートウェイ稼働中 · ポート 18765",
+            ),
+            (
+                ResolvedLanguage::Ko,
+                "준비됨: 2/5 · 포트 18765",
+                "게이트웨이 실행 중 · 포트 18765",
+            ),
+            (
+                ResolvedLanguage::De,
+                "Bereit: 2/5 · Port 18765",
+                "Gateway aktiv · Port 18765",
+            ),
+            (
+                ResolvedLanguage::Fr,
+                "Prêt : 2/5 · Port 18765",
+                "Passerelle active · Port 18765",
+            ),
+            (
+                ResolvedLanguage::Es,
+                "Listo: 2/5 · Puerto 18765",
+                "Pasarela activa · Puerto 18765",
+            ),
+        ];
+        for (lang, expected_ready, expected_running) in all_cases {
+            assert_eq!(
+                format_tray_status_summary(
+                    18765,
+                    Some(UpstreamReadinessSummary { ready: 2, total: 5 }),
+                    lang
+                ),
+                expected_ready
+            );
+            assert_eq!(
+                format_tray_status_summary(18765, None, lang),
+                expected_running
+            );
+        }
 
         assert!(is_upstream_ready_for_tray(
             TransportKind::Http,
@@ -474,7 +563,7 @@ mod tests {
         ));
     }
 
-    /// 在临时注册表子键校验 Windows HKCU 启动项读写删
+    /// Verifies Windows HKCU Run registry read, write, delete, and heal on a temporary subkey.
     #[cfg(windows)]
     #[test]
     fn windows_hkcu_run_entry_lifecycle_in_isolated_subkey() {
@@ -512,10 +601,10 @@ mod tests {
             read_hkcu_run_entry(&temp_subkey, WINDOWS_AUTOSTART_VALUE_NAME).unwrap(),
             None
         );
-        // 重复删除不存在的键值应保持幂等成功
+        // Deleting a missing registry value remains idempotent
         delete_hkcu_run_entry(&temp_subkey, WINDOWS_AUTOSTART_VALUE_NAME).unwrap();
 
-        // 校验隔离注册表子键自愈流程
+        // Verify self-healing on an isolated registry subkey
         let old_cmd = r#""C:\Apps\zevan\zevan-desktop.exe" --minimized"#;
         write_hkcu_run_entry(&temp_subkey, WINDOWS_AUTOSTART_VALUE_NAME, old_cmd).unwrap();
         let new_exe = Path::new(r"C:\Apps\Zevan\zevan-desktop.exe");
@@ -533,12 +622,12 @@ mod tests {
         );
     }
 
-    /// 校验开机自启路径自愈纯逻辑
+    /// Verifies pure autostart path-healing logic across exact match, case diff, move, and foreign apps.
     #[test]
     fn autostart_heal_handles_match_case_move_and_foreign_exe() {
         let cur = Path::new(r"C:\Program Files\Zevan\zevan-desktop.exe");
 
-        // 路径完全一致时跳过重写
+        // Skip rewrite when executable path matches identically
         assert_eq!(
             compute_healed_autostart_command(
                 r#""C:\Program Files\Zevan\zevan-desktop.exe" --minimized"#,
@@ -548,7 +637,7 @@ mod tests {
             None
         );
 
-        // 目录大小写差异时重写并保留静默参数
+        // Rewrite on directory case mismatch while preserving silent flags
         assert_eq!(
             compute_healed_autostart_command(
                 r#""C:\Program Files\zevan\zevan-desktop.exe" --minimized"#,
@@ -559,7 +648,7 @@ mod tests {
             Some(r#""C:\Program Files\Zevan\zevan-desktop.exe" --minimized"#)
         );
 
-        // 目录迁移差异时重写为当前路径
+        // Rewrite to current executable path after directory relocation
         assert_eq!(
             compute_healed_autostart_command(r#"D:\OldDir\zevan-desktop.exe --minimized"#, cur)
                 .unwrap()
@@ -567,7 +656,7 @@ mod tests {
             Some(r#""C:\Program Files\Zevan\zevan-desktop.exe" --minimized"#)
         );
 
-        // 非本程序启动项绝不覆盖
+        // Never overwrite a foreign application's startup entry
         assert_eq!(
             compute_healed_autostart_command(r#""C:\Tools\other-app.exe" --minimized"#, cur)
                 .unwrap(),

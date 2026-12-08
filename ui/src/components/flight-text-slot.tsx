@@ -5,7 +5,7 @@ export interface FlightTextSlotProps {
   baseClassName?: string;
 }
 
-/** 隔离 React 基线内容与画布帧动画临时文本，防止 DOM 协调冲突 */
+/** Isolate React baseline content from transient canvas frame text to prevent DOM reconciliation conflicts */
 export function FlightTextSlot({ children, baseClassName }: FlightTextSlotProps) {
   return (
     <>

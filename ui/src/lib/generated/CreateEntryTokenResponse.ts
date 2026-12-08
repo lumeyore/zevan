@@ -2,6 +2,6 @@
 import type { EntryTokenDetail } from "./EntryTokenDetail";
 
 /**
- * 创建入口令牌响应
+ * Response for creating an entry token.
  */
 export type CreateEntryTokenResponse = { ok: boolean, revision: string, item: EntryTokenDetail, };

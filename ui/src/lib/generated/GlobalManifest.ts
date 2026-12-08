@@ -2,6 +2,6 @@
 import type { UpstreamDef } from "./UpstreamDef";
 
 /**
- * `global.json` 全局上游清单
+ * Global upstream manifest (`global.json`).
  */
 export type GlobalManifest = { schemaVersion: number, upstreams: { [key in string]: UpstreamDef }, };

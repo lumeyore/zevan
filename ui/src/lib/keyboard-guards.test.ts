@@ -53,7 +53,7 @@ describe('global keyboard shortcuts, IME and modal overlay guards (P1-15)', () =
   });
 
   it('blocks Ctrl+B, Ctrl+1~6, and Ctrl+K when ConfirmDialog or ToolOverrideDialog is open', () => {
-    // 通过全局层栈模拟已打开 ConfirmDialog / ToolOverrideDialog
+    // Simulate open ConfirmDialog / ToolOverrideDialog via global layer stack
     const closeDialogLayer = openLayer({
       contains: () => false,
       traps: true,
@@ -88,7 +88,7 @@ describe('global keyboard shortcuts, IME and modal overlay guards (P1-15)', () =
       closeDialogLayer();
     }
 
-    // 通过模拟 DOM 节点验证未入栈的 Radix Dialog / AlertDialog 同样阻断
+    // Verify unstacked Radix Dialog / AlertDialog also blocks via mock DOM node
     const mockDocWithDialog = {
       querySelector: (selector: string) =>
         selector.includes('[role="dialog"]') ? ({} as Element) : null,
@@ -144,7 +144,7 @@ describe('global keyboard shortcuts, IME and modal overlay guards (P1-15)', () =
       ),
     ).toBe(false);
 
-    // 额外按下 Alt 或 Shift 不触发命令面板
+    // Extra Alt or Shift modifiers do not trigger command palette
     expect(
       shouldToggleCommandPalette(
         { key: 'k', ctrlKey: true, shiftKey: true },
@@ -181,7 +181,7 @@ describe('global keyboard shortcuts, IME and modal overlay guards (P1-15)', () =
       ),
     ).toBe(true);
 
-    // 命令面板自身已打开时允许再次按 Ctrl+K 关闭
+    // Pressing Ctrl+K again closes the command palette when already open
     expect(
       shouldToggleCommandPalette(
         { key: 'k', ctrlKey: true },

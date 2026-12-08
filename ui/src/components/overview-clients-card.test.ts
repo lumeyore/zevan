@@ -152,13 +152,41 @@ describe('overview-clients-card helpers', () => {
       }),
     );
 
-    // 三张卡片标题保留 font-semibold
+    // All three card titles keep font-semibold
     for (const heading of ['托管服务', '项目管理', '已接入客户端']) {
       expect(pageHtml).toMatch(new RegExp(`font-semibold[^>]*>${heading}<`));
     }
-    // 三栏列表名称统一为 font-normal（400）
+    // All three column list names consistently use font-normal (400)
     expect(pageHtml).toMatch(/font-normal[^>]*>Demo 服务</);
     expect(pageHtml).toMatch(/font-normal[^>]*>Alpha 工程</);
     expect(clientsHtml).toMatch(/font-normal[^>]*>Cursor 主端</);
+  });
+
+  it('uses explicit locale argument for tie-breaking client name collation', () => {
+    const tokens: OverviewEntryTokenSummary[] = [
+      {
+        id: 't1',
+        name: 'ä-client',
+        suffix: '',
+        color: '#2ead94',
+        agent: null,
+        clientKind: null,
+        isDefault: false,
+        online: false,
+      },
+      {
+        id: 't2',
+        name: 'z-client',
+        suffix: '',
+        color: '#3226b5',
+        agent: null,
+        clientKind: null,
+        isDefault: false,
+        online: false,
+      },
+    ];
+    const deOrder = buildOverviewClientRows(tokens, [], 'de').map((r) => r.name);
+    const expectedDe = ['ä-client', 'z-client'].sort((a, b) => a.localeCompare(b, 'de'));
+    expect(deOrder).toEqual(expectedDe);
   });
 });

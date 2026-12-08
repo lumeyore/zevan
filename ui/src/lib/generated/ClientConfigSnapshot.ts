@@ -2,6 +2,6 @@
 import type { SnapshotKind } from "./SnapshotKind";
 
 /**
- * 客户端配置快照元数据
+ * Metadata for a client configuration snapshot.
  */
 export type ClientConfigSnapshot = { id: string, client: string, targetPath: string, backupFile: string | null, existedBefore: boolean, sha256Before: string | null, createdAt: number, archivedUpstreams: Array<string>, serverKey: string, kind: SnapshotKind, };

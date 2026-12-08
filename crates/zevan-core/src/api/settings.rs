@@ -1,4 +1,4 @@
-//! 全局设置、开机自启与令牌轮换接口
+//! Global runtime settings, launch-at-login, and token rotation endpoints.
 
 use std::sync::Arc;
 
@@ -8,12 +8,13 @@ use serde::Deserialize;
 use crate::{
     config::{AppConfig, generate_random_token},
     error::{ZevanError, ZevanResult},
+    i18n::UiLanguage,
     state::GatewayState,
 };
 
 use super::{dto, save_and_reload_config};
 
-/// 查询全局运行设置
+/// Returns global runtime settings and version metadata.
 pub(super) async fn get_settings(
     State(state): State<Arc<GatewayState>>,
 ) -> ZevanResult<impl IntoResponse> {
@@ -28,13 +29,14 @@ pub(super) async fn get_settings(
         repository_url: env!("CARGO_PKG_REPOSITORY"),
         freeze_session_tools: snap.config.data.freeze_session_tools,
         frozen_pending_sessions: state.count_frozen_pending_sessions(),
+        resolved_language: snap.config.data.language.resolve(),
         config: snap.config.data.clone(),
         seen_client_names: seen_clients,
         autostart,
     }))
 }
 
-/// 查询开机自启状态
+/// Queries current launch-at-login status.
 pub(super) async fn get_autostart(State(state): State<Arc<GatewayState>>) -> impl IntoResponse {
     Json(crate::desktop::query_autostart_status(
         state.desktop_executable.as_deref(),
@@ -48,7 +50,7 @@ pub(super) struct UpdateAutostartPayload {
     enabled: bool,
 }
 
-/// 更新开机自启开关
+/// Updates the launch-at-login toggle.
 pub(super) async fn update_autostart(
     State(state): State<Arc<GatewayState>>,
     Json(payload): Json<UpdateAutostartPayload>,
@@ -75,7 +77,7 @@ pub(super) struct UpdateSettingsPayload {
     config: serde_json::Value,
 }
 
-/// 保存全局运行设置
+/// Validates and persists global runtime settings.
 pub(super) async fn update_settings(
     State(state): State<Arc<GatewayState>>,
     Json(payload): Json<UpdateSettingsPayload>,
@@ -84,6 +86,10 @@ pub(super) async fn update_settings(
     let has_tool_overrides = raw_obj.is_some_and(|m| m.contains_key("toolOverrides"));
     let has_call_idle_timeout = raw_obj.is_some_and(|m| m.contains_key("callIdleTimeoutSec"));
     let has_freeze_session_tools = raw_obj.is_some_and(|m| m.contains_key("freezeSessionTools"));
+    let explicit_language = match raw_obj.and_then(|m| m.get("language")) {
+        Some(raw_lang) => Some(serde_json::from_value::<UiLanguage>(raw_lang.clone())?),
+        None => None,
+    };
 
     let mut next_cfg: AppConfig = serde_json::from_value(payload.config)?;
     let snap = state.current_snapshot();
@@ -99,13 +105,16 @@ pub(super) async fn update_settings(
     if !has_freeze_session_tools {
         next_cfg.freeze_session_tools = prev.freeze_session_tools;
     }
+    next_cfg.language = explicit_language.unwrap_or(prev.language);
 
     let restart_required = prev.listen != next_cfg.listen;
+    let resolved_language = next_cfg.language.resolve();
     let rev = save_and_reload_config(&state, payload.revision.as_deref(), &next_cfg).await?;
     Ok(Json(dto::UpdateSettingsResult {
         ok: true,
         revision: rev,
         restart_required,
+        resolved_language,
     }))
 }
 
@@ -121,7 +130,7 @@ pub(super) struct RotateTokenPayload {
     revision: Option<String>,
 }
 
-/// 轮换管理或入口令牌
+/// Rotates the admin token or a named entry token.
 pub(super) async fn rotate_token(
     State(state): State<Arc<GatewayState>>,
     Json(payload): Json<RotateTokenPayload>,
@@ -141,20 +150,22 @@ pub(super) async fn rotate_token(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| {
-                    ZevanError::Validation("轮换入口令牌时必须提供入口令牌名称".into())
+                    ZevanError::Validation(
+                        "entry token name is required when rotating an entry token".into(),
+                    )
                 })?;
             let existing = cfg
                 .entry_tokens
                 .iter_mut()
                 .find(|e| e.name.trim().eq_ignore_ascii_case(name))
-                .ok_or_else(|| ZevanError::NotFound(format!("入口令牌 `{name}` 不存在")))?;
+                .ok_or_else(|| ZevanError::NotFound(format!("entry token `{name}` not found")))?;
             let t = generate_random_token("zv_ent_");
             existing.token = t.clone();
             t
         }
         other => {
             return Err(ZevanError::Validation(format!(
-                "未知的令牌轮换目标 `{other}`"
+                "unknown token rotation target `{other}`"
             )));
         }
     };
@@ -184,7 +195,7 @@ mod tests {
 
     use crate::{api::admin_api_routes, config::DataPaths, state::GatewayState};
 
-    /// 校验设置接口版本元数据与更新开关
+    /// Verifies version metadata exposure and `autoCheckUpdates` persistence on settings endpoints.
     #[tokio::test]
     async fn settings_api_exposes_version_repo_and_persists_auto_check_updates() {
         let dir = tempfile::tempdir().unwrap();
@@ -192,7 +203,7 @@ mod tests {
         let state = GatewayState::initialize_with_executable(paths, None).expect("init state");
         let app = admin_api_routes().with_state(state);
 
-        // 查询默认设置与版本元数据
+        // Fetch default settings and version metadata
         let get_req = Request::builder()
             .method(Method::GET)
             .uri("/settings")
@@ -212,7 +223,7 @@ mod tests {
         assert!(body.get("autoCheckUpdates").is_none());
         assert_eq!(body["config"]["autoCheckUpdates"], true);
 
-        // 更新并持久化关闭自动检查更新
+        // Persist autoCheckUpdates disabled
         let mut next_cfg = body["config"].clone();
         next_cfg["autoCheckUpdates"] = json!(false);
         let put_payload = json!({
@@ -230,7 +241,7 @@ mod tests {
         let put_resp = app.clone().oneshot(put_req).await.expect("put settings");
         assert_eq!(put_resp.status(), StatusCode::OK);
 
-        // 再次查询确认变更已落盘生效
+        // Re-query to confirm the change persisted on disk
         let get_req2 = Request::builder()
             .method(Method::GET)
             .uri("/settings")
@@ -249,7 +260,143 @@ mod tests {
         assert_eq!(body2["config"]["autoCheckUpdates"], false);
     }
 
-    /// 校验令牌轮换支持大小写不敏感匹配、不存在返回 404 且校验修订号
+    #[tokio::test]
+    async fn settings_api_exposes_resolved_language_preserves_missing_key_and_rejects_invalid() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::from_root(dir.path().to_path_buf());
+        let state = GatewayState::initialize_with_executable(paths, None).expect("init state");
+        let app = admin_api_routes().with_state(state.clone());
+
+        let get_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/settings")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_resp.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(get_resp.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(body["config"]["language"], "system");
+        assert!(
+            matches!(
+                body["resolvedLanguage"].as_str(),
+                Some("en" | "zh-CN" | "zh-TW" | "ja" | "ko" | "de" | "fr" | "es")
+            ),
+            "unexpected resolvedLanguage: {}",
+            body["resolvedLanguage"]
+        );
+
+        // Update language to "ja" and verify resolvedLanguage + event emission.
+        let mut ev_rx = state.subscribe_events();
+        let mut next_cfg = body["config"].clone();
+        next_cfg["language"] = json!("ja");
+        let put_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/settings")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({
+                            "revision": body["revision"],
+                            "config": next_cfg,
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(put_resp.status(), StatusCode::OK);
+        let put_body: Value =
+            serde_json::from_slice(&to_bytes(put_resp.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(put_body["resolvedLanguage"], "ja");
+
+        let ev = ev_rx.try_recv().expect("expected locale_changed event");
+        assert_eq!(ev.event_name(), "locale_changed");
+        let ev_json = serde_json::to_value(&ev).unwrap();
+        assert_eq!(ev_json["type"], "locale_changed");
+        assert_eq!(ev_json["language"], "ja");
+        assert_eq!(ev_json["resolvedLanguage"], "ja");
+
+        // Omitting `language` key in PUT payload must preserve previous "ja" and emit no locale event.
+        let mut omit_cfg = body["config"].clone();
+        omit_cfg.as_object_mut().unwrap().remove("language");
+        omit_cfg["autoCheckUpdates"] = json!(false);
+        let put_omit_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/settings")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({
+                            "revision": put_body["revision"],
+                            "config": omit_cfg,
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(put_omit_resp.status(), StatusCode::OK);
+        let omit_body: Value = serde_json::from_slice(
+            &to_bytes(put_omit_resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(omit_body["resolvedLanguage"], "ja");
+        assert_eq!(
+            state.current_snapshot().config.data.language,
+            crate::i18n::UiLanguage::Ja
+        );
+        assert!(
+            ev_rx.try_recv().is_err(),
+            "updating settings without changing language must not emit locale_changed"
+        );
+
+        // Invalid language payloads (unknown tag, null, non-string) must be rejected with 400.
+        for bad_lang in [json!("pt-BR"), Value::Null, json!(123)] {
+            let mut bad_cfg = body["config"].clone();
+            bad_cfg["language"] = bad_lang.clone();
+            let bad_resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::PUT)
+                        .uri("/settings")
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            serde_json::to_vec(&json!({
+                                "revision": omit_body["revision"],
+                                "config": bad_cfg,
+                            }))
+                            .unwrap(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                bad_resp.status(),
+                StatusCode::BAD_REQUEST,
+                "invalid language {bad_lang} must return 400"
+            );
+        }
+    }
+
+    /// Verifies token rotation case-insensitive matching, 404 on missing token, and revision checks.
     #[tokio::test]
     async fn rotate_token_enforces_case_insensitive_match_not_found_and_revision() {
         let dir = tempfile::tempdir().unwrap();
@@ -257,7 +404,7 @@ mod tests {
         let state = GatewayState::initialize_with_executable(paths, None).expect("init state");
         let app = admin_api_routes().with_state(state.clone());
 
-        // 未提供 entryName 时返回 400 且不隐式新建 default
+        // Omitting entryName returns 400 without implicitly creating default
         let missing_req = Request::builder()
             .method(Method::POST)
             .uri("/settings/rotate-token")
@@ -270,7 +417,7 @@ mod tests {
         assert_eq!(missing_resp.status(), StatusCode::BAD_REQUEST);
         assert!(state.current_snapshot().config.data.entry_tokens.is_empty());
 
-        // 空白 entryName 返回 400
+        // Blank entryName returns 400
         let blank_req = Request::builder()
             .method(Method::POST)
             .uri("/settings/rotate-token")
@@ -282,7 +429,7 @@ mod tests {
         let blank_resp = app.clone().oneshot(blank_req).await.unwrap();
         assert_eq!(blank_resp.status(), StatusCode::BAD_REQUEST);
 
-        // 目标令牌不存在返回 404 且绝不隐式新建 default 或目标项
+        // Missing target token returns 404 without implicitly creating default or target
         let not_found_req = Request::builder()
             .method(Method::POST)
             .uri("/settings/rotate-token")
@@ -295,7 +442,7 @@ mod tests {
         assert_eq!(not_found_resp.status(), StatusCode::NOT_FOUND);
         assert!(state.current_snapshot().config.data.entry_tokens.is_empty());
 
-        // 创建一个入口令牌用于轮换验证
+        // Create an entry token for rotation testing
         let create_req = Request::builder()
             .method(Method::POST)
             .uri("/tokens/entry")
@@ -312,7 +459,7 @@ mod tests {
         let old_token = created_body["item"]["token"].as_str().unwrap().to_string();
         let rev1 = created_body["revision"].as_str().unwrap().to_string();
 
-        // 使用不同大小写和前后空格匹配并轮换成功
+        // Match case-insensitively with surrounding whitespace and rotate successfully
         let rotate_req = Request::builder()
             .method(Method::POST)
             .uri("/settings/rotate-token")
@@ -338,7 +485,7 @@ mod tests {
         assert_eq!(tokens_after[0].name, "ClaudeCode");
         assert_eq!(tokens_after[0].token, new_token);
 
-        // 传入过期 revision 返回 409 且令牌不变
+        // Stale revision returns 409 and leaves the token unchanged
         let stale_req = Request::builder()
             .method(Method::POST)
             .uri("/settings/rotate-token")

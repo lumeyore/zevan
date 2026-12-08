@@ -1,5 +1,5 @@
 /**
- * 轻量测试 MiniDOM，供 Vitest Node 环境下运行 React 19 createRoot 与画布回归测试
+ * Lightweight test MiniDOM for running React 19 createRoot and canvas regression tests in Vitest Node
  */
 
 const noop = () => {};

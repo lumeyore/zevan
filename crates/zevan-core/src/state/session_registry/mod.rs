@@ -1,4 +1,4 @@
-//! 会话注册表门面与对外接口组合，不依赖同级状态子模块
+//! Session registry facade and public API without sibling state dependencies.
 
 mod reconcile;
 mod sessions;
@@ -32,7 +32,7 @@ pub(crate) use streams::{GatewayActivityRecord, GatewayStreamRecord};
 pub use view::AutoProjectSwitchParams;
 pub(crate) use view::{AutoSessionNotifyHandles, AutoSwitchOutcome};
 
-/// 管理面透出的活跃会话 DTO
+/// Active session DTO exposed to the admin API.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "ActiveSession"))]
@@ -56,7 +56,7 @@ pub struct ActiveSessionDto {
     pub owned_instances: Vec<String>,
 }
 
-/// 解析客户端规范标识，优先非 `default` 令牌名
+/// Resolves canonical client identity, preferring a non-`default` token name.
 pub(crate) fn canonical_client_identity<'a>(
     token_name: Option<&'a str>,
     agent: &'a str,
@@ -70,7 +70,7 @@ pub(crate) fn canonical_client_identity<'a>(
     agent
 }
 
-/// 按客户端名与项目维度生成稳定客户端标识
+/// Builds a stable client identifier scoped by client name and optional project.
 pub(crate) fn build_client_id(name: &str, project: Option<&str>) -> String {
     let base = name.trim().to_ascii_lowercase();
     let base = if base.is_empty() {
@@ -84,12 +84,12 @@ pub(crate) fn build_client_id(name: &str, project: Option<&str>) -> String {
     }
 }
 
-/// 构造内联占位会话键
+/// Formats the synthetic session ID for an inline stateless session.
 pub(super) fn build_inline_session_id(client_id: &str) -> String {
     format!("inline:{client_id}")
 }
 
-/// 推送工具列表变更通知
+/// Sends `notifications/tools/list_changed` to peers and subscription sinks.
 pub(crate) fn notify_tool_list_changed(peers: Vec<Peer<RoleServer>>, sinks: Vec<SubscriptionSink>) {
     for peer in peers {
         tokio::spawn(async move {
@@ -103,7 +103,7 @@ pub(crate) fn notify_tool_list_changed(peers: Vec<Peer<RoleServer>>, sinks: Vec<
     }
 }
 
-/// 会话与长流共享的客户端路由上下文
+/// Shared client routing context for sessions and gateway streams.
 pub(crate) struct SessionContext {
     pub project: Option<String>,
     pub auto_mode: bool,
@@ -113,7 +113,7 @@ pub(crate) struct SessionContext {
 }
 
 impl SessionContext {
-    /// 构造客户端路由上下文
+    /// Constructs a client routing context.
     pub(crate) fn new(
         project: Option<String>,
         auto_mode: bool,
@@ -131,14 +131,14 @@ impl SessionContext {
     }
 }
 
-/// 入口层网关长流登记参数
+/// Registration parameters for a gateway-level stream.
 pub(crate) struct StreamRegistration {
     pub stream_id: String,
     pub session_id: Option<String>,
     pub ctx: SessionContext,
 }
 
-/// 持久或内联会话登记参数
+/// Registration parameters for a persistent or inline session.
 pub(crate) struct SessionRegistration {
     pub id: String,
     pub ctx: SessionContext,
@@ -147,7 +147,7 @@ pub(crate) struct SessionRegistration {
 }
 
 impl SessionRegistration {
-    /// 构造会话登记参数
+    /// Constructs a session registration payload.
     pub(crate) fn new(
         id: String,
         ctx: SessionContext,
@@ -163,28 +163,28 @@ impl SessionRegistration {
     }
 }
 
-/// 登记网关长流结果
+/// Result of registering a gateway stream.
 pub(crate) struct RegisterStreamOutcome {
     pub superseded_inline_id: Option<String>,
     pub connected_event: Option<GatewayEvent>,
 }
 
-/// 释放网关长流结果
+/// Result of unregistering a gateway stream.
 pub(crate) struct UnregisterStreamOutcome {
     pub had_project: bool,
     pub disconnected: Option<GatewayEvent>,
 }
 
-/// HTTP 入口请求追踪结果
+/// Result of tracking an authenticated `/gateway` HTTP request.
 #[derive(Default)]
 pub(crate) struct HttpRequestTrackOutcome {
     pub connected_event: Option<GatewayEvent>,
     pub probe_project: Option<String>,
 }
 
-/// 登记网关长流并同步落库升级记录
+/// Gateway stream, HTTP request tracking, and store-synchronized session helpers.
 impl SessionRegistry {
-    /// 追踪 `/gateway` 入口已鉴权 HTTP 请求并按需惰性创建内联会话
+    /// Tracks an authenticated `/gateway` HTTP request and lazily creates an inline session if needed.
     pub(crate) fn record_gateway_http_request(
         &self,
         snap: &ConfigSnapshot,
@@ -259,7 +259,7 @@ impl SessionRegistry {
         }
     }
 
-    /// 登记或续期内联会话并在新建时同步写入存储记录
+    /// Registers or renews an inline session and records new sessions in SQLite.
     pub(crate) fn touch_or_register_inline_session_with_store<F>(
         &self,
         store: &ZevanStore,
@@ -288,7 +288,7 @@ impl SessionRegistry {
         outcome
     }
 
-    /// 登记持久会话并同步处理存储起止记录
+    /// Registers a persistent session and syncs start/end records in SQLite.
     pub(crate) fn register_persistent_with_store(
         &self,
         store: &ZevanStore,
@@ -311,7 +311,7 @@ impl SessionRegistry {
     }
 }
 
-/// 活跃会话、长流与近期活动注册表，单次方法最多持有一把同步锁
+/// Registry of active sessions, gateway streams, and recent activity holding at most one lock per method.
 pub(crate) struct SessionRegistry {
     pub(super) sessions: RwLock<HashMap<String, ActiveSession>>,
     pub(super) gateway_streams: RwLock<HashMap<String, GatewayStreamRecord>>,
@@ -320,7 +320,7 @@ pub(crate) struct SessionRegistry {
 }
 
 impl SessionRegistry {
-    /// 构造空的会话注册表
+    /// Constructs an empty session registry.
     pub(crate) fn new() -> Self {
         Self {
             sessions: RwLock::new(HashMap::new()),
@@ -330,12 +330,12 @@ impl SessionRegistry {
         }
     }
 
-    /// 递增并返回会话视图因果代数序号
+    /// Increments and returns the next causal session view epoch.
     pub(crate) fn next_view_epoch(&self) -> u64 {
         self.view_epoch.fetch_add(1, Ordering::AcqRel) + 1
     }
 
-    /// 在短读锁内访问指定会话并投影返回值
+    /// Reads a session under a short read lock and projects a value.
     #[cfg(test)]
     pub(crate) fn with_session<R>(
         &self,
@@ -345,7 +345,7 @@ impl SessionRegistry {
         self.sessions.read().get(id).map(f)
     }
 
-    /// 在单次读锁内续期并投影指定会话字段
+    /// Refreshes session activity and projects fields under a single read lock.
     pub(crate) fn with_session_touched<R>(
         &self,
         id: &str,
@@ -357,7 +357,7 @@ impl SessionRegistry {
         })
     }
 
-    /// 检查客户端当前是否仍有活跃会话或长流
+    /// Returns whether the client currently has any active session or gateway stream.
     pub(crate) fn has_online_client(&self, client_id: &str) -> bool {
         let in_sessions = self
             .sessions
@@ -373,7 +373,7 @@ impl SessionRegistry {
             .any(|s| s.client_id == client_id)
     }
 
-    /// 登记入口层长流并升级同名内联会话
+    /// Registers a gateway stream and upgrades any matching inline session.
     pub(crate) fn register_gateway_stream(&self, reg: StreamRegistration) -> RegisterStreamOutcome {
         let StreamRegistration {
             stream_id,
@@ -444,7 +444,7 @@ impl SessionRegistry {
         }
     }
 
-    /// 释放入口层长流并返回断线广播事件
+    /// Unregisters a gateway stream and returns any disconnection broadcast event.
     pub(crate) fn unregister_gateway_stream(
         &self,
         stream_id: &str,
@@ -485,14 +485,14 @@ impl SessionRegistry {
         }
     }
 
-    /// 汇总全局与分项目在线连接数
+    /// Computes global and per-project online connection counts.
     pub(crate) fn count_online_summary(&self) -> (usize, HashMap<String, usize>) {
         let (mut total, mut by_project, covered) = self.count_sessions_online_summary();
         self.accumulate_uncovered_streams(&covered, &mut total, &mut by_project);
         (total, by_project)
     }
 
-    /// 列出指定项目的在线会话与未覆盖独立网关长流
+    /// Lists active sessions and uncovered standalone gateway streams for a project.
     pub(crate) fn list_project_online_sessions(
         &self,
         project_id: &str,
@@ -505,14 +505,14 @@ impl SessionRegistry {
         active_sessions
     }
 
-    /// 收集当前活跃项目 ID 集合
+    /// Collects the set of currently active project IDs.
     pub(crate) fn active_project_ids(&self, session_idle_minutes: u64) -> HashSet<String> {
         let mut active = self.active_session_project_ids(session_idle_minutes);
         self.collect_stream_project_ids(&mut active);
         active
     }
 
-    /// 巡检收集过期会话及当前在线计数快照
+    /// Scans for expired sessions and collects an online connection snapshot for maintenance.
     pub(crate) fn collect_maintenance_snapshot(
         &self,
         session_idle_minutes: u64,
@@ -523,7 +523,7 @@ impl SessionRegistry {
         (expired, total_online, by_project)
     }
 
-    /// 切换自动路由会话与长流项目绑定
+    /// Switches the active project binding for an auto-routing session and its streams.
     pub(crate) fn set_auto_session_project(
         &self,
         params: AutoProjectSwitchParams<'_>,
@@ -531,24 +531,23 @@ impl SessionRegistry {
         view::set_auto_session_project(self, params)
     }
 
-    /// 项目改名时迁移会话、长流与近期活跃记录中的项目 ID
+    /// Migrates project IDs across sessions, streams, and recent activity when a project is renamed.
     pub(crate) fn migrate_renamed_project(&self, old_id: &str, new_id: &str) {
         view::migrate_renamed_project(self, old_id, new_id);
     }
 
-    /// 统计当前存在待同步工具变更的在线会话数量
+    /// Counts active sessions currently holding pending tool updates under freeze mode.
     pub(crate) fn count_frozen_pending_sessions(&self) -> usize {
         reconcile::count_frozen_pending_sessions(self)
     }
 
-    /// 三段式重算全部在线会话视图并返回待通知句柄、项目回退事件与同步计数
+    /// Runs three-phase recomputation of all active session views and returns notify handles and events.
     pub(crate) async fn recompute_views(
         &self,
-        snap: Arc<ConfigSnapshot>,
-        latest_snap_fn: impl FnOnce() -> Arc<ConfigSnapshot>,
+        snap_fn: impl Fn() -> Arc<ConfigSnapshot>,
         store: Arc<ZevanStore>,
         force_sync: bool,
     ) -> ReconcileOutcome {
-        reconcile::recompute_views(self, snap, latest_snap_fn, store, force_sync).await
+        reconcile::recompute_views(self, snap_fn, store, force_sync).await
     }
 }

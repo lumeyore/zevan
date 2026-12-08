@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  extractImportClientName,
   formatImportInlineWarning,
+  formatImportSourceLabel,
+  formatImportSourceMtime,
   isSafeImportGroup,
   summarizeImportScanClients,
 } from '@/lib/import-helpers';
+import deBundle from '@/locales/de';
+import { registerLocaleBundle } from '@/locales/loader';
 
 describe('import-helpers v5 scanning and safety rules', () => {
   it('separates hit clients from unhit scanned clients', () => {
@@ -11,6 +16,8 @@ describe('import-helpers v5 scanning and safety rules', () => {
       [
         {
           sourceKind: 'Claude Code (~/.claude.json)',
+          clientName: 'Claude Code',
+          scopeKind: 'user',
           scopeHint: 'global',
           path: '~/.claude.json',
           exists: true,
@@ -18,6 +25,8 @@ describe('import-helpers v5 scanning and safety rules', () => {
         },
         {
           sourceKind: 'Cursor (~/.cursor/mcp.json)',
+          clientName: 'Cursor',
+          scopeKind: 'user',
           scopeHint: 'global',
           path: '~/.cursor/mcp.json',
           exists: false,
@@ -57,5 +66,29 @@ describe('import-helpers v5 scanning and safety rules', () => {
         warnings: ['需要手动配置 API Key'],
       }),
     ).toBe('需要手动配置 API Key');
+  });
+
+  it('uses structured clientName and scopeKind without splitting sourceLabel on parentheses', () => {
+    registerLocaleBundle('de', deBundle);
+    const structured = {
+      sourceLabel: 'Legacy (Do Not Split)',
+      clientName: 'Client (Beta)',
+      scopeKind: 'project' as const,
+      sourcePath: '/workspace/demo/.mcp.json',
+    };
+    expect(extractImportClientName(structured)).toBe('Client (Beta)');
+    expect(formatImportSourceLabel(structured, 'en')).toBe('Client (Beta) (Project)');
+    expect(formatImportSourceLabel(structured, 'zh-CN')).toBe('Client (Beta) (项目级)');
+    expect(formatImportSourceLabel(structured, 'de')).toBe('Client (Beta) (Projekt)');
+
+    const userSource = { ...structured, scopeKind: 'user' as const };
+    expect(formatImportSourceLabel(userSource, 'en')).toBe('Client (Beta) (User)');
+    expect(formatImportSourceLabel(userSource, 'zh-CN')).toBe('Client (Beta) (用户级)');
+
+    const nowMs = 1_700_010_000_000;
+    expect(formatImportSourceMtime(nowMs - 20_000, nowMs, 'en')).toBe('Just now');
+    expect(formatImportSourceMtime(nowMs - 60_000, nowMs, 'en')).toBe('1 min ago');
+    expect(formatImportSourceMtime(nowMs - 5 * 60_000, nowMs, 'en')).toBe('5 mins ago');
+    expect(formatImportSourceMtime(nowMs - 3 * 3_600_000, nowMs, 'zh-CN')).toBe('3 小时前');
   });
 });

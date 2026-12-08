@@ -1,11 +1,13 @@
-//! 原生系统文件夹选择器与目录路径规范化模块
+//! Native system folder/file picker and directory path normalization.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
-const PICK_DIRECTORY_TITLE: &str = "选择项目根目录";
-const PICK_COMPOSE_FILES_TITLE: &str = "选择 Docker Compose 文件";
+use crate::{DesktopState, locale::desktop_strings};
 
-/// 解析原生目录选择器的有效起始目录
+/// Resolves a valid starting directory for the native folder picker.
 pub(crate) fn resolve_initial_directory(raw: Option<&str>) -> Option<PathBuf> {
     let trimmed = raw?.trim();
     if trimmed.is_empty() {
@@ -38,7 +40,7 @@ pub(crate) fn resolve_initial_directory(raw: Option<&str>) -> Option<PathBuf> {
     None
 }
 
-/// 去除非根路径末尾斜杠
+/// Trims trailing slashes from non-root paths.
 fn trim_trailing_slashes(path: &str) -> &str {
     let bytes = path.as_bytes();
     if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
@@ -56,7 +58,7 @@ fn trim_trailing_slashes(path: &str) -> &str {
     trimmed
 }
 
-/// 规范化所选目录路径为项目清单统一格式
+/// Normalizes a picked directory path into the unified project manifest format.
 pub(crate) fn format_picked_directory(path: &Path) -> String {
     let raw = path.to_string_lossy();
     let unified = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
@@ -69,7 +71,7 @@ pub(crate) fn format_picked_directory(path: &Path) -> String {
     trim_trailing_slashes(&unified).to_string()
 }
 
-/// 在非 Linux 平台通过主线程构造并拉起原生异步选择器
+/// Builds and launches the native async file dialog on the main thread on non-Linux platforms.
 #[cfg(not(target_os = "linux"))]
 async fn run_rfd_dialog<T, F, Fut>(
     window: &tauri::WebviewWindow,
@@ -98,14 +100,14 @@ where
             }
             let _ = tx.send(start(dialog));
         })
-        .map_err(|e| format!("派发文件选择器至主线程失败：{e}"))?;
+        .map_err(|e| format!("failed to dispatch file dialog to main thread: {e}"))?;
     let fut = rx
         .await
-        .map_err(|_| "文件选择器主线程回调已取消".to_string())?;
+        .map_err(|_| "file dialog main-thread callback was cancelled".to_string())?;
     Ok(fut.await)
 }
 
-/// 在 Linux 平台复用 Tauri GTK 主线程拉起原生文件选择器
+/// Launches the native GTK file chooser on the Tauri main thread on Linux.
 #[cfg(target_os = "linux")]
 async fn pick_with_gtk_dialog(
     window: &tauri::WebviewWindow,
@@ -162,36 +164,36 @@ async fn pick_with_gtk_dialog(
             });
             dialog.show();
         })
-        .map_err(|e| format!("派发文件选择器至主线程失败：{e}"))?;
+        .map_err(|e| format!("failed to dispatch file dialog to main thread: {e}"))?;
 
     rx.await
-        .map_err(|_| "文件选择器主线程回调已取消".to_string())
+        .map_err(|_| "file dialog main-thread callback was cancelled".to_string())
 }
 
-/// 在阻塞线程池解析起始目录
+/// Resolves the initial directory on a blocking worker thread.
 async fn resolve_initial_directory_async(initial_dir: Option<String>) -> Option<PathBuf> {
     tauri::async_runtime::spawn_blocking(move || resolve_initial_directory(initial_dir.as_deref()))
         .await
         .unwrap_or(None)
 }
 
-/// 打开系统文件夹选择器并返回规范化目录路径
+/// Opens the native folder picker with a localized dialog title and returns the normalized path.
 pub(crate) async fn pick_project_directory(
     window: &tauri::WebviewWindow,
+    title: &'static str,
     initial_dir: Option<String>,
 ) -> Result<Option<String>, String> {
     let dir = resolve_initial_directory_async(initial_dir).await;
     #[cfg(not(target_os = "linux"))]
     {
-        let picked =
-            run_rfd_dialog(window, PICK_DIRECTORY_TITLE, None, dir, |d| d.pick_folder()).await?;
+        let picked = run_rfd_dialog(window, title, None, dir, |d| d.pick_folder()).await?;
         Ok(picked.map(|handle| format_picked_directory(handle.path())))
     }
     #[cfg(target_os = "linux")]
     {
         let paths = pick_with_gtk_dialog(
             window,
-            PICK_DIRECTORY_TITLE,
+            title,
             gtk::FileChooserAction::SelectFolder,
             false,
             None,
@@ -205,30 +207,32 @@ pub(crate) async fn pick_project_directory(
     }
 }
 
-/// 打开系统文件夹选择器命令
+/// Tauri command: opens the native folder picker for selecting a project root directory.
 #[tauri::command]
 pub(crate) async fn pick_directory(
     window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<DesktopState>>,
     initial_dir: Option<String>,
 ) -> Result<Option<String>, String> {
-    pick_project_directory(&window, initial_dir).await
+    let title = desktop_strings(state.resolve_effective_language()).pick_directory_title;
+    pick_project_directory(&window, title, initial_dir).await
 }
 
-/// 打开系统文件选择器多选 Docker Compose 编排文件并返回规范化路径列表
+/// Tauri command: opens the native file picker for selecting Docker Compose YAML files.
 #[tauri::command]
 pub(crate) async fn pick_compose_files(
     window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<DesktopState>>,
     initial_dir: Option<String>,
 ) -> Result<Vec<String>, String> {
+    let title = desktop_strings(state.resolve_effective_language()).pick_compose_files_title;
     let dir = resolve_initial_directory_async(initial_dir).await;
     let filter = ("Docker Compose (*.yml, *.yaml)", &["yml", "yaml"][..]);
     #[cfg(not(target_os = "linux"))]
     {
-        let picked = run_rfd_dialog(&window, PICK_COMPOSE_FILES_TITLE, Some(filter), dir, |d| {
-            d.pick_files()
-        })
-        .await?
-        .unwrap_or_default();
+        let picked = run_rfd_dialog(&window, title, Some(filter), dir, |d| d.pick_files())
+            .await?
+            .unwrap_or_default();
         Ok(picked
             .into_iter()
             .map(|handle| format_picked_directory(handle.path()))
@@ -238,7 +242,7 @@ pub(crate) async fn pick_compose_files(
     {
         let paths = pick_with_gtk_dialog(
             &window,
-            PICK_COMPOSE_FILES_TITLE,
+            title,
             gtk::FileChooserAction::Open,
             true,
             Some(filter),
@@ -256,7 +260,7 @@ pub(crate) async fn pick_compose_files(
 mod tests {
     use super::*;
 
-    /// 校验起始目录解析命中目录、父目录回退与无效路径忽略
+    /// Verifies initial directory resolution for existing paths, parent fallbacks, and invalid paths.
     #[test]
     fn resolve_initial_directory_handles_existing_parent_and_missing_paths() {
         assert_eq!(resolve_initial_directory(None), None);
@@ -287,7 +291,7 @@ mod tests {
         assert_eq!(resolve_initial_directory(deeply_missing.to_str()), None);
     }
 
-    /// 校验所选目录路径统一斜杠、去尾斜杠与根路径保留
+    /// Verifies picked directory normalization for separators, trailing slashes, and root preservation.
     #[test]
     fn format_picked_directory_normalizes_separators_prefixes_and_roots() {
         assert_eq!(

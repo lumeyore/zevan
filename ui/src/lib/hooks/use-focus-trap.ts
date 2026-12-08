@@ -9,7 +9,7 @@ export interface FocusTrapOptions {
   onEscape?: () => void;
 }
 
-/** 判断目标节点是否位于当前面板之外的独立弹窗或焦点守卫内 */
+/** Check whether target node resides in an independent modal or focus guard outside the current panel */
 export function isExternalDialogNode(panel: HTMLElement | null, target: Node | null): boolean {
   if (!panel || !target) return false;
   const element =
@@ -22,7 +22,7 @@ export function isExternalDialogNode(panel: HTMLElement | null, target: Node | n
   return Boolean(dialog && dialog !== panel && !panel.contains(dialog));
 }
 
-/** 判断焦点移出时是否应由当前焦点陷阱拉回 */
+/** Check whether the current focus trap should reclaim focus moving to target */
 export function shouldPullFocusBack(
   panel: HTMLElement | null,
   layer: Layer,

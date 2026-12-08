@@ -1,6 +1,4 @@
-import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom';
 import {
-  ArrowCounterClockwise,
   CaretDown,
   ClockCounterClockwise,
   Code,
@@ -9,20 +7,10 @@ import {
   EyeSlash,
   PlugsConnected,
   Plus,
-  Trash,
   X,
 } from '@phosphor-icons/react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import {
-  type RefObject,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
-import { createPortal } from 'react-dom';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ClientAvatar,
   ClientIcon,
@@ -49,6 +37,11 @@ import {
   maskToken,
   resolveTokenActivitySummary,
 } from '@/components/token-page-sections';
+import {
+  InlineColorBadgePicker,
+  TokenRowMoreMenu,
+  useFloatingPopover,
+} from '@/components/token-row-controls';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/controls';
@@ -82,17 +75,18 @@ import {
   type UpstreamSummary,
   updateEntryToken,
 } from '@/lib/api';
+import { buildClientMcpSnippet } from '@/lib/client-snippets';
 import {
-  buildClientMcpSnippet,
   formatVisibilityClientLabel,
   getErrorMessage,
   resolveTokenVisibilityId,
 } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
+import { translate } from '@/lib/locale-store';
 import { readPageCache, writePageCache } from '@/lib/page-cache';
 import {
   DEFAULT_ROUTE_COLOR_HEX,
   nextAvailableRouteColor,
-  resolveProjectTagStyle,
   resolveTokenColorHex,
 } from '@/lib/palette';
 import { REDACTED_MASK } from '@/lib/redact';
@@ -101,313 +95,13 @@ import { useTheme } from '@/lib/theme';
 import { appToast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
-/** 复用悬浮定位与外部点击/ESC 关闭监听 */
-function useFloatingPopover({
-  open,
-  onClose,
-  triggerRef,
-  panelRef,
-  placement,
-  offsetPx,
-  strategy,
-  ignoreEscapeSelector,
-}: {
-  open: boolean;
-  onClose: () => void;
-  triggerRef: RefObject<HTMLElement | null>;
-  panelRef: RefObject<HTMLElement | null>;
-  placement: 'bottom-start' | 'bottom-end';
-  offsetPx: number;
-  strategy?: 'fixed' | 'absolute';
-  ignoreEscapeSelector?: string;
-}) {
-  const [coords, setCoords] = useState<{ x: number; y: number; placement: string } | null>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-
-  useLayoutEffect(() => {
-    if (!open || !triggerRef.current || !panelRef.current) return;
-    const referenceEl = triggerRef.current;
-    const floatingEl = panelRef.current;
-    const update = () => {
-      void computePosition(referenceEl, floatingEl, {
-        ...(strategy ? { strategy } : {}),
-        placement,
-        middleware: [offset(offsetPx), flip({ padding: 12 }), shift({ padding: 12 })],
-      }).then(({ x, y, placement: p }) => setCoords({ x, y, placement: p }));
-    };
-    update();
-    return autoUpdate(referenceEl, floatingEl, update);
-  }, [open, triggerRef, panelRef, placement, offsetPx, strategy]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (ev: MouseEvent) => {
-      const target = ev.target as Node | null;
-      if (!target || panelRef.current?.contains(target) || triggerRef.current?.contains(target)) {
-        return;
-      }
-      onCloseRef.current();
-    };
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        if (ignoreEscapeSelector && panelRef.current?.querySelector(ignoreEscapeSelector)) return;
-        ev.stopPropagation();
-        onCloseRef.current();
-      }
-    };
-    window.addEventListener('mousedown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [open, triggerRef, panelRef, ignoreEscapeSelector]);
-
-  return [coords, setCoords] as const;
-}
-
-/** 渲染可点击换色的彩色标识徽章 */
-function InlineColorBadgePicker({
-  entry,
-  isDefault,
-  isDark,
-  dotHex,
-  disabled,
-  open,
-  onOpenChange,
-  onSelectColor,
-}: {
-  entry: EntryTokenItem;
-  isDefault: boolean;
-  isDark: boolean;
-  dotHex: string;
-  disabled: boolean;
-  open: boolean;
-  onOpenChange: (next: boolean) => void;
-  onSelectColor: (hex: string) => void;
-}) {
-  const reduce = useReducedMotion();
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const panelRef = useRef<HTMLDivElement | null>(null);
-  const [coords, setCoords] = useFloatingPopover({
-    open,
-    onClose: () => onOpenChange(false),
-    triggerRef,
-    panelRef,
-    placement: 'bottom-start',
-    offsetPx: 6,
-    strategy: 'fixed',
-    ignoreEscapeSelector: '.zv-color-popover',
-  });
-
-  const tone = isDefault ? null : resolveProjectTagStyle(entry.color || dotHex, isDark);
-
-  return (
-    <>
-      <Tooltip content="点击切换路由色标" side="top" sideOffset={5}>
-        <button
-          ref={triggerRef}
-          type="button"
-          disabled={disabled}
-          aria-expanded={open}
-          aria-label={`切换 ${entry.name} 路由色标`}
-          onClick={() => onOpenChange(!open)}
-          style={
-            tone
-              ? {
-                  backgroundColor: tone.backgroundColor,
-                  borderColor: tone.borderColor,
-                  color: tone.color,
-                }
-              : undefined
-          }
-          className={cn(
-            'inline-flex shrink-0 items-center gap-1 rounded-[6px] border px-1.5 py-[1px] text-[0.6875rem] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer select-none disabled:opacity-50',
-            isDefault
-              ? 'border-border bg-secondary text-ink-2 hover:border-border-strong hover:text-foreground'
-              : 'hover:brightness-95 dark:hover:brightness-110',
-          )}
-        >
-          <span
-            aria-hidden="true"
-            className="size-[6px] shrink-0 rounded-full"
-            style={{ backgroundColor: tone ? tone.hex : dotHex }}
-          />
-          <span>{isDefault ? '默认' : '标识'}</span>
-          <CaretDown
-            weight="bold"
-            className={cn(
-              'size-2.5 shrink-0 opacity-75 transition-transform',
-              reduce ? 'duration-0' : 'duration-150',
-              open && 'rotate-180 opacity-100',
-            )}
-          />
-        </button>
-      </Tooltip>
-
-      {typeof document !== 'undefined' &&
-        createPortal(
-          <AnimatePresence onExitComplete={() => setCoords(null)}>
-            {open && (
-              <motion.div
-                key="token-color-popover"
-                ref={panelRef}
-                {...getPopoverMotionProps(reduce, Boolean(coords))}
-                style={{
-                  position: 'fixed',
-                  left: coords ? `${coords.x}px` : 0,
-                  top: coords ? `${coords.y}px` : 0,
-                  visibility: coords ? 'visible' : 'hidden',
-                  transformOrigin: resolvePopoverTransformOrigin(coords?.placement),
-                }}
-                className="z-50 w-auto max-w-[calc(100vw-24px)] rounded-[10px] border border-border-strong bg-popover px-3 py-2.5 text-popover-foreground shadow-[0_12px_30px_-8px_rgba(15,23,42,0.18)] dark:shadow-[0_14px_34px_-8px_rgba(0,0,0,0.58)]"
-              >
-                <RouteColorPicker
-                  surface="popover"
-                  value={entry.color || dotHex}
-                  onChange={onSelectColor}
-                />
-              </motion.div>
-            )}
-          </AnimatePresence>,
-          document.body,
-        )}
-    </>
-  );
-}
-
-/** 渲染列表行右侧更多操作菜单 */
-function TokenRowMoreMenu({
-  open,
-  canDelete,
-  onOpenChange,
-  onViewSnippet,
-  onOpenSnapshots,
-  onRotate,
-  onDelete,
-}: {
-  open: boolean;
-  canDelete: boolean;
-  onOpenChange: (next: boolean) => void;
-  onViewSnippet: () => void;
-  onOpenSnapshots: () => void;
-  onRotate: () => void;
-  onDelete: () => void;
-}) {
-  const reduce = useReducedMotion();
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const menuRef = useRef<HTMLDivElement | null>(null);
-  const [coords, setCoords] = useFloatingPopover({
-    open,
-    onClose: () => onOpenChange(false),
-    triggerRef,
-    panelRef: menuRef,
-    placement: 'bottom-end',
-    offsetPx: 5,
-    strategy: 'fixed',
-  });
-
-  return (
-    <>
-      <Button
-        ref={triggerRef}
-        type="button"
-        variant="outline"
-        size="icon"
-        aria-label="更多操作"
-        aria-expanded={open}
-        onClick={() => onOpenChange(!open)}
-        className="size-7 rounded-[7px]"
-      >
-        <DotsThree weight="bold" className="size-4" />
-      </Button>
-
-      {typeof document !== 'undefined' &&
-        createPortal(
-          <AnimatePresence onExitComplete={() => setCoords(null)}>
-            {open && (
-              <motion.div
-                key="token-row-more-menu"
-                ref={menuRef}
-                role="menu"
-                {...getPopoverMotionProps(reduce, Boolean(coords))}
-                style={{
-                  position: 'fixed',
-                  left: coords ? `${coords.x}px` : 0,
-                  top: coords ? `${coords.y}px` : 0,
-                  visibility: coords ? 'visible' : 'hidden',
-                  transformOrigin: resolvePopoverTransformOrigin(coords?.placement ?? 'bottom-end'),
-                }}
-                className="z-50 w-44 rounded-[10px] border border-border-strong bg-popover p-1 text-popover-foreground shadow-[0_12px_28px_-8px_rgba(15,23,42,0.2)] dark:shadow-[0_14px_34px_-8px_rgba(0,0,0,0.62)]"
-              >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    onOpenChange(false);
-                    onViewSnippet();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[0.75rem] font-medium text-foreground transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:bg-surface-hover cursor-pointer"
-                >
-                  <Code className="size-3.5 text-ink-2" />
-                  <span>查看配置片段</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    onOpenChange(false);
-                    onOpenSnapshots();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[0.75rem] font-medium text-foreground transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:bg-surface-hover cursor-pointer"
-                >
-                  <ClockCounterClockwise className="size-3.5 text-ink-2" />
-                  <span>配置快照与回退</span>
-                </button>
-                <div className="my-1 h-px bg-border" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    onOpenChange(false);
-                    onRotate();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[0.75rem] font-medium text-foreground transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:bg-surface-hover cursor-pointer"
-                >
-                  <ArrowCounterClockwise className="size-3.5 text-ink-2" />
-                  <span>刷新令牌</span>
-                </button>
-                {canDelete && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      onOpenChange(false);
-                      onDelete();
-                    }}
-                    className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[0.75rem] font-medium text-destructive transition-colors hover:bg-destructive/10 focus-visible:outline-none focus-visible:bg-destructive/10 cursor-pointer"
-                  >
-                    <Trash className="size-3.5" />
-                    <span>删除令牌</span>
-                  </button>
-                )}
-              </motion.div>
-            )}
-          </AnimatePresence>,
-          document.body,
-        )}
-    </>
-  );
-}
-
 export const CLIENT_APPLY_SUCCESS_CLOSE_DELAY_MS = 600;
 
-// 写入成功按钮浅绿主题样式
+// Soft green theme classes for write-succeeded button
 export const CLIENT_APPLY_SUCCESS_BUTTON_CLASS =
   'border border-emerald-200 bg-emerald-50 text-emerald-700 hover:opacity-100 disabled:opacity-100 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300';
 
-// 溢出客户端选择面板样式
+// Styling for overflow client picker popover
 export const OVERFLOW_CLIENT_PANEL_CLASS =
   'z-50 w-[372px] max-w-[calc(100vw-2rem)] rounded-[10px] border border-border-strong bg-popover p-1 text-popover-foreground shadow-[0_12px_32px_-8px_rgba(15,23,42,0.18)] dark:shadow-[0_16px_38px_-8px_rgba(0,0,0,0.62)]';
 
@@ -435,14 +129,14 @@ export const UNCHANGED_CLIENT_APPLY_FLOW_STATE: ClientApplyFlowState = {
   lastResultUnchanged: true,
 };
 
-/** 根据预检结果构造一键接入弹窗初始状态 */
+/** Derive initial one-click setup dialog state from preflight result */
 export function createInitialClientApplyFlowState(upToDate: boolean): ClientApplyFlowState {
   return upToDate
     ? { ...UNCHANGED_CLIENT_APPLY_FLOW_STATE }
     : { ...INITIAL_CLIENT_APPLY_FLOW_STATE };
 }
 
-/** 比较两组服务名称去重集合是否一致 */
+/** Check whether two deduplicated service name sets match */
 function hasSameStringSet(a: string[], b: string[]): boolean {
   const setA = new Set(a.map((item) => item.trim()).filter(Boolean));
   const setB = new Set(b.map((item) => item.trim()).filter(Boolean));
@@ -453,7 +147,7 @@ function hasSameStringSet(a: string[], b: string[]): boolean {
   return true;
 }
 
-/** 根据可归档服务列表构造默认全选映射 */
+/** Build default select-all archive map from archivable services */
 function buildCheckedArchiveMap(keys: string[]): Record<string, boolean> {
   const next: Record<string, boolean> = {};
   for (const key of keys) {
@@ -462,7 +156,7 @@ function buildCheckedArchiveMap(keys: string[]): Record<string, boolean> {
   return next;
 }
 
-/** 按路径执行只读预检并在旧服务集合变化时对齐复检 */
+/** Run read-only preflight for a path and re-align if legacy service set changes */
 async function previewPathWithAlignedArchives(options: {
   clientId: string;
   tokenId: string;
@@ -487,17 +181,17 @@ async function previewPathWithAlignedArchives(options: {
 }
 
 export interface PreparedClientApplyOpenState {
-  // 初始目标配置文件路径
+  // Initial target config file path
   initialPath: string;
-  // 初始默认勾选归档映射
+  // Initial default checked archive map
   initialCheckedArchive: Record<string, boolean>;
-  // 实时只读预检结果
+  // Live read-only preflight result
   initialPreview: PreviewClientResult | null;
-  // 首帧确定弹窗状态
+  // Deterministic first-frame dialog state
   initialFlowState: ClientApplyFlowState;
 }
 
-/** 打开一键接入弹窗前执行只读预检并生成首帧确定态 */
+/** Run read-only preflight and build deterministic frame-1 state before opening setup dialog */
 export async function prepareClientApplyDialogState(options: {
   clientId: string;
   token: Pick<EntryTokenItem, 'id' | 'name'>;
@@ -548,7 +242,7 @@ export interface ClientApplyRecheckController {
   dispose: () => void;
 }
 
-/** 创建带序号防竞态的动态重检控制器 */
+/** Create sequence-guarded dynamic recheck controller */
 export function createClientApplyRecheckController(): ClientApplyRecheckController {
   let seq = 0;
   let disposed = false;
@@ -584,12 +278,12 @@ export function createClientApplyRecheckController(): ClientApplyRecheckControll
   return { recheck, cancel, dispose };
 }
 
-/** 判断一键接入结果是否无需写入 */
+/** Determine whether one-click setup result requires no disk writes */
 export function isClientApplyResultUnchanged(result: ClientApplyResultLike): boolean {
   return result.unchanged === true;
 }
 
-/** 判断一键接入主按钮是否应禁用 */
+/** Determine whether the one-click setup primary button should be disabled */
 export function isClientApplySubmitDisabled(
   state: ButtonState,
   phase: ClientApplyPhase = 'idle',
@@ -614,7 +308,7 @@ export interface ClientApplyFlowController {
   dispose: () => void;
 }
 
-/** 创建一键接入提交状态与延迟关闭控制器 */
+/** Create one-click setup submission state and delayed close controller */
 export function createClientApplyFlowController(
   onStateChange: (next: ClientApplyFlowState) => void,
   closeDelayMs: number = CLIENT_APPLY_SUCCESS_CLOSE_DELAY_MS,
@@ -692,7 +386,7 @@ export function createClientApplyFlowController(
         lastResultUnchanged: false,
       });
       onSuccess(result);
-      // 核对会话序号是否仍在当前写入周期
+      // Verify session sequence still belongs to the active write cycle
       if (disposed || currentSeq !== seq) return;
       closeTimer = setTimeout(() => {
         closeTimer = undefined;
@@ -716,7 +410,7 @@ export function createClientApplyFlowController(
   };
 }
 
-/** 一键接入客户端配置弹窗 */
+/** One-click client configuration setup dialog */
 function ClientApplyDialog({
   open,
   onOpenChange,
@@ -742,6 +436,7 @@ function ClientApplyDialog({
   isDark: boolean;
   onApplied: () => void;
 }) {
+  const { t, plural } = useI18n();
   const initialFlowState = createInitialClientApplyFlowState(initialPreview?.upToDate === true);
   const [selectedPath, setSelectedPath] = useState(initialPath);
   const [checkedArchive, setCheckedArchive] =
@@ -829,7 +524,7 @@ function ClientApplyDialog({
       },
       (err) => {
         controllerRef.current?.syncUpToDate(false);
-        appToast.error('预检客户端配置失败', getErrorMessage(err));
+        appToast.error(t('tokens.apply.previewFailed'), getErrorMessage(err));
       },
     );
   };
@@ -850,7 +545,7 @@ function ClientApplyDialog({
     ...selectedArchives.map((oldKey) => ({
       id: `del-${oldKey}`,
       kind: 'del' as const,
-      text: `${oldKey}（已归档移除）`,
+      text: t('tokens.apply.archivedRemoved', { name: oldKey }),
     })),
     ...buildClientMcpSnippet(mcpUrl, REDACTED_MASK, clientId, token.name)
       .code.replace(/\r\n/g, '\n')
@@ -888,7 +583,7 @@ function ClientApplyDialog({
       },
       (err) => {
         controllerRef.current?.syncUpToDate(false);
-        appToast.error('预检客户端配置失败', getErrorMessage(err));
+        appToast.error(t('tokens.apply.previewFailed'), getErrorMessage(err));
       },
     );
   };
@@ -905,23 +600,27 @@ function ClientApplyDialog({
           archiveUpstreams: selectedArchives,
         }),
       onSuccess: (res) => {
+        const clientLabel = formatVisibilityClientLabel(clientId);
         if (isClientApplyResultUnchanged(res)) {
           appToast.info(
-            `${formatVisibilityClientLabel(clientId)} 配置已是最新`,
-            '无需重复写入，未新增备份快照',
+            t('tokens.apply.upToDateTitle', { client: clientLabel }),
+            t('tokens.apply.upToDateDesc'),
           );
         } else {
           appToast.success(
-            `已写入 ${formatVisibilityClientLabel(clientId)} 配置`,
+            t('tokens.apply.writtenTitle', { client: clientLabel }),
             res.archivedUpstreams.length > 0
-              ? `已归档 ${res.archivedUpstreams.length} 个旧服务，原配置已备份`
-              : '已留存备份快照，可随时回退',
+              ? plural(res.archivedUpstreams.length, {
+                  one: t('tokens.apply.writtenArchivedOne'),
+                  other: t('tokens.apply.writtenArchivedOther'),
+                })
+              : t('tokens.apply.writtenBackupDesc'),
           );
         }
         onApplied();
       },
       onError: (err) => {
-        appToast.error('一键接入失败', getErrorMessage(err));
+        appToast.error(t('tokens.apply.applyFailed'), getErrorMessage(err));
       },
       onAutoClose: () => {
         onOpenChange(false);
@@ -942,7 +641,7 @@ function ClientApplyDialog({
                 isDark={isDark}
                 size="xs"
               />
-              <span>一键接入 · {token.name}</span>
+              <span>{t('tokens.apply.title', { name: token.name })}</span>
             </DialogTitle>
             {applyPhase !== 'idle' && (
               <span
@@ -954,35 +653,38 @@ function ClientApplyDialog({
                 )}
               >
                 {applyPhase === 'writing'
-                  ? '正在备份并写入…'
+                  ? t('tokens.apply.phaseWriting')
                   : applyPhase === 'unchanged'
-                    ? '已是最新'
-                    : '✓ 写入成功'}
+                    ? t('tokens.apply.phaseUnchanged')
+                    : t('tokens.apply.phaseDone')}
               </span>
             )}
           </div>
           <DialogDescription>
-            合并写入{' '}
+            {t('tokens.apply.descBefore')}
             <code className="rounded-[5px] bg-secondary px-1 py-0.5 font-mono text-[0.6875rem] text-foreground">
               /gateway
-            </code>{' '}
-            入口，保留原有配置。
+            </code>
+            {t('tokens.apply.descAfter')}
           </DialogDescription>
         </DialogHeader>
 
         <div className="min-w-0 space-y-3.5 py-0.5">
-          {/* 目标配置文件路径与探测状态 */}
           <div className="space-y-1.5 rounded-[9px] border border-border bg-card-subtle p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[0.75rem] font-medium text-ink-2">目标配置文件</span>
+              <span className="text-[0.75rem] font-medium text-ink-2">
+                {t('tokens.apply.targetFileLabel')}
+              </span>
               <div className="flex items-center gap-1.5">
                 {activePathState?.zevanConfigured && (
                   <Badge variant="success" dot>
-                    已接入
+                    {t('tokens.apply.connectedBadge')}
                   </Badge>
                 )}
                 <Badge variant="secondary">
-                  {activePathState?.fileExists ? '文件已存在' : '将自动新建'}
+                  {activePathState?.fileExists
+                    ? t('tokens.apply.fileExists')
+                    : t('tokens.apply.fileWillCreate')}
                 </Badge>
               </div>
             </div>
@@ -1014,17 +716,16 @@ function ClientApplyDialog({
             )}
           </div>
 
-          {/* 即将写入的配置片段预览 */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <Label>即将写入的 zevan 条目</Label>
+              <Label>{t('tokens.apply.entryLabel')}</Label>
               <button
                 type="button"
                 aria-expanded={diffOpen}
                 onClick={() => setDiffOpen((prev) => !prev)}
                 className="inline-flex items-center gap-1 text-[0.71875rem] font-medium text-ink-2 transition-colors hover:text-foreground cursor-pointer select-none"
               >
-                <span>查看完整 Diff</span>
+                <span>{t('tokens.apply.viewDiff')}</span>
                 <CaretDown
                   weight="bold"
                   className={cn(
@@ -1038,7 +739,7 @@ function ClientApplyDialog({
               title={snippet.title}
               language={snippet.language}
               code={snippet.code}
-              copyNotice={`已复制 ${snippet.title}`}
+              copyNotice={t('tokens.apply.copiedSnippet', { title: snippet.title })}
               maxHeightClassName="max-h-52"
             />
             {diffOpen && (
@@ -1063,11 +764,10 @@ function ClientApplyDialog({
             )}
           </div>
 
-          {/* 可归档的重复旧 MCP 列表 */}
           {reusableList.length > 0 && (
             <div className="space-y-2 rounded-[9px] border border-border bg-card-subtle p-3">
               <span className="block text-[0.75rem] font-semibold text-foreground">
-                移除重复旧 MCP（已自动备份）
+                {t('tokens.apply.archiveOldTitle')}
               </span>
               <div className="flex flex-wrap gap-2">
                 {reusableList.map((oldKey) => {
@@ -1099,20 +799,19 @@ function ClientApplyDialog({
             </div>
           )}
 
-          {/* 自动备份说明 / 写入完成确认 */}
           {applyPhase === 'done' || applyPhase === 'unchanged' ? (
             <p className="text-[0.71875rem] font-medium leading-relaxed text-emerald-700 dark:text-emerald-300">
               {applyPhase === 'unchanged' || lastResultUnchanged
-                ? '✓ 配置已是最新，无需写入。'
-                : '✓ 原配置已备份至 ~/.zevan/backups/client-configs/，可在「配置快照」回退。'}
+                ? t('tokens.apply.doneUnchangedNote')
+                : t('tokens.apply.doneBackupNote')}
             </p>
           ) : (
             <p className="text-[0.71875rem] leading-relaxed text-ink-3">
-              写入前自动备份至{' '}
+              {t('tokens.apply.preBackupBefore')}
               <code className="rounded-[5px] bg-secondary px-1 py-0.5 font-mono text-[0.6875rem] text-ink-2">
                 ~/.zevan/backups/client-configs/
               </code>
-              ，可随时回退。
+              {t('tokens.apply.preBackupAfter')}
             </p>
           )}
         </div>
@@ -1124,14 +823,14 @@ function ClientApplyDialog({
             size="sm"
             onClick={() => handleDialogOpenChange(false)}
           >
-            {applyPhase === 'unchanged' ? '关闭' : '取消'}
+            {applyPhase === 'unchanged' ? t('common.close') : t('common.cancel')}
           </Button>
           <StatefulButton
             size="sm"
             state={applyState}
             disabled={isClientApplySubmitDisabled(applyState, applyPhase)}
-            loadingText="写入中"
-            successText="写入成功"
+            loadingText={t('tokens.apply.writing')}
+            successText={t('tokens.apply.written')}
             icon={applyPhase === 'unchanged' ? undefined : <PlugsConnected className="size-3.5" />}
             onClick={() => void handleConfirmApply()}
             className={cn(
@@ -1141,7 +840,9 @@ function ClientApplyDialog({
                 'border border-border bg-secondary text-ink-2 hover:opacity-100 disabled:opacity-100',
             )}
           >
-            {applyPhase === 'unchanged' ? '已是最新' : '确认写入'}
+            {applyPhase === 'unchanged'
+              ? t('tokens.apply.phaseUnchanged')
+              : t('tokens.apply.confirmWrite')}
           </StatefulButton>
         </DialogFooter>
       </DialogContent>
@@ -1160,6 +861,7 @@ export function TokensPage({
   upstreams?: UpstreamSummary[];
   onSaved: () => void;
 }) {
+  const { t } = useI18n();
   const reduce = useReducedMotion();
   const { resolved } = useTheme();
   const isDark = resolved === 'dark';
@@ -1181,7 +883,7 @@ export function TokensPage({
   const [newColor, setNewColor] = useState<string>(DEFAULT_ROUTE_COLOR_HEX);
   const [createState, setCreateState] = useState<ButtonState>('idle');
 
-  // 预设客户端溢出悬浮层状态
+  // Preset client overflow popover state
   const [moreOpen, setMoreOpen] = useState(false);
   const moreBtnRef = useRef<HTMLButtonElement | null>(null);
   const morePanelRef = useRef<HTMLDivElement | null>(null);
@@ -1273,7 +975,7 @@ export function TokensPage({
       if (isStale()) return;
       const msg = getErrorMessage(err);
       setLoadError(msg);
-      appToast.error('加载接入凭据失败', msg);
+      appToast.error(translate('tokens.page.loadFailed'), msg);
     }
     if (awaitAux) await Promise.all(auxTasks);
   }, []);
@@ -1283,7 +985,7 @@ export function TokensPage({
     void loadAll();
   }, [refreshTrigger, loadAll]);
 
-  // 打开快照弹窗时刷新磁盘实时匹配状态
+  // Refresh live disk match status when opening snapshots dialog
   useEffect(() => {
     if (snapshotsOpen) {
       void loadAll();
@@ -1298,7 +1000,7 @@ export function TokensPage({
     return map;
   }, [clientStatuses]);
 
-  // 计算客户端主行与溢出列表
+  // Partition preset clients into primary row and overflow list
   const hasOverflowPresets = PRESET_CLIENT_OPTIONS.length > 10;
   const primaryPresets = useMemo(
     () => (hasOverflowPresets ? PRESET_CLIENT_OPTIONS.slice(0, 10) : PRESET_CLIENT_OPTIONS),
@@ -1317,10 +1019,12 @@ export function TokensPage({
     if (loadError) {
       return (
         <div className="mx-auto w-full max-w-[820px] rounded-[10px] border border-border bg-card p-6 text-center space-y-3">
-          <p className="text-[0.8125rem] font-medium text-foreground">加载接入凭据失败</p>
+          <p className="text-[0.8125rem] font-medium text-foreground">
+            {t('tokens.page.loadFailed')}
+          </p>
           <p className="text-[0.75rem] text-ink-3">{loadError}</p>
           <Button size="sm" variant="outline" onClick={() => void loadAll()}>
-            重试
+            {t('common.retry')}
           </Button>
         </div>
       );
@@ -1337,7 +1041,7 @@ export function TokensPage({
   const selectedPresetMeta = selectedPreset ? findPresetClient(selectedPreset) : null;
   const displayInputValue = selectedPresetMeta ? selectedPresetMeta.name : newName;
 
-  // 打开新建令牌弹窗并初始化状态
+  // Open create-token dialog and initialize form state
   const handleOpenCreateModal = () => {
     clearTimeout(createTimerRef.current);
     createTimerRef.current = undefined;
@@ -1351,7 +1055,7 @@ export function TokensPage({
     setCreateOpen(true);
   };
 
-  // 清除已选预设并恢复手动输入
+  // Clear selected preset and restore manual input
   const handleClearPreset = () => {
     setSelectedPreset(null);
     setCreateNameError(null);
@@ -1374,18 +1078,18 @@ export function TokensPage({
     if (creatingTokenRef.current || createState === 'loading' || createState === 'success') return;
     const cleanName = selectedPresetMeta ? selectedPresetMeta.name : newName.trim();
     if (!cleanName) {
-      setCreateNameError('请输入客户端名称或选择预设客户端图标');
+      setCreateNameError(t('tokens.page.nameRequired'));
       return;
     }
     if (cleanName.toLowerCase() === 'default') {
-      setCreateNameError('不能使用保留名称 default');
+      setCreateNameError(t('tokens.page.nameReserved'));
       return;
     }
     const exists = data.entryTokens.some(
-      (t) => t.name.trim().toLowerCase() === cleanName.toLowerCase(),
+      (tok) => tok.name.trim().toLowerCase() === cleanName.toLowerCase(),
     );
     if (exists) {
-      setCreateNameError(`令牌 ${cleanName} 已存在`);
+      setCreateNameError(t('tokens.page.nameExists', { name: cleanName }));
       return;
     }
 
@@ -1407,7 +1111,7 @@ export function TokensPage({
         }
       });
       if (!mountedRef.current) return;
-      appToast.success(`已创建 ${cleanName} 令牌`);
+      appToast.success(t('tokens.page.createdToast', { name: cleanName }));
       setRevealed((prev) => ({ ...prev, [cleanName]: true }));
       await loadAll();
       if (!mountedRef.current) return;
@@ -1426,7 +1130,7 @@ export function TokensPage({
       creatingTokenRef.current = false;
       if (!mountedRef.current) return;
       setCreateState('error');
-      appToast.error('创建令牌失败', getErrorMessage(err));
+      appToast.error(t('tokens.page.createFailed'), getErrorMessage(err));
       createTimerRef.current = setTimeout(() => {
         createTimerRef.current = undefined;
         if (mountedRef.current) setCreateState('idle');
@@ -1476,7 +1180,7 @@ export function TokensPage({
       }
     } catch (err: unknown) {
       if (mountedRef.current) {
-        appToast.error('更新色标失败', getErrorMessage(err));
+        appToast.error(t('tokens.page.colorUpdateFailed'), getErrorMessage(err));
       }
     } finally {
       if (mountedRef.current && colorSeq === colorWriteSeqRef.current) {
@@ -1512,14 +1216,14 @@ export function TokensPage({
       if (confirmAction.kind === 'rotate-entry') {
         await runEntryTokenMutation(
           (revision) => rotateToken({ target: 'entry', entryName: confirmAction.name, revision }),
-          `令牌 ${confirmAction.name} 已刷新`,
-          '刷新令牌失败',
+          t('tokens.page.rotatedToast', { name: confirmAction.name }),
+          t('tokens.page.rotateFailed'),
         );
       } else if (confirmAction.kind === 'delete-entry') {
         await runEntryTokenMutation(
           (revision) => deleteEntryToken(confirmAction.name, revision),
-          `已删除令牌 ${confirmAction.name}`,
-          '删除令牌失败',
+          t('tokens.page.deletedToast', { name: confirmAction.name }),
+          t('tokens.page.deleteFailed'),
         );
       }
       setConfirmAction(null);
@@ -1548,7 +1252,7 @@ export function TokensPage({
         status: setupStatus,
         onError: (err) => {
           if (mountedRef.current && reqSeq === openApplySeqRef.current) {
-            appToast.error('预检客户端配置失败', getErrorMessage(err));
+            appToast.error(t('tokens.apply.previewFailed'), getErrorMessage(err));
           }
         },
       });
@@ -1571,11 +1275,13 @@ export function TokensPage({
 
   return (
     <div className="mx-auto w-full max-w-[820px] space-y-4">
-      {/* 客户端接入令牌列表卡片 */}
+      {/* Client entry token list card */}
       <section className="rounded-[10px] border border-border bg-card">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
           <div className="flex items-center gap-2">
-            <span className="text-[0.8125rem] font-semibold text-foreground">客户端接入令牌</span>
+            <span className="text-[0.8125rem] font-semibold text-foreground">
+              {t('tokens.page.cardTitle')}
+            </span>
             <span className="rounded-[5px] bg-secondary px-1.5 py-[1px] text-[0.6875rem] font-medium tabular-nums text-ink-2">
               {data.entryTokens.length}
             </span>
@@ -1592,7 +1298,7 @@ export function TokensPage({
               className="rounded-[7px] px-2.5"
             >
               <ClockCounterClockwise className="size-3.5" />
-              <span>配置快照</span>
+              <span>{t('tokens.page.snapshotsBtn')}</span>
               {snapshots.length > 0 && (
                 <span className="rounded-[5px] bg-secondary px-1 py-[0.5px] text-[0.625rem] tabular-nums text-ink-2">
                   {snapshots.length}
@@ -1601,7 +1307,7 @@ export function TokensPage({
             </Button>
             <Button size="xs" onClick={handleOpenCreateModal} className="rounded-[7px] px-2.5">
               <Plus weight="bold" className="size-3.5" />
-              生成令牌
+              {t('tokens.page.generateBtn')}
             </Button>
           </div>
         </div>
@@ -1611,9 +1317,9 @@ export function TokensPage({
             <div className="flex flex-col items-center justify-center gap-2.5 px-4 py-12 text-center">
               <div className="space-y-1">
                 <p className="text-[0.8125rem] font-medium text-foreground">
-                  尚未创建客户端接入令牌
+                  {t('tokens.page.emptyTitle')}
                 </p>
-                <p className="text-[0.71875rem] text-ink-3">为 AI 客户端创建独立接入令牌</p>
+                <p className="text-[0.71875rem] text-ink-3">{t('tokens.page.emptyDesc')}</p>
               </div>
               <Button
                 size="xs"
@@ -1621,7 +1327,7 @@ export function TokensPage({
                 className="mt-0.5 rounded-[7px] px-2.5"
               >
                 <Plus weight="bold" className="size-3.5" />
-                生成令牌
+                {t('tokens.page.generateBtn')}
               </Button>
             </div>
           ) : (
@@ -1678,7 +1384,7 @@ export function TokensPage({
                         />
                         {isConnected && (
                           <span className="inline-flex shrink-0 items-center rounded-[6px] border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-[1px] text-[0.65625rem] font-medium text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-500/14 dark:text-emerald-300 select-none">
-                            已接入
+                            {t('tokens.apply.connectedBadge')}
                           </span>
                         )}
                       </div>
@@ -1689,13 +1395,17 @@ export function TokensPage({
                             {isRevealed ? entry.token : maskToken(entry.token)}
                           </code>
                           <Tooltip
-                            content={isRevealed ? '隐藏 Token' : '显示 Token'}
+                            content={
+                              isRevealed ? t('tokens.page.hideToken') : t('tokens.page.showToken')
+                            }
                             side="top"
                             sideOffset={5}
                           >
                             <button
                               type="button"
-                              aria-label={isRevealed ? '隐藏 Token' : '显示 Token'}
+                              aria-label={
+                                isRevealed ? t('tokens.page.hideToken') : t('tokens.page.showToken')
+                              }
                               onClick={() =>
                                 setRevealed((prev) => ({
                                   ...prev,
@@ -1713,8 +1423,8 @@ export function TokensPage({
                           </Tooltip>
                           <InlineCopyIconButton
                             value={`Bearer ${entry.token}`}
-                            tip="复制 Bearer Token"
-                            toastText={`已复制 ${entry.name} Bearer Token`}
+                            tip={t('tokens.page.copyBearerTip')}
+                            toastText={t('tokens.page.copiedBearerToast', { name: entry.name })}
                           />
                         </div>
                         {activitySummary && (
@@ -1726,7 +1436,6 @@ export function TokensPage({
                     </div>
                   </div>
 
-                  {/* 右侧操作区：已接入项降级为无框轻文字按钮，未接入保留一键接入 */}
                   <div className="flex shrink-0 items-center gap-1.5">
                     {isConnected && resolvedClientId && setupStatus ? (
                       <>
@@ -1735,7 +1444,7 @@ export function TokensPage({
                           onClick={() => setSnippetToken(entry)}
                           className="inline-flex h-7 items-center rounded-[6px] px-2 text-[0.71875rem] font-medium text-ink-2 transition-colors hover:bg-surface-hover hover:text-foreground cursor-pointer"
                         >
-                          配置片段
+                          {t('tokens.page.snippetBtn')}
                         </button>
                         <button
                           type="button"
@@ -1747,7 +1456,7 @@ export function TokensPage({
                           }
                           className="inline-flex h-7 items-center rounded-[6px] px-2 text-[0.71875rem] font-medium text-ink-2 transition-colors hover:bg-surface-hover hover:text-foreground disabled:opacity-45 cursor-pointer"
                         >
-                          重新接入
+                          {t('tokens.page.reconnectBtn')}
                         </button>
                       </>
                     ) : supportsApply && resolvedClientId && setupStatus ? (
@@ -1764,7 +1473,7 @@ export function TokensPage({
                         className="h-7 rounded-[7px] px-2.5 text-[0.71875rem]"
                       >
                         <PlugsConnected className="size-3.5" />
-                        一键接入
+                        {t('tokens.page.oneClickBtn')}
                       </Button>
                     ) : (
                       <button
@@ -1773,7 +1482,7 @@ export function TokensPage({
                         className="inline-flex h-7 items-center gap-1 rounded-[6px] px-2 text-[0.71875rem] font-medium text-ink-2 transition-colors hover:bg-surface-hover hover:text-foreground cursor-pointer"
                       >
                         <Code className="size-3.5" />
-                        配置片段
+                        {t('tokens.page.snippetBtn')}
                       </button>
                     )}
 
@@ -1800,21 +1509,20 @@ export function TokensPage({
         </div>
       </section>
 
-      {/* 常驻路由规则折叠提示 */}
+      {/* Collapsible persistent routing rules hint */}
       <LazyRoutingRuleSection />
 
-      {/* 新建客户端令牌模态框 */}
+      {/* Create client token modal */}
       <Dialog open={createOpen} onOpenChange={handleCreateDialogOpenChange}>
         <DialogContent className="w-[min(92vw,480px)] max-w-[480px] overflow-visible px-6 py-5">
           <DialogHeader>
-            <DialogTitle>生成客户端令牌</DialogTitle>
+            <DialogTitle>{t('tokens.page.createDialogTitle')}</DialogTitle>
           </DialogHeader>
 
           <div className="w-full space-y-4 pt-0.5">
-            {/* 客户端名称输入框 */}
             <div className="space-y-1.5">
               <Label htmlFor="new-token-client-name" required>
-                客户端名称
+                {t('tokens.page.clientNameLabel')}
               </Label>
               <div className="relative">
                 {selectedPresetMeta && (
@@ -1839,7 +1547,7 @@ export function TokensPage({
                       void handleCreateToken();
                     }
                   }}
-                  placeholder="输入自定义客户端名称，或点选下方图标"
+                  placeholder={t('tokens.page.clientNamePlaceholder')}
                   className={cn(
                     'w-full rounded-[8px]',
                     selectedPresetMeta
@@ -1850,7 +1558,7 @@ export function TokensPage({
                 {selectedPresetMeta && (
                   <button
                     type="button"
-                    aria-label="清除预设客户端并恢复手动输入"
+                    aria-label={t('tokens.page.clearPresetAria')}
                     onClick={handleClearPreset}
                     className="absolute top-1/2 right-1.5 grid size-6 -translate-y-1/2 place-items-center rounded-[6px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-1"
                   >
@@ -1861,20 +1569,23 @@ export function TokensPage({
               <FieldError message={createNameError} />
             </div>
 
-            {/* 客户端十一列网格与 3x3 悬浮浮层 */}
             <div className="space-y-1.5">
-              <Label>客户端</Label>
+              <Label>{t('tokens.page.clientLabel')}</Label>
               <div
                 className="relative grid w-full grid-cols-11 gap-2"
                 role="group"
-                aria-label="客户端图标"
+                aria-label={t('tokens.page.clientIconsAria')}
               >
                 {primaryPresets.map((preset) => {
                   const active = selectedPreset === preset.id;
                   return (
                     <Tooltip
                       key={preset.id}
-                      content={active ? `${preset.name}（再次点击取消）` : preset.name}
+                      content={
+                        active
+                          ? t('tokens.page.presetSelectedTip', { name: preset.name })
+                          : preset.name
+                      }
                       side="top"
                       sideOffset={5}
                     >
@@ -1909,7 +1620,7 @@ export function TokensPage({
                     <button
                       ref={moreBtnRef}
                       type="button"
-                      aria-label="更多客户端"
+                      aria-label={t('tokens.page.moreClientsAria')}
                       aria-expanded={moreOpen}
                       onMouseEnter={openMoreHover}
                       onMouseLeave={closeMoreHover}
@@ -1936,7 +1647,7 @@ export function TokensPage({
                           key="overflow-client-panel"
                           ref={morePanelRef}
                           role="menu"
-                          aria-label="其余客户端"
+                          aria-label={t('tokens.page.otherClientsAria')}
                           onMouseEnter={openMoreHover}
                           onMouseLeave={closeMoreHover}
                           {...getPopoverMotionProps(reduce, Boolean(moreCoords))}
@@ -1991,13 +1702,12 @@ export function TokensPage({
               </div>
             </div>
 
-            {/* 路由色标选择器与实景联动预览 */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <Label>路由色标</Label>
+                <Label>{t('tokens.page.colorLabel')}</Label>
                 <RouteColorPreviewTag
                   color={newColor}
-                  label={displayInputValue.trim() || '客户端预览'}
+                  label={displayInputValue.trim() || t('tokens.page.previewFallback')}
                 />
               </div>
               <RouteColorPicker value={newColor} onChange={setNewColor} />
@@ -2012,24 +1722,24 @@ export function TokensPage({
               onClick={() => handleCreateDialogOpenChange(false)}
               className="rounded-[8px]"
             >
-              取消
+              {t('common.cancel')}
             </Button>
             <StatefulButton
               size="sm"
               state={createState}
-              loadingText="保存中"
-              successText="已保存"
-              errorText="失败"
+              loadingText={t('tokens.page.saving')}
+              successText={t('tokens.page.saved')}
+              errorText={t('tokens.page.failed')}
               onClick={() => void handleCreateToken()}
               className="rounded-[8px] px-4"
             >
-              保存
+              {t('common.save')}
             </StatefulButton>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      {/* 一键接入配置弹窗 */}
+      {/* One-click client setup dialog */}
       {applyTarget && activeApplyStatus && (
         <ClientApplyDialog
           key={applyTarget.openNonce}
@@ -2052,7 +1762,7 @@ export function TokensPage({
         />
       )}
 
-      {/* 配置快照与回退弹窗 */}
+      {/* Config snapshots and rollback dialog */}
       <ClientSnapshotsDialog
         open={snapshotsOpen}
         onOpenChange={setSnapshotsOpen}
@@ -2066,7 +1776,6 @@ export function TokensPage({
         }}
       />
 
-      {/* 刷新 / 删除二次确认弹窗 */}
       <ConfirmDialog
         open={Boolean(confirmAction)}
         onOpenChange={(open) => {
@@ -2074,21 +1783,24 @@ export function TokensPage({
         }}
         title={
           confirmAction?.kind === 'delete-entry'
-            ? `确认删除令牌 · ${confirmAction.name}`
-            : `确认刷新令牌 · ${confirmAction?.name ?? ''}`
+            ? t('tokens.page.confirmDeleteTitle', { name: confirmAction.name })
+            : t('tokens.page.confirmRotateTitle', { name: confirmAction?.name ?? '' })
         }
         description={
           confirmAction?.kind === 'delete-entry'
-            ? '删除后该客户端令牌将立即失效，使用该密钥接入的客户端将被拒绝。'
-            : '刷新后将生成新密钥，原有密钥立即失效，对应客户端需更新配置中的 Bearer Token。'
+            ? t('tokens.page.confirmDeleteDesc')
+            : t('tokens.page.confirmRotateDesc')
         }
-        confirmText={confirmAction?.kind === 'delete-entry' ? '确认删除' : '确认刷新'}
+        confirmText={
+          confirmAction?.kind === 'delete-entry'
+            ? t('tokens.page.confirmDeleteBtn')
+            : t('tokens.page.confirmRotateBtn')
+        }
         busy={confirmBusy}
         destructive={confirmAction?.kind === 'delete-entry'}
         onConfirm={handleConfirmAction}
       />
 
-      {/* 单令牌接入配置片段弹窗 */}
       <Dialog open={Boolean(snippetToken)} onOpenChange={(o) => !o && setSnippetToken(null)}>
         <DialogContent className="w-[min(92vw,38rem)] md:w-[min(calc(100vw-var(--zv-sidebar-width)-2rem),38rem)] max-w-[38rem] max-h-[88dvh] overflow-y-auto px-6 py-5">
           <DialogHeader>
@@ -2102,14 +1814,14 @@ export function TokensPage({
                   size="xs"
                 />
               )}
-              <span>MCP 接入配置 · {snippetToken?.name}</span>
+              <span>{t('tokens.page.snippetDialogTitle', { name: snippetToken?.name ?? '' })}</span>
             </DialogTitle>
             <DialogDescription>
-              默认{' '}
+              {t('tokens.page.snippetDescBefore')}
               <code className="rounded-[5px] bg-secondary px-1 py-0.5 font-mono text-[0.6875rem] text-foreground">
                 /gateway
-              </code>{' '}
-              入口按当前目录自动路由项目 MCP。
+              </code>
+              {t('tokens.page.snippetDescAfter')}
             </DialogDescription>
           </DialogHeader>
           {snippetToken &&
@@ -2127,11 +1839,11 @@ export function TokensPage({
                       title={snippet.title}
                       language={snippet.language}
                       code={snippet.code}
-                      copyNotice={`已复制 ${snippet.title}`}
+                      copyNotice={t('tokens.apply.copiedSnippet', { title: snippet.title })}
                     />
                     {snippet.configPathHint && (
                       <p className="text-[0.6875rem] text-ink-3">
-                        配置文件路径：
+                        {t('tokens.page.configPathLabel')}
                         <code className="font-mono text-ink-2">{snippet.configPathHint}</code>
                       </p>
                     )}

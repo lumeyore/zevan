@@ -18,6 +18,7 @@ import { type UpstreamSavedContext, UpstreamSheet } from '@/components/upstream-
 import { useProjectDetailController } from '@/components/use-project-detail-controller';
 import { deleteProject, type GatewayEvent } from '@/lib/api';
 import { formatTime, getErrorMessage } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
 import { resolveProjectTagStyle } from '@/lib/palette';
 import {
   formatProjectToolsTabLabel,
@@ -38,7 +39,7 @@ export interface ProjectDetailSectionProps {
   onChanged?: () => void;
 }
 
-/** 渲染项目详情页头、三页签切换壳层与关联弹窗 */
+/** Render project detail header, three-tab shell, and associated dialogs */
 export function ProjectDetailSection({
   projectId,
   onBack,
@@ -48,6 +49,7 @@ export function ProjectDetailSection({
   onOpenUpstream,
   onChanged,
 }: ProjectDetailSectionProps) {
+  const { t } = useI18n();
   const reduce = useReducedMotion();
   const { resolved } = useTheme();
   const isDark = resolved === 'dark';
@@ -66,14 +68,16 @@ export function ProjectDetailSection({
           <div className="flex items-center gap-2">
             <Button variant="outline" size="xs" onClick={onBack}>
               <ArrowLeft className="size-3.5" />
-              返回
+              {t('projects.detail.back')}
             </Button>
           </div>
           <section className="flex flex-col items-center justify-center gap-2.5 rounded-[11px] border border-border bg-card py-12 text-center">
-            <p className="text-[0.8125rem] font-medium text-foreground">加载项目详情失败</p>
+            <p className="text-[0.8125rem] font-medium text-foreground">
+              {t('projects.detail.loadFailed')}
+            </p>
             <p className="text-[0.75rem] text-ink-3">{ctrl.detailError}</p>
             <Button size="sm" variant="outline" onClick={() => void ctrl.loadDetail(projectId)}>
-              重试
+              {t('common.retry')}
             </Button>
           </section>
         </div>
@@ -120,7 +124,7 @@ export function ProjectDetailSection({
           variant="underline"
           className="flex min-w-0 flex-1 flex-col"
         >
-          {/* 一体化项目头：返回 + 名称备注 + 根目录 + 紧凑操作组 + 3 分段下划线 Tab */}
+          {/* Unified project header: back + name/note + root path + compact actions + 3 underlined tabs */}
           <header className="border-b border-border bg-card-subtle/30 px-6 pt-4 pb-0">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
@@ -132,7 +136,7 @@ export function ProjectDetailSection({
                   className="h-7 shrink-0 rounded-[7px] px-2 text-[0.71875rem]"
                 >
                   <ArrowLeft className="size-3.5" />
-                  返回
+                  {t('projects.detail.back')}
                 </Button>
                 <span
                   className="size-2.5 shrink-0 rounded-full"
@@ -172,7 +176,7 @@ export function ProjectDetailSection({
                   className="h-7 rounded-[7px] px-2.5 text-[0.71875rem]"
                 >
                   <PencilSimple className="size-3.5" />
-                  编辑
+                  {t('projects.detail.edit')}
                 </Button>
                 <Button
                   type="button"
@@ -182,7 +186,7 @@ export function ProjectDetailSection({
                   className="h-7 rounded-[7px] px-2.5 text-[0.71875rem]"
                 >
                   <Code className="size-3.5" />
-                  独立接入
+                  {t('projects.detail.isolatedAccess')}
                 </Button>
                 <Button
                   type="button"
@@ -192,12 +196,12 @@ export function ProjectDetailSection({
                   className="h-7 rounded-[7px] px-2.5 text-[0.71875rem] text-ink-2 hover:border-destructive/40 hover:text-destructive"
                 >
                   <Trash className="size-3.5" />
-                  删除
+                  {t('projects.detail.delete')}
                 </Button>
               </div>
             </div>
 
-            {/* 单行根目录路径与轻量复制按钮 */}
+            {/* Root directory path and copy button */}
             <div className="mt-2 flex min-w-0 items-center gap-2 text-[0.71875rem]">
               <code
                 title={detail.manifest.root}
@@ -207,7 +211,9 @@ export function ProjectDetailSection({
               </code>
               <button
                 type="button"
-                onClick={() => void ctrl.copyRootPath(detail.manifest.root, '已复制项目根目录')}
+                onClick={() =>
+                  void ctrl.copyRootPath(detail.manifest.root, t('projects.detail.copiedRoot'))
+                }
                 className={cn(
                   'inline-flex h-5 shrink-0 items-center gap-1 rounded-[5px] px-1.5 text-[0.65625rem] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer',
                   ctrl.rootCopied
@@ -216,17 +222,17 @@ export function ProjectDetailSection({
                 )}
               >
                 <CopyStateIcon copied={ctrl.rootCopied} className="size-3" />
-                <span>{ctrl.rootCopied ? '已复制' : '复制'}</span>
+                <span>{ctrl.rootCopied ? t('common.copied') : t('common.copy')}</span>
               </button>
             </div>
 
             <TabsList className="mt-3 w-full gap-4 border-b-0">
               <TabsTrigger value="services" className="min-h-0 py-2 text-[0.78125rem] tabular-nums">
-                专属服务 ({projectUpstreamEntries.length})
+                {t('projects.detail.tabServices', { count: projectUpstreamEntries.length })}
               </TabsTrigger>
               <TabsTrigger value="route" className="min-h-0 py-2 text-[0.78125rem]">
                 <span className="inline-flex items-center gap-1.5">
-                  <span>实时路由</span>
+                  <span>{t('projects.detail.tabRoute')}</span>
                   {ctrl.boundClientIds.size > 0 && (
                     <span
                       aria-hidden="true"
@@ -241,7 +247,7 @@ export function ProjectDetailSection({
             </TabsList>
           </header>
 
-          {/* Tab 1：专属服务（首屏核心） */}
+          {/* Tab 1: Project services (primary view) */}
           <TabsContent value="services" className="mt-0 px-6 py-5">
             <ProjectServicesTab
               projectId={projectId}
@@ -270,9 +276,12 @@ export function ProjectDetailSection({
             />
           </TabsContent>
 
-          {/* Tab 2：实时路由（全宽大舞台） */}
+          {/* Tab 2: Live route topology (full-width stage) */}
           <TabsContent value="route" className="mt-0 space-y-5 px-6 py-5">
-            <SectionErrorBoundary title="实时路由画布" resetKey={detail.id}>
+            <SectionErrorBoundary
+              title={t('projects.detail.routeCanvasErrorTitle')}
+              resetKey={detail.id}
+            >
               <ProjectRouteCanvas
                 key={detail.id}
                 projectId={detail.id}
@@ -292,7 +301,7 @@ export function ProjectDetailSection({
             {detail.onlineSessions.length > 0 && (
               <section className="space-y-2">
                 <div className="text-[0.75rem] font-semibold tabular-nums text-ink-2">
-                  当前绑定会话 ({detail.onlineSessions.length})
+                  {t('projects.detail.boundSessionsTitle', { count: detail.onlineSessions.length })}
                 </div>
                 <div className="divide-y divide-border overflow-hidden rounded-[10px] border border-border bg-card">
                   {detail.onlineSessions.map((s) => (
@@ -318,7 +327,7 @@ export function ProjectDetailSection({
                         </span>
                       </div>
                       <span className="text-[0.71875rem] tabular-nums text-ink-3">
-                        最近活跃 {formatTime(s.lastActiveTs)}
+                        {t('projects.detail.lastActive', { time: formatTime(s.lastActiveTs) })}
                       </span>
                     </div>
                   ))}
@@ -327,7 +336,7 @@ export function ProjectDetailSection({
             )}
           </TabsContent>
 
-          {/* Tab 3：暴露工具（高呼吸感 + 待连接一步引导） */}
+          {/* Tab 3: Exposed tools (spacious layout + pending one-click guide) */}
           <TabsContent value="tools" className="mt-0 space-y-4 px-6 py-5">
             <ProjectToolsTab
               projectId={projectId}
@@ -375,7 +384,7 @@ export function ProjectDetailSection({
         </Tabs>
       </div>
 
-      {/* 右下角非阻塞单工具试运行悬浮卡片 */}
+      {/* Non-blocking single-tool playground card anchored bottom-right */}
       <ToolPlaygroundCard
         open={ctrl.playgroundTool !== null}
         onOpenChange={(open) => {
@@ -395,7 +404,7 @@ export function ProjectDetailSection({
         }}
       />
 
-      {/* 单工具自定义居中轻弹窗 */}
+      {/* Centered single-tool customization dialog */}
       <ToolOverrideDialog
         open={ctrl.overrideTool !== null}
         onOpenChange={(nextOpen) => {
@@ -410,7 +419,7 @@ export function ProjectDetailSection({
         }}
       />
 
-      {/* 统一编辑项目弹窗 */}
+      {/* Unified edit project dialog */}
       <ProjectEditDialog
         open={ctrl.editDialogOpen}
         onOpenChange={ctrl.setEditDialogOpen}
@@ -431,7 +440,7 @@ export function ProjectDetailSection({
         }}
       />
 
-      {/* 独立接入配置弹窗 */}
+      {/* Isolated project access config dialog */}
       <ProjectIsolatedAccessDialog
         open={ctrl.snippetOpen}
         onOpenChange={ctrl.setSnippetOpen}
@@ -442,26 +451,26 @@ export function ProjectDetailSection({
         hasEnabledUpstreams={hasEnabledUpstreams}
       />
 
-      {/* 删除项目二次确认弹窗 */}
+      {/* Delete project confirmation dialog */}
       <ConfirmDialog
         open={ctrl.deleteOpen}
         onOpenChange={ctrl.setDeleteOpen}
-        title={`确认删除项目 ${detail.id}`}
-        description="删除后将关闭关联实例，旧配置自动备份。"
-        confirmText="确认删除"
-        busyText="删除中…"
+        title={t('projects.delete.title', { id: detail.id })}
+        description={t('projects.delete.desc')}
+        confirmText={t('projects.delete.confirm')}
+        busyText={t('projects.delete.busy')}
         busy={ctrl.deletingProject}
         onConfirm={async () => {
           if (ctrl.deletingProject) return;
           ctrl.setDeletingProject(true);
           try {
             await deleteProject(detail.id, detail.revision);
-            appToast.success(`已删除项目 ${detail.id}`);
+            appToast.success(t('projects.delete.deleted', { id: detail.id }));
             ctrl.setDeleteOpen(false);
             onChanged?.();
             onBack();
           } catch (err: unknown) {
-            appToast.error('删除项目失败', getErrorMessage(err));
+            appToast.error(t('projects.delete.failed'), getErrorMessage(err));
           } finally {
             ctrl.setDeletingProject(false);
           }

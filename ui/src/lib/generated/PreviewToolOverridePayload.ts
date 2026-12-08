@@ -2,6 +2,6 @@
 import type { OverrideScopeType } from "./OverrideScopeType";
 
 /**
- * 单工具覆写实时预览与保存共享载荷
+ * Shared payload for previewing and saving a single tool override.
  */
 export type PreviewToolOverridePayload = { scopeType: OverrideScopeType, scopeId?: string | null, aliasSuffix?: string | null, description?: string | null, previewClientId?: string | null, };

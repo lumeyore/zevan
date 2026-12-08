@@ -2,6 +2,6 @@
 import type { ResolvedToolOverride } from "./ResolvedToolOverride";
 
 /**
- * 工具覆写实时预览响应
+ * Response for real-time tool override preview.
  */
 export type PreviewToolOverrideResponse = { valid: boolean, conflict: boolean, error: string | null, effective: ResolvedToolOverride, deltaTokens: number, deltaFromUpstream: number, };

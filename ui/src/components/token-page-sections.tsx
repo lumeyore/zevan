@@ -9,20 +9,18 @@ import { Tooltip } from '@/components/motion/tooltip';
 import type { EntryTokenItem, OverviewResponse, UpstreamSummary } from '@/lib/api';
 import { EASE_OUT } from '@/lib/ease';
 import { formatTime, formatTokensK, normalizeVisibilityClientId } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
+import { formatPlural, translate } from '@/lib/locale-store';
 import { appToast, useCopyFeedback } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
-const LAZY_ROUTING_RULE_SNIPPET = `## Zevan 自动项目路由规则
-- 当当前工作区对应 Zevan 已登记项目，且任务涉及该项目的专属工具或上下文时，先调用 \`zevan__use_project\`（传入目标 \`project\` ID）挂载对应项目；纯常规代码读写或日常问答无需提前挂载。
-- 若客户端将 MCP 工具折叠为延迟加载（Lazy），请先搜索并调用 \`zevan__use_project\`，或直接通过 \`zevan__call_tool\` 按需执行目标工具。`;
-
-/** 遮罩令牌明文展示前七后四 */
+/** Mask token plaintext showing prefix and suffix only. */
 export function maskToken(token: string): string {
   if (token.length <= 12) return '••••••••••••';
   return `${token.slice(0, 7)}••••••••••••${token.slice(-4)}`;
 }
 
-/** 计算单个客户端令牌的最近活跃时间与可见服务摘要 */
+/** Compute last active time and visible services summary for a single client token */
 export function resolveTokenActivitySummary(
   entry: EntryTokenItem,
   resolvedClientId: string | null,
@@ -52,15 +50,26 @@ export function resolveTokenActivitySummary(
       });
   const totalTok = visible.reduce((sum, u) => sum + (u.estimatedTokens ?? 0), 0);
   const parts: string[] = [];
-  if (matched?.online) parts.push('当前在线');
-  else if (matched?.lastSeenAt) parts.push(`最近活跃 ${formatTime(matched.lastSeenAt)}`);
+  if (matched?.online) parts.push(translate('tokens.activity.online'));
+  else if (matched?.lastSeenAt) {
+    parts.push(translate('tokens.activity.lastActive', { time: formatTime(matched.lastSeenAt) }));
+  }
   if (upstreams && upstreams.length > 0) {
-    parts.push(`可见 ${visible.length} 服务 (${formatTokensK(totalTok)})`);
+    parts.push(
+      formatPlural(
+        visible.length,
+        {
+          one: translate('tokens.activity.visibleServicesOne'),
+          other: translate('tokens.activity.visibleServicesOther'),
+        },
+        { tokens: formatTokensK(totalTok) },
+      ),
+    );
   }
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
-/** 渲染内联轻量化复制图标按钮 */
+/** Render compact inline copy icon button. */
 export function InlineCopyIconButton({
   value,
   tip,
@@ -70,10 +79,11 @@ export function InlineCopyIconButton({
   tip: string;
   toastText: string;
 }) {
+  const { t } = useI18n();
   const { copied, copy } = useCopyFeedback();
 
   return (
-    <Tooltip content={copied ? '已复制' : tip} side="top" sideOffset={5}>
+    <Tooltip content={copied ? t('common.copied') : tip} side="top" sideOffset={5}>
       <button
         type="button"
         aria-label={tip}
@@ -91,10 +101,12 @@ export function InlineCopyIconButton({
   );
 }
 
-/** 渲染客户端全局规则折叠片段 */
+/** Render collapsible client global rule snippet section. */
 export function LazyRoutingRuleSection({ defaultOpen = false }: { defaultOpen?: boolean }) {
+  const { t } = useI18n();
   const reduce = useReducedMotion();
   const [open, setOpen] = useState(defaultOpen);
+  const ruleSnippet = t('tokens.lazyRule.snippet');
 
   return (
     <section className="overflow-hidden rounded-[10px] border border-border bg-card-subtle/65">
@@ -122,22 +134,22 @@ export function LazyRoutingRuleSection({ defaultOpen = false }: { defaultOpen?: 
             )}
           />
           <span className="truncate text-[0.78125rem] font-semibold text-foreground">
-            客户端全局规则片段
+            {t('tokens.lazyRule.title')}
           </span>
           <InfoTooltip
-            ariaLabel="客户端全局规则片段说明"
+            ariaLabel={t('tokens.lazyRule.tipAria')}
             side="top"
             stopPropagation
-            content="可选。将片段贴入客户端的全局规则文件，让支持按目录路由的客户端自动切换项目。"
+            content={t('tokens.lazyRule.tip')}
           />
         </div>
         <CopyButton
-          value={LAZY_ROUTING_RULE_SNIPPET}
+          value={ruleSnippet}
           showLabel
-          labels={{ copy: '复制规则', copied: '已复制' }}
+          labels={{ copy: t('tokens.lazyRule.copyRule'), copied: t('common.copied') }}
           onClick={(e) => e.stopPropagation()}
           onKeyDown={(e) => e.stopPropagation()}
-          onCopy={() => appToast.success('已复制客户端全局规则片段')}
+          onCopy={() => appToast.success(t('tokens.lazyRule.copiedToast'))}
           className="h-6 shrink-0 rounded-[6px] border-border bg-card px-2 text-[0.6875rem]"
         />
       </div>
@@ -153,13 +165,13 @@ export function LazyRoutingRuleSection({ defaultOpen = false }: { defaultOpen?: 
           >
             <div className="space-y-2.5 px-3.5 py-3">
               <p className="text-[0.71875rem] leading-relaxed text-ink-2">
-                贴入客户端的全局规则文件，以按目录自动切换项目。
+                {t('tokens.lazyRule.desc')}
               </p>
               <CodeSnippet
-                title="全局规则片段"
+                title={t('tokens.lazyRule.snippetTitle')}
                 language="markdown"
-                code={LAZY_ROUTING_RULE_SNIPPET}
-                copyNotice="已复制客户端全局规则片段"
+                code={ruleSnippet}
+                copyNotice={t('tokens.lazyRule.copiedToast')}
                 maxHeightClassName="max-h-48"
               />
             </div>

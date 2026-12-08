@@ -1,4 +1,4 @@
-//! SQLite 调用审计、筛选分页、项目改名持久化、备份导入与数据版本闸集成测试
+//! Integration tests for SQLite call audit, pagination, project rename persistence, backup import, and schema version guards.
 
 use std::{collections::BTreeMap, fs, net::SocketAddr, time::Duration};
 
@@ -191,7 +191,7 @@ async fn call_logs_filter_and_detail_payload_verification() {
     let base = format!("http://{}", gw.listen_addr);
     let http_client = reqwest::Client::new();
 
-    // 先探测全局与项目上游工具目录
+    // Probe global and project upstream catalogs first
     for scope in ["global", "demo-app"] {
         let probe: Value = http_client
             .post(format!("{base}/api/v1/upstreams/test"))
@@ -206,7 +206,7 @@ async fn call_logs_filter_and_detail_payload_verification() {
         assert_eq!(probe["ok"], true, "probe {scope} failed: {probe}");
     }
 
-    // 全局会话 ZCode 发起携带敏感字段的调用
+    // Global ZCode session invokes a tool with sensitive arguments
     let mut zcode_global = connect_agent(&format!("{base}/gateway"), zcode_token, "zcode")
         .await
         .expect("connect zcode global");
@@ -223,14 +223,14 @@ async fn call_logs_filter_and_detail_payload_verification() {
         .await
         .expect("call echo_secret");
 
-    // 全局会话 ZCode 触发超大 UTF-8 返回体 32 KB 截断
+    // Global ZCode session triggers 32 KiB UTF-8 truncation on an oversized response
     let _ = zcode_global
         .peer()
         .call_tool(CallToolRequestParams::new("memory__big_blob"))
         .await
         .expect("call big_blob");
 
-    // 项目 demo-app 的 Claude Code 触发工具错误 tool_error
+    // Project demo-app Claude Code session triggers a tool_error response
     let mut claude_proj = connect_agent(
         &format!("{base}/gateway?project=demo-app"),
         claude_token,
@@ -244,7 +244,7 @@ async fn call_logs_filter_and_detail_payload_verification() {
         .await
         .expect("call fail_tool");
 
-    // 校验列表接口省略载荷且 5 个筛选条件准确
+    // Verify list endpoint omits payloads and evaluates all 5 filter dimensions accurately
     let list_global: Value = http_client
         .get(format!(
             "{base}/api/v1/calls?project=global&agent=zcode&upstream=memory"
@@ -292,7 +292,7 @@ async fn call_logs_filter_and_detail_payload_verification() {
     assert_eq!(proj_items[0]["tool"], "fail_tool");
     assert_eq!(proj_items[0]["project"], "demo-app");
 
-    // 校验 since 时间范围下限筛选
+    // Verify since lower-bound timestamp filter
     let now_ts = chrono::Utc::now().timestamp();
     let list_recent: Value = http_client
         .get(format!("{base}/api/v1/calls?since={}", now_ts - 3600))
@@ -316,7 +316,7 @@ async fn call_logs_filter_and_detail_payload_verification() {
         .unwrap();
     assert_eq!(list_future["items"].as_array().unwrap().len(), 0);
 
-    // 校验单条详情接口：脱敏 + 截断 + 404 + 鉴权
+    // Verify single call detail endpoint: redaction, truncation, 404, and auth
     let echo_id = global_items
         .iter()
         .find(|i| i["tool"] == "echo_secret")
@@ -381,7 +381,7 @@ async fn call_logs_filter_and_detail_payload_verification() {
     assert!(big_detail["responseBytes"].as_i64().unwrap() > 32 * 1024);
     assert!(big_detail["responseJson"].as_str().unwrap().len() <= 32 * 1024);
 
-    // 关闭 recordCallPayloads 后发起调用，确认载荷不落库
+    // Disabling recordCallPayloads prevents new call payloads from being persisted
     let settings_res: Value = http_client
         .get(format!("{base}/api/v1/settings"))
         .bearer_auth(admin_token)
@@ -444,9 +444,9 @@ async fn call_logs_filter_and_detail_payload_verification() {
     gw.shutdown().await;
 }
 
-// ==================== 拓扑在线态：令牌归并、DELETE 下线与持久订阅 ====================
+// ==================== Project ID validation and rename lifecycle ====================
 
-/// 校验项目 ID 大小写、非法字符拒绝、改名与 409 防护
+/// Verifies project ID case rules, invalid character rejection, rename migration, and 409 guards.
 #[tokio::test]
 async fn project_id_validation_and_rename_lifecycle_verification() {
     let temp_dir = tempfile::tempdir().unwrap();
@@ -478,7 +478,7 @@ async fn project_id_validation_and_rename_lifecycle_verification() {
     let http_client = reqwest::Client::new();
     let root_str = temp_dir.path().to_string_lossy().replace('\\', "/");
 
-    // 创建时拒绝中文与非法字符并返回 400
+    // Reject CJK and invalid project IDs with 400 on creation
     for bad_id in ["项目A", "my app", "bad/id", "bad.id", "global"] {
         let resp = http_client
             .post(format!("{base}/api/v1/projects"))
@@ -494,7 +494,7 @@ async fn project_id_validation_and_rename_lifecycle_verification() {
         );
     }
 
-    // 创建项目并校验大小写冲突拦截
+    // Create project and verify case-insensitive collision rejection
     let create_nova: Value = http_client
         .post(format!("{base}/api/v1/projects"))
         .bearer_auth(admin_token)
@@ -529,7 +529,7 @@ async fn project_id_validation_and_rename_lifecycle_verification() {
     assert_eq!(create_alpha["ok"], true);
     assert_eq!(create_alpha["id"], "My_Proj-1");
 
-    // 写入历史调用与在线长流
+    // Seed historical call records and an active gateway stream
     gw.state
         .store
         .record_call(&zevan_core::NewCallRecord {
@@ -552,7 +552,7 @@ async fn project_id_validation_and_rename_lifecycle_verification() {
         Some("claude-code".into()),
     );
 
-    // 仅改大小写并核对磁盘文件名
+    // Rename changing only letter case and verify on-disk filename
     let rename_case_resp = http_client
         .put(format!("{base}/api/v1/projects/nova"))
         .bearer_auth(admin_token)
@@ -580,7 +580,7 @@ async fn project_id_validation_and_rename_lifecycle_verification() {
         "disk filename must reflect exact case NOVA.json, got: {disk_files:?}"
     );
 
-    // 校验调用日志与在线长流同步迁移
+    // Verify call audit logs and active gateway streams migrate to the new project ID
     let migrated_calls: Value = http_client
         .get(format!("{base}/api/v1/calls"))
         .bearer_auth(admin_token)
@@ -596,7 +596,7 @@ async fn project_id_validation_and_rename_lifecycle_verification() {
         Some("NOVA")
     );
 
-    // 校验新入口可连且旧标识已失效
+    // Verify the new project endpoint connects while the old ID is rejected
     let mut cli_nova = connect_agent(
         &format!("{base}/gateway?project=NOVA"),
         entry_token,
@@ -614,7 +614,7 @@ async fn project_id_validation_and_rename_lifecycle_verification() {
         .unwrap();
     assert_eq!(old_detail.status().as_u16(), 404);
 
-    // 校验改名冲突与非法字符拒绝
+    // Verify rename collisions and invalid characters are rejected
     let conflict_rename = http_client
         .put(format!("{base}/api/v1/projects/My_Proj-1"))
         .bearer_auth(admin_token)
@@ -643,7 +643,7 @@ async fn project_id_validation_and_rename_lifecycle_verification() {
         .unwrap();
     assert_eq!(invalid_rename.status().as_u16(), 400);
 
-    // 校验跨名重命名成功
+    // Verify renaming to a distinct project ID succeeds
     let normal_rename: Value = http_client
         .put(format!("{base}/api/v1/projects/My_Proj-1"))
         .bearer_auth(admin_token)
@@ -679,15 +679,15 @@ async fn project_id_validation_and_rename_lifecycle_verification() {
     gw.shutdown().await;
 }
 
-/// 验证备份导出预检与导入全链路
+/// Verifies end-to-end backup export, preview, and merge/overwrite import.
 #[tokio::test]
 async fn backup_export_preview_and_import_e2e() {
     use std::sync::atomic::Ordering;
 
-    // 初始化隔离数据目录
+    // Initialize isolated data directory
     let temp_dir = tempfile::tempdir().unwrap();
 
-    // 写入标准输入输出哨兵脚本
+    // Write STDIO sentinel script
     let stdio_flag = temp_dir.path().join("backup_stdio_touched.flag");
     let stdio_script = temp_dir.path().join("backup_sentinel_stdio.mjs");
     fs::write(
@@ -699,12 +699,12 @@ async fn backup_export_preview_and_import_e2e() {
     )
     .unwrap();
 
-    // 启动远程模拟上游
+    // Start remote mock upstreams
     let (active_http_addr, active_hits) = start_counting_http_upstream("backup_ping").await;
     let (over_http_addr, over_hits) = start_counting_http_upstream("over_ping").await;
     let (disabled_http_addr, disabled_hits) = start_counting_http_upstream("disabled_ping").await;
 
-    // 分配空闲网关监听端口
+    // Prepare isolated gateway data directory
 
     let data_dir = temp_dir.path().join("data");
     let paths = DataPaths::from_root(data_dir.clone());
@@ -725,7 +725,7 @@ async fn backup_export_preview_and_import_e2e() {
     }];
     fs::write(&paths.config_file, serde_json::to_vec_pretty(&cfg).unwrap()).unwrap();
 
-    // 写入初始全局与项目配置
+    // Seed initial global and project manifests
     let mut init_env = BTreeMap::new();
     init_env.insert(
         "OPENAI_API_KEY".into(),
@@ -817,7 +817,7 @@ async fn backup_export_preview_and_import_e2e() {
     let base = format!("http://{}", gw.listen_addr);
     let http_client = reqwest::Client::new();
 
-    // 校验默认脱敏导出与无令牌边界
+    // Verify default redacted export and token exclusion boundary
     let exp_redacted_resp = http_client
         .get(format!("{base}/api/v1/backup/export"))
         .bearer_auth(admin_token)
@@ -851,7 +851,7 @@ async fn backup_export_preview_and_import_e2e() {
         "http://127.0.0.1:19991/mcp?api_key=<REDACTED>&mode=fast&signature=<REDACTED>"
     );
 
-    // 校验显式不脱敏导出保留原值
+    // Verify explicit unredacted export preserves original values
     let exp_plain: Value = http_client
         .get(format!("{base}/api/v1/backup/export?redact=false"))
         .bearer_auth(admin_token)
@@ -875,7 +875,7 @@ async fn backup_export_preview_and_import_e2e() {
         "http://127.0.0.1:19991/mcp?api_key=url_sec_003&mode=fast&signature=sig_004"
     );
 
-    // 校验非法版本号返回 400
+    // Verify unsupported schemaVersion returns 400
     for endpoint in ["preview", "import"] {
         let bad_resp = http_client
             .post(format!("{base}/api/v1/backup/{endpoint}"))
@@ -894,13 +894,13 @@ async fn backup_export_preview_and_import_e2e() {
         assert_eq!(bad_resp.status().as_u16(), 400);
     }
 
-    // 建立在线客户端监听工具变更通知
+    // Connect an active client to observe tools/list_changed notifications
     let (watcher_client, list_changed_counter) =
         connect_recording_agent(&format!("{base}/gateway"), entry_token, "claude-code")
             .await
             .expect("connect watcher client");
 
-    // 构造混合协议测试导入包
+    // Build a mixed-transport backup import bundle
     let import_bundle = json!({
         "schemaVersion": 1,
         "exportedAt": "2026-11-29T14:00:00Z",
@@ -951,7 +951,7 @@ async fn backup_export_preview_and_import_e2e() {
         }
     });
 
-    // 预检合并模式差异与脱敏计数
+    // Preview merge diff and redacted field count
     let prev_merge: Value = http_client
         .post(format!("{base}/api/v1/backup/preview"))
         .bearer_auth(admin_token)
@@ -971,7 +971,7 @@ async fn backup_export_preview_and_import_e2e() {
     assert_eq!(prev_merge["projects"]["added"], json!(["alpha"]));
     assert_eq!(prev_merge["projects"]["skipped"], json!(["demo"]));
 
-    // 执行合并导入并校验探测与备份
+    // Execute merge import and verify probing and pre-import snapshot
     let imp_merge: Value = http_client
         .post(format!("{base}/api/v1/backup/import"))
         .bearer_auth(admin_token)
@@ -994,7 +994,7 @@ async fn backup_export_preview_and_import_e2e() {
             .exists()
     );
 
-    // 等待新增远程服务异步探测完成
+    // Wait for asynchronous probing of newly added remote upstreams
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         let tools = watcher_client.peer().list_all_tools().await.unwrap();
@@ -1026,7 +1026,7 @@ async fn backup_export_preview_and_import_e2e() {
         "STDIO upstream must never be spawned during backup import"
     );
 
-    // 执行覆盖模式导入并校验保留未提及配置
+    // Execute overwrite import and verify unmentioned items are preserved
     let imp_over: Value = http_client
         .post(format!("{base}/api/v1/backup/import"))
         .bearer_auth(admin_token)
@@ -1042,7 +1042,7 @@ async fn backup_export_preview_and_import_e2e() {
     assert_ne!(bkp_rel_1, bkp_rel_2);
     assert!(data_dir.join(bkp_rel_2).join("global.json").exists());
 
-    // 等待被覆盖启用的远程服务完成探测
+    // Wait for overwritten enabled remote upstream to finish probing
     let deadline2 = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         if over_hits.load(Ordering::SeqCst) >= 1 {
@@ -1055,7 +1055,7 @@ async fn backup_export_preview_and_import_e2e() {
         tokio::time::sleep(Duration::from_millis(60)).await;
     }
 
-    // 校验未提及服务与项目完整保留
+    // Verify unmentioned upstreams and projects remain intact
     let ups_after: Value = http_client
         .get(format!("{base}/api/v1/upstreams"))
         .bearer_auth(admin_token)
@@ -1101,7 +1101,7 @@ async fn backup_export_preview_and_import_e2e() {
     gw.shutdown().await;
 }
 
-/// 端到端校验多值日志筛选、icon 不进 MCP 协议响应、test 接口非法 scope 拦截与端口冲突零误关会话
+/// Verifies multi-value call filters, icon MCP isolation, invalid test scope guard, and port-conflict safety.
 #[tokio::test]
 async fn e2e_v021_calls_multifilter_icon_boundary_test_scope_and_port_conflict_safety() {
     let mock_http_addr = start_mock_http_upstream().await;
@@ -1173,7 +1173,7 @@ async fn e2e_v021_calls_multifilter_icon_boundary_test_scope_and_port_conflict_s
     let base = format!("http://127.0.0.1:{}", gw.listen_addr.port());
     let http_client = reqwest::Client::new();
 
-    // 等待启动探测落盘目录
+    // Wait for startup probe to persist tool catalog
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         let detail: Value = http_client
@@ -1196,7 +1196,7 @@ async fn e2e_v021_calls_multifilter_icon_boundary_test_scope_and_port_conflict_s
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    // 校验 icon 落盘且绝不进入 MCP tools/list 协议响应
+    // Verify icon persists on disk and never leaks into MCP tools/list responses
     let disk_global = fs::read_to_string(&paths.global_file).unwrap();
     assert!(disk_global.contains("\"icon\": \"database\""));
 
@@ -1219,7 +1219,7 @@ async fn e2e_v021_calls_multifilter_icon_boundary_test_scope_and_port_conflict_s
         "display-only icon value leaked into MCP response: {serialized_tools}"
     );
 
-    // 校验端口冲突二次启动失败不误关当前运行实例的活跃会话
+    // Verify a failed port-conflict second launch never closes active sessions of the running instance
     let active_before = gw.state.store.list_recent_sessions(10).unwrap();
     assert!(
         active_before.iter().any(|s| s.ended_at.is_none()),
@@ -1263,7 +1263,7 @@ async fn e2e_v021_calls_multifilter_icon_boundary_test_scope_and_port_conflict_s
         "port conflict startup failure must not close active sessions of running instance"
     );
 
-    // 校验 POST /api/v1/upstreams/test 拦截非法 scope 且不污染 catalog
+    // Verify POST /api/v1/upstreams/test rejects invalid scopes without polluting catalog
     for bad_scope in ["", "../bad"] {
         let bad_resp = http_client
             .post(format!("{base}/api/v1/upstreams/test"))
@@ -1282,7 +1282,7 @@ async fn e2e_v021_calls_multifilter_icon_boundary_test_scope_and_port_conflict_s
         assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
     }
 
-    // 写入多项目多客户端调用记录，校验 GET /api/v1/calls 多值组合筛选
+    // Insert multi-project multi-client calls to verify GET /api/v1/calls multi-value filters
     for (project, agent, tool) in [
         ("alpha", "claude-code", "t-alpha-claude"),
         ("", "cursor", "t-global-cursor"),
@@ -1329,7 +1329,7 @@ async fn e2e_v021_calls_multifilter_icon_boundary_test_scope_and_port_conflict_s
     gw.shutdown().await;
 }
 
-/// 校验 T-06：高版本配置与高版本数据库可只读启动运行，所有保存接口返回 CONFIG_NEWER_VERSION 且文件不变
+/// Verifies newer config and DB schema versions run read-only and return `CONFIG_NEWER_VERSION` without modifying disk.
 #[tokio::test]
 async fn t06_newer_config_and_db_versions_run_gateway_readonly_and_return_config_newer_version() {
     let dir = tempfile::tempdir().unwrap();
@@ -1351,7 +1351,7 @@ async fn t06_newer_config_and_db_versions_run_gateway_readonly_and_return_config
     let frozen_cfg_bytes = serde_json::to_vec_pretty(&cfg_val).unwrap();
     fs::write(&paths.config_file, &frozen_cfg_bytes).unwrap();
 
-    // 预先创建数据库并抬高 user_version 到 99
+    // Pre-create DB and bump user_version to 99
     {
         let _store = zevan_core::ZevanStore::open(&paths.db_file).unwrap();
     }
@@ -1373,7 +1373,7 @@ async fn t06_newer_config_and_db_versions_run_gateway_readonly_and_return_config
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
     let base_url = format!("http://{}", gw.listen_addr);
 
-    // 网关与管理台只读接口正常响应，并透出版本只读保护提示
+    // Read-only gateway and admin endpoints respond normally and expose read-only version notices
     let ov_resp = http
         .get(format!("{base_url}/api/v1/overview"))
         .bearer_auth(&admin_token)
@@ -1390,7 +1390,7 @@ async fn t06_newer_config_and_db_versions_run_gateway_readonly_and_return_config
         "expected both config and db compatibility notices, got: {notices:?}"
     );
 
-    // 保存设置与新建项目均返回 CONFIG_NEWER_VERSION
+    // Saving settings and creating projects both return CONFIG_NEWER_VERSION
     let put_resp = http
         .put(format!("{base_url}/api/v1/settings"))
         .bearer_auth(&admin_token)
@@ -1421,7 +1421,7 @@ async fn t06_newer_config_and_db_versions_run_gateway_readonly_and_return_config
 
     gw.shutdown().await;
 
-    // 验证配置文件字节与数据库 user_version 均未被改写
+    // Verify config file bytes and DB user_version remain completely unchanged
     assert_eq!(fs::read(&paths.config_file).unwrap(), frozen_cfg_bytes);
     let inspect = rusqlite::Connection::open(&paths.db_file).unwrap();
     let db_ver: i64 = inspect

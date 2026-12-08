@@ -34,26 +34,27 @@ import {
   UpstreamIconGlyph,
 } from '@/components/upstream-icon';
 import { type DismissReason, useDismiss } from '@/lib/hooks/use-dismiss';
+import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 
 export interface UpstreamIconPickerPanelProps {
-  // 当前选中图标标识，空值表示未选择
+  // Currently selected icon identifier; empty means unselected
   selectedId?: string | null;
-  // 选中图标回调
+  // Icon selection callback
   onSelect: (id: string) => void;
-  // 当前激活分类
+  // Currently active category
   category: UpstreamIconCategory | 'all';
-  // 分类切换回调
+  // Category change callback
   onCategoryChange: (next: UpstreamIconCategory | 'all') => void;
-  // 搜索关键词
+  // Search keyword
   search: string;
-  // 搜索变更回调
+  // Search change callback
   onSearchChange: (next: string) => void;
-  // 搜索输入框引用
+  // Search input element ref
   searchInputRef?: RefObject<HTMLInputElement | null>;
 }
 
-/** 渲染 32 枚 4 分类单色语义图标选择面板内核 */
+/** Render core 32-icon, 4-category monochrome semantic icon picker panel */
 export function UpstreamIconPickerPanel({
   selectedId,
   onSelect,
@@ -63,18 +64,18 @@ export function UpstreamIconPickerPanel({
   onSearchChange,
   searchInputRef,
 }: UpstreamIconPickerPanelProps) {
+  const { locale, t } = useI18n();
   const activeId = useMemo(
     () => (selectedId?.trim() ? resolveUpstreamIconMeta(selectedId).id : null),
     [selectedId],
   );
   const filteredList = useMemo(
-    () => filterUpstreamIconCatalog(category, search),
-    [category, search],
+    () => filterUpstreamIconCatalog(category, search, locale),
+    [category, search, locale],
   );
 
   return (
     <div className="flex flex-col gap-2.5">
-      {/* 搜索框与四分类分段筛选 */}
       <div className="flex flex-col gap-2">
         <div className="relative">
           <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-2 size-4 text-ink-3" />
@@ -82,14 +83,14 @@ export function UpstreamIconPickerPanel({
             ref={searchInputRef}
             value={search}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="搜索图标名称，如 数据库、终端、桥接…"
-            aria-label="搜索服务图标"
+            placeholder={t('icons.picker.searchPlaceholder')}
+            aria-label={t('icons.picker.searchAria')}
             className={cn('bg-card pl-8', search && 'pr-7')}
           />
           {search && (
             <button
               type="button"
-              aria-label="清空图标搜索"
+              aria-label={t('icons.picker.clearSearchAria')}
               onClick={() => onSearchChange('')}
               className="absolute right-1.5 top-1.5 inline-flex size-5 items-center justify-center rounded-[5px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-1.5"
             >
@@ -100,7 +101,7 @@ export function UpstreamIconPickerPanel({
 
         <div
           role="tablist"
-          aria-label="图标分类"
+          aria-label={t('icons.picker.categoriesAria')}
           className="flex flex-wrap gap-1 rounded-[8px] border border-border bg-card-subtle p-0.5"
         >
           <button
@@ -115,7 +116,7 @@ export function UpstreamIconPickerPanel({
                 : 'font-medium text-ink-2 hover:text-foreground',
             )}
           >
-            全部 ({UPSTREAM_ICON_CATALOG.length})
+            {t('icons.picker.allCount', { count: UPSTREAM_ICON_CATALOG.length })}
           </button>
           {UPSTREAM_ICON_CATEGORIES.map((cat) => (
             <button
@@ -131,26 +132,26 @@ export function UpstreamIconPickerPanel({
                   : 'font-medium text-ink-2 hover:text-foreground',
               )}
             >
-              {cat.label}
+              {t(cat.labelKey)}
             </button>
           ))}
         </div>
       </div>
 
-      {/* 32 枚图标 8 列网格 */}
       <div className="grid max-h-[min(56vh,360px)] grid-cols-4 gap-1.5 overflow-y-auto p-0.5 sm:max-h-none sm:grid-cols-8 sm:overflow-visible">
         {filteredList.length === 0 ? (
           <div className="col-span-full py-8 text-center text-[0.75rem] text-ink-3">
-            未找到匹配图标
+            {t('icons.picker.empty')}
           </div>
         ) : (
           filteredList.map((item) => {
             const picked = activeId !== null && activeId === item.id;
+            const label = t(item.nameKey);
             return (
               <button
                 key={item.id}
                 type="button"
-                title={item.name}
+                title={label}
                 aria-pressed={picked}
                 onClick={() => onSelect(item.id)}
                 className={cn(
@@ -161,9 +162,7 @@ export function UpstreamIconPickerPanel({
                 )}
               >
                 <UpstreamIconGlyph icon={item.id} className="size-[18px]" />
-                <span className="max-w-full truncate text-[0.625rem] leading-tight">
-                  {item.name}
-                </span>
+                <span className="max-w-full truncate text-[0.625rem] leading-tight">{label}</span>
               </button>
             );
           })
@@ -174,21 +173,21 @@ export function UpstreamIconPickerPanel({
 }
 
 export interface IconPickerPopoverProps {
-  // 浮层开启状态
+  // Popover open state
   open: boolean;
-  // 状态变更回调
+  // Open state change callback
   onOpenChange: (open: boolean) => void;
-  // 锚点元素引用
+  // Anchor element ref
   anchorRef: RefObject<HTMLElement | null>;
-  // 当前已选图标标识
+  // Currently selected icon identifier
   value?: string | null;
-  // 允许未选态与清空回未选态
+  // Allow empty selection and clearing back to unselected
   allowEmpty?: boolean;
-  // 选定图标回调
+  // Icon confirmed callback
   onSelect: (nextIcon: string | undefined) => void;
 }
 
-/** 渲染锚定于触发按钮的轻量图标选择浮层 */
+/** Render lightweight icon picker popover anchored to trigger button */
 export function IconPickerPopover({
   open,
   onOpenChange,
@@ -197,6 +196,7 @@ export function IconPickerPopover({
   allowEmpty = false,
   onSelect,
 }: IconPickerPopoverProps) {
+  const { t } = useI18n();
   const reduce = useReducedMotion();
   const [category, setCategory] = useState<UpstreamIconCategory | 'all'>('all');
   const [search, setSearch] = useState('');
@@ -219,7 +219,7 @@ export function IconPickerPopover({
     setSearch('');
   }, [open]);
 
-  // 追踪锚点位置并防裁切溢出视口
+  // Track anchor position and clamp within viewport bounds
   useLayoutEffect(() => {
     if (!open) return;
     const referenceEl = anchorRef.current;
@@ -256,13 +256,13 @@ export function IconPickerPopover({
     [anchorRef, onOpenChange],
   );
 
-  // 接入全局层栈以协同 Drawer 焦点陷阱与 Escape 键
+  // Register with global layer stack to coordinate Drawer focus trap and Escape key
   useDismiss(open, handleDismiss, panelRef, {
     behavior: 'consume',
     ignore: (target) => Boolean(anchorRef.current?.contains(target)),
   });
 
-  // 定位完成后自动聚焦搜索框
+  // Auto-focus search input once positioned
   useEffect(() => {
     if (!open || !coords || focusedOnOpenRef.current) return;
     focusedOnOpenRef.current = true;
@@ -292,7 +292,7 @@ export function IconPickerPopover({
           key="icon-picker-popover"
           ref={panelRef}
           role="dialog"
-          aria-label="选择服务图标"
+          aria-label={t('icons.picker.dialogTitle')}
           initial={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.97 }}
           animate={
             coords
@@ -320,7 +320,7 @@ export function IconPickerPopover({
           }}
           className="z-[55] w-[min(34rem,calc(100vw-24px))] space-y-2.5 rounded-[10px] border border-border-strong bg-popover p-3.5 text-popover-foreground shadow-[0_16px_40px_-10px_rgba(15,23,42,0.22),0_0_0_1px_rgba(15,23,42,0.04)] dark:shadow-[0_20px_48px_-10px_rgba(0,0,0,0.68),0_0_0_1px_rgba(255,255,255,0.06)]"
         >
-          {/* 浮层顶栏当前图标预览与快捷重置 */}
+          {/* Popover header preview of active icon and quick reset */}
           <div className="flex items-center justify-between gap-2 border-b border-border pb-2.5">
             <div className="flex min-w-0 items-center gap-2">
               {isEmptyState ? (
@@ -335,10 +335,12 @@ export function IconPickerPopover({
               )}
               <div className="flex min-w-0 items-baseline gap-1.5">
                 <span className="truncate text-[0.78125rem] font-semibold text-foreground">
-                  {isEmptyState ? '未选择图标' : currentMeta.name}
+                  {isEmptyState ? t('icons.picker.noneSelected') : t(currentMeta.nameKey)}
                 </span>
                 <span className="shrink-0 text-[0.6875rem] text-ink-3">
-                  {isEmptyState ? '保存时使用默认图标' : currentMeta.categoryLabel}
+                  {isEmptyState
+                    ? t('icons.picker.defaultOnSaveHint')
+                    : t(currentMeta.categoryLabelKey)}
                 </span>
               </div>
             </div>
@@ -351,11 +353,11 @@ export function IconPickerPopover({
                 onClick={handleClearIcon}
                 className="h-6 rounded-[6px] px-2 text-[0.6875rem] text-ink-2 hover:text-foreground"
               >
-                {allowEmpty ? '清空图标' : '恢复默认'}
+                {allowEmpty ? t('icons.picker.clearIcon') : t('common.resetDefault')}
               </Button>
               <button
                 type="button"
-                aria-label="关闭图标选择器"
+                aria-label={t('icons.picker.closeAria')}
                 onClick={() => {
                   anchorRef.current?.focus({ preventScroll: true });
                   onOpenChange(false);
@@ -384,21 +386,21 @@ export function IconPickerPopover({
 }
 
 export interface IconPickerDialogProps {
-  // 弹窗开启状态
+  // Dialog open state
   open: boolean;
-  // 状态变更回调
+  // Open state change callback
   onOpenChange: (open: boolean) => void;
-  // 当前目标服务名
+  // Target service name
   serviceName?: string;
-  // 当前已选图标标识
+  // Currently selected icon identifier
   value?: string | null;
-  // 保存提交中状态
+  // Pending save state
   saving?: boolean;
-  // 确认保存回调
+  // Confirm save callback
   onSave: (nextIcon: string | undefined) => void | Promise<void>;
 }
 
-/** 渲染 32 枚 4 分类单色语义图标选择弹窗 */
+/** Render 32-icon, 4-category monochrome semantic icon picker dialog */
 export function IconPickerDialog({
   open,
   onOpenChange,
@@ -407,6 +409,7 @@ export function IconPickerDialog({
   saving = false,
   onSave,
 }: IconPickerDialogProps) {
+  const { t } = useI18n();
   const [draftId, setDraftId] = useState<string>(DEFAULT_UPSTREAM_ICON_ID);
   const [category, setCategory] = useState<UpstreamIconCategory | 'all'>('all');
   const [search, setSearch] = useState('');
@@ -440,7 +443,7 @@ export function IconPickerDialog({
             <UpstreamIcon icon={currentMeta.id} size="md" className="text-foreground" />
             <div className="min-w-0">
               <DialogTitle className="flex items-center gap-1.5 truncate text-[0.875rem] font-semibold text-foreground">
-                <span>选择服务图标</span>
+                <span>{t('icons.picker.dialogTitle')}</span>
                 {serviceName?.trim() && (
                   <>
                     <span className="text-ink-3">·</span>
@@ -451,7 +454,10 @@ export function IconPickerDialog({
                 )}
               </DialogTitle>
               <DialogDescription className="mt-0.5 text-[0.71875rem] text-ink-3">
-                当前选中：{currentMeta.name}（{currentMeta.categoryLabel}）
+                {t('icons.picker.currentSelected', {
+                  name: t(currentMeta.nameKey),
+                  category: t(currentMeta.categoryLabelKey),
+                })}
               </DialogDescription>
             </div>
           </div>
@@ -466,7 +472,6 @@ export function IconPickerDialog({
           onSearchChange={setSearch}
         />
 
-        {/* 底栏恢复默认与确认 */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
           <Button
             type="button"
@@ -476,7 +481,7 @@ export function IconPickerDialog({
             onClick={() => setDraftId(DEFAULT_UPSTREAM_ICON_ID)}
             className="h-7 rounded-[7px] px-2.5 text-[0.75rem] text-ink-2 hover:text-foreground"
           >
-            恢复默认（协议桥接）
+            {t('icons.picker.resetToBridge', { name: t('icons.item.bridge.name') })}
           </Button>
           <div className="flex items-center gap-2">
             <Button
@@ -487,7 +492,7 @@ export function IconPickerDialog({
               onClick={() => onOpenChange(false)}
               className="h-7 rounded-[7px] px-3 text-[0.75rem]"
             >
-              取消
+              {t('common.cancel')}
             </Button>
             <Button
               type="button"
@@ -496,7 +501,7 @@ export function IconPickerDialog({
               onClick={() => void handleConfirmSave()}
               className="h-7 rounded-[7px] px-3.5 text-[0.75rem]"
             >
-              {saving ? '保存中…' : '保存'}
+              {saving ? t('icons.picker.saving') : t('common.save')}
             </Button>
           </div>
         </div>

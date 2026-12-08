@@ -684,7 +684,7 @@ export function TabsContent({
       id={id}
       role="tabpanel"
       aria-labelledby={labelledBy}
-      // biome-ignore lint/a11y/noNoninteractiveTabindex: WAI-ARIA tabpanel 保留键盘可达焦点
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: preserve keyboard-reachable focus for WAI-ARIA tabpanel
       tabIndex={0}
       key={value}
       className={cn(

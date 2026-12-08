@@ -1,7 +1,7 @@
 import type { OverviewResponse, TransportKind, UpstreamHealth, UpstreamStatus } from '@/lib/api';
 import { isTrueOfflineRemoteUpstream } from '@/lib/upstream-health';
 
-/** 归一化活跃项目 ID 集合 */
+/** Normalize the set of active project IDs */
 export function buildActiveProjectIdSet(activeProjectIds?: readonly string[] | null): Set<string> {
   const set = new Set<string>();
   for (const id of activeProjectIds ?? []) {
@@ -13,7 +13,7 @@ export function buildActiveProjectIdSet(activeProjectIds?: readonly string[] | n
   return set;
 }
 
-/** 判断作用域是否在告警范围 */
+/** Check whether a scope falls within active alert coverage */
 export function isInActiveAlertScope(
   scope: string,
   activeProjectIds: ReadonlySet<string>,
@@ -22,7 +22,7 @@ export function isInActiveAlertScope(
   return normalized === 'global' || activeProjectIds.has(normalized);
 }
 
-/** 过滤总览待处理项至活跃作用域 */
+/** Filter pending overview items to active scopes */
 export function filterActiveOverviewPending(
   pending?: OverviewResponse['pending'] | null,
   activeProjectIds?: readonly string[] | null,
@@ -41,7 +41,7 @@ export function filterActiveOverviewPending(
   };
 }
 
-/** 统计活跃作用域内的真实异常告警数（不含待连接按需服务） */
+/** Count genuine fault alerts in active scopes, excluding on-demand pending services */
 export function countActiveOverviewPending(
   pending?: OverviewResponse['pending'] | null,
   activeProjectIds?: readonly string[] | null,
@@ -56,7 +56,7 @@ export function countActiveOverviewPending(
   );
 }
 
-/** 统计活跃作用域内真实离线远程服务数 */
+/** Count genuinely offline remote services in active scopes */
 export function countActiveOfflineRemoteUpstreams(
   items: ReadonlyArray<{
     scope: string;

@@ -1,15 +1,23 @@
-import type { ManagedRuntimeKind, OverrideSource, SleepPolicy, TransportKind } from '@/lib/api';
+import type {
+  ManagedRuntimeKind,
+  OverrideSource,
+  ResolvedLanguage,
+  SleepPolicy,
+  TransportKind,
+} from '@/lib/api';
+import { formatLocalizedNumber } from '@/lib/locale-core';
+import { formatPlural, getActiveLocale, translate, translateForLocale } from '@/lib/locale-store';
 
 export const TOOL_TOKEN_WARN_THRESHOLD = 1000;
 export const SERVICE_TOKEN_WARN_THRESHOLD = 8000;
 export const TOTAL_TOKEN_WARN_THRESHOLD = 30000;
 
 /**
- * 全站统一 Token 估算格式化函数，恒定输出 `k` 缩写
+ * Unified token estimate formatter that always outputs `k` units
  * - `count <= 0` → `~0k`
- * - `1 <= count < 1000` → 两位小数加 `k`，`< 10` 至少 `~0.01k`
- * - `1000 <= count < 100000` → 一位小数加 `k`
- * - `count >= 100000` → 取整加 `k`
+ * - `1 <= count < 1000` → two decimals with `k` (`< 10` floors to `~0.01k`)
+ * - `1000 <= count < 100000` → one decimal with `k`
+ * - `count >= 100000` → rounded integer with `k`
  */
 export function formatTokensK(count: number): string {
   if (!Number.isFinite(count) || count <= 0) {
@@ -32,7 +40,7 @@ export function formatTokensK(count: number): string {
   return `~${Math.round(count / 1000)}k`;
 }
 
-/** 格式化带正负号的 Token 增量估算 */
+/** Format signed token delta estimate */
 export function formatTokensDeltaK(delta: number): string {
   if (!Number.isFinite(delta) || delta === 0) {
     return '~0k';
@@ -41,21 +49,37 @@ export function formatTokensDeltaK(delta: number): string {
   return `${sign}${formatTokensK(Math.abs(delta))}`;
 }
 
-/** 格式化工具描述精简节省的 Token 估算 */
-export function formatTokensSavedK(saved: number): string {
+/** Formats saved token estimate for tool description trimming. */
+export function formatTokensSavedK(saved: number, locale?: ResolvedLanguage): string {
   if (!Number.isFinite(saved) || saved === 0) {
-    return '无变化';
+    return translateForLocale('format.tokensNoChange', undefined, locale);
   }
   if (saved > 0) {
-    return `省 ${formatTokensK(saved)}`;
+    return translateForLocale('format.tokensSaved', { amount: formatTokensK(saved) }, locale);
   }
-  return `增 ${formatTokensK(Math.abs(saved))}`;
+  return translateForLocale(
+    'format.tokensIncreased',
+    { amount: formatTokensK(Math.abs(saved)) },
+    locale,
+  );
 }
 
-/** 生成悬停提示用的精确估算说明 */
-export function formatTokensTooltip(count: number, prefix = '估算约'): string {
+/** Build tooltip copy with compact k abbreviation and localized exact integer count. */
+export function formatTokensTooltip(
+  count: number,
+  prefix?: string,
+  locale?: ResolvedLanguage,
+): string {
   const safe = Number.isFinite(count) && count > 0 ? Math.round(count) : 0;
-  return `${prefix} ${formatTokensK(safe)}（${safe.toLocaleString('en-US')}），实际消耗因模型分词器略有差异`;
+  const resolvedLocale = locale ?? getActiveLocale();
+  const formatted = formatLocalizedNumber(safe, resolvedLocale);
+  const resolvedPrefix =
+    prefix ?? translateForLocale('format.tokensDefaultPrefix', undefined, resolvedLocale);
+  return translateForLocale(
+    'format.tokensTooltip',
+    { prefix: resolvedPrefix, compact: formatTokensK(safe), exact: formatted },
+    resolvedLocale,
+  );
 }
 
 export const TOTAL_MEMORY_WARN_BYTES = 256 * 1024 * 1024;
@@ -66,7 +90,7 @@ export const PROCESS_MEMORY_HIGH_BYTES = 256 * 1024 * 1024;
 export type MemoryUsageLevel = 'unknown' | 'normal' | 'warn' | 'high';
 export type MemoryUsageScope = 'total' | 'process';
 
-/** 按总内存或单进程阈值计算内存色阶档位 */
+/** Compute memory severity tier against total or per-process thresholds */
 export function resolveMemoryUsageLevel(
   bytes?: number | null,
   scope: MemoryUsageScope = 'total',
@@ -79,7 +103,7 @@ export function resolveMemoryUsageLevel(
   return 'normal';
 }
 
-/** 格式化内存占用字节数 */
+/** Format memory usage byte count */
 export function formatMemoryBytes(bytes?: number | null): string {
   if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return '—';
   if (bytes === 0) return '0 MB';
@@ -88,48 +112,67 @@ export function formatMemoryBytes(bytes?: number | null): string {
   return `${Math.round(mb)} MB`;
 }
 
-/** 格式化休眠策略与空闲超时短文案 */
-export function formatSleepPolicyLabel(policy?: SleepPolicy | null, idleSleepSec?: number): string {
+/** Formats sleep policy and idle timeout short label. */
+export function formatSleepPolicyLabel(
+  policy?: SleepPolicy | null,
+  idleSleepSec?: number,
+  locale?: ResolvedLanguage,
+): string {
   switch (policy) {
     case 'always_on':
-      return '常驻运行';
+      return translateForLocale('format.sleepPolicy.alwaysOn', undefined, locale);
     case 'manual':
-      return '手动启停';
+      return translateForLocale('format.sleepPolicy.manual', undefined, locale);
     default: {
       const sec = idleSleepSec ?? 600;
-      if (sec <= 0) return '按需 · 不自动休眠';
+      if (sec <= 0)
+        return translateForLocale('format.sleepPolicy.onDemandNever', undefined, locale);
       if (sec >= 60) {
-        return `按需 · ${Math.round(sec / 60)}m`;
+        return translateForLocale(
+          'format.sleepPolicy.onDemandMinutes',
+          { minutes: Math.round(sec / 60) },
+          locale,
+        );
       }
-      return `按需 · ${sec}s`;
+      return translateForLocale('format.sleepPolicy.onDemandSeconds', { seconds: sec }, locale);
     }
   }
 }
 
-/** 格式化托管运行方式中文标签 */
-export function formatManagedRuntimeLabel(runtime?: ManagedRuntimeKind | null): string {
+/** Formats managed runtime kind display label. */
+export function formatManagedRuntimeLabel(
+  runtime?: ManagedRuntimeKind | null,
+  locale?: ResolvedLanguage,
+): string {
   switch (runtime) {
     case 'binary':
-      return '本地程序';
+      return translateForLocale('format.runtime.binary', undefined, locale);
     case 'python':
-      return 'Python 托管';
+      return translateForLocale('format.runtime.python', undefined, locale);
     case 'node':
-      return 'Node 托管';
+      return translateForLocale('format.runtime.node', undefined, locale);
     case 'docker':
-      return 'Docker 托管';
+      return translateForLocale('format.runtime.docker', undefined, locale);
     default:
-      return '托管进程';
+      return translateForLocale('format.runtime.default', undefined, locale);
   }
 }
 
-/** 格式化工具自定义来源展示文案 */
-export function formatOverrideSourceLabel(source?: OverrideSource): string {
-  if (source === 'client') return '客户端自定义';
-  if (source === 'default') return '默认自定义';
-  return '已自定义';
+/** Formats tool override source display label. */
+export function formatOverrideSourceLabel(
+  source?: OverrideSource,
+  locale?: ResolvedLanguage,
+): string {
+  if (source === 'client') {
+    return translateForLocale('format.overrideSource.client', undefined, locale);
+  }
+  if (source === 'default') {
+    return translateForLocale('format.overrideSource.default', undefined, locale);
+  }
+  return translateForLocale('format.overrideSource.custom', undefined, locale);
 }
 
-/** 校验带保留名限制的作用域标识 */
+/** Validates a scoped identifier against length, character, and reserved-name rules. */
 function validateScopedIdentifier(
   raw: string,
   label: string,
@@ -137,58 +180,59 @@ function validateScopedIdentifier(
 ): string | null {
   const value = raw.trim();
   if (!value) {
-    return `请输入${label}`;
+    return translate('format.validate.required', { label });
   }
   if (value.length > 64) {
-    return `${label}长度必须在 1 到 64 个字符之间`;
+    return translate('format.validate.lengthRange', { label });
   }
   if (!/^[A-Za-z0-9_-]+$/.test(value)) {
     return invalidCharsMessage;
   }
   const lower = value.toLowerCase();
   if (lower === 'global' || lower === '__global__') {
-    return `${label} 不能使用保留名称 ${lower}`;
+    return translate('format.validate.reservedName', { label, name: lower });
   }
   return null;
 }
 
-/** 校验工具别名后缀，匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` */
+/** Validates a tool alias suffix matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`. */
 export function validateToolAliasSuffix(raw: string): string | null {
   const value = raw.trim();
   if (!value) return null;
   if (value.length > 64) {
-    return '工具别名后缀长度必须在 1 到 64 个字符之间';
+    return translate('format.validate.aliasLength');
   }
   if (!/^[A-Za-z0-9]/.test(value)) {
-    return '工具别名后缀必须以英文字母或数字开头';
+    return translate('format.validate.aliasStart');
   }
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value)) {
-    return '工具别名后缀仅允许英文字母、数字、.、_ 和 -';
+    return translate('format.validate.aliasChars');
   }
   return null;
 }
 
 export { getUpstreamStatusMeta, type UpstreamStatusMeta } from '@/lib/upstream-health';
 
-export function formatTime(ts?: number | null): string {
+/** Format a Unix timestamp in seconds using the active UI locale. */
+export function formatTime(ts?: number | null, locale?: ResolvedLanguage): string {
   if (!ts) return '—';
-  return new Date(ts * 1000).toLocaleString('zh-CN', {
+  return new Date(ts * 1000).toLocaleString(locale ?? getActiveLocale(), {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
-    hour12: false,
+    hourCycle: 'h23',
   });
 }
 
 /**
- * 将毫秒耗时格式化为自适应时间单位
- * - 非有限值或空值显示为 `—`，负数钳制为 `0 ms`
- * - `< 1000 ms` 显示整数毫秒，四舍五入达 `1000 ms` 进位为 `1.00 s`
- * - `1000 ms <= ms < 60_000 ms` 显示 2 位小数秒，四舍五入达 `60.00 s` 进位为 `1m 0s`
- * - `60_000 ms <= ms < 3_600_000 ms` 显示分秒，达 60 分钟进位至小时
- * - `>= 3_600_000 ms` 显示时分秒
+ * Format millisecond duration with adaptive units
+ * - Non-finite or empty values render as `—`; negative values clamp to `0 ms`
+ * - `< 1000 ms` renders integer ms; rounding to `1000 ms` promotes to `1.00 s`
+ * - `1000 ms <= ms < 60_000 ms` renders 2-decimal seconds; rounding to `60.00 s` promotes to `1m 0s`
+ * - `60_000 ms <= ms < 3_600_000 ms` renders minutes and seconds; 60 minutes promotes to hours
+ * - `>= 3_600_000 ms` renders hours, minutes, and seconds
  */
 export function formatDuration(ms?: number | null): string {
   if (ms == null || !Number.isFinite(ms)) return '—';
@@ -217,28 +261,29 @@ export function formatDuration(ms?: number | null): string {
   return `${hours}h ${minutes}m ${seconds}s`;
 }
 
-/**
- * 返回带千分位的精确毫秒文本
- */
-export function formatDurationExactMs(ms?: number | null): string | undefined {
+/** Format an exact millisecond count with locale-appropriate grouping separators. */
+export function formatDurationExactMs(
+  ms?: number | null,
+  locale?: ResolvedLanguage,
+): string | undefined {
   if (ms == null || !Number.isFinite(ms)) return undefined;
   const clamped = Math.max(0, Math.round(ms));
-  return `${clamped.toLocaleString('en-US')} ms`;
+  return `${formatLocalizedNumber(clamped, locale ?? getActiveLocale())} ms`;
 }
 
-export function formatShareScope(share?: string | null): string {
+export function formatShareScope(share?: string | null, locale?: ResolvedLanguage): string {
   switch (share) {
     case 'auto':
     case '__default__':
-      return '自动';
+      return translateForLocale('format.shareScope.auto', undefined, locale);
     case 'session':
-      return '按会话独占';
+      return translateForLocale('format.shareScope.session', undefined, locale);
     case 'project':
-      return '按项目复用';
+      return translateForLocale('format.shareScope.project', undefined, locale);
     case 'global':
-      return '全局共享';
+      return translateForLocale('format.shareScope.global', undefined, locale);
     default:
-      return '自动';
+      return translateForLocale('format.shareScope.auto', undefined, locale);
   }
 }
 
@@ -300,7 +345,7 @@ function unwrapQuotes(raw: string): string {
 }
 
 /**
- * 解析 Headers 或环境变量文本，兼容 JSON、冒号与等号格式
+ * Parse headers or env text supporting JSON, colon, and equals formats
  */
 export function parseKvInput(raw: string): KvParseResult {
   const trimmedAll = raw.trim();
@@ -312,7 +357,7 @@ export function parseKvInput(raw: string): KvParseResult {
     try {
       const parsed = JSON.parse(stripTrailingCommas(trimmedAll));
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return { map: {}, count: 0, error: '需为 JSON 对象' };
+        return { map: {}, count: 0, error: translate('format.kv.mustBeObject') };
       }
       const map: Record<string, string> = {};
       for (const [rawKey, rawVal] of Object.entries(parsed as Record<string, unknown>)) {
@@ -325,12 +370,16 @@ export function parseKvInput(raw: string): KvParseResult {
         ) {
           map[key] = String(rawVal).trim();
         } else {
-          return { map: {}, count: 0, error: `字段 ${key} 的值需为字符串` };
+          return {
+            map: {},
+            count: 0,
+            error: translate('format.kv.valueMustBeString', { key }),
+          };
         }
       }
       return { map, count: Object.keys(map).length, error: null };
     } catch {
-      return { map: {}, count: 0, error: 'JSON 格式错误，请检查引号或括号' };
+      return { map: {}, count: 0, error: translate('format.kv.invalidJson') };
     }
   }
 
@@ -356,7 +405,7 @@ export function parseKvInput(raw: string): KvParseResult {
       return {
         map: {},
         count: 0,
-        error: `第 ${i + 1} 行格式无效，支持 JSON、Key: Value 或 Key=Value`,
+        error: translate('format.kv.invalidLineFormat', { line: i + 1 }),
       };
     }
 
@@ -367,11 +416,11 @@ export function parseKvInput(raw: string): KvParseResult {
       return {
         map: {},
         count: 0,
-        error: `第 ${i + 1} 行键名无效`,
+        error: translate('format.kv.invalidLineKey', { line: i + 1 }),
       };
     }
 
-    // 兼容粘贴不带外层花括号的单行 JSON 属性，例如 `"X-API-Key": "xxx",`
+    // Support pasting bare single-line JSON properties without braces, e.g. `"X-API-Key": "xxx",`
     if (
       rawVal.endsWith(',') &&
       ((rawVal.startsWith('"') && rawVal.slice(0, -1).trim().endsWith('"')) ||
@@ -386,90 +435,13 @@ export function parseKvInput(raw: string): KvParseResult {
   return { map, count: Object.keys(map).length, error: null };
 }
 
-export interface FormattedConnectionError {
-  summary: string;
-  detail: string;
-}
+export {
+  type FormatConnectionErrorOptions,
+  type FormattedConnectionError,
+  formatConnectionError,
+} from '@/lib/error-format';
 
-function stripRustTypeNoise(text: string): string {
-  let out = text;
-  // 剥离多层泛型路径，例如 rmcp::transport::worker::WorkerTransport<...>
-  for (let i = 0; i < 4; i += 1) {
-    const next = out.replace(/[a-zA-Z_][a-zA-Z0-9_]*(?:::[a-zA-Z_][a-zA-Z0-9_]*)+<[^<>]*>/g, '');
-    if (next === out) break;
-    out = next;
-  }
-  out = out
-    .replace(/[a-zA-Z_][a-zA-Z0-9_]*(?:::[a-zA-Z_][a-zA-Z0-9_]*){2,}/g, '')
-    .replace(/^(?:Streamable HTTP|SSE|stdio)\s*MCP\s*握手失败[:：]\s*/i, '')
-    .replace(/Send\s+message\s+error\s*/gi, '')
-    .replace(/Transport\s*(?:\[[^\]]*\]\s*)?(?:send\s+|worker\s+)?error[:：]?\s*/gi, '')
-    .replace(/Client\s+error[:：]?\s*/gi, '')
-    .replace(/Worker\s+error[:：]?\s*/gi, '')
-    .replace(/\(\s*\)/g, '')
-    .replace(/\s*[:：]\s*[:：]\s*/g, ': ')
-    .replace(/^\s*[:：,-]+\s*/, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
-  return out;
-}
-
-/**
- * 清洗后端原始连接错误为标题与折行详情
- */
-export function formatConnectionError(raw?: string | null): FormattedConnectionError {
-  const source = (raw || '').trim();
-  if (!source) {
-    return { summary: '连接失败', detail: '' };
-  }
-
-  const lower = source.toLowerCase();
-  let summary = '';
-
-  if (/\b401\b/.test(source) || lower.includes('unauthorized') || lower.includes('auth required')) {
-    summary = 'HTTP 401 Unauthorized';
-  } else if (/\b403\b/.test(source) || lower.includes('forbidden')) {
-    summary = 'HTTP 403 Forbidden';
-  } else if (/\b404\b/.test(source) || lower.includes('not found')) {
-    summary = 'HTTP 404 Not Found';
-  } else {
-    const httpStatus = source.match(/\b([45]\d{2})\b/);
-    if (httpStatus) {
-      summary = `HTTP ${httpStatus[1]}`;
-    } else if (
-      lower.includes('timed out') ||
-      lower.includes('timeout') ||
-      source.includes('超时')
-    ) {
-      summary = '连接超时';
-    } else if (lower.includes('connection refused') || source.includes('积极拒绝')) {
-      summary = '目标服务拒绝连接';
-    } else if (lower.includes('error sending request for url')) {
-      summary = '无法连接目标服务';
-    } else if (
-      lower.includes('dns') ||
-      lower.includes('failed to lookup') ||
-      lower.includes('resolve')
-    ) {
-      summary = '域名解析失败';
-    } else if (source.includes('请求头')) {
-      summary = 'HTTP Headers 无效';
-    } else if (lower.includes('invalid url') || source.includes('URL 非法')) {
-      summary = 'URL 格式无效';
-    }
-  }
-
-  const cleaned = stripRustTypeNoise(source);
-  if (!summary) {
-    const firstLine = cleaned.split(/\r?\n/)[0] || source;
-    summary = firstLine.length > 72 ? `${firstLine.slice(0, 72)}…` : firstLine;
-  }
-
-  const detail = cleaned && cleaned.toLowerCase() !== summary.toLowerCase() ? cleaned : '';
-  return { summary, detail };
-}
-
-/** 格式化上游连接端点文本 */
+/** Format upstream connection endpoint string */
 export function formatUpstreamEndpoint(source: {
   transport: TransportKind;
   command?: string | null;
@@ -482,9 +454,7 @@ export function formatUpstreamEndpoint(source: {
   return source.url || '';
 }
 
-/**
- * 按一键重检返回统计生成 Toast 提示文案与类型
- */
+/** Builds localized toast title/description for offline recheck summary. */
 export function formatRecheckOfflineFeedback(result: {
   checked: number;
   recovered: number;
@@ -493,28 +463,53 @@ export function formatRecheckOfflineFeedback(result: {
   if (result.checked <= 0) {
     return {
       tone: 'neutral',
-      title: '当前没有离线的 HTTP/SSE 服务',
+      title: translate('format.recheck.noneOffline'),
     };
   }
   if (result.recovered > 0) {
+    const title = formatPlural(
+      result.checked,
+      {
+        one: translate('format.recheck.recoveredTitleOne', {
+          checked: result.checked,
+          recovered: result.recovered,
+        }),
+        other: translate('format.recheck.recoveredTitle', {
+          checked: result.checked,
+          recovered: result.recovered,
+        }),
+      },
+      { checked: result.checked, recovered: result.recovered },
+    );
     return {
       tone: 'success',
-      title: `已重检 ${result.checked} 个离线服务，${result.recovered} 个已恢复`,
-      description: result.stillFailed > 0 ? `${result.stillFailed} 个暂未连通` : undefined,
+      title,
+      description:
+        result.stillFailed > 0
+          ? translate('format.recheck.stillFailedDesc', { count: result.stillFailed })
+          : undefined,
     };
   }
+  const title = formatPlural(
+    result.checked,
+    {
+      one: translate('format.recheck.noneRecoveredTitleOne', { checked: result.checked }),
+      other: translate('format.recheck.noneRecoveredTitle', { checked: result.checked }),
+    },
+    { checked: result.checked },
+  );
   return {
     tone: 'neutral',
-    title: `已重检 ${result.checked} 个离线服务，暂未连通`,
+    title,
   };
 }
 
-/** 校验项目 ID，限 1–64 位字母数字 - _，禁用保留名 global 与 __global__ */
+/** Validates a project ID (1-64 ASCII letters, digits, -, _; rejects reserved names). */
 export function validateProjectId(raw: string): string | null {
   return validateScopedIdentifier(
     raw,
-    '项目 ID',
-    '项目 ID 仅支持英文字母（不限大小写）、数字、- 和 _，不可包含中文或特殊字符',
+    translate('format.validate.projectIdLabel'),
+    translate('format.validate.projectIdChars'),
   );
 }
 
@@ -540,15 +535,15 @@ export type ClientIconId =
   | 'kiro-cli';
 
 export interface ClientPresetMeta {
-  // 预设标识
+  // Preset identifier
   id: ClientIconId;
-  // 显示名称
+  // Display name
   name: string;
-  // 匹配别名列表
+  // Matching alias list
   aliases: readonly string[];
 }
 
-/** 预设客户端图标与别名清单 */
+/** Preset client icon and alias registry */
 export const PRESET_CLIENT_OPTIONS: readonly ClientPresetMeta[] = [
   {
     id: 'claude-code',
@@ -661,7 +656,7 @@ export const PRESET_CLIENT_OPTIONS: readonly ClientPresetMeta[] = [
   },
 ] as const;
 
-/** 折叠客户端别名为连字符小写键 */
+/** Fold client alias into a lowercase hyphenated key */
 function collapseClientAliasKey(raw: string): string {
   return raw
     .trim()
@@ -683,7 +678,7 @@ for (const item of PRESET_CLIENT_OPTIONS) {
   }
 }
 
-/** 按标识或别名查找预设客户端元数据 */
+/** Look up preset client metadata by ID or alias */
 export function findPresetClient(id: string | null | undefined): ClientPresetMeta | null {
   if (!id) return null;
   const trimmed = id.trim().toLowerCase();
@@ -695,7 +690,7 @@ export function findPresetClient(id: string | null | undefined): ClientPresetMet
   );
 }
 
-/** 归一化客户端可见性规则标识 */
+/** Normalize client visibility rule identifier */
 export function normalizeVisibilityClientId(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
@@ -704,7 +699,7 @@ export function normalizeVisibilityClientId(raw: string): string {
   return trimmed.toLowerCase();
 }
 
-/** 归一化并去重客户端可见性列表 */
+/** Normalize and deduplicate client visibility list */
 export function normalizeVisibilityClientList(items?: string[]): string[] {
   const out: string[] = [];
   for (const raw of items || []) {
@@ -716,13 +711,13 @@ export function normalizeVisibilityClientList(items?: string[]): string[] {
   return out;
 }
 
-/** 格式化客户端可见性标识展示名 */
+/** Format display name for a client visibility identifier */
 export function formatVisibilityClientLabel(id: string): string {
   const preset = findPresetClient(id);
   return preset ? preset.name : id;
 }
 
-/** 按后端一致优先级提取令牌规范客户端标识 */
+/** Extract canonical client identifier for a token matching backend precedence */
 export function resolveTokenVisibilityId(token: {
   name: string;
   agent?: string | null;
@@ -741,7 +736,7 @@ export function resolveTokenVisibilityId(token: {
   return null;
 }
 
-/** 解析客户端对应的预设图标标识 */
+/** Resolve preset icon identifier for a client */
 export function resolveClientIconId(
   clientKind?: string | null,
   name?: string | null,
@@ -753,368 +748,13 @@ export function resolveClientIconId(
   return null;
 }
 
-export interface ClientMcpSnippet {
-  // 卡片无括号标题
-  title: string;
-  // 配置语言标识
-  language: 'json' | 'toml' | 'yaml';
-  // 配置文本内容
-  code: string;
-  // 配置文件路径提示
-  configPathHint?: string;
-}
-
-type SnippetClientKey = ClientIconId;
-
-/** 解析令牌绑定的标准客户端键名 */
-function resolveSnippetClientKey(
-  clientKind?: string | null,
-  clientName?: string | null,
-): SnippetClientKey | null {
-  for (const raw of [clientKind, clientName]) {
-    const clean = (raw || '').trim().toLowerCase();
-    if (!clean || clean === 'default') continue;
-    const preset = findPresetClient(clean);
-    if (preset) return preset.id;
-  }
-  return null;
-}
-
-/** 按目标客户端生成单份真实格式配置片段 */
-export function buildClientMcpSnippet(
-  mcpUrl: string,
-  token: string,
-  clientKind?: string | null,
-  clientName?: string | null,
-  serverName = 'zevan',
-): ClientMcpSnippet {
-  const bearer = `Bearer ${token}`;
-  const json = (payload: unknown) => JSON.stringify(payload, null, 2);
-  const key = resolveSnippetClientKey(clientKind, clientName);
-
-  switch (key) {
-    case 'claude-code':
-      return {
-        title: 'Claude Code MCP 配置',
-        language: 'json',
-        configPathHint: '~/.claude.json',
-        code: json({
-          mcpServers: {
-            [serverName]: {
-              type: 'http',
-              url: mcpUrl,
-              headers: { Authorization: bearer },
-            },
-          },
-        }),
-      };
-
-    case 'codex': {
-      const tomlKey = /^[A-Za-z0-9_-]+$/.test(serverName) ? serverName : JSON.stringify(serverName);
-      return {
-        title: 'Codex MCP 配置',
-        language: 'toml',
-        configPathHint: '~/.codex/config.toml',
-        code: `[mcp_servers.${tomlKey}]\nurl = ${JSON.stringify(mcpUrl)}\nhttp_headers = { "Authorization" = ${JSON.stringify(bearer)} }`,
-      };
-    }
-
-    case 'zcode':
-      return {
-        title: 'ZCode MCP 配置',
-        language: 'json',
-        configPathHint: '~/.zcode/cli/config.json',
-        code: json({
-          mcp: {
-            servers: {
-              [serverName]: {
-                type: 'http',
-                url: mcpUrl,
-                headers: { Authorization: bearer },
-              },
-            },
-          },
-        }),
-      };
-
-    case 'dsh':
-      return {
-        title: 'DeepSeek Harness MCP 配置',
-        language: 'yaml',
-        configPathHint: '$DSH_HOME/profiles/*/cordis.patch.yml',
-        code: [
-          '- insert:',
-          `    - id: ${serverName}-mcp`,
-          '      name: "@deepseek-ai/dsh-mcp-client"',
-          '      config:',
-          `        serverName: ${serverName}`,
-          '        transport: streamable-http',
-          `        url: ${JSON.stringify(mcpUrl)}`,
-          '        headers:',
-          `          Authorization: ${JSON.stringify(bearer)}`,
-        ].join('\n'),
-      };
-
-    case 'antigravity':
-      return {
-        title: 'Antigravity MCP 配置',
-        language: 'json',
-        configPathHint: '~/.gemini/config/mcp_config.json',
-        code: json({
-          mcpServers: {
-            [serverName]: {
-              serverUrl: mcpUrl,
-              headers: { Authorization: bearer },
-            },
-          },
-        }),
-      };
-
-    case 'cursor':
-      return {
-        title: 'Cursor MCP 配置',
-        language: 'json',
-        configPathHint: '~/.cursor/mcp.json',
-        code: json({
-          mcpServers: {
-            [serverName]: {
-              url: mcpUrl,
-              headers: { Authorization: bearer },
-            },
-          },
-        }),
-      };
-
-    case 'trae':
-      return {
-        title: 'Trae MCP 配置',
-        language: 'json',
-        configPathHint: '<userData>/User/mcp.json',
-        code: json({
-          mcpServers: {
-            [serverName]: {
-              url: mcpUrl,
-              headers: { Authorization: bearer },
-            },
-          },
-        }),
-      };
-
-    case 'workbuddy':
-      return {
-        title: 'WorkBuddy MCP 配置',
-        language: 'json',
-        configPathHint: '~/.workbuddy/mcp.json',
-        code: json({
-          mcpServers: {
-            [serverName]: {
-              type: 'http',
-              url: mcpUrl,
-              headers: { Authorization: bearer },
-            },
-          },
-        }),
-      };
-
-    case 'opencode':
-      return {
-        title: 'OpenCode MCP 配置',
-        language: 'json',
-        configPathHint: '~/.config/opencode/opencode.json',
-        code: json({
-          mcp: {
-            [serverName]: {
-              type: 'remote',
-              url: mcpUrl,
-              headers: { Authorization: bearer },
-              enabled: true,
-            },
-          },
-        }),
-      };
-
-    case 'gemini-cli':
-      return {
-        title: 'Gemini CLI MCP 配置',
-        language: 'json',
-        configPathHint: '~/.gemini/settings.json',
-        code: json({
-          mcpServers: {
-            [serverName]: {
-              httpUrl: mcpUrl,
-              headers: { Authorization: bearer },
-            },
-          },
-        }),
-      };
-
-    case 'qoder':
-      return {
-        title: 'Qoder MCP 配置',
-        language: 'json',
-        configPathHint: '~/.qoder/settings.json',
-        code: json({
-          mcpServers: {
-            [serverName]: {
-              type: 'http',
-              url: mcpUrl,
-              headers: { Authorization: bearer },
-            },
-          },
-        }),
-      };
-
-    case 'vscode':
-      return {
-        title: 'VS Code MCP 配置',
-        language: 'json',
-        configPathHint: '.vscode/mcp.json',
-        code: json({
-          servers: {
-            [serverName]: {
-              type: 'http',
-              url: mcpUrl,
-              headers: { Authorization: bearer },
-            },
-          },
-        }),
-      };
-
-    case 'windsurf':
-      return {
-        title: 'Windsurf MCP 配置',
-        language: 'json',
-        configPathHint: '~/.codeium/windsurf/mcp_config.json',
-        code: json({
-          mcpServers: {
-            [serverName]: {
-              serverUrl: mcpUrl,
-              headers: { Authorization: bearer },
-            },
-          },
-        }),
-      };
-
-    case 'zed':
-      return {
-        title: 'Zed MCP 配置',
-        language: 'json',
-        configPathHint: 'settings.json',
-        code: json({
-          context_servers: {
-            [serverName]: {
-              url: mcpUrl,
-              headers: { Authorization: bearer },
-            },
-          },
-        }),
-      };
-
-    case 'cline':
-      return {
-        title: 'Cline MCP 配置',
-        language: 'json',
-        configPathHint: 'settings/cline_mcp_settings.json',
-        code: json({
-          mcpServers: {
-            [serverName]: {
-              transport: {
-                type: 'streamableHttp',
-                url: mcpUrl,
-                headers: { Authorization: bearer },
-              },
-            },
-          },
-        }),
-      };
-
-    case 'kimi':
-      return {
-        title: 'Kimi Code MCP 配置',
-        language: 'json',
-        configPathHint: '~/.kimi-code/mcp.json',
-        code: json({
-          mcpServers: {
-            [serverName]: {
-              url: mcpUrl,
-              transport: 'http',
-              headers: { Authorization: bearer },
-            },
-          },
-        }),
-      };
-
-    case 'pi':
-      return {
-        title: 'Pi MCP 配置',
-        language: 'json',
-        configPathHint: '~/.pi/agent/mcp.json',
-        code: json({
-          mcpServers: {
-            [serverName]: {
-              url: mcpUrl,
-              headers: { Authorization: bearer },
-            },
-          },
-        }),
-      };
-
-    case 'codebuddy':
-      return {
-        title: 'CodeBuddy MCP 配置',
-        language: 'json',
-        configPathHint: '~/.codebuddy/mcp.json',
-        code: json({
-          mcpServers: {
-            [serverName]: {
-              type: 'http',
-              url: mcpUrl,
-              headers: { Authorization: bearer },
-            },
-          },
-        }),
-      };
-
-    case 'kiro-cli':
-      return {
-        title: 'Kiro CLI MCP 配置',
-        language: 'json',
-        configPathHint: '~/.kiro/settings/mcp.json',
-        code: json({
-          mcpServers: {
-            [serverName]: {
-              type: 'http',
-              url: mcpUrl,
-              headers: { Authorization: bearer },
-            },
-          },
-        }),
-      };
-
-    default:
-      return {
-        title: 'MCP 配置',
-        language: 'json',
-        code: json({
-          mcpServers: {
-            [serverName]: {
-              type: 'http',
-              url: mcpUrl,
-              headers: { Authorization: bearer },
-            },
-          },
-        }),
-      };
-  }
-}
-
-/** 从未知异常对象安全提取可读错误消息 */
-export function getErrorMessage(err: unknown, fallback = '操作失败'): string {
+/** Extracts a readable error message from an unknown thrown value. */
+export function getErrorMessage(err: unknown, fallback?: string): string {
   if (err instanceof Error && err.message) {
     return err.message;
   }
   if (typeof err === 'string' && err.trim()) {
     return err.trim();
   }
-  return fallback;
+  return fallback ?? translate('common.operationFailed');
 }

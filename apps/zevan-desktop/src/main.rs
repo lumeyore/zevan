@@ -1,9 +1,8 @@
-//! Zevan Tauri 2 桌面壳，管理单实例唤醒、托盘、端口冲突诊断与静默启动
+//! Zevan Tauri 2 desktop shell managing single-instance focus, tray, port conflicts, and silent startup.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::{
-    borrow::Cow,
     path::PathBuf,
     sync::{
         Arc,
@@ -16,22 +15,17 @@ mod clipboard;
 mod directory_picker;
 mod fonts;
 mod icons;
+mod locale;
 mod port_conflict;
 mod tray;
 mod updater;
+mod updater_policy;
 
 use parking_lot::Mutex;
-use tauri::{
-    AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent,
-    http::{
-        Response as HttpResponse, StatusCode,
-        header::{CONTENT_SECURITY_POLICY, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS},
-    },
-    menu::MenuItem,
-};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 use zevan_core::{
-    CancellationToken, DataPaths, GatewayEvent, RunningGateway, format_tray_status_summary,
+    CancellationToken, DataPaths, GatewayEvent, GatewayState, ResolvedLanguage, RunningGateway,
     heal_autostart_if_needed, should_start_minimized, start_gateway,
     trim_current_process_working_set,
 };
@@ -41,25 +35,26 @@ use crate::{
     directory_picker::{pick_compose_files, pick_directory},
     fonts::{SystemFontOption, list_system_fonts_cached},
     icons::load_app_icon,
+    locale::{desktop_strings, read_configured_resolved_language},
     port_conflict::{
-        PortConflictInfo, RetryPortResult, apply_new_port_and_start_gateway,
-        build_port_conflict_info, format_conflict_clipboard_text, is_addr_in_use_error,
-        read_configured_listen_target,
+        DIAG_URI_SCHEME, PortConflictInfo, RetryPortResult, apply_new_port_and_start_gateway,
+        build_port_conflict_info, format_conflict_clipboard_text,
+        format_gateway_start_failed_error, is_addr_in_use_error, read_configured_listen_target,
+        serve_diagnostic_page, show_or_create_port_conflict_window,
     },
-    tray::{TRAY_ID, setup_tray, spawn_tray_status_watcher},
+    tray::{
+        TRAY_ID, TrayMenuHandles, TrayRenderedState, setup_tray, spawn_sync_desktop_shell,
+        spawn_tray_status_watcher,
+    },
     updater::{
         PendingUpdate, UpdateCheckResult, check_app_update_impl, compile_time_updater_pubkey,
         download_app_update_impl, install_downloaded_update_impl, open_whitelisted_url,
     },
 };
 
-const MAIN_WIN_LABEL: &str = "main";
-const PORT_CONFLICT_WIN_LABEL: &str = "port-conflict";
-const DIAG_URI_SCHEME: &str = "zevan-diag";
+pub(crate) const MAIN_WIN_LABEL: &str = "main";
+pub(crate) const PORT_CONFLICT_WIN_LABEL: &str = "port-conflict";
 const IDLE_TRIM_DELAY: Duration = Duration::from_millis(500);
-
-const PORT_CONFLICT_HTML: &[u8] = include_bytes!("port_conflict.html");
-const DIAG_PAGE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost https://ipc.localhost; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const MAIN_WINDOW_RUNTIME_PERMISSIONS: &[&str] = &[
     "core:default",
     "core:window:allow-start-dragging",
@@ -82,9 +77,10 @@ const MAIN_WINDOW_RUNTIME_PERMISSIONS: &[&str] = &[
     "allow-list-system-fonts",
     "allow-pick-directory",
     "allow-pick-compose-files",
+    "allow-refresh-desktop-locale",
 ];
 
-/// 构造仅放行当前绑定端口的主窗口运行时 Capability
+/// Builds a runtime Capability allowing only the currently bound port for the main window.
 fn build_main_window_runtime_capability(port: u16) -> tauri::ipc::CapabilityBuilder {
     let mut builder = tauri::ipc::CapabilityBuilder::new(format!("main-origin-{port}"))
         .local(false)
@@ -96,18 +92,20 @@ fn build_main_window_runtime_capability(port: u16) -> tauri::ipc::CapabilityBuil
     builder
 }
 
-/// 在网关绑定端口后为主窗口注册精确来源权限
+/// Registers exact origin permissions for the main window after the gateway binds its port.
 fn register_main_window_capability(app: &AppHandle, port: u16) -> bool {
     match app.add_capability(build_main_window_runtime_capability(port)) {
         Ok(()) => true,
         Err(err) => {
-            tracing::error!("注册主窗口运行时精确端口权限失败 (port={port}): {err}");
+            tracing::error!(
+                "failed to register main window runtime capability (port={port}): {err}"
+            );
             false
         }
     }
 }
 
-/// 主窗口关闭请求决策
+/// Close-action decision for the main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MainWindowCloseAction {
     AllowClose,
@@ -116,7 +114,7 @@ enum MainWindowCloseAction {
     QuitApp,
 }
 
-/// 按退出标记、托盘开关与托盘就绪态决策主窗口关闭动作
+/// Decides the main window close action from quitting flag, tray setting, and tray readiness.
 fn resolve_main_window_close_action(
     quitting: bool,
     close_to_tray: bool,
@@ -135,7 +133,7 @@ fn resolve_main_window_close_action(
     }
 }
 
-/// 判定应用收到退出请求时是否应阻止退出以保持托盘常驻
+/// Determines whether an app exit request should be prevented to keep running in the tray.
 fn should_prevent_app_exit(
     quitting: bool,
     has_running_gateway: bool,
@@ -148,7 +146,7 @@ fn should_prevent_app_exit(
     has_running_gateway && tray_ready
 }
 
-/// 判定延迟到达时是否应修剪当前进程工作集
+/// Determines whether to trim the process working set when the idle delay elapses.
 fn should_trim_idle_working_set(
     quitting: bool,
     main_window_exists: bool,
@@ -158,7 +156,7 @@ fn should_trim_idle_working_set(
     !quitting && !main_window_exists && expected_generation == current_generation
 }
 
-/// 校验主窗口导航或调用来源是否属于本机当前绑定端口的 `/ui/` 页面
+/// Verifies a main-window navigation or caller URL targets the bound local `/ui/` page.
 fn is_allowed_main_window_url(url: &url::Url, bound_port: u16) -> bool {
     url.scheme() == "http"
         && url.username().is_empty()
@@ -168,7 +166,7 @@ fn is_allowed_main_window_url(url: &url::Url, bound_port: u16) -> bool {
         && url.path().starts_with("/ui/")
 }
 
-/// 校验管理令牌请求来源窗口与页面地址，非法来源一律返回 `None`
+/// Verifies caller window and page origin for admin token requests, returning `None` on mismatch.
 fn resolve_admin_token_for_caller(
     window_label: &str,
     caller_url: &url::Url,
@@ -200,9 +198,9 @@ pub(crate) struct DesktopState {
     registered_capability_port: Mutex<Option<u16>>,
     main_window_generation: AtomicU64,
     recreate_main_window_on_destroy: AtomicBool,
-    status_menu_item: Mutex<Option<MenuItem<tauri::Wry>>>,
-    last_status_text: Mutex<String>,
-    // 待下载或已就绪更新缓存
+    pub(crate) tray_handles: Mutex<Option<TrayMenuHandles>>,
+    pub(crate) tray_rendered: Mutex<TrayRenderedState>,
+    pub(crate) tray_sync_seq: AtomicU64,
     pending_update: tokio::sync::Mutex<Option<PendingUpdate>>,
 }
 
@@ -224,8 +222,9 @@ impl DesktopState {
             registered_capability_port: Mutex::new(None),
             main_window_generation: AtomicU64::new(0),
             recreate_main_window_on_destroy: AtomicBool::new(false),
-            status_menu_item: Mutex::new(None),
-            last_status_text: Mutex::new(String::new()),
+            tray_handles: Mutex::new(None),
+            tray_rendered: Mutex::new(TrayRenderedState::default()),
+            tray_sync_seq: AtomicU64::new(0),
             pending_update: tokio::sync::Mutex::new(None),
         }
     }
@@ -262,7 +261,7 @@ impl DesktopState {
         Self::from_parts(None, fallback, (host, port))
     }
 
-    fn is_quitting(&self) -> bool {
+    pub(crate) fn is_quitting(&self) -> bool {
         self.quitting.load(Ordering::SeqCst)
     }
 
@@ -270,12 +269,12 @@ impl DesktopState {
         self.gateway.lock().is_some()
     }
 
-    /// 检查系统托盘是否已创建就绪
+    /// Checks whether the system tray icon is initialized and ready.
     fn is_tray_ready(&self, app: &AppHandle) -> bool {
         self.tray_initialized.load(Ordering::SeqCst) && app.tray_by_id(TRAY_ID).is_some()
     }
 
-    /// 按当前绑定端口幂等注册主窗口运行时 Capability
+    /// Idempotently registers the main-window runtime Capability for the current bound port.
     fn ensure_main_window_capability(&self, app: &AppHandle, port: u16) {
         let mut guard = self.registered_capability_port.lock();
         if *guard == Some(port) {
@@ -286,13 +285,13 @@ impl DesktopState {
         }
     }
 
-    /// 借用内嵌网关句柄执行闭包
+    /// Borrows the embedded gateway handle and runs a closure.
     fn with_gateway<T>(&self, f: impl FnOnce(&RunningGateway) -> T) -> Option<T> {
         let guard = self.gateway.lock();
         guard.as_ref().map(f)
     }
 
-    /// 读取关闭最小化到托盘开关
+    /// Reads the close-to-tray preference.
     fn should_close_to_tray(&self) -> bool {
         self.with_gateway(|gw| gw.state.current_snapshot().config.data.close_to_tray)
             .unwrap_or(true)
@@ -315,24 +314,20 @@ impl DesktopState {
         self.with_gateway(|gw| gw.listen_addr.port())
     }
 
-    pub(crate) fn compute_tray_status_text(&self) -> String {
-        self.with_gateway(|gw| {
-            let summary = gw.state.upstream_readiness_summary();
-            format_tray_status_summary(gw.listen_addr.port(), Some(summary))
-        })
-        .unwrap_or_else(|| format_tray_status_summary(self.fallback.lock().listen_port, None))
+    pub(crate) fn resolve_effective_language(&self) -> ResolvedLanguage {
+        match self.with_gateway(|gw| gw.state.current_snapshot().config.data.language) {
+            Some(pref) => pref.resolve(),
+            None => read_configured_resolved_language(None),
+        }
     }
 
-    pub(crate) fn replace_status_menu_item(
-        &self,
-        item: MenuItem<tauri::Wry>,
-        initial_status: &str,
-    ) {
-        self.status_menu_item.lock().replace(item);
-        *self.last_status_text.lock() = initial_status.to_string();
+    /// Snapshots the active gateway handle and listen port without holding locks during I/O.
+    pub(crate) fn tray_status_target(&self) -> (Option<Arc<GatewayState>>, u16) {
+        self.with_gateway(|gw| (Some(Arc::clone(&gw.state)), gw.listen_addr.port()))
+            .unwrap_or_else(|| (None, self.fallback.lock().listen_port))
     }
 
-    /// 单飞获取或按需刷新端口冲突诊断快照
+    /// Single-flight fetch or refresh of port conflict diagnostic details.
     async fn resolve_port_conflict_info(
         &self,
         force_refresh: bool,
@@ -348,8 +343,8 @@ impl DesktopState {
         let info =
             tauri::async_runtime::spawn_blocking(move || build_port_conflict_info(host, port))
                 .await
-                .map_err(|e| format!("探测占用进程失败：{e}"))?;
-        // 晚到探测结果仅在仍未运行网关时写回，防止覆写已恢复状态
+                .map_err(|e| format!("failed to probe occupying process: {e}"))?;
+        // Only cache results while gateway is still stopped so recovery state is never overwritten.
         {
             let gw_guard = self.gateway.lock();
             if gw_guard.is_none() {
@@ -359,7 +354,7 @@ impl DesktopState {
         Ok(info)
     }
 
-    /// 写入新启动的网关实例并同步刷新回退地址与冲突状态
+    /// Stores a newly started gateway instance and refreshes fallback URL and conflict state.
     fn install_running_gateway(
         &self,
         gw: RunningGateway,
@@ -396,7 +391,7 @@ impl DesktopState {
         Ok((event_rx, shutdown_ct))
     }
 
-    /// 在未退出时写入新启动的网关实例并返回事件与取消令牌
+    /// Installs a newly started gateway while not quitting.
     fn try_install_running_gateway(
         &self,
         gw: RunningGateway,
@@ -408,36 +403,6 @@ impl DesktopState {
         RunningGateway,
     > {
         self.install_running_gateway(gw, false)
-    }
-
-    /// 刷新托盘状态行与悬停提示，未变化时跳过
-    pub(crate) fn sync_tray_status(&self, app: &AppHandle) {
-        if self.is_quitting() {
-            return;
-        }
-        let next_text = self.compute_tray_status_text();
-        let text_changed = {
-            let mut prev = self.last_status_text.lock();
-            if *prev == next_text {
-                false
-            } else {
-                *prev = next_text.clone();
-                true
-            }
-        };
-        if !text_changed {
-            return;
-        }
-        let item = self.status_menu_item.lock().clone();
-        let app_handle = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            if let Some(item) = item {
-                let _ = item.set_text(&next_text);
-            }
-            if let Some(tray) = app_handle.tray_by_id(TRAY_ID) {
-                let _ = tray.set_tooltip(Some(format!("Zevan · {next_text}")));
-            }
-        });
     }
 }
 
@@ -485,7 +450,7 @@ fn get_desktop_admin_token(
     resolve_admin_token_for_caller(window.label(), &caller_url, bound_port, token)
 }
 
-/// 检查桌面端应用更新
+/// Checks for desktop app updates.
 #[tauri::command]
 async fn check_app_update(
     app: AppHandle,
@@ -494,7 +459,7 @@ async fn check_app_update(
     check_app_update_impl(&app, &state).await
 }
 
-/// 下载并验签待安装更新包
+/// Downloads and verifies the pending update package.
 #[tauri::command]
 async fn download_app_update(
     app: AppHandle,
@@ -503,7 +468,7 @@ async fn download_app_update(
     download_app_update_impl(&app, &state).await
 }
 
-/// 优雅停机后安装已下载更新
+/// Stops the gateway gracefully and installs the downloaded update.
 #[tauri::command]
 async fn install_downloaded_update(
     app: AppHandle,
@@ -512,19 +477,31 @@ async fn install_downloaded_update(
     install_downloaded_update_impl(&app, &state).await
 }
 
-/// 使用白名单校验并打开外链
+/// Validates an external URL against the allowlist and opens it.
 #[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
     open_whitelisted_url(&url)
 }
 
-/// 读取本机已安装的系统字体列表
+/// Lists locally installed system fonts.
 #[tauri::command]
 async fn list_system_fonts() -> Result<Vec<SystemFontOption>, String> {
     list_system_fonts_cached().await
 }
 
-/// 获取当前启动端口冲突诊断快照
+/// Refreshes all tray menu items, tray tooltip, and window titles without blocking the main thread.
+#[tauri::command]
+async fn refresh_desktop_locale(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<DesktopState>>,
+) -> Result<ResolvedLanguage, String> {
+    spawn_sync_desktop_shell(app, Arc::clone(&state), true)
+        .await
+        .map_err(|e| format!("failed to refresh desktop locale: {e}"))?
+        .ok_or_else(|| "[APP_QUITTING] Application is quitting".into())
+}
+
+/// Returns the current startup port conflict diagnostic snapshot.
 #[tauri::command]
 async fn get_port_conflict_info(
     state: tauri::State<'_, Arc<DesktopState>>,
@@ -532,7 +509,7 @@ async fn get_port_conflict_info(
     state.resolve_port_conflict_info(false).await
 }
 
-/// 重新尝试绑定原配置端口并启动网关
+/// Retries binding the originally configured listen port and starting the gateway.
 #[tauri::command]
 async fn retry_gateway_port(
     app: AppHandle,
@@ -540,7 +517,7 @@ async fn retry_gateway_port(
 ) -> Result<RetryPortResult, String> {
     let _guard = state.startup_lock.lock().await;
     if state.is_quitting() {
-        return Err("应用正在退出".into());
+        return Err("[APP_QUITTING] Application is quitting".into());
     }
     if state.has_running_gateway() {
         return Ok(RetryPortResult {
@@ -565,10 +542,13 @@ async fn retry_gateway_port(
             let info = state.resolve_port_conflict_info(true).await?;
             let err_msg = match info.process.pid {
                 Some(pid) => format!(
-                    "端口 {} 仍被占用（PID {pid}），请释放后重试或改用新端口",
-                    info.port
+                    "[PORT_STILL_IN_USE:{}:{pid}] Port {} is still in use (PID {pid})",
+                    info.port, info.port
                 ),
-                None => format!("端口 {} 仍被占用，请释放后重试或改用新端口", info.port),
+                None => format!(
+                    "[PORT_STILL_IN_USE:{}] Port {} is still in use",
+                    info.port, info.port
+                ),
             };
             Ok(RetryPortResult {
                 started: false,
@@ -576,11 +556,11 @@ async fn retry_gateway_port(
                 error: Some(err_msg),
             })
         }
-        Err(err) => Err(format!("启动网关失败：{err}")),
+        Err(err) => Err(format_gateway_start_failed_error(err)),
     }
 }
 
-/// 校验并持久化新端口，随即启动主网关、托盘与主窗口
+/// Validates and persists a new port, then starts the gateway, tray, and main window.
 #[tauri::command]
 async fn save_new_gateway_port(
     app: AppHandle,
@@ -589,7 +569,7 @@ async fn save_new_gateway_port(
 ) -> Result<(), String> {
     let _guard = state.startup_lock.lock().await;
     if state.is_quitting() {
-        return Err("应用正在退出".into());
+        return Err("[APP_QUITTING] Application is quitting".into());
     }
     if state.has_running_gateway() {
         return Ok(());
@@ -599,7 +579,7 @@ async fn save_new_gateway_port(
     finalize_gateway_activation_from_dialog(&app, &state, gw).await
 }
 
-/// 复制冲突占用进程信息至系统剪贴板
+/// Copies the occupying process details to the system clipboard.
 #[tauri::command]
 async fn copy_conflict_process_info(
     state: tauri::State<'_, Arc<DesktopState>>,
@@ -608,21 +588,21 @@ async fn copy_conflict_process_info(
         .port_conflict
         .lock()
         .clone()
-        .ok_or_else(|| "占用进程信息尚未就绪，请稍候重试".to_string())?;
+        .ok_or_else(|| "occupying process details are not ready yet".to_string())?;
     let text = format_conflict_clipboard_text(&info);
     tauri::async_runtime::spawn_blocking(move || copy_to_clipboard(&text))
         .await
-        .map_err(|e| format!("写入剪贴板任务失败：{e}"))??;
+        .map_err(|e| format!("clipboard write task failed: {e}"))??;
     Ok(())
 }
 
-/// 从端口冲突诊断窗安全退出应用
+/// Gracefully quits the application from the port conflict diagnostic window.
 #[tauri::command]
 fn quit_port_conflict_app(app: AppHandle) {
     graceful_quit_app(&app);
 }
 
-/// 在诊断窗恢复网关后切回主线程挂载托盘、拉起主窗口并关闭诊断窗
+/// Finalizes gateway recovery on the main thread by setting up tray, main window, and closing dialog.
 async fn finalize_gateway_activation_from_dialog(
     app: &AppHandle,
     state: &Arc<DesktopState>,
@@ -633,7 +613,7 @@ async fn finalize_gateway_activation_from_dialog(
         Ok(handles) => handles,
         Err(gw) => {
             gw.shutdown().await;
-            return Err("应用正在退出".into());
+            return Err("[APP_QUITTING] Application is quitting".into());
         }
     };
     state.ensure_main_window_capability(app, bound_port);
@@ -645,34 +625,24 @@ async fn finalize_gateway_activation_from_dialog(
             && let Err(err) = setup_tray(&app_for_ui, &state_for_ui)
         {
             state_for_ui.tray_initialized.store(false, Ordering::SeqCst);
-            tracing::error!("初始化系统托盘失败: {err}");
+            tracing::error!("failed to initialize system tray: {err}");
         }
-        state_for_ui.sync_tray_status(&app_for_ui);
+        spawn_sync_desktop_shell(app_for_ui.clone(), Arc::clone(&state_for_ui), true);
         show_or_recreate_main_window(&app_for_ui);
         if let Some(diag_win) = app_for_ui.get_webview_window(PORT_CONFLICT_WIN_LABEL) {
             let _ = diag_win.close();
         }
     }) {
-        // 主线程切回失败时回滚已安装网关，避免无界面驻留
+        // Roll back the installed gateway if switching to main thread fails.
         let installed_gw = state.gateway.lock().take();
         if let Some(installed_gw) = installed_gw {
             installed_gw.shutdown().await;
         }
-        return Err(format!("切换主线程初始化界面失败：{e}"));
+        return Err(format!("failed to initialize UI on main thread: {e}"));
     }
 
     spawn_tray_status_watcher(app.clone(), Arc::clone(state), event_rx, shutdown_ct);
     Ok(())
-}
-
-fn serve_diagnostic_page() -> HttpResponse<Cow<'static, [u8]>> {
-    HttpResponse::builder()
-        .status(StatusCode::OK)
-        .header(CONTENT_TYPE, "text/html; charset=utf-8")
-        .header(CONTENT_SECURITY_POLICY, DIAG_PAGE_CSP)
-        .header(X_CONTENT_TYPE_OPTIONS, "nosniff")
-        .body(Cow::Borrowed(PORT_CONFLICT_HTML))
-        .unwrap_or_else(|_| HttpResponse::new(Cow::Borrowed(PORT_CONFLICT_HTML)))
 }
 
 fn run_tauri_app() {
@@ -685,7 +655,7 @@ fn run_tauri_app() {
         .register_uri_scheme_protocol(DIAG_URI_SCHEME, |_ctx, _req| serve_diagnostic_page())
         .plugin(updater_builder.build())
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            // 静默标记保持驻留，常规二次启动唤醒主窗口或冲突诊断窗
+            // Keep resident on silent flag; focus main or port-conflict window on normal relaunch
             if should_start_minimized(&args) {
                 return;
             }
@@ -701,6 +671,7 @@ fn run_tauri_app() {
             list_system_fonts,
             pick_directory,
             pick_compose_files,
+            refresh_desktop_locale,
             get_port_conflict_info,
             retry_gateway_port,
             save_new_gateway_port,
@@ -714,7 +685,7 @@ fn run_tauri_app() {
             if let Some(ref exe) = desktop_exe
                 && let Err(err) = heal_autostart_if_needed(exe)
             {
-                tracing::warn!("开机自启路径自愈失败: {err}");
+                tracing::warn!("failed to heal autostart registry path: {err}");
             }
             let heal_autostart_ms = autostart_start.elapsed().as_millis() as u64;
 
@@ -739,7 +710,7 @@ fn run_tauri_app() {
                         shutdown_ct,
                     );
 
-                    // 带静默标记启动时仅驻留托盘，不创建主窗口
+                    // Stay in the tray without creating the main window when launched silently
                     let minimized = should_start_minimized(std::env::args());
                     let first_window_ms = if !minimized {
                         let win_start = Instant::now();
@@ -756,17 +727,17 @@ fn run_tauri_app() {
                         first_window_ms,
                         total_ms,
                         minimized,
-                        "桌面端冷启动分阶段耗时"
+                        "desktop cold start timings"
                     );
                     Ok(())
                 }
                 Err(err) if is_addr_in_use_error(&err) => {
                     let (host, port) = read_configured_listen_target(None);
-                    tracing::warn!("启动端口 {host}:{port} 已被占用，打开端口冲突诊断窗");
+                    tracing::warn!("listen port {host}:{port} is already in use; opening port conflict diagnostic window");
                     let desktop_state = Arc::new(DesktopState::new_conflicted(host.clone(), port));
                     app.manage(desktop_state.clone());
 
-                    // 后台单飞预探测占用进程，避免阻塞诊断窗首帧显示
+                    // Pre-probe occupying process in background single-flight to avoid blocking first frame
                     let bg_state = Arc::clone(&desktop_state);
                     tauri::async_runtime::spawn(async move {
                         let _ = bg_state.resolve_port_conflict_info(false).await;
@@ -851,8 +822,8 @@ fn run_tauri_app() {
     let app = match app {
         Ok(app) => app,
         Err(err) => {
-            tracing::error!("构建 zevan 桌面应用失败: {err}");
-            eprintln!("构建 zevan 桌面应用失败: {err}");
+            tracing::error!("failed to build zevan desktop application: {err}");
+            eprintln!("failed to build zevan desktop application: {err}");
             std::process::exit(1);
         }
     };
@@ -879,7 +850,7 @@ fn run_tauri_app() {
     });
 }
 
-/// 停止内嵌网关与全部托管子进程
+/// Stops the embedded gateway and all managed child processes.
 pub(crate) async fn shutdown_gateway_for_exit(app: &AppHandle, state: &DesktopState) -> bool {
     if state
         .quitting
@@ -903,7 +874,7 @@ pub(crate) async fn shutdown_gateway_for_exit(app: &AppHandle, state: &DesktopSt
     true
 }
 
-/// 重启内嵌网关并同步刷新回退地址、冲突目标与退出标志
+/// Restarts the embedded gateway and refreshes fallback URL, conflict target, and quitting flag.
 async fn restart_gateway_state(
     state: &DesktopState,
     data_dir: Option<PathBuf>,
@@ -916,17 +887,17 @@ async fn restart_gateway_state(
 > {
     let gw = start_gateway(data_dir)
         .await
-        .map_err(|e| format!("重启内嵌网关失败: {e}"))?;
+        .map_err(|e| format!("failed to restart embedded gateway: {e}"))?;
     match state.install_running_gateway(gw, true) {
         Ok(handles) => Ok(handles),
         Err(gw) => {
             gw.shutdown().await;
-            Err("重启内嵌网关失败: 安装网关状态失败".into())
+            Err("failed to restart embedded gateway: unable to install gateway state".into())
         }
     }
 }
 
-/// 恢复已中止退出的内嵌网关与托盘
+/// Recovers the embedded gateway and tray watcher after an aborted exit.
 pub(crate) async fn recover_gateway_after_aborted_exit(
     app: &AppHandle,
     state: &Arc<DesktopState>,
@@ -937,7 +908,7 @@ pub(crate) async fn recover_gateway_after_aborted_exit(
                 state.ensure_main_window_capability(app, bound_port);
             }
             spawn_tray_status_watcher(app.clone(), Arc::clone(state), event_rx, shutdown_ct);
-            state.sync_tray_status(app);
+            spawn_sync_desktop_shell(app.clone(), Arc::clone(state), true);
             Ok(())
         }
         Err(err) => {
@@ -947,7 +918,7 @@ pub(crate) async fn recover_gateway_after_aborted_exit(
     }
 }
 
-/// 幂等安全停止网关并退出进程
+/// Idempotently stops the gateway and exits the desktop process.
 pub(crate) fn graceful_quit_app(app: &AppHandle) {
     let Some(state) = app.try_state::<Arc<DesktopState>>() else {
         app.exit(0);
@@ -962,12 +933,12 @@ pub(crate) fn graceful_quit_app(app: &AppHandle) {
     });
 }
 
-fn focus_existing_window(win: &tauri::WebviewWindow) {
+pub(crate) fn focus_existing_window(win: &tauri::WebviewWindow) {
     if win.is_minimized().unwrap_or(false) {
         let _ = win.unminimize();
     }
     let _ = win.show();
-    // 短暂切换置顶再还原，突破 Windows 前台激活锁
+    // Temporarily toggle always-on-top to bypass Windows foreground activation lock.
     let was_always_on_top = win.is_always_on_top().unwrap_or(false);
     if !was_always_on_top {
         let _ = win.set_always_on_top(true);
@@ -976,59 +947,7 @@ fn focus_existing_window(win: &tauri::WebviewWindow) {
     let _ = win.set_focus();
 }
 
-fn diagnostic_window_url() -> Option<url::Url> {
-    #[cfg(windows)]
-    let raw = format!("http://{DIAG_URI_SCHEME}.localhost/index.html");
-    #[cfg(not(windows))]
-    let raw = format!("{DIAG_URI_SCHEME}://localhost/index.html");
-    url::Url::parse(&raw).ok()
-}
-
-/// 显示或创建本地端口冲突极简诊断窗
-fn show_or_create_port_conflict_window(app: &AppHandle) {
-    let Some(state) = app.try_state::<Arc<DesktopState>>() else {
-        return;
-    };
-    if state.is_quitting() {
-        return;
-    }
-
-    if let Some(win) = app.get_webview_window(PORT_CONFLICT_WIN_LABEL) {
-        focus_existing_window(&win);
-        return;
-    }
-
-    let Some(diag_url) = diagnostic_window_url() else {
-        return;
-    };
-
-    let build_base = || {
-        WebviewWindowBuilder::new(
-            app,
-            PORT_CONFLICT_WIN_LABEL,
-            WebviewUrl::CustomProtocol(diag_url.clone()),
-        )
-        .title("Zevan · 端口冲突诊断")
-        .resizable(false)
-        .maximizable(false)
-        .minimizable(true)
-        .inner_size(460.0, 326.0)
-        .center()
-    };
-
-    let mut builder = build_base();
-    if let Ok(win_icon) = load_app_icon() {
-        builder = match builder.icon(win_icon) {
-            Ok(with_icon) => with_icon,
-            Err(_) => build_base(),
-        };
-    }
-    if let Ok(win) = builder.build() {
-        let _ = win.set_focus();
-    }
-}
-
-/// 主窗口销毁后延迟提示系统回收闲置物理页
+/// Schedules a delayed hint to reclaim idle physical pages after main window destruction.
 fn schedule_idle_working_set_trim(
     app: AppHandle,
     state: Arc<DesktopState>,
@@ -1049,7 +968,7 @@ fn schedule_idle_working_set_trim(
     });
 }
 
-/// 唤醒当前激活窗口
+/// Focuses the currently active desktop window.
 fn activate_active_window(app: &AppHandle) {
     if let Some(state) = app.try_state::<Arc<DesktopState>>()
         && !state.has_running_gateway()
@@ -1060,7 +979,7 @@ fn activate_active_window(app: &AppHandle) {
     show_or_recreate_main_window(app);
 }
 
-/// 展示已有主窗口或在销毁及端口变更后按最新网关端口与令牌无感重建
+/// Shows the main window or recreates it with the latest gateway port and token if destroyed or moved.
 pub(crate) fn show_or_recreate_main_window(app: &AppHandle) {
     let wake_start = Instant::now();
     let Some(state) = app.try_state::<Arc<DesktopState>>() else {
@@ -1089,7 +1008,7 @@ pub(crate) fn show_or_recreate_main_window(app: &AppHandle) {
                 mode = "focus_existing",
                 focus_ms = focus_start.elapsed().as_millis() as u64,
                 total_ms = wake_start.elapsed().as_millis() as u64,
-                "主窗口唤醒完成"
+                "main window focus completed"
             );
             return;
         }
@@ -1109,13 +1028,14 @@ pub(crate) fn show_or_recreate_main_window(app: &AppHandle) {
         return;
     };
 
+    let main_title = desktop_strings(state.resolve_effective_language()).main_window_title;
     let build_base = || {
         WebviewWindowBuilder::new(
             app,
             MAIN_WIN_LABEL,
             WebviewUrl::External(parsed_url.clone()),
         )
-        .title("Zevan · 本机 MCP 网关")
+        .title(main_title)
         .decorations(false)
         .shadow(true)
         .resizable(true)
@@ -1146,7 +1066,7 @@ pub(crate) fn show_or_recreate_main_window(app: &AppHandle) {
             build_ms,
             focus_ms = focus_start.elapsed().as_millis() as u64,
             total_ms = wake_start.elapsed().as_millis() as u64,
-            "主窗口重建完成"
+            "main window recreate completed"
         );
     }
 }
@@ -1154,10 +1074,12 @@ pub(crate) fn show_or_recreate_main_window(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::icons::load_tray_icon;
-    use zevan_core::{ConfigSnapshot, UpstreamReadinessSummary, save_versioned_json};
+    use crate::{icons::load_tray_icon, tray::compute_tray_status_text_for_target};
+    use zevan_core::{
+        ConfigSnapshot, UpstreamReadinessSummary, format_tray_status_summary, save_versioned_json,
+    };
 
-    /// 校验桌面端地址、托盘图标下采样与无网关状态文案格式化
+    /// Verifies desktop URLs, tray icon loading, and gateway-stopped status text formatting.
     #[test]
     fn desktop_urls_tray_icon_and_fallback_status_formatting() {
         assert_eq!(
@@ -1183,20 +1105,27 @@ mod tests {
 
         let disconnected_state = DesktopState::new_conflicted("127.0.0.1".into(), 18765);
         assert!(disconnected_state.should_close_to_tray());
+        let (gw_state, port) = disconnected_state.tray_status_target();
+        assert!(gw_state.is_none());
         assert_eq!(
-            disconnected_state.compute_tray_status_text(),
+            compute_tray_status_text_for_target(gw_state.as_deref(), port, ResolvedLanguage::ZhCn),
             "网关运行中 · 端口 18765"
+        );
+        assert_eq!(
+            compute_tray_status_text_for_target(gw_state.as_deref(), port, ResolvedLanguage::En),
+            "Gateway running · Port 18765"
         );
         assert_eq!(
             format_tray_status_summary(
                 18765,
-                Some(UpstreamReadinessSummary { ready: 2, total: 5 })
+                Some(UpstreamReadinessSummary { ready: 2, total: 5 }),
+                ResolvedLanguage::En
             ),
-            "服务就绪：2/5 · 端口 18765"
+            "Ready: 2/5 · Port 18765"
         );
     }
 
-    /// 校验停机后重启网关并同步刷新回退地址、冲突目标与退出标志
+    /// Verifies restarting the gateway after stop refreshes fallback URL, conflict target, and quitting flag.
     #[tokio::test]
     async fn restart_gateway_state_recovers_gateway_and_refreshes_endpoints() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1218,14 +1147,14 @@ mod tests {
         let (state, _rx0, _ct0) = DesktopState::new_running(gw);
         state.quitting.store(true, Ordering::SeqCst);
 
-        // 模拟更新安装前停机
+        // Simulate gateway stop before installing an update
         let old_gw = state.gateway.lock().take();
         if let Some(old_gw) = old_gw {
             old_gw.shutdown().await;
         }
         assert!(!state.has_running_gateway());
 
-        // 模拟安装失败后原地恢复网关，并同步刷新 fallback 与 conflict_target
+        // Simulate in-place gateway recovery after install failure and refresh fallback and conflict_target
         let (_rx, ct) = restart_gateway_state(&state, Some(dir.to_path_buf()))
             .await
             .unwrap();
@@ -1239,7 +1168,7 @@ mod tests {
         assert_eq!(state.conflict_target.lock().1, port);
         assert!(state.port_conflict.lock().is_none());
 
-        // 已运行网关后，晚到的端口冲突探测结果不得写回污染 port_conflict
+        // Late port-conflict probe results must not overwrite port_conflict once gateway is running
         let _ = state.resolve_port_conflict_info(true).await.unwrap();
         assert!(state.port_conflict.lock().is_none());
 
@@ -1254,9 +1183,13 @@ mod tests {
         }
     }
 
-    /// 校验端口冲突诊断页附带收紧的 CSP 与 nosniff 响应头
+    /// Verifies the port-conflict page carries strict CSP and nosniff headers.
     #[test]
     fn diagnostic_page_includes_strict_csp_and_nosniff_headers() {
+        use tauri::http::{
+            StatusCode,
+            header::{CONTENT_SECURITY_POLICY, X_CONTENT_TYPE_OPTIONS},
+        };
         let resp = serve_diagnostic_page();
         assert_eq!(resp.status(), StatusCode::OK);
         let csp = resp
@@ -1274,7 +1207,7 @@ mod tests {
         );
     }
 
-    /// 校验主窗口与端口冲突诊断窗的最小权限配置
+    /// Verifies least-privilege capability config for main and port-conflict windows.
     #[test]
     fn capabilities_grant_scoped_custom_commands() {
         let cap: serde_json::Value =
@@ -1340,7 +1273,7 @@ mod tests {
         }
     }
 
-    /// 校验 Windows 剪贴板 UTF-16LE BOM 中文编码与退出中拒绝安装网关
+    /// Verifies Windows UTF-16LE BOM Chinese clipboard encoding and gateway install rejection while quitting.
     #[tokio::test]
     async fn clipboard_utf16le_encoding_and_quitting_install_guard() {
         let sample = format!(
@@ -1357,7 +1290,7 @@ mod tests {
             .collect();
         assert_eq!(String::from_utf16(&units).unwrap(), sample);
 
-        // 退出态下 try_install_running_gateway 必须拒绝并返回句柄供调用方停机
+        // Reject try_install_running_gateway while quitting and return the handle for caller shutdown
         let tmp = tempfile::tempdir().unwrap();
         let paths = DataPaths::from_root(tmp.path().to_path_buf());
         let snap = ConfigSnapshot::load_or_init(&paths).unwrap();
@@ -1383,7 +1316,7 @@ mod tests {
         rejected.shutdown().await;
     }
 
-    /// D2 回归测试：静态 default capability 禁止包含端口通配 remote origin
+    /// Regression test: static default capability must not allow wildcard-port remote origins.
     #[test]
     fn d2_capability_manifest_has_no_wildcard_port_origin() {
         let raw = include_str!("../capabilities/default.json");
@@ -1398,7 +1331,7 @@ mod tests {
         );
     }
 
-    /// D2 回归测试：导航守卫与管理令牌来源校验仅放行当前绑定端口的 `/ui/` 页面
+    /// Regression test: navigation guard and admin token checks allow only the bound port `/ui/` page.
     #[test]
     fn d2_navigation_guard_and_admin_token_origin_reject_other_ports() {
         let bound_port = 18765;
@@ -1452,7 +1385,7 @@ mod tests {
             None
         );
 
-        // 验证运行时 Capability 精确锁定到当前绑定端口且不开启 local 宽泛放行
+        // Verify runtime Capability locks to the exact bound port without broad local access
         use tauri::ipc::RuntimeCapability;
         use tauri::utils::acl::capability::CapabilityFile;
         let CapabilityFile::Capability(cap) =
@@ -1469,7 +1402,7 @@ mod tests {
         assert_eq!(cap.permissions.len(), MAIN_WINDOW_RUNTIME_PERMISSIONS.len());
     }
 
-    /// 校验托盘销毁决策、应用防误退出守卫与闲置工作集修剪代次防竞态
+    /// Verifies tray close decisions, app exit prevention, and working-set trim generation races.
     #[test]
     fn tray_destroy_exit_guard_and_idle_trim_decisions() {
         assert_eq!(

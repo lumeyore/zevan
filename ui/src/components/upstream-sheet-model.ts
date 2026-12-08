@@ -15,6 +15,7 @@ import type {
   DockerManagedMode,
   ManagedRuntimeKind,
   ManagedUpstreamConfig,
+  ResolvedLanguage,
   ShareScope,
   SleepPolicy,
   TransportKind,
@@ -22,6 +23,7 @@ import type {
   UpstreamDetail,
 } from '@/lib/api';
 import { formatShareScope } from '@/lib/format';
+import { translate } from '@/lib/locale-store';
 import {
   type parseSingleUpstreamJson,
   type UpstreamFormDraft,
@@ -100,7 +102,7 @@ export const EMPTY_SHEET_ERRORS: UpstreamSheetErrors = {
   jsonEmpty: null,
 };
 
-/** 解析空格或逗号分隔的 Compose 子服务名称列表并去重 */
+/** Parse space- or comma-separated Compose sub-service names and deduplicate */
 export function parseComposeServices(raw: string): string[] {
   const out: string[] = [];
   for (const part of raw.split(/[\s,]+/)) {
@@ -142,7 +144,7 @@ function managedFieldsFromConfig(
   };
 }
 
-/** 创建新建服务时的默认表单状态 */
+/** Create default form state for adding a new service */
 export function createDefaultUpstreamFormState(): UpstreamSheetFormState {
   return {
     title: '',
@@ -168,7 +170,7 @@ export function createDefaultUpstreamFormState(): UpstreamSheetFormState {
   };
 }
 
-/** 从已有上游详情构造编辑态表单状态 */
+/** Construct edit-mode form state from existing upstream detail */
 export function formStateFromDetail(detail: UpstreamDetail): UpstreamSheetFormState {
   const d = detail.definition;
   const rd = detail.redactedDefinition;
@@ -197,7 +199,7 @@ export function formStateFromDetail(detail: UpstreamDetail): UpstreamSheetFormSt
   };
 }
 
-/** 从解析后的 JSON 候选草稿构造表单状态 */
+/** Construct form state from a parsed JSON candidate draft */
 export function formStateFromDraft(
   draft: UpstreamFormDraft,
   detail?: UpstreamDetail | null,
@@ -229,7 +231,7 @@ export function formStateFromDraft(
   };
 }
 
-/** 判断添加态表单是否已填写可序列化为有效 JSON 的实质连接配置 */
+/** Check whether add-mode form has substantive connection config serializable to valid JSON */
 export function hasSubstantialFormConfig(form: UpstreamSheetFormState): boolean {
   if (form.transport === 'stdio') {
     return form.command.trim().length > 0;
@@ -237,40 +239,47 @@ export function hasSubstantialFormConfig(form: UpstreamSheetFormState): boolean 
   return form.url.trim().length > 0;
 }
 
-/** 生成用于折叠态「高级设置」右侧展示的极简摘要 */
 export function buildAdvancedSummary(form: UpstreamSheetFormState): string {
   const parts: string[] = [];
   const timeoutSec = Number(form.startupTimeoutSec) || 3000;
   const hasToolFilter = Boolean(form.allowCsv.trim() || form.denyCsv.trim());
 
   if (form.transport === 'stdio') {
-    parts.push(`超时 ${timeoutSec}s`);
-    parts.push(form.share === '__default__' ? '复用自动' : formatShareScope(form.share));
-    if (form.cwd.trim()) parts.push('自定义目录');
-    if (hasToolFilter) parts.push('工具过滤');
+    parts.push(translate('upstreamsForm.model.summaryTimeout', { sec: timeoutSec }));
+    parts.push(
+      form.share === '__default__'
+        ? translate('upstreamsForm.model.summaryShareAuto')
+        : formatShareScope(form.share),
+    );
+    if (form.cwd.trim()) parts.push(translate('upstreamsForm.model.summaryCustomCwd'));
+    if (hasToolFilter) parts.push(translate('upstreamsForm.model.summaryToolFilter'));
   } else if (form.managedEnabled) {
     const startSec = Number(form.managedStartTimeoutSec) || 30;
-    parts.push(`启动超时 ${startSec}s`);
-    parts.push(form.managedAutoRestart ? '自动重启' : '不自动重启');
-    if (form.managedReadyUrl.trim()) parts.push('就绪探测');
-    else if (hasToolFilter) parts.push('工具过滤');
+    parts.push(translate('upstreamsForm.model.summaryStartTimeout', { sec: startSec }));
+    parts.push(
+      form.managedAutoRestart
+        ? translate('upstreamsForm.model.summaryAutoRestart')
+        : translate('upstreamsForm.model.summaryNoAutoRestart'),
+    );
+    if (form.managedReadyUrl.trim()) parts.push(translate('upstreamsForm.model.summaryReadyProbe'));
+    else if (hasToolFilter) parts.push(translate('upstreamsForm.model.summaryToolFilter'));
   } else {
-    parts.push(`超时 ${timeoutSec}s`);
-    if (hasToolFilter) parts.push('工具过滤');
-    if (form.description.trim()) parts.push('含用途说明');
+    parts.push(translate('upstreamsForm.model.summaryTimeout', { sec: timeoutSec }));
+    if (hasToolFilter) parts.push(translate('upstreamsForm.model.summaryToolFilter'));
+    if (form.description.trim()) parts.push(translate('upstreamsForm.model.summaryHasDesc'));
   }
 
   return parts.slice(0, 3).join(' · ');
 }
 
-/** 归一化非空键值行用于脏草稿快照比对 */
+/** Normalize non-empty key-value rows for dirty-draft snapshot comparison */
 function normalizeKvSnapshot(rows: readonly KvRow[]): Array<[string, string]> {
   return rows
     .filter((row) => row.key.trim().length > 0 || row.value.length > 0)
     .map((row) => [row.key.trim(), row.value]);
 }
 
-/** 生成用于判断抽屉是否存在未保存修改的规范化快照 */
+/** Generate canonical snapshot to detect unsaved drawer changes */
 export function buildSheetDirtySnapshot(params: {
   scope: string;
   name: string;
@@ -295,7 +304,7 @@ export function buildSheetDirtySnapshot(params: {
   });
 }
 
-/** 将表单状态与已解析键值表装配为后端 `UpstreamDef` */
+/** Assemble backend `UpstreamDef` from form state and resolved key-value maps */
 export function buildUpstreamDefinition(
   form: UpstreamSheetFormState,
   maps: {
@@ -408,49 +417,52 @@ export function buildUpstreamDefinition(
   return def;
 }
 
-/** 汇总当前表单各键值行的映射结果与错误 */
-export function resolveFormKvMaps(form: UpstreamSheetFormState, detail?: UpstreamDetail | null) {
+/** Aggregate resolved key-value maps and validation errors across all form KV rows */
+export function resolveFormKvMaps(
+  form: UpstreamSheetFormState,
+  detail?: UpstreamDetail | null,
+  locale?: ResolvedLanguage,
+) {
   const origDef = detail?.definition;
   const origRedacted = detail?.redactedDefinition;
-  const env = kvRowsToMap(form.envRows, origDef?.env, origRedacted?.env);
-  const headers = kvRowsToMap(form.headersRows, origDef?.headers, origRedacted?.headers);
+  const env = kvRowsToMap(form.envRows, origDef?.env, origRedacted?.env, locale);
+  const headers = kvRowsToMap(form.headersRows, origDef?.headers, origRedacted?.headers, locale);
   const managedEnv = kvRowsToMap(
     form.managedEnvRows,
     origDef?.managed?.env,
     origRedacted?.managed?.env,
+    locale,
   );
   return { env, headers, managedEnv };
 }
 
-/** 校验托管模式核心必填项，供预检与提交共用 */
 export function validateManagedCoreFields(
   form: UpstreamSheetFormState,
 ): Partial<UpstreamSheetErrors> | null {
   if (form.managedRuntime !== 'docker') {
     if (!form.managedCommand.trim()) {
-      return { managedCommand: '请填写托管启动命令' };
+      return { managedCommand: translate('upstreamsForm.model.errManagedCommand') };
     }
     return null;
   }
   if (form.managedDockerMode === 'attach') {
     if (!form.managedDockerContainerName.trim()) {
-      return { managedDockerContainer: '请填写要绑定的容器名称或 ID' };
+      return { managedDockerContainer: translate('upstreamsForm.model.errDockerContainer') };
     }
     return null;
   }
   if (form.managedDockerMode === 'compose') {
     if (parseLines(form.managedDockerComposeFilesText).length === 0) {
-      return { managedDockerComposeFiles: '请至少填写一个 Compose 编排文件路径' };
+      return { managedDockerComposeFiles: translate('upstreamsForm.model.errComposeFiles') };
     }
     return null;
   }
   if (!form.managedDockerImage.trim()) {
-    return { managedDockerImage: '请填写 Docker 镜像名称' };
+    return { managedDockerImage: translate('upstreamsForm.model.errDockerImage') };
   }
   return null;
 }
 
-/** 校验表单模式下的全部提交字段并返回错误补丁 */
 export function validateFormModeFields(form: UpstreamSheetFormState): {
   hasError: boolean;
   patch: Partial<UpstreamSheetErrors>;
@@ -459,7 +471,7 @@ export function validateFormModeFields(form: UpstreamSheetFormState): {
   let hasError = false;
 
   if (form.transport === 'stdio' && !form.command.trim()) {
-    patch.command = '请填写启动命令';
+    patch.command = translate('upstreamsForm.model.errCommand');
     hasError = true;
   }
   if (form.transport !== 'stdio') {
@@ -477,7 +489,7 @@ export function validateFormModeFields(form: UpstreamSheetFormState): {
       if (form.managedReadyUrl.trim()) {
         const rErr = validateRemoteUrl(form.managedReadyUrl);
         if (rErr) {
-          patch.managedReadyUrl = '就绪探测 URL 须以 http://、https:// 或环境变量模板开头';
+          patch.managedReadyUrl = translate('upstreamsForm.model.errReadyUrl');
           hasError = true;
         }
       }
@@ -494,7 +506,6 @@ export function validateFormModeFields(form: UpstreamSheetFormState): {
   return { hasError, patch };
 }
 
-/** 汇总 JSON 模式下的阻断性行内错误 */
 export function resolveJsonBlockingError(
   mode: ConfigMode,
   isJsonLockedOriginal: boolean,
@@ -504,14 +515,14 @@ export function resolveJsonBlockingError(
   if (jsonAnalysis.kind === 'error') return jsonAnalysis.error;
   if (jsonAnalysis.kind === 'multi') {
     if (!jsonAnalysis.selected) {
-      return '本抽屉仅配置单个 MCP 服务，请从上方点选 1 个服务导入后再继续';
+      return translate('upstreamsForm.model.errSelectOneMulti');
     }
     return jsonAnalysis.selected.fieldError;
   }
   return jsonAnalysis.item.fieldError;
 }
 
-/** 统一校验当前抽屉提交数据并返回错误补丁与规范服务名 */
+/** Validate drawer submission data and return field error patch and normalized service name */
 export function validateSheetSubmission(params: {
   mode: ConfigMode;
   isEdit: boolean;
@@ -541,7 +552,7 @@ export function validateSheetSubmission(params: {
 
   if (mode === 'json' && !isJsonLockedOriginal) {
     if (jsonAnalysis.kind === 'empty') {
-      errorPatch.jsonEmpty = '请先填写或粘贴 MCP 服务 JSON 配置';
+      errorPatch.jsonEmpty = translate('upstreamsForm.model.errJsonEmpty');
       hasError = true;
     } else if (jsonBlockingError) {
       hasError = true;

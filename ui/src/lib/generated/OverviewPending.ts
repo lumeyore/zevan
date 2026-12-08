@@ -4,6 +4,6 @@ import type { RejectedSummary } from "./RejectedSummary";
 import type { UnprobedUpstreamItem } from "./UnprobedUpstreamItem";
 
 /**
- * 总览待处理异常汇总
+ * Aggregated pending attention items in the overview.
  */
 export type OverviewPending = { unprobedUpstreams: Array<UnprobedUpstreamItem>, failedInstances: Array<FailedInstanceItem>, unregisteredProjects: Array<RejectedSummary>, unmappedClientInfos: Array<string>, reloadErrors: Array<string>, compatibilityNotices: Array<string>, };

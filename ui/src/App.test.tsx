@@ -5,8 +5,14 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NavTab } from '@/components/zevan-glyph';
 import * as api from '@/lib/api';
+import { useI18n } from '@/lib/i18n';
+import { beginLocalLanguageWrite } from '@/lib/locale-store';
 import { clearPageCache } from '@/lib/page-cache';
 import { ThemeProvider } from '@/lib/theme';
+import deBundle from '@/locales/de';
+import frBundle from '@/locales/fr';
+import jaBundle from '@/locales/ja';
+import { registerLocaleBundle } from '@/locales/loader';
 import {
   preloadTab,
   resetTabPreloadState,
@@ -17,13 +23,18 @@ import { makeEmptyOverview } from '@/test-utils/fixtures';
 import { installMiniDom } from '@/test-utils/mini-dom';
 
 let mockReducedMotion = false;
+let onOverviewI18n: ((api: ReturnType<typeof useI18n>) => void) | null = null;
 vi.mock('motion/react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('motion/react')>();
   return { ...actual, useReducedMotion: () => mockReducedMotion };
 });
 
 vi.mock('@/pages/overview-page', () => ({
-  OverviewPage: () => createElement('div', { 'data-testid': 'mock-overview' }, 'MOCK_OVERVIEW'),
+  OverviewPage: () => {
+    const i18n = useI18n();
+    onOverviewI18n?.(i18n);
+    return createElement('div', { 'data-testid': 'mock-overview' }, 'MOCK_OVERVIEW');
+  },
 }));
 vi.mock('@/pages/tokens-page', () => ({
   TokensPage: () => createElement('div', { 'data-testid': 'mock-tokens' }, 'MOCK_TOKENS'),
@@ -74,13 +85,13 @@ describe('idle tab preload scheduler', () => {
     expect(requestIdleCallback).toHaveBeenCalledTimes(1);
     expect(scheduledOpts).toEqual({ timeout: 1200 });
 
-    // 触发前取消不执行任何预加载
+    // Canceling before trigger skips all preloading
     cancel();
     expect(cancelIdleCallback).toHaveBeenCalledWith(42);
     callbacks[0]?.();
     expect(preloaded).toEqual([]);
 
-    // 正常空闲触发后批量预热全部 6 个懒加载页
+    // Preloads all 6 lazy tabs once idle callback fires
     scheduleIdleTabPreload((k) => preloaded.push(k), host);
     callbacks[1]?.();
     expect(preloaded).toEqual(Object.keys(TAB_PRELOADERS));
@@ -148,10 +159,12 @@ describe('App non-blocking tab switching and idle preload cleanup', () => {
   });
 
   afterEach(() => {
+    onOverviewI18n = null;
     cleanupDom?.();
     cleanupDom = null;
     clearPageCache();
     resetTabPreloadState();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -173,13 +186,13 @@ describe('App non-blocking tab switching and idle preload cleanup', () => {
       await Promise.resolve();
     });
 
-    // 首帧总览直接呈现且不触发入场淡入类
+    // Initial overview renders immediately without entrance fade-in class
     const initialView = host.findFirst((el) => el.getAttribute('data-page-view') === 'overview');
     expect(initialView).not.toBeNull();
     expect(initialView?.className).not.toContain('zv-page-enter');
     expect(host.textContent).toContain('MOCK_OVERVIEW');
 
-    // 模拟滚动后切至客户端接入页，验证主画布同步切换挂载、无旧页残留且滚动归零
+    // Switching to clients page after scroll swaps main canvas cleanly and resets scroll to top
     const scrollBox = initialView?.parentNode as unknown as { scrollTop: number };
     scrollBox.scrollTop = 320;
     const tokensBtn = host.findFirst(
@@ -201,7 +214,7 @@ describe('App non-blocking tab switching and idle preload cleanup', () => {
     expect(host.textContent).toContain('MOCK_TOKENS');
     expect(scrollBox.scrollTop).toBe(0);
 
-    // 卸载时取消尚未触发的空闲预加载回调
+    // Unmounting cancels pending idle preload callback
     await act(async () => {
       root.unmount();
     });
@@ -322,7 +335,7 @@ describe('App non-blocking tab switching and idle preload cleanup', () => {
     expect(hasClass(headerRightBox, 'h-full')).toBe(true);
     expect(hasClass(headerRightBox, 'items-center')).toBe(true);
 
-    // 切到项目管理页时，全局顶栏右侧保持纯净仅含三枚窗口按钮且高度链 h-full 完整
+    // Projects tab keeps top bar right side minimal with window controls and preserves h-full height chain
     const projectsBtn = host.findFirst(
       (el) => el.tagName === 'BUTTON' && el.textContent.includes('项目管理'),
     );
@@ -342,6 +355,97 @@ describe('App non-blocking tab switching and idle preload cleanup', () => {
     expect((headerRightBox as { children?: unknown[] } | null)?.children).toEqual([controlsRoot]);
     expect(hasClass(headerRightBox, 'h-full')).toBe(true);
     expect(hasClass(headerRightBox, 'items-center')).toBe(true);
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('discards stale startup getSettings after local switch and syncs locale/revision on cross-window SSE', async () => {
+    vi.useFakeTimers();
+    registerLocaleBundle('ja', jaBundle);
+    registerLocaleBundle('de', deBundle);
+    registerLocaleBundle('fr', frBundle);
+
+    let resolveStartupSettings!: (res: Awaited<ReturnType<typeof api.getSettings>>) => void;
+    vi.spyOn(api, 'getSettings').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveStartupSettings = resolve;
+        }),
+    );
+
+    let sseListener: ((ev: api.GatewayEvent) => void) | null = null;
+    vi.spyOn(api, 'subscribeGatewayEvents').mockImplementation((cb) => {
+      sseListener = cb;
+      return () => {};
+    });
+    const overviewSpy = vi.spyOn(api, 'fetchOverview').mockResolvedValue(makeEmptyOverview());
+
+    let capturedI18n!: ReturnType<typeof useI18n>;
+    onOverviewI18n = (i18nApi) => {
+      capturedI18n = i18nApi;
+    };
+
+    const dom = installMiniDom({ rafMode: 'noop', matchMediaDefault: true, canvasContext: false });
+    cleanupDom = dom.cleanup;
+    dom.win.requestIdleCallback = vi.fn(() => 12);
+    dom.win.cancelIdleCallback = vi.fn();
+    const host = dom.doc.createElement('div');
+    dom.doc.body.appendChild(host);
+    const root = createRoot(host as unknown as Element);
+
+    await act(async () => {
+      root.render(createElement(ThemeProvider, null, createElement(App)));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // User switches language locally before startup getSettings responds.
+    await act(async () => {
+      await capturedI18n.setLanguage('ja', { persist: false });
+    });
+    expect(capturedI18n.locale).toBe('ja');
+
+    // Late startup getSettings response must not overwrite user's manual selection.
+    await act(async () => {
+      resolveStartupSettings({
+        resolvedLanguage: 'en',
+        config: { language: 'en', autoCheckUpdates: false },
+      } as Awaited<ReturnType<typeof api.getSettings>>);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(capturedI18n.locale).toBe('ja');
+
+    // SSE locale_changed echo during an in-flight local write must not roll back locale.
+    const releasePending = beginLocalLanguageWrite();
+    await act(async () => {
+      sseListener?.({
+        type: 'locale_changed',
+        language: 'de',
+        resolvedLanguage: 'de',
+        ts: Date.now(),
+      });
+      await Promise.resolve();
+    });
+    expect(capturedI18n.locale).toBe('ja');
+    releasePending();
+
+    // Cross-window SSE locale_changed when idle updates locale and triggers status refresh for Settings revision.
+    const fetchesBefore = overviewSpy.mock.calls.length;
+    await act(async () => {
+      sseListener?.({
+        type: 'locale_changed',
+        language: 'fr',
+        resolvedLanguage: 'fr',
+        ts: Date.now(),
+      });
+      await vi.advanceTimersByTimeAsync(250);
+      await Promise.resolve();
+    });
+    expect(capturedI18n.locale).toBe('fr');
+    expect(overviewSpy.mock.calls.length).toBeGreaterThan(fetchesBefore);
 
     await act(async () => {
       root.unmount();

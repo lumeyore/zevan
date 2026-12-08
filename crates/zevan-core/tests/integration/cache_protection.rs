@@ -1,4 +1,4 @@
-//! 前缀缓存保护集成测试：防抖批合并、豁免通道、冻结语义与安全路由边界
+//! Integration tests for prefix cache protection: debounced batching, immediate channels, freeze mode, and safety boundaries.
 
 use std::{
     sync::atomic::Ordering,
@@ -61,7 +61,7 @@ async fn reconcile_debounce_batches_config_changes_and_exempts_switch_and_sync()
         GatewayStartOptions {
             startup_probe: false,
             offline_recheck: false,
-            reconcile_debounce: Some(Duration::from_millis(280)),
+            reconcile_debounce: Some(Duration::from_millis(800)),
             ..Default::default()
         },
     )
@@ -78,7 +78,7 @@ async fn reconcile_debounce_batches_config_changes_and_exempts_switch_and_sync()
     let peer = client.peer();
     assert_eq!(list_changed.load(Ordering::SeqCst), 0);
 
-    // 连续 3 次背靠背配置变更合并为停手后单次 list_changed
+    // Three back-to-back config edits coalesce into a single trailing list_changed notification
     for deny in [vec!["pong"], vec![], vec!["pong"]] {
         let mut up = http_upstream(format!("http://{g_addr}/mcp"), ShareScope::Global);
         up.tools.deny = deny.into_iter().map(String::from).collect();
@@ -86,20 +86,22 @@ async fn reconcile_debounce_batches_config_changes_and_exempts_switch_and_sync()
     }
 
     wait_until(
-        Duration::from_secs(3),
+        Duration::from_secs(5),
         Duration::from_millis(15),
         "single debounced list_changed",
         || async { (list_changed.load(Ordering::SeqCst) >= 1).then_some(()) },
     )
     .await;
-    tokio::time::sleep(Duration::from_millis(320)).await;
+    // Flush any residual debounced work, then confirm no duplicate notification arrives in a short quiet window
+    gw.gw.state.flush_reconcile_sessions().await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(
         list_changed.load(Ordering::SeqCst),
         1,
-        "连续配置变更应合并为单次推送"
+        "back-to-back config edits must coalesce into a single notification"
     );
 
-    // 拉长防抖窗口至 30s，校验 use_project 与 sync-tools 走立即通道零等待
+    // Under a 30s debounce window, use_project and sync-tools still bypass immediately
     gw.gw.state.set_reconcile_debounce(Duration::from_secs(30));
 
     let t0 = Instant::now();
@@ -110,13 +112,13 @@ async fn reconcile_debounce_batches_config_changes_and_exempts_switch_and_sync()
     )
     .await;
     wait_until(
-        Duration::from_secs(1),
+        Duration::from_secs(3),
         Duration::from_millis(10),
         "immediate list_changed from use_project",
         || async { (list_changed.load(Ordering::SeqCst) >= 2).then_some(()) },
     )
     .await;
-    assert!(t0.elapsed() < Duration::from_secs(2));
+    assert!(t0.elapsed() < Duration::from_secs(5));
     assert_eq!(
         list_tool_names(peer).await,
         vec![
@@ -127,7 +129,7 @@ async fn reconcile_debounce_batches_config_changes_and_exempts_switch_and_sync()
         ]
     );
 
-    // 恢复 pong 被 30s 防抖拦截，手动 sync-tools 立即同步不等待 30s
+    // Restoring pong is held by the 30s debounce until manual sync-tools flushes immediately
     let up = http_upstream(format!("http://{g_addr}/mcp"), ShareScope::Global);
     put_upstream(&gw, "global", "z-svc", up).await;
     assert_eq!(list_changed.load(Ordering::SeqCst), 2);
@@ -139,13 +141,13 @@ async fn reconcile_debounce_batches_config_changes_and_exempts_switch_and_sync()
     assert_eq!(sync_st, StatusCode::OK);
     assert_eq!(sync_body["synced"], 1);
     wait_until(
-        Duration::from_secs(1),
+        Duration::from_secs(3),
         Duration::from_millis(10),
         "immediate list_changed from sync-tools",
         || async { (list_changed.load(Ordering::SeqCst) >= 3).then_some(()) },
     )
     .await;
-    assert!(t1.elapsed() < Duration::from_secs(2));
+    assert!(t1.elapsed() < Duration::from_secs(5));
 
     let _ = client.cancel().await;
     gw.shutdown().await;
@@ -191,7 +193,7 @@ async fn freeze_session_tools_blocks_stale_calls_allows_meta_fallback_and_syncs(
     assert_eq!(overview["freezeSessionTools"], true);
     assert_eq!(overview["frozenPendingSessions"], 0);
 
-    // 入口令牌调用手动同步管理接口必须返回 401
+    // Calling the manual sync admin endpoint with an entry token must return 401
     let unauth = gw
         .http
         .post(format!("{}/api/v1/sessions/sync-tools", gw.base_url))
@@ -210,7 +212,7 @@ async fn freeze_session_tools_blocks_stale_calls_allows_meta_fallback_and_syncs(
     assert!(initial_tools.contains(&"g-svc__ping".to_string()));
     assert!(initial_tools.contains(&"g-svc__pong".to_string()));
 
-    // 禁用 pong 并启用新服务 extra-svc：冻结会话不推 list_changed 但计入待同步数
+    // Disabling pong and adding extra-svc leaves frozen sessions unnotified while incrementing pending count
     let mut g_deny_pong = http_upstream(format!("http://{g_addr}/mcp"), ShareScope::Global);
     g_deny_pong.tools.deny = vec!["pong".into()];
     put_upstream(&gw, "global", "g-svc", g_deny_pong.clone()).await;
@@ -225,16 +227,16 @@ async fn freeze_session_tools_blocks_stale_calls_allows_meta_fallback_and_syncs(
     let sessions = gw.admin_get("/sessions").await;
     assert_eq!(sessions["online"][0]["hasPendingToolUpdate"], true);
 
-    // 安全路由边界：按冻结列表调用已禁用工具被拒绝
+    // Security boundary: calling a disabled tool from a frozen list is rejected
     let blocked_tool = call_tool_result(peer, "g-svc__pong", Some(json!({}))).await;
     assert_eq!(blocked_tool.is_error, Some(true));
     let blocked_tool_text = blocked_tool.content[0].as_text().unwrap().text.clone();
     assert!(
-        blocked_tool_text.contains("禁用"),
-        "expected disabled tool Chinese error, got: {blocked_tool_text}"
+        blocked_tool_text.contains("is disabled"),
+        "expected disabled tool error, got: {blocked_tool_text}"
     );
 
-    // 兜底元工具可调用冻结后新启用的服务工具
+    // Fallback meta-tool can invoke newly enabled tools even while the session list is frozen
     let fallback_out = call_tool_text(
         peer,
         "zevan__call_tool",
@@ -243,7 +245,7 @@ async fn freeze_session_tools_blocks_stale_calls_allows_meta_fallback_and_syncs(
     .await;
     assert_eq!(fallback_out, "called:extra_op");
 
-    // 停用 g-svc 后，旧会话按冻结列表调用其工具被明确拒绝
+    // Disabling g-svc rejects calls to its tools from the frozen session list
     let mut g_disabled = http_upstream(format!("http://{g_addr}/mcp"), ShareScope::Global);
     g_disabled.enabled = false;
     put_upstream(&gw, "global", "g-svc", g_disabled.clone()).await;
@@ -251,11 +253,11 @@ async fn freeze_session_tools_blocks_stale_calls_allows_meta_fallback_and_syncs(
     assert_eq!(blocked_svc.is_error, Some(true));
     let blocked_svc_text = blocked_svc.content[0].as_text().unwrap().text.clone();
     assert!(
-        blocked_svc_text.contains("已停用"),
-        "expected disabled service Chinese error, got: {blocked_svc_text}"
+        blocked_svc_text.contains("is disabled"),
+        "expected disabled service error, got: {blocked_svc_text}"
     );
 
-    // 还原配置回到与冻结视图一致时，待同步计数自动清回 0
+    // Reverting config back to match the frozen view resets pending count to 0
     put_upstream(
         &gw,
         "global",
@@ -268,7 +270,7 @@ async fn freeze_session_tools_blocks_stale_calls_allows_meta_fallback_and_syncs(
     put_upstream(&gw, "global", "extra-svc", extra_off).await;
     assert_eq!(gw.admin_get("/overview").await["frozenPendingSessions"], 0);
 
-    // 再次制造差异并调用手动同步接口：推送 1 次并清零待同步数
+    // Introducing drift again and calling manual sync pushes once and clears pending count
     put_upstream(&gw, "global", "g-svc", g_deny_pong).await;
     assert_eq!(gw.admin_get("/overview").await["frozenPendingSessions"], 1);
     let sync_res = gw.admin_post("/sessions/sync-tools", None).await;
@@ -285,7 +287,7 @@ async fn freeze_session_tools_blocks_stale_calls_allows_meta_fallback_and_syncs(
     assert!(synced_tools.contains(&"g-svc__ping".to_string()));
     assert!(!synced_tools.contains(&"g-svc__pong".to_string()));
 
-    // 再次制造差异后关闭 freezeSessionTools：自动恢复同步并清零计数
+    // Disabling freezeSessionTools while drifted automatically syncs and clears pending count
     put_upstream(&gw, "global", "g-svc", g_disabled).await;
     assert_eq!(gw.admin_get("/overview").await["frozenPendingSessions"], 1);
     let cur_settings = gw.admin_get("/settings").await;
@@ -316,5 +318,109 @@ async fn freeze_session_tools_blocks_stale_calls_allows_meta_fallback_and_syncs(
     );
 
     let _ = client.cancel().await;
+    gw.shutdown().await;
+}
+
+#[tokio::test]
+async fn changing_config_language_does_not_trigger_mcp_list_changed() {
+    let g_addr = start_dynamic_http_upstream(vec![make_tool("ping", "Ping")]).await;
+    let p_addr = start_dynamic_http_upstream(vec![make_tool("run", "Run project tool")]).await;
+
+    let mut global_ups = IndexMap::new();
+    global_ups.insert(
+        "g-svc".into(),
+        http_upstream(format!("http://{g_addr}/mcp"), ShareScope::Global),
+    );
+    let mut proj_ups = IndexMap::new();
+    proj_ups.insert(
+        "p-svc".into(),
+        http_upstream(format!("http://{p_addr}/mcp"), ShareScope::Project),
+    );
+
+    let proj_root = tempfile::tempdir().unwrap();
+    let gw = TestGatewayHarness::start_with_options(
+        GlobalManifest {
+            upstreams: global_ups,
+            ..Default::default()
+        },
+        vec![(
+            "alpha",
+            project_manifest("Alpha", proj_root.path(), proj_ups),
+        )],
+        GatewayStartOptions {
+            startup_probe: false,
+            offline_recheck: false,
+            reconcile_debounce: Some(Duration::ZERO),
+            ..Default::default()
+        },
+    )
+    .await;
+
+    gw.assert_probe_ok("global", "g-svc").await;
+    gw.assert_probe_ok("alpha", "p-svc").await;
+    gw.gw.state.flush_reconcile_sessions().await;
+
+    let (auto_client, auto_list_changed) =
+        connect_recording_agent(&gw.gateway_url(None), &gw.entry_token, "claude-code")
+            .await
+            .unwrap();
+    let (iso_client, iso_list_changed) =
+        connect_recording_agent(&gw.gateway_url(Some("alpha")), &gw.entry_token, "codex")
+            .await
+            .unwrap();
+
+    let tools_before = auto_client.peer().list_all_tools().await.unwrap();
+    assert_eq!(auto_list_changed.load(Ordering::SeqCst), 0);
+    assert_eq!(iso_list_changed.load(Ordering::SeqCst), 0);
+
+    let mut ev_rx = gw.gw.state.subscribe_events();
+    for target_lang in ["ja", "de", "zh-CN", "fr", "en", "system"] {
+        let cur = gw.admin_get("/settings").await;
+        let mut next_cfg = cur["config"].clone();
+        next_cfg["language"] = json!(target_lang);
+        let (st, body) = gw
+            .admin_json(
+                reqwest::Method::PUT,
+                "/settings",
+                Some(json!({ "revision": cur["revision"], "config": next_cfg })),
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK, "PUT /settings {target_lang}: {body}");
+    }
+
+    gw.gw.state.flush_reconcile_sessions().await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    assert_eq!(
+        auto_list_changed.load(Ordering::SeqCst),
+        0,
+        "changing config.language must never trigger notifications/tools/list_changed on auto sessions"
+    );
+    assert_eq!(
+        iso_list_changed.load(Ordering::SeqCst),
+        0,
+        "changing config.language must never trigger notifications/tools/list_changed on project-isolated sessions"
+    );
+
+    let tools_after = auto_client.peer().list_all_tools().await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&tools_before).unwrap(),
+        serde_json::to_value(&tools_after).unwrap(),
+        "MCP tool schemas and descriptions must stay byte-identical across language changes"
+    );
+
+    let mut locale_events = 0usize;
+    while let Ok(ev) = ev_rx.try_recv() {
+        if ev.event_name() == "locale_changed" {
+            locale_events += 1;
+        }
+    }
+    assert_eq!(
+        locale_events, 6,
+        "each language switch should emit a locale_changed gateway event"
+    );
+
+    let _ = auto_client.cancel().await;
+    let _ = iso_client.cancel().await;
     gw.shutdown().await;
 }

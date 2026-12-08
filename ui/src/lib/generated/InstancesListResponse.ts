@@ -2,6 +2,6 @@
 import type { InstanceInfo } from "./InstanceInfo";
 
 /**
- * 运行中上游实例列表响应
+ * Response for listing running upstream instances.
  */
 export type InstancesListResponse = { items: Array<InstanceInfo>, };

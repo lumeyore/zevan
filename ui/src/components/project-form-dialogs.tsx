@@ -18,12 +18,15 @@ import {
 import { createProject, updateProject } from '@/lib/api';
 import { EASE_OUT } from '@/lib/ease';
 import { getErrorMessage, validateProjectId } from '@/lib/format';
+import { useI18n } from '@/lib/i18n';
+import { formatLocalizedNumber } from '@/lib/locale-core';
+import { formatPlural, getActiveLocale, translate } from '@/lib/locale-store';
 import { DEFAULT_ROUTE_COLOR_HEX, nextAvailableRouteColor } from '@/lib/palette';
 import { deriveProjectDefaultsFromPath } from '@/lib/project-path';
 import { appToast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
-/** 根据已选目录与手动编辑标记自动推导新建项目的 ID 与显示名称 */
+/** Derive default project ID and display name from selected directory unless manually edited */
 export function resolveProjectAutoFillOnPick(params: {
   pickedRoot: string;
   currentId: string;
@@ -45,13 +48,14 @@ export interface AddProjectDialogProps {
   onCreated: (createdId: string) => void;
 }
 
-/** 新建项目弹窗，根目录前置并自动推导项目 ID 与显示名称 */
+/** Create project dialog with root directory first and auto-derived ID and display name */
 export function AddProjectDialog({
   open,
   onOpenChange,
   existingColors,
   onCreated,
 }: AddProjectDialogProps) {
+  const { t } = useI18n();
   const [newRoot, setNewRoot] = useState('');
   const [newId, setNewId] = useState('');
   const [newName, setNewName] = useState('');
@@ -106,7 +110,7 @@ export function AddProjectDialog({
   const handleCreate = async () => {
     const id = newId.trim();
     const idValidationErr = validateProjectId(id);
-    const rootErr = !newRoot.trim() ? '请填写项目根目录' : null;
+    const rootErr = !newRoot.trim() ? t('projects.form.rootRequired') : null;
     if (idValidationErr || rootErr) {
       setIdSubmitError(idValidationErr);
       setRootSubmitError(rootErr);
@@ -123,7 +127,7 @@ export function AddProjectDialog({
       });
       if (!mountedRef.current) return;
       setCreateState('success');
-      appToast.success(`已添加项目 ${id}`);
+      appToast.success(t('projects.form.createdToast', { id }));
       closeTimerRef.current = setTimeout(() => {
         closeTimerRef.current = null;
         if (!mountedRef.current) return;
@@ -134,7 +138,7 @@ export function AddProjectDialog({
     } catch (err: unknown) {
       if (!mountedRef.current) return;
       setCreateState('error');
-      appToast.error('创建项目失败', getErrorMessage(err));
+      appToast.error(t('projects.form.createFailed'), getErrorMessage(err));
       closeTimerRef.current = setTimeout(() => {
         closeTimerRef.current = null;
         if (mountedRef.current) setCreateState('idle');
@@ -159,12 +163,11 @@ export function AddProjectDialog({
     <Dialog open={open} onOpenChange={handleDialogOpenChange}>
       <DialogContent className="w-[min(92vw,488px)] max-w-[488px] overflow-visible">
         <DialogHeader>
-          <DialogTitle>添加项目</DialogTitle>
+          <DialogTitle>{t('projects.form.addTitle')}</DialogTitle>
         </DialogHeader>
         <div className="space-y-3 py-1">
-          {/* 第 1 行：项目根目录前置，选完自动推导 ID 与显示名称 */}
           <div className="space-y-1.5">
-            <Label required>项目根目录</Label>
+            <Label required>{t('projects.form.rootLabel')}</Label>
             <ProjectRootInput
               value={newRoot}
               error={Boolean(rootSubmitError)}
@@ -193,11 +196,11 @@ export function AddProjectDialog({
             <FieldError message={rootSubmitError} />
           </div>
 
-          {/* 第 2 行：项目 ID 与显示名称并排两列 */}
+          {/* Row 2: Project ID and display name side by side */}
           <div className="space-y-1.5">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <Label required>项目 ID</Label>
+                <Label required>{t('projects.form.idLabel')}</Label>
                 <Input
                   value={newId}
                   error={Boolean(effectiveCreateIdError)}
@@ -207,12 +210,12 @@ export function AddProjectDialog({
                     setIdDirty(val.trim().length > 0);
                     setIdSubmitError(null);
                   }}
-                  placeholder="如 my-app、demo-api"
+                  placeholder={t('projects.form.idPlaceholder')}
                   className="font-mono"
                 />
               </div>
               <div className="space-y-1.5">
-                <Label>显示名称</Label>
+                <Label>{t('projects.form.nameLabel')}</Label>
                 <Input
                   value={newName}
                   onChange={(e) => {
@@ -220,7 +223,9 @@ export function AddProjectDialog({
                     setNewName(val);
                     setNameDirty(val.trim().length > 0);
                   }}
-                  placeholder={`留空默认使用 ${newId.trim() || '项目 ID'}`}
+                  placeholder={t('projects.form.namePlaceholder', {
+                    fallback: newId.trim() || t('projects.form.namePlaceholderFallback'),
+                  })}
                 />
               </div>
             </div>
@@ -228,26 +233,28 @@ export function AddProjectDialog({
               <FieldError message={effectiveCreateIdError} />
             ) : (
               <p className="text-[0.6875rem] leading-snug text-ink-3">
-                项目 ID 支持英文字母、数字、- 和 _
+                {t('projects.form.idHint')}
               </p>
             )}
           </div>
 
           <div className="space-y-1.5">
-            <Label>备注</Label>
+            <Label>{t('projects.form.noteLabel')}</Label>
             <Input
               value={newNote}
               onChange={(e) => setNewNote(e.target.value)}
-              placeholder="选填，仅界面展示，不下发给 AI"
+              placeholder={t('projects.form.notePlaceholder')}
             />
           </div>
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <Label>路由色标</Label>
+              <Label>{t('projects.form.colorLabel')}</Label>
               <RouteColorPreviewTag
                 color={newColor}
-                label={`项目 · ${newName.trim() || newId.trim() || '示例'}`}
+                label={t('projects.form.colorPreview', {
+                  name: newName.trim() || newId.trim() || t('projects.form.colorPreviewSample'),
+                })}
               />
             </div>
             <RouteColorPicker
@@ -261,17 +268,17 @@ export function AddProjectDialog({
         </div>
         <DialogFooter>
           <Button variant="outline" size="sm" onClick={() => handleDialogOpenChange(false)}>
-            取消
+            {t('common.cancel')}
           </Button>
           <StatefulButton
             size="sm"
             state={createState}
-            loadingText="添加中"
-            successText="已添加"
-            errorText="重试"
+            loadingText={t('projects.form.adding')}
+            successText={t('projects.form.added')}
+            errorText={t('common.retry')}
             onClick={() => void handleCreate()}
           >
-            添加项目
+            {t('projects.form.addTitle')}
           </StatefulButton>
         </DialogFooter>
       </DialogContent>
@@ -292,7 +299,7 @@ export interface ProjectEditDialogProps {
   onSaved: (finalId: string) => void;
 }
 
-/** 统一项目编辑弹窗，列表右键与详情页共享同一入口 */
+/** Unified project edit dialog shared by list context menu and detail page */
 export function ProjectEditDialog({
   open,
   onOpenChange,
@@ -305,6 +312,7 @@ export function ProjectEditDialog({
   disabledTools,
   onSaved,
 }: ProjectEditDialogProps) {
+  const { t } = useI18n();
   const [draftId, setDraftId] = useState(projectId);
   const [draftName, setDraftName] = useState(initialName);
   const [draftRoot, setDraftRoot] = useState(initialRoot);
@@ -342,13 +350,13 @@ export function ProjectEditDialog({
   }, [open, projectId, initialName, initialRoot, initialNote, initialColor]);
 
   const trimmedId = draftId.trim();
-  const idError = trimmedId ? validateProjectId(trimmedId) : '请输入项目 ID';
+  const idError = trimmedId ? validateProjectId(trimmedId) : t('projects.form.idRequired');
   const effectiveIdError = idSubmitError || idError;
   const isIdChanged = Boolean(projectId && trimmedId !== projectId);
 
   const handleSubmit = async () => {
     const err = validateProjectId(trimmedId);
-    const rootErr = !draftRoot.trim() ? '请填写项目根目录' : null;
+    const rootErr = !draftRoot.trim() ? t('projects.form.rootRequired') : null;
     if (err || rootErr) {
       setIdSubmitError(err);
       setRootSubmitError(rootErr);
@@ -368,7 +376,11 @@ export function ProjectEditDialog({
       if (!mountedRef.current) return;
       const finalId = resp.id || trimmedId;
       setBtnState('success');
-      appToast.success(finalId !== projectId ? `项目 ID 已更新为 ${finalId}` : '项目信息已更新');
+      appToast.success(
+        finalId !== projectId
+          ? t('projects.form.idUpdatedToast', { id: finalId })
+          : t('projects.form.updatedToast'),
+      );
       timerRef.current = setTimeout(() => {
         timerRef.current = null;
         if (!mountedRef.current) return;
@@ -379,7 +391,7 @@ export function ProjectEditDialog({
     } catch (e: unknown) {
       if (!mountedRef.current) return;
       setBtnState('error');
-      appToast.error('保存失败', getErrorMessage(e));
+      appToast.error(t('projects.detail.saveFailed'), getErrorMessage(e));
       timerRef.current = setTimeout(() => {
         timerRef.current = null;
         if (mountedRef.current) setBtnState('idle');
@@ -402,11 +414,11 @@ export function ProjectEditDialog({
     <Dialog open={open} onOpenChange={handleDialogOpenChange}>
       <DialogContent className="w-[min(92vw,488px)] max-w-[488px] overflow-visible">
         <DialogHeader>
-          <DialogTitle>编辑项目 · {projectId}</DialogTitle>
+          <DialogTitle>{t('projects.form.editTitle', { id: projectId })}</DialogTitle>
         </DialogHeader>
         <div className="space-y-3 py-1">
           <div className="space-y-1.5">
-            <Label required>项目根目录</Label>
+            <Label required>{t('projects.form.rootLabel')}</Label>
             <ProjectRootInput
               value={draftRoot}
               error={Boolean(rootSubmitError)}
@@ -422,7 +434,7 @@ export function ProjectEditDialog({
           <div className="space-y-1.5">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <Label required>项目 ID</Label>
+                <Label required>{t('projects.form.idLabel')}</Label>
                 <Input
                   value={draftId}
                   error={Boolean(effectiveIdError)}
@@ -430,16 +442,18 @@ export function ProjectEditDialog({
                     setDraftId(e.target.value);
                     setIdSubmitError(null);
                   }}
-                  placeholder="如 my-app、demo-api"
+                  placeholder={t('projects.form.idPlaceholder')}
                   className="font-mono"
                 />
               </div>
               <div className="space-y-1.5">
-                <Label>显示名称</Label>
+                <Label>{t('projects.form.nameLabel')}</Label>
                 <Input
                   value={draftName}
                   onChange={(e) => setDraftName(e.target.value)}
-                  placeholder={`留空默认使用 ${trimmedId || projectId}`}
+                  placeholder={t('projects.form.namePlaceholder', {
+                    fallback: trimmedId || projectId,
+                  })}
                 />
               </div>
             </div>
@@ -447,30 +461,36 @@ export function ProjectEditDialog({
               <FieldError message={effectiveIdError} />
             ) : isIdChanged ? (
               <p className="text-[0.6875rem] leading-snug text-amber-700 dark:text-amber-300">
-                修改项目 ID 后独立接入地址会同步变更
+                {t('projects.form.idRenameHint')}
               </p>
             ) : (
               <p className="text-[0.6875rem] leading-snug text-ink-3">
-                项目 ID 支持英文字母、数字、- 和 _
+                {t('projects.form.idHint')}
               </p>
             )}
           </div>
 
           <div className="space-y-1.5">
-            <Label>备注</Label>
+            <Label>{t('projects.form.noteLabel')}</Label>
             <Input
               value={draftNote}
               onChange={(e) => setDraftNote(e.target.value)}
-              placeholder="选填，仅界面展示，不下发给 AI"
+              placeholder={t('projects.form.notePlaceholder')}
             />
           </div>
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <Label>路由色标</Label>
+              <Label>{t('projects.form.colorLabel')}</Label>
               <RouteColorPreviewTag
                 color={draftColor || DEFAULT_ROUTE_COLOR_HEX}
-                label={`项目 · ${draftName.trim() || trimmedId || projectId || '示例'}`}
+                label={t('projects.form.colorPreview', {
+                  name:
+                    draftName.trim() ||
+                    trimmedId ||
+                    projectId ||
+                    t('projects.form.colorPreviewSample'),
+                })}
               />
             </div>
             <RouteColorPicker
@@ -484,17 +504,17 @@ export function ProjectEditDialog({
         </div>
         <DialogFooter>
           <Button variant="outline" size="sm" onClick={() => handleDialogOpenChange(false)}>
-            取消
+            {t('common.cancel')}
           </Button>
           <StatefulButton
             size="sm"
             state={btnState}
-            loadingText="保存中"
-            successText="已保存"
-            errorText="重试"
+            loadingText={t('projects.form.saving')}
+            successText={t('projects.form.saved')}
+            errorText={t('common.retry')}
             onClick={() => void handleSubmit()}
           >
-            保存修改
+            {t('projects.form.saveChanges')}
           </StatefulButton>
         </DialogFooter>
       </DialogContent>
@@ -502,7 +522,7 @@ export function ProjectEditDialog({
   );
 }
 
-/** 统计聚合后的服务说明摘要，按已知上游标题计数并在无匹配时回退字符数 */
+/** Summarize merged service descriptions by known upstream titles, falling back to character count */
 function formatInstructionsSummary(
   instructions: string,
   knownUpstreams: ReadonlySet<string>,
@@ -523,13 +543,24 @@ function formatInstructionsSummary(
   }
 
   if (matchedUpstreams.size > 0) {
-    return `${matchedUpstreams.size} 个服务`;
+    return formatPlural(matchedUpstreams.size, {
+      one: translate('projects.form.instructionsServicesOne'),
+      other: translate('projects.form.instructionsServicesOther'),
+    });
   }
 
-  return `${Array.from(trimmed).length.toLocaleString()} 字符`;
+  const charCount = Array.from(trimmed).length;
+  return formatPlural(
+    charCount,
+    {
+      one: translate('projects.form.instructionsCharsOne'),
+      other: translate('projects.form.instructionsCharsOther'),
+    },
+    { count: formatLocalizedNumber(charCount, getActiveLocale()) },
+  );
 }
 
-/** 工具预览区服务说明折叠卡片，默认收起可复制 */
+/** Collapsible server instructions card in tool preview, collapsed by default with copy button. */
 export function ProjectInstructionsCard({
   instructions,
   knownUpstreams,
@@ -537,12 +568,13 @@ export function ProjectInstructionsCard({
   instructions: string;
   knownUpstreams: ReadonlySet<string>;
 }) {
+  const { t, locale } = useI18n();
   const reduce = useReducedMotion();
   const [isOpen, setIsOpen] = useState(false);
-  const summaryLabel = useMemo(
-    () => formatInstructionsSummary(instructions, knownUpstreams),
-    [instructions, knownUpstreams],
-  );
+  const summaryLabel = useMemo(() => {
+    void locale;
+    return formatInstructionsSummary(instructions, knownUpstreams);
+  }, [instructions, knownUpstreams, locale]);
 
   const toggleOpen = () => setIsOpen((prev) => !prev);
 
@@ -571,13 +603,13 @@ export function ProjectInstructionsCard({
             )}
           />
           <span className="truncate text-[0.8125rem] font-semibold text-foreground">
-            注入给 AI 的服务说明
+            {t('projects.form.instructionsTitle')}
           </span>
           <InfoTooltip
-            ariaLabel="注入给 AI 的服务说明介绍"
+            ariaLabel={t('projects.form.instructionsTipAria')}
             side="top"
             stopPropagation
-            content="MCP 握手时下发给模型的服务说明（Server Instructions）。"
+            content={t('projects.form.instructionsTip')}
           />
           <span className="shrink-0 rounded-[6px] bg-secondary/80 px-2 py-0.5 text-[0.6875rem] font-medium tabular-nums text-ink-2">
             {summaryLabel}
@@ -587,10 +619,10 @@ export function ProjectInstructionsCard({
         <CopyButton
           value={instructions}
           showLabel
-          labels={{ copy: '复制', copied: '已复制' }}
+          labels={{ copy: t('common.copy'), copied: t('common.copied') }}
           onClick={(e) => e.stopPropagation()}
           onKeyDown={(e) => e.stopPropagation()}
-          onCopy={() => appToast.success('已复制注入给 AI 的服务说明')}
+          onCopy={() => appToast.success(t('projects.form.instructionsCopied'))}
           className="h-6 shrink-0 rounded-[6px] border-border px-2 text-[0.6875rem]"
         />
       </div>

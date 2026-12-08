@@ -6,6 +6,6 @@ import type { UpstreamHealth } from "./UpstreamHealth";
 import type { UpstreamStatus } from "./UpstreamStatus";
 
 /**
- * 总览右侧服务拓扑条目
+ * Right-side service topology entry in the overview.
  */
 export type OverviewServerItem = { id: string, scopedId: string, scope: string, projectId: string | null, projectName: string | null, projectColor: string | null, name: string, rawName: string, icon: string | null, transport: TransportKind, enabled: boolean, managed: boolean, sleepPolicy: SleepPolicy, toolCount: number, estimatedTokens: number, lastTool: string | null, lastLatencyMs: number | null, status: UpstreamStatus, health: UpstreamHealth, lifecycle: ServiceLifecycleSnapshot, };

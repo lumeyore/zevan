@@ -1,11 +1,11 @@
-//! 敏感凭据识别与多场景统一脱敏工具
+//! Sensitive credential detection and unified multi-context redaction utilities.
 
 use std::collections::BTreeMap;
 
-/// 通用文本与备份脱敏占位符
+/// Generic placeholder used for text and backup redaction.
 pub const REDACTED_PLACEHOLDER: &str = "<REDACTED>";
 
-/// 判断配置键名或查询参数名是否涉密
+/// Checks whether a config key or query parameter name is secret.
 pub fn is_secret_key(raw_key: &str) -> bool {
     let lower = raw_key.trim().to_ascii_lowercase();
     if lower.is_empty() {
@@ -31,14 +31,14 @@ pub fn is_secret_key(raw_key: &str) -> bool {
         .any(|seg| matches!(seg, "sig" | "pwd" | "pat" | "jwt"))
 }
 
-/// 判断命令行标志名是否涉密
+/// Checks whether a CLI flag name is secret.
 pub fn is_secret_arg_key(raw_key: &str) -> bool {
     let trimmed = raw_key.trim();
     let clean = trimmed.trim_start_matches('-');
     trimmed == "-p" || is_secret_key(clean)
 }
 
-/// 按键名规则脱敏键值映射表并保留模板引用
+/// Redacts a key-value map by key rules while preserving template references.
 pub fn redact_secret_map(
     map: &BTreeMap<String, String>,
     mask: &str,
@@ -58,14 +58,14 @@ pub fn redact_secret_map(
         .collect()
 }
 
-/// 按 ASCII 字节忽略大小写匹配前缀
+/// Matches an ASCII byte prefix case-insensitively.
 fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
     s.as_bytes()
         .get(..prefix.len())
         .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
 }
 
-/// 判断字符串是否为合法 URI 协议头名称
+/// Checks whether a string is a valid URI scheme name.
 fn is_valid_uri_scheme(scheme: &str) -> bool {
     let bytes = scheme.as_bytes();
     if bytes.len() < 2 || !bytes[0].is_ascii_alphabetic() {
@@ -76,7 +76,7 @@ fn is_valid_uri_scheme(scheme: &str) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || matches!(*b, b'+' | b'-' | b'.'))
 }
 
-/// 判断字符串是否以协议头加双斜杠起始
+/// Checks whether a string starts with a URI scheme followed by `://`.
 pub fn looks_like_uri_with_scheme(raw: &str) -> bool {
     let trimmed = raw.trim();
     let rest = if trimmed.len() > 5 && starts_with_ignore_ascii_case(trimmed, "jdbc:") {
@@ -90,20 +90,20 @@ pub fn looks_like_uri_with_scheme(raw: &str) -> bool {
     is_valid_uri_scheme(scheme)
 }
 
-/// 按指定占位符脱敏命令行参数与位置连接串凭据
+/// Redacts CLI flags and positional connection credentials using the given mask.
 pub fn redact_args_with(args: &[String], mask: &str, preserve_template: bool) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len());
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
-        // 优先处理独立 URI 或连接串位置参数
+        // Handle standalone URI or connection-string positional arguments first
         if looks_like_uri_with_scheme(arg) {
             out.push(redact_url_with(arg, mask, false, preserve_template));
             i += 1;
             continue;
         }
 
-        // 处理带等号的标志参数或单段键值参数
+        // Handle `flag=value` options and single-segment key-value arguments
         if let Some((lhs, rhs)) = arg.split_once('=') {
             let is_flag_kv =
                 arg.starts_with('-') && !lhs.contains(char::is_whitespace) && !lhs.contains(';');
@@ -125,7 +125,7 @@ pub fn redact_args_with(args: &[String], mask: &str, preserve_template: bool) ->
             }
         }
 
-        // 处理标志与后随独立参数值
+        // Handle flag followed by a separate value argument
         if arg.starts_with('-')
             && !arg.contains('=')
             && is_secret_arg_key(arg)
@@ -146,7 +146,7 @@ pub fn redact_args_with(args: &[String], mask: &str, preserve_template: bool) ->
     out
 }
 
-/// 脱敏请求头键值对中的凭据值
+/// Redacts credential values inside header key-value pairs.
 fn try_redact_header_value(raw: &str, mask: &str, preserve_template: bool) -> Option<String> {
     let (name, rest) = raw.split_once(':')?;
     if rest.starts_with("//") {
@@ -187,7 +187,7 @@ fn try_redact_header_value(raw: &str, mask: &str, preserve_template: bool) -> Op
     Some(format!("{name}:{ws}{mask}"))
 }
 
-/// 脱敏单个位置参数中的连接串、请求头、DSN 或裸令牌
+/// Redacts connection strings, headers, DSNs, or bare tokens in a positional argument.
 pub(crate) fn redact_positional_value(raw: &str, mask: &str, preserve_template: bool) -> String {
     if looks_like_uri_with_scheme(raw) {
         return redact_url_with(raw, mask, false, preserve_template);
@@ -211,7 +211,7 @@ pub(crate) fn redact_positional_value(raw: &str, mask: &str, preserve_template: 
     redact_bearer_and_token_prefixes_with(raw, mask, preserve_template)
 }
 
-/// 判断键名是否为合法 DSN 属性键
+/// Checks whether a key name is a valid DSN attribute key.
 fn is_valid_dsn_key(key: &str) -> bool {
     let bytes = key.as_bytes();
     if bytes.is_empty() || !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_') {
@@ -222,7 +222,7 @@ fn is_valid_dsn_key(key: &str) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || matches!(*b, b'_' | b'-' | b'.'))
 }
 
-/// 判断段文本是否为独立的键值赋值而非 base64 填充尾部
+/// Checks whether a segment is a standalone key-value assignment rather than base64 padding.
 fn looks_like_dsn_kv_segment(seg: &str) -> bool {
     let Some((k, v)) = seg.split_once('=') else {
         return false;
@@ -230,7 +230,7 @@ fn looks_like_dsn_kv_segment(seg: &str) -> bool {
     is_valid_dsn_key(k.trim()) && !v.is_empty() && !v.bytes().all(|b| b == b'=')
 }
 
-/// 剥离值外层成对单引号、双引号或 ODBC 花括号
+/// Strips matching outer single quotes, double quotes, or ODBC braces.
 fn strip_outer_quotes(raw: &str) -> &str {
     if raw.len() >= 2 {
         let bytes = raw.as_bytes();
@@ -246,7 +246,7 @@ fn strip_outer_quotes(raw: &str) -> &str {
     raw.trim_matches(|c| matches!(c, '\'' | '"'))
 }
 
-/// 检查文本是否在引号或 ODBC 花括号之外包含分号
+/// Checks whether text contains a semicolon outside quotes or ODBC braces.
 fn has_unquoted_semicolon(raw: &str) -> bool {
     let bytes = raw.as_bytes();
     let mut quote: Option<u8> = None;
@@ -284,7 +284,7 @@ fn has_unquoted_semicolon(raw: &str) -> bool {
     false
 }
 
-/// 在引号与 ODBC 花括号之外按分号切分 DSN 段
+/// Splits DSN segments on semicolons outside quotes and ODBC braces.
 fn split_dsn_by_semicolon(raw: &str) -> Vec<&str> {
     let bytes = raw.as_bytes();
     let mut out = Vec::new();
@@ -326,7 +326,7 @@ fn split_dsn_by_semicolon(raw: &str) -> Vec<&str> {
     out
 }
 
-/// 按空白切分引号感知的 DSN 词元并保留前导与尾部空白
+/// Splits quote-aware DSN tokens on whitespace while preserving leading and trailing spaces.
 fn tokenize_space_dsn(raw: &str) -> (Vec<(&str, &str)>, &str) {
     let bytes = raw.as_bytes();
     let mut tokens = Vec::new();
@@ -378,7 +378,7 @@ fn tokenize_space_dsn(raw: &str) -> (Vec<(&str, &str)>, &str) {
     (tokens, "")
 }
 
-/// 判断认证键值首词是否为标准认证方案
+/// Checks whether the first word of an auth value is a standard auth scheme.
 fn is_auth_scheme_word(key: &str, val: &str) -> bool {
     key.trim().eq_ignore_ascii_case("authorization")
         && (val.eq_ignore_ascii_case("bearer")
@@ -387,7 +387,7 @@ fn is_auth_scheme_word(key: &str, val: &str) -> bool {
             || val.eq_ignore_ascii_case("digest"))
 }
 
-/// 脱敏非涉密 DSN 字段值内嵌的网址或裸令牌
+/// Redacts embedded URLs or bare tokens inside non-secret DSN values.
 fn redact_non_secret_dsn_value(val: &str, mask: &str, preserve_template: bool) -> String {
     if looks_like_uri_with_scheme(val) {
         return redact_url_with(val, mask, false, preserve_template);
@@ -395,7 +395,7 @@ fn redact_non_secret_dsn_value(val: &str, mask: &str, preserve_template: bool) -
     redact_bearer_and_token_prefixes_with(val, mask, preserve_template)
 }
 
-/// 脱敏分号或空格分隔的数据库连接串键值段
+/// Redacts key-value segments in semicolon- or space-delimited database DSNs.
 fn redact_dsn_segments(raw: &str, mask: &str, preserve_template: bool) -> String {
     if has_unquoted_semicolon(raw) {
         let segments = split_dsn_by_semicolon(raw);
@@ -508,7 +508,7 @@ fn redact_dsn_segments(raw: &str, mask: &str, preserve_template: bool) -> String
     redact_bearer_and_token_prefixes_with(&out, mask, preserve_template)
 }
 
-/// 按指定占位符脱敏网址用户信息、查询参数、JDBC 属性与锚点凭据
+/// Redacts URL userinfo, query parameters, JDBC attributes, and fragment credentials.
 pub fn redact_url_with(
     raw_url: &str,
     mask: &str,
@@ -523,7 +523,7 @@ pub fn redact_url_with(
     redact_url_inner(raw_url, mask, redact_all, preserve_template, false)
 }
 
-/// 脱敏标准 URI 与可选 JDBC 分号属性段
+/// Redacts a standard URI and optional semicolon-delimited JDBC attributes.
 fn redact_url_inner(
     raw_url: &str,
     mask: &str,
@@ -580,7 +580,7 @@ fn redact_url_inner(
     }
 }
 
-/// 脱敏键值对串中的凭据参数值
+/// Redacts secret parameter values in a delimited key-value string.
 fn redact_kv_pairs_with(
     raw: &str,
     mask: &str,
@@ -608,7 +608,7 @@ fn redact_kv_pairs_with(
     pairs.join("&")
 }
 
-/// 脱敏锚点片段中的凭据键值对
+/// Redacts secret key-value pairs inside a URL fragment.
 fn redact_url_fragment_with(
     frag: &str,
     mask: &str,
@@ -621,7 +621,7 @@ fn redact_url_fragment_with(
     redact_kv_pairs_with(frag, mask, redact_all, preserve_template)
 }
 
-/// 在模板变量外部按首个冒号拆分用户信息段
+/// Splits userinfo on the first colon outside template variables.
 fn split_userinfo_outside_template(userinfo: &str) -> Option<(&str, &str)> {
     let bytes = userinfo.as_bytes();
     let mut in_template = false;
@@ -645,7 +645,7 @@ fn split_userinfo_outside_template(userinfo: &str) -> Option<(&str, &str)> {
     None
 }
 
-/// 脱敏网址用户信息段
+/// Redacts the URL userinfo segment.
 fn redact_url_userinfo_with(
     base_part: &str,
     mask: &str,
@@ -683,13 +683,13 @@ fn redact_url_userinfo_with(
     base_part.to_string()
 }
 
-/// 判断字符是否为自由文本中网址或凭据的终止边界
+/// Checks whether a character terminates a URL or credential token in free text.
 fn is_text_token_delimiter(ch: char) -> bool {
     const DELIMS: &str = "\"'`<>()[]{}，。；：）（】【》《”“’‘";
     ch.is_whitespace() || ch.is_control() || DELIMS.contains(ch)
 }
 
-/// 脱敏文本中内嵌的各类协议连接地址与查询值
+/// Redacts embedded connection URIs and query values across free text.
 pub(crate) fn redact_embedded_urls_with(
     raw: &str,
     mask: &str,
@@ -726,7 +726,7 @@ pub(crate) fn redact_embedded_urls_with(
             continue;
         }
 
-        // 将紧邻的 `jdbc:` 前缀并入连接串范围以同步脱敏分号属性
+        // Include an adjacent `jdbc:` prefix so semicolon attributes are redacted together
         let url_start = if scheme_start >= cursor + 5
             && bytes[scheme_start - 5..scheme_start].eq_ignore_ascii_case(b"jdbc:")
             && (scheme_start == 5
@@ -764,7 +764,7 @@ pub(crate) fn redact_embedded_urls_with(
     out
 }
 
-/// 判断字符是否可作为凭据值主体字符
+/// Checks whether a character is valid inside a credential value body.
 fn is_credential_value_char(ch: char) -> bool {
     ch.is_ascii_graphic()
         && !matches!(
@@ -773,7 +773,7 @@ fn is_credential_value_char(ch: char) -> bool {
         )
 }
 
-/// 脱敏文本中的 Bearer 令牌与常见密钥前缀
+/// Redacts Bearer tokens and known secret key prefixes in free text.
 pub(crate) fn redact_bearer_and_token_prefixes_with(
     raw: &str,
     mask: &str,
@@ -789,7 +789,7 @@ pub(crate) fn redact_bearer_and_token_prefixes_with(
             i += 1;
             continue;
         }
-        // 保护模式下跳过 `${...}` 模板变量内部
+        // Skip inside `${...}` template variables when preservation is enabled
         if preserve_template
             && bytes[i] == b'$'
             && bytes.get(i + 1) == Some(&b'{')
@@ -800,7 +800,7 @@ pub(crate) fn redact_bearer_and_token_prefixes_with(
         }
         let prev_is_word = i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
         if !prev_is_word {
-            // 识别 Bearer <token> 与引号包裹形式 Bearer "<token>"
+            // Match Bearer <token> and quoted Bearer "<token>" forms
             if bytes.len() - i > 7 && bytes[i..i + 7].eq_ignore_ascii_case(b"bearer ") {
                 let mut val_start = i + 7;
                 while val_start < bytes.len() && bytes[val_start] == b' ' {
@@ -854,7 +854,7 @@ pub(crate) fn redact_bearer_and_token_prefixes_with(
                 }
             }
 
-            // 识别高特征 API Key 与网关令牌前缀
+            // Match distinctive API key and gateway token prefixes
             if let Some(tok_end) = match_known_secret_token(&raw[i..]) {
                 let abs_end = i + tok_end;
                 out.push_str(&raw[cursor..i]);
@@ -874,7 +874,7 @@ pub(crate) fn redact_bearer_and_token_prefixes_with(
     out
 }
 
-/// 匹配常见高特征密钥前缀并返回总字节长度
+/// Matches known high-confidence secret prefixes and returns total byte length.
 fn match_known_secret_token(rest: &str) -> Option<usize> {
     const PREFIXES: &[(&str, usize)] = &[
         ("zv_adm_", 4),
@@ -907,7 +907,7 @@ fn match_known_secret_token(rest: &str) -> Option<usize> {
     None
 }
 
-/// 判断日志、错误行或 JSON 载荷中的键名是否涉密
+/// Checks whether a key in logs, error lines, or JSON payloads is secret.
 pub fn is_sensitive_payload_key(raw_key: &str) -> bool {
     const SUBS: &[&str] = &[
         "api_key",
@@ -957,14 +957,14 @@ pub fn is_sensitive_payload_key(raw_key: &str) -> bool {
             && !SAFE_SUFFIX.iter().any(|s| n.ends_with(s)))
 }
 
-/// 判断键名是否为 Cookie 请求或响应头
+/// Checks whether a key name is a Cookie request or response header.
 fn is_cookie_header_key(raw_key: &str) -> bool {
     ["cookie", "set-cookie", "set_cookie"]
         .iter()
         .any(|k| raw_key.eq_ignore_ascii_case(k))
 }
 
-/// 返回以指定认证前缀起始时的值起始字节偏移
+/// Returns the value start byte offset when a string begins with a known auth prefix.
 fn auth_scheme_offset(s: &str, schemes: &[&str]) -> usize {
     for &p in schemes {
         if s.len() > p.len() && starts_with_ignore_ascii_case(s, p) {
@@ -975,7 +975,7 @@ fn auth_scheme_offset(s: &str, schemes: &[&str]) -> usize {
     0
 }
 
-/// 脱敏行内键值赋值、请求头与命令行标志参数值
+/// Redacts inline key-value assignments, headers, and CLI flag values.
 pub(crate) fn redact_inline_key_values_with(
     raw: &str,
     mask: &str,
@@ -987,7 +987,7 @@ pub(crate) fn redact_inline_key_values_with(
     let mut i = 0usize;
 
     while i < bytes.len() {
-        // 识别命令行短标志 `-p <secret>` 或长标志 `--<secret> <val>`
+        // Match CLI short flags `-p <secret>` and long flags `--<secret> <val>`
         if bytes[i] == b'-' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
             let mut flag_end = i + 1;
             if flag_end < bytes.len() && bytes[flag_end] == b'-' {
@@ -1027,7 +1027,7 @@ pub(crate) fn redact_inline_key_values_with(
             }
         }
 
-        // 识别可选引号包裹的键名赋值
+        // Match optionally quoted key assignments
         let quote_char = if matches!(bytes[i], b'"' | b'\'') && i + 1 < bytes.len() {
             Some(bytes[i])
         } else {
@@ -1063,7 +1063,7 @@ pub(crate) fn redact_inline_key_values_with(
                 }
                 if after_key < bytes.len() && matches!(bytes[after_key], b'=' | b':') {
                     let sep = bytes[after_key];
-                    // 先校验分隔符且跳过 `scheme://` 再判断敏感键名
+                    // Validate separator and skip `scheme://` before checking secret key names
                     let is_scheme = sep == b':' && raw[after_key + 1..].starts_with("//");
                     if !is_scheme && is_sensitive_payload_key(key_str) {
                         let mut val_start = after_key + 1;
@@ -1123,7 +1123,7 @@ pub(crate) fn redact_inline_key_values_with(
                     }
                 }
             }
-            // 未触发脱敏且无前置引号时整词步进，保留引号内部键值扫描
+            // Advance past the whole word when unquoted and unredacted, keeping quoted inner scans intact
             if quote_char.is_none() {
                 i = key_end;
                 continue;
@@ -1140,7 +1140,7 @@ pub(crate) fn redact_inline_key_values_with(
     out
 }
 
-/// 扫描 Cookie 或 Set-Cookie 的整行或引号内值区间
+/// Scans the full line or quoted value span for Cookie and Set-Cookie headers.
 fn scan_cookie_assigned_value(raw: &str, val_start: usize) -> Option<(usize, usize, usize)> {
     let bytes = raw.as_bytes();
     if val_start >= bytes.len() || !raw.is_char_boundary(val_start) {
@@ -1160,7 +1160,7 @@ fn scan_cookie_assigned_value(raw: &str, val_start: usize) -> Option<(usize, usi
     (trimmed_end > val_start).then_some((end, val_start, trimmed_end))
 }
 
-/// 扫描赋值右侧的值区间，返回完整结束位置与去引号内容区间
+/// Scans the right-hand value span and returns full end plus unquoted content bounds.
 fn scan_assigned_value(raw: &str, val_start: usize) -> Option<(usize, usize, usize)> {
     let bytes = raw.as_bytes();
     if val_start >= bytes.len() || !raw.is_char_boundary(val_start) {
@@ -1196,7 +1196,7 @@ fn scan_assigned_value(raw: &str, val_start: usize) -> Option<(usize, usize, usi
     (end > val_start).then_some((end, val_start, end))
 }
 
-/// 脱敏错误消息与日志行中的连接凭据、Bearer 令牌与密钥键值
+/// Redacts connection credentials, Bearer tokens, and secret key-values in errors and logs.
 pub fn redact_error_text(raw: &str) -> String {
     if raw.is_empty() {
         return String::new();
@@ -1211,7 +1211,7 @@ pub fn redact_error_text(raw: &str) -> String {
 mod tests {
     use super::*;
 
-    /// 校验位置参数中多协议连接串与带用户信息地址的脱敏
+    /// Verifies positional redaction for multi-scheme connection strings and userinfo URLs.
     #[test]
     fn redact_args_covers_positional_database_dsns_and_urls() {
         let args = vec![
@@ -1261,7 +1261,7 @@ mod tests {
         );
         assert_eq!(masked[11], "https://mcp.example.com/public");
 
-        // 确认无 `%E2%80%A2` 百分号重编码回退且无明文泄露
+        // Ensure no `%E2%80%A2` percent-encoding regression and no plaintext leaks
         let joined = masked.join(" ");
         assert!(!joined.contains("%E2%80%A2"));
         for secret in [
@@ -1280,7 +1280,7 @@ mod tests {
         }
     }
 
-    /// 校验 JDBC 分号属性、引号 DSN、含空格键值与位置裸令牌脱敏
+    /// Verifies redaction of JDBC attributes, quoted DSNs, spaced key-values, and bare tokens.
     #[test]
     fn redact_args_and_maps_cover_jdbc_quoted_dsn_and_bare_tokens() {
         let fake_ghp_arg = concat!("ghp_", "test_fake_123456");
@@ -1362,7 +1362,7 @@ mod tests {
             assert!(!joined.contains(secret), "leaked `{secret}` in:\n{joined}");
         }
 
-        // 非涉密 env/headers 键下的裸令牌与 Bearer 同步脱敏
+        // Redact bare tokens and Bearer values even under non-secret env or header keys
         let mut map = BTreeMap::new();
         map.insert("CUSTOM_HDR".into(), "Bearer raw_env_bearer".into());
         map.insert("CUSTOM_VAL".into(), "sk-envsecret12345678".into());
@@ -1388,7 +1388,7 @@ mod tests {
         assert_eq!(clean["KEEP_TEMPLATE"], "Bearer ${env:MY_TOK}");
     }
 
-    /// 校验自由文本与日志行脱敏覆盖连接串、Bearer、请求头与 API Key
+    /// Verifies free-text and log redaction for DSNs, Bearer tokens, headers, and API keys.
     #[test]
     fn redact_error_text_covers_stderr_secrets_without_false_positives() {
         let line1 = "Authorization: Bearer sk-test-secret-key-998877, X-API-Key: raw_hdr_key_1";
@@ -1409,7 +1409,7 @@ mod tests {
         let clean3 = redact_error_text(line3);
         assert_eq!(clean3, "{\"apiKey\":\"<REDACTED>\",\"max_tokens\":4096}");
 
-        // 正常中文与非凭据日志保持原样
+        // Keep normal Chinese text and non-secret logs unchanged
         assert_eq!(
             redact_error_text("缺少 Authorization Bearer 入口令牌"),
             "缺少 Authorization Bearer 入口令牌"
@@ -1420,7 +1420,7 @@ mod tests {
         );
     }
 
-    /// 校验多段 Cookie、引号 Bearer 与全量敏感键无引号冒号脱敏
+    /// Verifies multi-segment Cookie, quoted Bearer, and unquoted colon secret key redaction.
     #[test]
     fn redact_error_text_covers_multiline_cookie_quoted_bearer_and_colon_keys() {
         let cookie_line = "Cookie: theme=dark; JSESSIONID=raw_sid_999\nHost: example.com";
@@ -1452,7 +1452,7 @@ mod tests {
         let clean_ucb = redact_error_text(unclosed_bearer);
         assert!(!clean_ucb.contains("raw_cut_tok"));
 
-        // 无引号冒号与 is_sensitive_payload_key 词表一致
+        // Unquoted colon matching aligns with the is_sensitive_payload_key vocabulary
         let colon_cases = [
             ("private_key: raw_pem_1", "private_key: <REDACTED>"),
             ("privateKey: raw_pem_2", "privateKey: <REDACTED>"),
@@ -1465,7 +1465,7 @@ mod tests {
             assert_eq!(redact_error_text(input), expected, "case: {input}");
         }
 
-        // JDBC 连接串内嵌在报错文本中同样脱敏分号密码
+        // Redact semicolon passwords in JDBC connection strings embedded in error text
         let jdbc_err =
             "connect failed: jdbc:sqlserver://host:1433;databaseName=db;password=raw_err_jdbc_pw";
         let clean_jdbc = redact_error_text(jdbc_err);
@@ -1476,10 +1476,10 @@ mod tests {
         assert!(!clean_jdbc.contains("raw_err_jdbc_pw"));
     }
 
-    /// 校验多字节中文参数、中文报错及凭据边界脱敏
+    /// Verifies multibyte Chinese args, Chinese errors, and credential boundary redaction.
     #[test]
     fn redact_handles_multibyte_utf8_and_credential_edge_cases() {
-        // 中文参数与连接串路径不发生字节边界切片 panic
+        // Avoid UTF-8 boundary slicing panics on Chinese args and connection paths
         let cn_args = vec![
             "项目目录".to_string(),
             "中文配置路径".to_string(),
@@ -1525,7 +1525,7 @@ mod tests {
             assert!(!joined.contains(leaked), "leaked `{leaked}` in {joined}");
         }
 
-        // 中文报错与 stderr 文本不触发 UTF-8 字符边界 panic
+        // Avoid UTF-8 character boundary panics on Chinese error and stderr text
         assert_eq!(
             redact_error_text("token: 缺少有效令牌"),
             "token: <REDACTED>"
@@ -1540,7 +1540,7 @@ mod tests {
         );
         assert!(!looks_like_uri_with_scheme("项目目录"));
 
-        // Cookie 键与非涉密 env 键内嵌连接串均正确脱敏且保留模板变量
+        // Redact Cookie keys and embedded DSNs in non-secret env values while preserving templates
         assert!(is_secret_key("Cookie"));
         let mut map = BTreeMap::new();
         map.insert("Cookie".into(), "sid=raw_cookie_1".into());

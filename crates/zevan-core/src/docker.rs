@@ -1,4 +1,4 @@
-//! 本机 Docker Engine API 直连客户端（Windows 命名管道 / Unix Socket）
+//! Direct local Docker Engine API client over Windows named pipes and Unix domain sockets.
 
 mod http;
 
@@ -24,7 +24,7 @@ pub(crate) const DEFAULT_DOCKER_ENDPOINT: &str = "/var/run/docker.sock";
 const DOCKER_HTTP_TIMEOUT: Duration = Duration::from_secs(12);
 const DOCKER_STATS_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Docker Engine 连通探活信息
+/// Docker Engine ping and version metadata.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DockerEngineInfo {
@@ -35,19 +35,19 @@ pub struct DockerEngineInfo {
     pub api_version: Option<String>,
 }
 
-/// Docker 容器运行状态摘要
+/// Summary of a Docker container's runtime state.
 #[derive(Debug, Clone)]
 pub struct DockerContainerState {
     pub id: String,
     pub name: String,
     pub running: bool,
     pub status: String,
-    /// 容器主进程在 Docker 守护进程命名空间内的 PID（非 Linux 宿主位于 VM 内，不可喂给宿主 OpenProcess）
+    /// Container main PID inside the Docker daemon namespace (inside VM on non-Linux hosts; not valid for host `OpenProcess`).
     pub pid: Option<u32>,
     pub labels: BTreeMap<String, String>,
 }
 
-/// Docker 容器列表条目摘要
+/// Summary entry returned from listing Docker containers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DockerContainerSummary {
     pub id: String,
@@ -59,7 +59,7 @@ pub struct DockerContainerSummary {
     pub service: Option<String>,
 }
 
-/// 创建托管容器所需规格
+/// Specification for creating a managed Docker container.
 #[derive(Debug, Clone)]
 pub struct DockerCreateSpec {
     pub container_name: String,
@@ -74,7 +74,7 @@ pub struct DockerCreateSpec {
 }
 
 impl DockerCreateSpec {
-    /// 按容器核心配置计算确定性规格哈希
+    /// Computes a deterministic spec hash from core container configuration.
     pub fn compute_spec_hash(
         image: &str,
         env: &BTreeMap<String, String>,
@@ -96,7 +96,7 @@ impl DockerCreateSpec {
     }
 }
 
-/// 带可选纳秒级时间戳的 Docker 日志条目
+/// Docker log line paired with an optional nanosecond timestamp.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DockerTimestampedLogLine {
     pub stream: DockerLogStream,
@@ -104,21 +104,21 @@ pub struct DockerTimestampedLogLine {
     pub line: String,
 }
 
-/// Docker 日志流通道类型
+/// Docker multiplexed log stream channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DockerLogStream {
     Stdout,
     Stderr,
 }
 
-/// 本机 Docker Engine 直连客户端
+/// Direct client for the local Docker Engine API.
 #[derive(Debug, Clone)]
 pub struct DockerClient {
     endpoint: String,
 }
 
 impl DockerClient {
-    /// 构造默认本机 Docker Engine 客户端
+    /// Constructs a client targeting the platform default local Docker Engine endpoint.
     pub fn default_local() -> Self {
         #[cfg(not(windows))]
         if let Ok(raw) = std::env::var("DOCKER_HOST")
@@ -134,25 +134,25 @@ impl DockerClient {
         }
     }
 
-    /// 构造指向指定本地端点的 Docker Engine 客户端
+    /// Constructs a client targeting an explicit local endpoint.
     pub fn with_endpoint(endpoint: impl Into<String>) -> Self {
         Self {
             endpoint: endpoint.into(),
         }
     }
 
-    /// 返回当前连接的底层端点描述
+    /// Returns the underlying Docker Engine endpoint string.
     pub fn endpoint(&self) -> &str {
         &self.endpoint
     }
 
-    /// 探活本机 Docker Engine 并读取版本信息
+    /// Pings the local Docker Engine and fetches version metadata.
     pub async fn ping(&self) -> Result<DockerEngineInfo, String> {
         let (status, body) = self.request("GET", "/_ping", None).await?;
         if status != 200 {
             let detail = String::from_utf8_lossy(&body);
             return Err(format!(
-                "Docker Engine 探活失败（HTTP {status}）: {}",
+                "Docker Engine ping failed (HTTP {status}): {}",
                 redact_error_text(detail.trim())
             ));
         }
@@ -174,7 +174,7 @@ impl DockerClient {
         })
     }
 
-    /// 查询指定容器状态，容器不存在时返回 `Ok(None)`
+    /// Inspects a container by name, returning `Ok(None)` when not found.
     pub async fn inspect_container(
         &self,
         container_name: &str,
@@ -186,10 +186,14 @@ impl DockerClient {
             return Ok(None);
         }
         if status != 200 {
-            return Err(format_docker_api_error(status, &body, "查询容器状态失败"));
+            return Err(format_docker_api_error(
+                status,
+                &body,
+                "failed to inspect container",
+            ));
         }
         let val: Value = serde_json::from_slice(&body)
-            .map_err(|e| format!("解析 Docker 容器状态 JSON 失败: {e}"))?;
+            .map_err(|e| format!("failed to parse Docker container inspect JSON: {e}"))?;
         let id = val
             .get("Id")
             .and_then(Value::as_str)
@@ -234,16 +238,20 @@ impl DockerClient {
         }))
     }
 
-    /// 创建托管容器并挂载数据卷与端口映射
+    /// Creates a managed container with configured volume mounts and port mappings.
     pub async fn create_container(&self, spec: &DockerCreateSpec) -> Result<String, String> {
         let encoded = encode_query_value(&spec.container_name);
         let path = format!("/containers/create?name={encoded}");
         let payload = build_create_container_payload(spec)?;
-        let body =
-            serde_json::to_vec(&payload).map_err(|e| format!("序列化容器创建请求失败: {e}"))?;
+        let body = serde_json::to_vec(&payload)
+            .map_err(|e| format!("failed to serialize container create request: {e}"))?;
         let (status, resp_body) = self.request("POST", &path, Some(&body)).await?;
         if status != 201 && status != 200 {
-            return Err(format_docker_api_error(status, &resp_body, "创建容器失败"));
+            return Err(format_docker_api_error(
+                status,
+                &resp_body,
+                "failed to create container",
+            ));
         }
         let id = serde_json::from_slice::<Value>(&resp_body)
             .ok()
@@ -252,7 +260,7 @@ impl DockerClient {
         Ok(id)
     }
 
-    /// 启动已有容器，已运行时幂等成功
+    /// Starts an existing container, succeeding idempotently if already running.
     pub async fn start_container(&self, container_name: &str) -> Result<(), String> {
         let encoded = encode_path_segment(container_name);
         let path = format!("/containers/{encoded}/start");
@@ -260,10 +268,14 @@ impl DockerClient {
         if status == 204 || status == 304 || status == 200 {
             return Ok(());
         }
-        Err(format_docker_api_error(status, &body, "启动容器失败"))
+        Err(format_docker_api_error(
+            status,
+            &body,
+            "failed to start container",
+        ))
     }
 
-    /// 优雅停止容器，保留容器实例与挂载数据卷
+    /// Gracefully stops a container while preserving the container and its volumes.
     pub async fn stop_container(&self, container_name: &str, grace_sec: u64) -> Result<(), String> {
         let encoded = encode_path_segment(container_name);
         let t = grace_sec.clamp(1, 120);
@@ -275,10 +287,14 @@ impl DockerClient {
         if status == 204 || status == 304 || status == 404 || status == 200 {
             return Ok(());
         }
-        Err(format_docker_api_error(status, &body, "停止容器失败"))
+        Err(format_docker_api_error(
+            status,
+            &body,
+            "failed to stop container",
+        ))
     }
 
-    /// 移除托管模式容器，严禁在 `attach` 模式路径调用
+    /// Removes a managed-mode container; must never be called on `attach` mode paths.
     pub async fn remove_container(&self, container_name: &str, force: bool) -> Result<(), String> {
         let encoded = encode_path_segment(container_name);
         let force_flag = usize::from(force);
@@ -287,10 +303,14 @@ impl DockerClient {
         if status == 204 || status == 200 || status == 404 {
             return Ok(());
         }
-        Err(format_docker_api_error(status, &body, "移除容器失败"))
+        Err(format_docker_api_error(
+            status,
+            &body,
+            "failed to remove container",
+        ))
     }
 
-    /// 拉取指定起始时间戳后的容器标准输出与错误日志并解析纳秒时间戳
+    /// Fetches container stdout/stderr logs since a timestamp and parses nanosecond prefixes.
     pub async fn fetch_logs_since(
         &self,
         container_name: &str,
@@ -305,7 +325,11 @@ impl DockerClient {
         );
         let (status, body) = self.request("GET", &path, None).await?;
         if status != 200 {
-            return Err(format_docker_api_error(status, &body, "读取容器日志失败"));
+            return Err(format_docker_api_error(
+                status,
+                &body,
+                "failed to read container logs",
+            ));
         }
         Ok(decode_docker_log_stream(&body)
             .into_iter()
@@ -313,7 +337,7 @@ impl DockerClient {
             .collect())
     }
 
-    /// 按 Compose 项目标签列出容器列表摘要
+    /// Lists container summaries matching a Docker Compose project label.
     pub async fn list_compose_containers(
         &self,
         project: &str,
@@ -321,7 +345,7 @@ impl DockerClient {
         let filter_json = serde_json::to_string(&json!({
             "label": [format!("com.docker.compose.project={project}")]
         }))
-        .map_err(|e| format!("序列化 Compose 容器过滤条件失败: {e}"))?;
+        .map_err(|e| format!("failed to serialize Compose container filters: {e}"))?;
         let encoded_filters = encode_query_value(&filter_json);
         let path = format!("/containers/json?all=1&filters={encoded_filters}");
         let (status, body) = self.request("GET", &path, None).await?;
@@ -329,13 +353,13 @@ impl DockerClient {
             return Err(format_docker_api_error(
                 status,
                 &body,
-                "查询 Compose 容器列表失败",
+                "failed to list Compose containers",
             ));
         }
         parse_compose_containers_json(&body)
     }
 
-    /// 读取容器实时工作集内存字节数（cgroup v2 减 `inactive_file`，cgroup v1 减 `cache`）
+    /// Reads container live working-set memory bytes (subtracting `inactive_file` on cgroup v2 or `cache` on v1).
     pub async fn container_memory_bytes(
         &self,
         container_id_or_name: &str,
@@ -364,15 +388,15 @@ impl DockerClient {
             return Err(format_docker_api_error(
                 status,
                 &body,
-                "读取 Docker 容器内存统计失败",
+                "failed to read Docker container memory stats",
             ));
         }
         let val: Value = serde_json::from_slice(&body)
-            .map_err(|e| format!("解析 Docker 容器内存统计 JSON 失败: {e}"))?;
+            .map_err(|e| format!("failed to parse Docker container memory stats JSON: {e}"))?;
         Ok(extract_container_memory_bytes(&val))
     }
 
-    /// 通过平台原生通道发送单次 HTTP/1.1 请求
+    /// Sends a single HTTP/1.1 request over the platform-native Docker socket or pipe.
     async fn request(
         &self,
         method: &str,
@@ -383,7 +407,7 @@ impl DockerClient {
             .await
     }
 
-    /// 通过指定超时时长发送单次 HTTP/1.1 请求
+    /// Sends a single HTTP/1.1 request with an explicit timeout.
     async fn request_with_timeout(
         &self,
         method: &str,
@@ -395,7 +419,7 @@ impl DockerClient {
             .await
             .map_err(|_| {
                 format!(
-                    "连接本机 Docker Engine 超时（>{}s，端点 {}）",
+                    "connecting to local Docker Engine timed out (>{}s, endpoint {})",
                     timeout.as_secs().max(1),
                     self.endpoint
                 )
@@ -409,18 +433,23 @@ impl DockerClient {
         body: Option<&[u8]>,
     ) -> Result<(u16, Vec<u8>), String> {
         if let Some(addr_str) = self.endpoint.strip_prefix("http://") {
-            let addr: SocketAddrV4 = addr_str
-                .trim_end_matches('/')
-                .parse()
-                .map_err(|e| format!("非法本机回环 Docker HTTP 端点 `{}`: {e}", self.endpoint))?;
+            let addr: SocketAddrV4 = addr_str.trim_end_matches('/').parse().map_err(|e| {
+                format!(
+                    "invalid local loopback Docker HTTP endpoint `{}`: {e}",
+                    self.endpoint
+                )
+            })?;
             if !addr.ip().is_loopback() {
                 return Err(format!(
-                    "安全限制：Docker HTTP 端点仅允许本机 127.0.0.1 回环地址（{}）",
+                    "security policy: Docker HTTP endpoint must be loopback 127.0.0.1 ({})",
                     self.endpoint
                 ));
             }
             let stream = tokio::net::TcpStream::connect(addr).await.map_err(|err| {
-                format!("无法连接本机 Docker HTTP 端点 `{}`: {err}", self.endpoint)
+                format!(
+                    "unable to connect to local Docker HTTP endpoint `{}`: {err}",
+                    self.endpoint
+                )
             })?;
             return send_http11_over_stream(stream, method, path, body).await;
         }
@@ -447,7 +476,7 @@ impl DockerClient {
                 }
                 Err(err) => {
                     return Err(format!(
-                        "无法连接本机 Docker Engine（请确认 Docker Desktop 已启动，管道 {}）: {err}",
+                        "unable to connect to local Docker Engine (verify Docker Desktop is running, pipe {}): {err}",
                         self.endpoint
                     ));
                 }
@@ -467,7 +496,7 @@ impl DockerClient {
             .await
             .map_err(|err| {
                 format!(
-                    "无法连接本机 Docker Engine（请确认 dockerd 已启动，套接字 {}）: {err}",
+                    "unable to connect to local Docker Engine (verify dockerd is running, socket {}): {err}",
                     self.endpoint
                 )
             })?;
@@ -475,7 +504,7 @@ impl DockerClient {
     }
 }
 
-/// 组装 Docker 容器创建 JSON 载荷
+/// Builds the JSON payload for Docker container creation.
 pub(crate) fn build_create_container_payload(spec: &DockerCreateSpec) -> Result<Value, String> {
     let mut env_list: Vec<String> = spec.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
     env_list.sort();
@@ -544,7 +573,7 @@ pub(crate) fn build_create_container_payload(spec: &DockerCreateSpec) -> Result<
     Ok(Value::Object(root))
 }
 
-/// 解析后的单条 Docker 端口映射
+/// Parsed Docker port mapping specification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ParsedDockerPort {
     pub host_ip: String,
@@ -552,7 +581,7 @@ pub(crate) struct ParsedDockerPort {
     pub container_port: String,
 }
 
-/// 解析 `[hostIp:]hostPort:containerPort[/proto]` 端口映射文本
+/// Parses a `[hostIp:]hostPort:containerPort[/proto]` port mapping string.
 pub(crate) fn parse_docker_port_spec(raw: &str) -> Result<ParsedDockerPort, String> {
     let trimmed = raw.trim();
     let parts: Vec<&str> = trimmed.split(':').collect();
@@ -569,7 +598,7 @@ pub(crate) fn parse_docker_port_spec(raw: &str) -> Result<ParsedDockerPort, Stri
         }
         _ => {
             return Err(format!(
-                "Docker 端口映射格式非法 `{raw}`，请使用 hostPort:containerPort 或 127.0.0.1:hostPort:containerPort"
+                "invalid Docker port mapping `{raw}`; expected hostPort:containerPort or 127.0.0.1:hostPort:containerPort"
             ));
         }
     };
@@ -578,10 +607,12 @@ pub(crate) fn parse_docker_port_spec(raw: &str) -> Result<ParsedDockerPort, Stri
         .parse::<u16>()
         .ok()
         .filter(|&p| p >= 1)
-        .ok_or_else(|| format!("Docker 宿主机端口非法 `{host_port}`，必须在 1..=65535 之间"))?;
+        .ok_or_else(|| format!("invalid Docker host port `{host_port}`; must be in 1..=65535"))?;
     let (container_port_str, proto_str) = if let Some((p, proto)) = container_raw.split_once('/') {
         if proto.contains('/') {
-            return Err(format!("Docker 容器端口协议格式非法 `{container_raw}`"));
+            return Err(format!(
+                "invalid Docker container port/protocol `{container_raw}`"
+            ));
         }
         (p.trim(), proto.trim())
     } else {
@@ -592,12 +623,12 @@ pub(crate) fn parse_docker_port_spec(raw: &str) -> Result<ParsedDockerPort, Stri
         .ok()
         .filter(|&p| p >= 1)
         .ok_or_else(|| {
-            format!("Docker 容器端口非法 `{container_port_str}`，必须在 1..=65535 之间")
+            format!("invalid Docker container port `{container_port_str}`; must be in 1..=65535")
         })?;
     let proto_lower = proto_str.to_ascii_lowercase();
     if !matches!(proto_lower.as_str(), "tcp" | "udp" | "sctp") {
         return Err(format!(
-            "Docker 容器端口协议非法 `{proto_str}`，仅支持 tcp、udp 或 sctp"
+            "invalid Docker container port protocol `{proto_str}`; expected tcp, udp, or sctp"
         ));
     }
     let container_port = format!("{parsed_container_port}/{proto_lower}");
@@ -608,7 +639,7 @@ pub(crate) fn parse_docker_port_spec(raw: &str) -> Result<ParsedDockerPort, Stri
     })
 }
 
-/// 解码 Docker 多路复用日志字节流
+/// Decodes a Docker multiplexed stdout/stderr log byte stream.
 pub(crate) fn decode_docker_log_stream(bytes: &[u8]) -> Vec<(DockerLogStream, String)> {
     let mut out = Vec::new();
     let mut cursor = 0usize;
@@ -661,12 +692,12 @@ pub(crate) fn decode_docker_log_stream(bytes: &[u8]) -> Vec<(DockerLogStream, St
     out
 }
 
-/// 解析 Docker `/containers/json` 列表响应
+/// Parses a Docker `/containers/json` response body.
 pub(crate) fn parse_compose_containers_json(
     body: &[u8],
 ) -> Result<Vec<DockerContainerSummary>, String> {
-    let items: Vec<Value> =
-        serde_json::from_slice(body).map_err(|e| format!("解析 Docker 容器列表 JSON 失败: {e}"))?;
+    let items: Vec<Value> = serde_json::from_slice(body)
+        .map_err(|e| format!("failed to parse Docker container list JSON: {e}"))?;
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         let id = item
@@ -729,7 +760,7 @@ pub(crate) fn parse_compose_containers_json(
     Ok(out)
 }
 
-/// 按 Docker CLI 口径从 stats JSON 提取容器工作集内存字节数
+/// Extracts container working-set memory bytes from Docker stats JSON using Docker CLI semantics.
 pub(crate) fn extract_container_memory_bytes(stats: &Value) -> Option<u64> {
     let mem_stats = stats.get("memory_stats")?.as_object()?;
     let usage = mem_stats.get("usage").and_then(Value::as_u64)?;
@@ -745,7 +776,7 @@ pub(crate) fn extract_container_memory_bytes(stats: &Value) -> Option<u64> {
     Some(usage.saturating_sub(reclaimable))
 }
 
-/// 解析 Docker `timestamps=1` 返回行首的 RFC 3339 纳秒时间戳
+/// Parses the leading RFC 3339 nanosecond timestamp emitted by Docker `timestamps=1`.
 pub(crate) fn parse_docker_timestamped_line(
     stream: DockerLogStream,
     raw_line: &str,
@@ -803,7 +834,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_docker_ports_encodes_path_rfc3986_and_builds_spec_hash_payload() {
-        // P1-03 严格校验容器端口与协议枚举
+        // Strictly validate container port numbers and protocol enum
         assert!(parse_docker_port_spec("8080:abc/xyz").is_err());
         assert!(parse_docker_port_spec("8080:0/tcp").is_err());
         assert!(parse_docker_port_spec("0:3000/tcp").is_err());
@@ -812,13 +843,13 @@ mod tests {
         let p_sctp = parse_docker_port_spec("8080:3000/SCTP").unwrap();
         assert_eq!(p_sctp.container_port, "3000/sctp");
 
-        // P1-03 路径段按 RFC 3986 编码空格为 %20
+        // RFC 3986 path segment encoding maps spaces to %20
         assert_eq!(
             encode_path_segment("my container/a b"),
             "my%20container%2Fa%20b"
         );
 
-        // P0-03 / P0-04 验证容器创建载荷包含 managed 标签、spec_hash、NetworkMode 与 Cmd
+        // Verify container create payload includes managed labels, spec_hash, NetworkMode, and Cmd
         let env = BTreeMap::from([("DEMO_FLAG".into(), "1".into())]);
         let ports = vec!["18080:8080/tcp".into()];
         let volumes = vec!["/tmp/data:/data".into()];
@@ -848,7 +879,7 @@ mod tests {
         assert_eq!(payload["HostConfig"]["NetworkMode"], "bridge");
         assert_eq!(payload["Cmd"], json!(["--port", "8080"]));
 
-        // P1-02 纳秒时间戳日志解析
+        // Parse nanosecond-timestamped Docker log line
         let parsed = parse_docker_timestamped_line(
             DockerLogStream::Stdout,
             "2026-12-04T12:00:01.123456789Z hello world",
@@ -859,7 +890,7 @@ mod tests {
 
     #[test]
     fn extracts_docker_stats_memory_cgroup_v2_v1_underflow_and_compose_list() {
-        // cgroup v2 优先扣减 inactive_file
+        // cgroup v2 subtracts inactive_file first
         assert_eq!(
             extract_container_memory_bytes(&json!({
                 "memory_stats": {
@@ -870,7 +901,7 @@ mod tests {
             })),
             Some(160_000_000)
         );
-        // cgroup v1 回退扣减 cache
+        // cgroup v1 falls back to subtracting cache
         assert_eq!(
             extract_container_memory_bytes(&json!({
                 "memory_stats": {
@@ -881,7 +912,7 @@ mod tests {
             })),
             Some(120_000_000)
         );
-        // 缺失 stats 回退 usage，下溢使用 saturating_sub 保护归零
+        // Missing stats falls back to usage; underflow saturates to zero
         assert_eq!(
             extract_container_memory_bytes(&json!({
                 "memory_stats": { "usage": 64_000_000u64, "limit": 512_000_000u64 }
@@ -898,7 +929,7 @@ mod tests {
             })),
             Some(0)
         );
-        // 停止容器或空统计对象返回 None
+        // Stopped containers or empty stats objects return None
         assert_eq!(extract_container_memory_bytes(&json!({})), None);
         assert_eq!(
             extract_container_memory_bytes(&json!({ "memory_stats": {} })),

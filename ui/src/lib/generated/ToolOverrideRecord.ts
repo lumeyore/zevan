@@ -2,34 +2,34 @@
 import type { OverrideScopeType } from "./OverrideScopeType";
 
 /**
- * 工具覆写记录
+ * Tool metadata override record.
  */
 export type ToolOverrideRecord = { 
 /**
- * 所属服务标识
+ * Owning service identifier.
  */
 serviceId: string, 
 /**
- * 上游原始工具名
+ * Original upstream tool name.
  */
 originalToolName: string, 
 /**
- * 覆写作用域类型
+ * Override scope level.
  */
 scopeType: OverrideScopeType, 
 /**
- * 作用域目标标识
+ * Target scope identifier.
  */
 scopeId?: string | null, 
 /**
- * 覆写后缀别名
+ * Custom tool alias suffix.
  */
 aliasSuffix?: string | null, 
 /**
- * 覆写工具描述
+ * Custom tool description.
  */
 description?: string | null, 
 /**
- * 最后更新秒级时间戳
+ * Last update timestamp in Unix seconds.
  */
 updatedAt: number, };

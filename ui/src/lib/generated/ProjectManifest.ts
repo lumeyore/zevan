@@ -2,25 +2,25 @@
 import type { UpstreamDef } from "./UpstreamDef";
 
 /**
- * `projects/<id>.json` 项目级上游清单
+ * Project-scoped upstream manifest (`projects/<id>.json`).
  *
- * 项目入口仅暴露本项目专属上游，不继承全局
+ * Project endpoints expose only project-specific upstreams without inheriting global ones.
  */
 export type ProjectManifest = { schemaVersion: number, name: string, root: string, 
 /**
- * 项目业务与工具用途说明
+ * Project purpose and tool usage description.
  */
 description?: string | null, 
 /**
- * 纯界面展示备注，严禁进入 MCP 协议面
+ * UI-only display note; must never enter any MCP protocol response.
  */
 note?: string | null, 
 /**
- * 纯界面展示十六进制色标
- * 严禁进入 MCP 协议面
+ * UI-only hex badge color.
+ * Must never enter any MCP protocol response.
  */
 color?: string | null, 
 /**
- * 项目级单工具禁用列表，支持 `<upstream>::<tool>` 或暴露名
+ * Project-level disabled tool list supporting `<upstream>::<tool>` or exposed names.
  */
 disabledTools?: Array<string>, upstreams: { [key in string]: UpstreamDef }, };

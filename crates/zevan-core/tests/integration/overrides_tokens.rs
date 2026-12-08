@@ -1,4 +1,4 @@
-//! 工具覆写三级作用域、冲突校验、级联清理、Token 估算与调试面板集成测试
+//! Integration tests for scoped tool overrides, conflict checks, cascade cleanup, token estimates, and tool playground.
 
 use std::{fs, net::SocketAddr, sync::Arc, sync::atomic::Ordering, time::Duration};
 
@@ -278,7 +278,7 @@ rl.on('line', (line) => {
     let base = format!("http://{}", gw.listen_addr);
     let http_client = reqwest::Client::new();
 
-    // 探测 play-http，校验详情返回 inputSchema 与白名单态
+    // Probe play-http and verify detail exposes inputSchema and allowlist state
     let test_resp: Value = http_client
         .post(format!("{base}/api/v1/upstreams/test"))
         .bearer_auth(admin_token)
@@ -320,7 +320,7 @@ rl.on('line', (line) => {
         .expect("disabled_but_testable tool");
     assert_eq!(disabled_tool["allowed"], false);
 
-    // 校验入口令牌调用管理试运行接口返回 401
+    // Calling the admin playground endpoint with an entry token returns 401
     let unauth_resp = http_client
         .post(format!(
             "{base}/api/v1/upstreams/global/play-http/tools/call"
@@ -332,7 +332,7 @@ rl.on('line', (line) => {
         .unwrap();
     assert_eq!(unauth_resp.status().as_u16(), 401);
 
-    // 正常调用已启用工具并返回 durationMs 与 structuredContent
+    // Calling an enabled tool returns durationMs and structuredContent
     let call_ok: Value = http_client
         .post(format!(
             "{base}/api/v1/upstreams/global/play-http/tools/call"
@@ -354,7 +354,7 @@ rl.on('line', (line) => {
     assert_eq!(call_ok["structuredContent"]["tool"], "echo_params");
     assert_eq!(call_ok["structuredContent"]["received"]["query"], "zevan");
 
-    // 白名单关闭态工具可试运行，校验省略与 null 入参
+    // Denylisted tools remain testable in playground with omitted and null arguments
     let call_omitted: Value = http_client
         .post(format!(
             "{base}/api/v1/upstreams/global/play-http/tools/call"
@@ -386,7 +386,7 @@ rl.on('line', (line) => {
     assert_eq!(call_null_args["ok"], true);
     assert_eq!(call_null_args["content"][0]["text"], "bypass-whitelist-ok");
 
-    // 区分上游工具返回 isError: true 与离线连接报错
+    // Distinguish upstream isError: true tool responses from offline transport errors
     let tool_err_resp: Value = http_client
         .post(format!(
             "{base}/api/v1/upstreams/global/play-http/tools/call"
@@ -428,7 +428,7 @@ rl.on('line', (line) => {
             .is_some_and(|msg| !msg.trim().is_empty())
     );
 
-    // 校验错误码：不存在 404，停用或非法入参返回 400
+    // Verify error codes: 404 for missing upstream, 400 for disabled upstream or invalid arguments
     let not_found_up = http_client
         .post(format!(
             "{base}/api/v1/upstreams/global/no-such-srv/tools/call"
@@ -466,7 +466,7 @@ rl.on('line', (line) => {
         disabled_body["error"]
             .as_str()
             .unwrap_or("")
-            .contains("停用")
+            .contains("is disabled")
     );
 
     for bad_args in [json!(["not-object"]), json!("hello"), json!(42)] {
@@ -493,7 +493,7 @@ rl.on('line', (line) => {
         .unwrap();
     assert_eq!(empty_tool_resp.status().as_u16(), 400);
 
-    // STDIO 全工具 `deny=["*"]` 仍可试运行且用后即回收
+    // STDIO upstream with deny=["*"] remains testable in playground and cleans up immediately
     let stdio_call: Value = http_client
         .post(format!("{base}/api/v1/upstreams/demo/echo-cli/tools/call"))
         .bearer_auth(admin_token)
@@ -531,7 +531,7 @@ rl.on('line', (line) => {
         "session-scoped playground instance must be stopped immediately"
     );
 
-    // 校验试运行不伪造总览节点且不污染 calls 表
+    // Verify playground execution does not fabricate overview clients or pollute the calls table
     let overview: Value = http_client
         .get(format!("{base}/api/v1/overview"))
         .bearer_auth(admin_token)
@@ -559,7 +559,7 @@ rl.on('line', (line) => {
     gw.shutdown().await;
 }
 
-// ==================== 配置包导出脱敏、预检校验与快照合并导入 ====================
+// ==================== Token estimation, scoped overrides, conflicts, and orphans ====================
 
 #[tokio::test]
 async fn req006_token_estimation_three_tier_overrides_conflicts_and_orphans() {
@@ -583,7 +583,7 @@ async fn req006_token_estimation_three_tier_overrides_conflicts_and_orphans() {
     );
     let h = TestGatewayHarness::start(global, vec![]).await;
 
-    // 探测写入 SQLite 工具目录缓存
+    // Probe to populate SQLite tool catalog cache
     let (st, probe) = h
         .admin_json(
             reqwest::Method::POST,
@@ -594,7 +594,7 @@ async fn req006_token_estimation_three_tier_overrides_conflicts_and_orphans() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(probe["ok"], true);
 
-    // 校验服务级与工具级 Token 估算
+    // Verify service-level and tool-level token estimates
     let (_, detail_all) = h
         .admin_json(reqwest::Method::GET, "/upstreams/global/gh", None)
         .await;
@@ -615,7 +615,7 @@ async fn req006_token_estimation_three_tier_overrides_conflicts_and_orphans() {
     assert_eq!(total_both, create_tokens + remain_tokens);
     assert_eq!(detail_all["tools"][0]["overrideSource"], "upstream");
 
-    // 禁用 create_issue 后，服务总 Token 仅统计已启用工具
+    // After denying create_issue, service token totals include only enabled tools
     let mut def_denied = UpstreamDef {
         transport: TransportKind::Http,
         url: Some(format!("http://{upstream_addr}/mcp")),
@@ -641,7 +641,7 @@ async fn req006_token_estimation_three_tier_overrides_conflicts_and_orphans() {
         remain_tokens
     );
 
-    // 恢复全部工具启用
+    // Re-enable all tools
     def_denied.tools.deny.clear();
     let (st, _) = h
         .admin_json(
@@ -652,7 +652,7 @@ async fn req006_token_estimation_three_tier_overrides_conflicts_and_orphans() {
         .await;
     assert_eq!(st, StatusCode::OK);
 
-    // 连接两个客户端（Claude Code 与 Cursor），校验覆写保存推送 list_changed
+    // Connect two clients (Claude Code and Cursor) to verify saving overrides pushes list_changed
     let (claude_cli, claude_notif) = connect_recording_agent(
         &format!("{}/gateway", h.base_url),
         &h.entry_token,
@@ -665,7 +665,7 @@ async fn req006_token_estimation_three_tier_overrides_conflicts_and_orphans() {
             .await
             .unwrap();
 
-    // 非法别名后缀拦截（规则 1A：^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$）
+    // Reject invalid alias suffixes (^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$)
     let too_long = "a".repeat(65);
     for bad_alias in [
         "bad name",
@@ -687,7 +687,7 @@ async fn req006_token_estimation_three_tier_overrides_conflicts_and_orphans() {
         assert_eq!(st, StatusCode::BAD_REQUEST, "must reject alias {bad_alias}");
     }
 
-    // 写入两级作用域覆写：default + client(cursor)
+    // Save two-tier scoped overrides: default + client(cursor)
     let (st, _) = h
         .admin_json(
             reqwest::Method::PUT,
@@ -714,7 +714,7 @@ async fn req006_token_estimation_three_tier_overrides_conflicts_and_orphans() {
         .await;
     assert_eq!(st, StatusCode::OK);
 
-    // 校验冲突实时预览与保存拒绝（返回 409 并指出冲突工具名）
+    // Verify live conflict preview and save rejection (409 identifying conflicting tool)
     let (st, preview_conflict) = h
         .admin_json(
             reqwest::Method::POST,
@@ -754,7 +754,7 @@ async fn req006_token_estimation_three_tier_overrides_conflicts_and_orphans() {
             .contains("search_issues")
     );
 
-    // 校验客户端视角两级合并优先级：按客户端 > 全部默认 > 上游原始
+    // Verify client-side merge precedence: client > default > upstream original
     let claude_tools = claude_cli.peer().list_all_tools().await.unwrap();
     let claude_search = claude_tools
         .iter()
@@ -775,7 +775,7 @@ async fn req006_token_estimation_three_tier_overrides_conflicts_and_orphans() {
         Some("Default concise")
     );
 
-    // 校验 tools/call 透明反查别名为上游原始工具名
+    // Verify tools/call transparently resolves aliases back to original upstream tool names
     let call_res = cursor_cli
         .peer()
         .call_tool(CallToolRequestParams::new("gh__issues"))
@@ -786,7 +786,7 @@ async fn req006_token_estimation_three_tier_overrides_conflicts_and_orphans() {
         "called:search_issues"
     );
 
-    // 校验已广播 notifications/tools/list_changed
+    // Verify notifications/tools/list_changed was broadcast
     wait_until(
         Duration::from_secs(3),
         Duration::from_millis(20),
@@ -798,7 +798,7 @@ async fn req006_token_estimation_three_tier_overrides_conflicts_and_orphans() {
     )
     .await;
 
-    // 校验保存后 Token 精简效果显著下降
+    // Verify token count drops significantly after saving concise description override
     let override_view = h
         .admin_get("/upstreams/global/gh/tools/search_issues/overrides?clientId=cursor")
         .await;
@@ -809,7 +809,7 @@ async fn req006_token_estimation_three_tier_overrides_conflicts_and_orphans() {
         eff["estimatedTokens"].as_u64().unwrap() < eff["originalEstimatedTokens"].as_u64().unwrap()
     );
 
-    // 校验孤立覆写标记与一键清理
+    // Verify orphaned override detection and one-click cleanup
     let (st, _) = h
         .admin_json(
             reqwest::Method::PUT,
@@ -838,7 +838,7 @@ async fn req006_token_estimation_three_tier_overrides_conflicts_and_orphans() {
     h.shutdown().await;
 }
 
-// ==================== 测试 3：REQ-007 预设规则 3A/4A、固定绑定 404 与 15s 防抖休眠 ====================
+// ==================== Override delete conflicts, rename chains, cascade cleanup, and reserved names ====================
 
 #[tokio::test]
 async fn wave4a_p1_08_p1_09_p1_10_p2_05_overrides_delete_conflict_chain_call_cascade_and_reserved()
@@ -886,7 +886,7 @@ async fn wave4a_p1_08_p1_09_p1_10_p2_05_overrides_delete_conflict_chain_call_cas
 
     let h = GatewayHarness::start_with_cfg(cfg, global, vec![("proj-del", proj_manifest)]).await;
 
-    // 探测缓存
+    // Probe to seed catalog cache
     let (st_t1, _) = h
         .admin_json(
             reqwest::Method::POST,
@@ -904,7 +904,7 @@ async fn wave4a_p1_08_p1_09_p1_10_p2_05_overrides_delete_conflict_chain_call_cas
         .await;
     assert_eq!(st_t2, StatusCode::OK);
 
-    // P2-05: 拒绝创建名为 zevan 的上游
+    // Reject creating an upstream named zevan
     let (st_zevan, _) = h
         .admin_json(
             reqwest::Method::POST,
@@ -921,7 +921,7 @@ async fn wave4a_p1_08_p1_09_p1_10_p2_05_overrides_delete_conflict_chain_call_cas
         .await;
     assert_eq!(st_zevan, StatusCode::BAD_REQUEST);
 
-    // P2-05: 校验 validate_tool_override_conflicts 拦截内置元工具重名
+    // Verify validate_tool_override_conflicts blocks collisions with built-in meta-tools
     let reserved_candidate = vec![ToolOverrideRecord {
         service_id: "zevan".into(),
         original_tool_name: "foo".into(),
@@ -938,7 +938,7 @@ async fn wave4a_p1_08_p1_09_p1_10_p2_05_overrides_delete_conflict_chain_call_cas
         "must reject override colliding with built-in zevan__use_project"
     );
 
-    // P1-08: 配置链式改名 beta -> gamma、alpha -> beta，然后尝试 DELETE beta 覆写必须 409 拒绝
+    // Configure rename chain beta -> gamma and alpha -> beta; deleting beta override must return 409
     let (st_b, _) = h
         .admin_json(
             reqwest::Method::PUT,
@@ -979,7 +979,7 @@ async fn wave4a_p1_08_p1_09_p1_10_p2_05_overrides_delete_conflict_chain_call_cas
         "rejected delete must leave tool_overrides untouched"
     );
 
-    // 配置超长别名触发 tool_name_budget=32 截断
+    // Configure an oversized alias to trigger tool_name_budget=32 truncation
     let long_alias = "super_long_custom_alias_suffix_exceeding_budget";
     let (st_long, _) = h
         .admin_json(
@@ -990,13 +990,13 @@ async fn wave4a_p1_08_p1_09_p1_10_p2_05_overrides_delete_conflict_chain_call_cas
         .await;
     assert_eq!(st_long, StatusCode::OK);
 
-    // P1-09: 连接 MCP 客户端验证链式改名裸名调用、截断别名调用及旧名诊断提示
+    // Connect an MCP client to verify bare-name chain call, truncated alias call, and renamed-tool diagnostics
     let (cli, _) =
         connect_recording_agent(&format!("{}/gateway", h.base_url), &h.entry_token, "Cursor")
             .await
             .unwrap();
 
-    // 裸名 "beta" 应无歧义路由至上游 alpha
+    // Bare name "beta" routes unambiguously to upstream tool alpha
     let res_chain = cli
         .peer()
         .call_tool(
@@ -1015,7 +1015,7 @@ async fn wave4a_p1_08_p1_09_p1_10_p2_05_overrides_delete_conflict_chain_call_cas
         "bare tool 'beta' must route to upstream 'alpha' without ambiguity: {chain_text}"
     );
 
-    // 完整 alias_suffix 即使因预算被截断也必须可经 zevan__call_tool 反查调用
+    // Full alias_suffix remains callable via zevan__call_tool even after budget truncation
     let res_long = cli
         .peer()
         .call_tool(
@@ -1034,7 +1034,7 @@ async fn wave4a_p1_08_p1_09_p1_10_p2_05_overrides_delete_conflict_chain_call_cas
         "truncated long alias_suffix must remain callable: {long_text}"
     );
 
-    // 调用已改名工具的旧名 demo__alpha 必须返回包含新暴露名 demo__beta 的精准诊断
+    // Calling the old name demo__alpha returns an accurate diagnostic naming demo__beta
     let old_err = cli
         .peer()
         .call_tool(CallToolRequestParams::new("demo__alpha"))
@@ -1042,13 +1042,13 @@ async fn wave4a_p1_08_p1_09_p1_10_p2_05_overrides_delete_conflict_chain_call_cas
         .unwrap_err();
     let old_err_text = old_err.to_string();
     assert!(
-        old_err_text.contains("已覆写重命名为") && old_err_text.contains("demo__beta"),
+        old_err_text.contains("was renamed to") && old_err_text.contains("demo__beta"),
         "calling old name of renamed tool must report new exposed name: {old_err_text}"
     );
 
     let _ = cli.cancel().await;
 
-    // P1-10: 删除项目与上游时级联清理 tool_overrides
+    // Cascade-clean tool_overrides when deleting projects and upstreams
     let (st_proj_ov, _) = h
         .admin_json(
             reqwest::Method::PUT,
@@ -1073,7 +1073,7 @@ async fn wave4a_p1_08_p1_09_p1_10_p2_05_overrides_delete_conflict_chain_call_cas
         "deleting project must cascade-remove its tool overrides"
     );
 
-    // 删除全局上游 demo 后验证级联清理 global demo 全部覆写
+    // Deleting global upstream demo cascade-cleans all global demo overrides
     let (st_del_up, _) = h
         .admin_json(reqwest::Method::DELETE, "/upstreams/global/demo", None)
         .await;
@@ -1093,7 +1093,7 @@ async fn wave4a_p1_08_p1_09_p1_10_p2_05_overrides_delete_conflict_chain_call_cas
     h.shutdown().await;
 }
 
-// ==================== 测试 7: P1-11 Token 口径跨三端接口完全一致 ====================
+// ==================== Token metric consistency across overview, upstreams, and preview ====================
 
 #[tokio::test]
 async fn wave4a_p1_11_token_metrics_consistent_across_overview_upstreams_and_preview() {
@@ -1152,7 +1152,7 @@ async fn wave4a_p1_11_token_metrics_consistent_across_overview_upstreams_and_pre
         assert_eq!(st, StatusCode::OK);
     }
 
-    // 添加显著拉长描述的默认覆写，检验总览、上游列表与全局预览 Token 口径一致
+    // Add a verbose default override and verify overview, upstreams list, and global preview report identical tokens
     let long_desc = "Detailed default override description ".repeat(15);
     let (st_ov, _) = h
         .admin_json(
@@ -1178,7 +1178,7 @@ async fn wave4a_p1_11_token_metrics_consistent_across_overview_upstreams_and_pre
         .admin_json(reqwest::Method::GET, "/projects/proj-tok/preview", None)
         .await;
 
-    // 校验总览返回网关自身进程内存字节数且不暴露已移除的预设字段
+    // Verify overview exposes selfMemoryBytes and omits removed legacy profile fields
     assert!(overview.get("selfMemoryBytes").is_some());
     assert!(overview.get("profiles").is_none());
     assert!(overview.get("activeProfileId").is_none());
@@ -1217,7 +1217,7 @@ async fn wave4a_p1_11_token_metrics_consistent_across_overview_upstreams_and_pre
     assert!(g_tokens > up_g_def["originalEstimatedTokens"].as_u64().unwrap());
     assert_eq!(ov_g["estimatedTokens"], g_tokens);
 
-    // 全局视图预览汇总应与 g_tokens 一致
+    // Global preview token sum matches g_tokens
     let global_preview_tokens: u64 = global_preview["tools"]
         .as_array()
         .unwrap()
@@ -1227,7 +1227,7 @@ async fn wave4a_p1_11_token_metrics_consistent_across_overview_upstreams_and_pre
         .sum();
     assert_eq!(global_preview_tokens, g_tokens);
 
-    // 项目服务必须扣除 project.disabled_tools，三端口径完全相等
+    // Project service deducts project.disabled_tools consistently across all three endpoints
     assert_eq!(ov_p["toolCount"], 1);
     assert_eq!(up_p["exposedTools"], 1);
     assert_eq!(proj_preview["totalTools"], 1);
@@ -1243,7 +1243,7 @@ async fn wave4a_p1_11_token_metrics_consistent_across_overview_upstreams_and_pre
         .sum();
     assert_eq!(proj_preview_tokens, p_tokens);
 
-    // overview.tokenSummary 分栏严格自洽
+    // overview.tokenSummary breakdown matches global and project totals
     assert_eq!(overview["tokenSummary"]["globalEnabledTokens"], g_tokens);
     assert_eq!(overview["tokenSummary"]["projectEnabledTokens"], p_tokens);
     assert_eq!(
@@ -1251,7 +1251,7 @@ async fn wave4a_p1_11_token_metrics_consistent_across_overview_upstreams_and_pre
         g_tokens + p_tokens
     );
 
-    // 项目上游详情 tools[] 必须携带 projectDisabled 字段
+    // Project upstream detail tools[] carries projectDisabled flag
     let p2_detail = p_detail["tools"]
         .as_array()
         .unwrap()

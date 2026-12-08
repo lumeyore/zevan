@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 /**
- * Zevan 提交前预检脚本，零第三方依赖
+ * Zevan pre-commit preflight scan script (zero dependencies)
  *
- * 用法
- * - 默认：扫描相对 master 的改动，含工作区与未跟踪文件
- * - `--base <ref>`：改为相对指定分支
- * - `--staged`：只扫描暂存区
- * - `--all`：扫描全部受控文件，命中一律按阻断项处理
+ * Usage
+ * - Default: scan changes relative to master, including working tree and untracked files
+ * - `--base <ref>`: compare against the specified ref instead
+ * - `--staged`: scan staged changes only
+ * - `--all`: scan all tracked/unignored files; every hit is treated as a BLOCKER
  *
- * 行规则只对改动行报 BLOCKER，未改动的旧行报 WARN
+ * Line rules report BLOCKER on modified lines and WARN on untouched legacy lines
  */
 
 import { execFileSync } from 'node:child_process';
@@ -17,7 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const DEFAULT_BASE = 'master';
-const USAGE = '用法: node scripts/preflight-scan.mjs [--base <ref> | --staged | --all]';
+const USAGE = 'Usage: node scripts/preflight-scan.mjs [--base <ref> | --staged | --all]';
 
 const DIFF_FLAGS = ['-U0', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'];
 
@@ -45,7 +45,7 @@ function splitLines(text) {
 const HUNK_RE = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
 /**
- * 解析 `git diff -U0`，返回各文件的新增行号集合
+ * Parse `git diff -U0` output and return added line numbers per file
  */
 export function parseUnifiedDiffChangedLines(diffText) {
   const changedByFile = new Map();
@@ -55,7 +55,7 @@ export function parseUnifiedDiffChangedLines(diffText) {
   let newLine = 0;
 
   for (const line of diffText.split(/\r?\n/)) {
-    // 块内按行数消耗，避免内容行被当成文件头
+    // Consume hunk lines by count so content lines are not parsed as file headers
     if (oldLeft > 0 || newLeft > 0) {
       if (line.startsWith('\\')) continue;
       if (line.startsWith('+')) {
@@ -101,8 +101,8 @@ const dotted = (...parts) => parts.join('.');
 const FIXTURE_FILE = 'scripts/preflight-scan.test.mjs';
 
 /**
- * 测试夹具白名单，按文件、规则与命中文本精确放行
- * 取值用拼接构造，避免脚本自身命中规则
+ * Test fixture allowlist matched strictly by file, ruleId, and matched text
+ * Values are concatenated to prevent this script from triggering its own rules
  */
 export const FIXTURE_ALLOWLIST = [
   { file: FIXTURE_FILE, ruleId: 'local-path', text: ['C:', 'Users', 'alice'].join('\\') },
@@ -125,45 +125,45 @@ function isAllowedFixture(relPath, ruleId, text) {
 const LINE_RULES = [
   {
     id: 'local-path',
-    category: '开源脱敏',
-    message: '疑似本机个人目录绝对路径，测试与示例请改用临时目录或中性占位路径',
+    category: 'Redaction',
+    message: 'Suspected personal home directory absolute path; use a temp directory or neutral placeholder in tests and examples',
     pattern:
       /(?:[A-Za-z]:[\\/]+Users[\\/]+(?!Public\b|<)[^\\/\s"'`]+|\/Users\/(?!<)[^/\s"'`]+|\/home\/(?!runner\b|<)[^/\s"'`]+)/,
   },
   {
     id: 'private-ip',
-    category: '开源脱敏',
-    message: '疑似私有内网 IPv4 地址，仅允许 127.0.0.1 回环地址',
+    category: 'Redaction',
+    message: 'Suspected private LAN IPv4 address; only loopback 127.0.0.1 is allowed',
     pattern:
       /\b(?:192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b/,
   },
   {
     id: 'secret-prefix',
-    category: '开源脱敏',
-    message: '疑似真实密钥前缀，测试请改用明显虚构的 test-secret-* 或 zv_*_test 占位值',
+    category: 'Redaction',
+    message: 'Suspected real secret prefix; use obvious placeholders like test-secret-* or zv_*_test in tests',
     maskExcerpt: true,
     pattern:
       /\b(?:sk-live-[A-Za-z0-9_-]{4,}|sk_live_[A-Za-z0-9_-]{4,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16})\b/,
   },
   {
     id: 'import-runtime-dep',
-    category: '分层边界',
-    message: 'zevan-import 不得引用 tokio 或 reqwest。写盘、子进程与网络调用由该 crate 的 clippy.toml 拦截',
+    category: 'Layering',
+    message: 'zevan-import must not reference tokio or reqwest; disk writes, subprocesses, and networking are blocked by its clippy.toml',
     fileFilter: (f) => f.startsWith('crates/zevan-import/') && f.endsWith('.rs'),
     pattern: /\b(?:tokio|reqwest)::/,
   },
   {
     id: 'import-runtime-manifest',
-    category: '分层边界',
-    message: 'zevan-import 不得依赖 tokio 或 reqwest',
+    category: 'Layering',
+    message: 'zevan-import must not depend on tokio or reqwest',
     fileFilter: (f) => f === 'crates/zevan-import/Cargo.toml',
     pattern:
       /^\s*(?:tokio|reqwest)(?:-[\w-]+)?\s*[=.]|^\s*\[(?:dev-|build-)?dependencies\.(?:tokio|reqwest)(?:-[\w-]+)?\]/,
   },
   {
     id: 'ui-import-app',
-    category: '前端分层',
-    message: '禁止子组件或页面反向 import @/App 制造循环依赖',
+    category: 'Frontend Layering',
+    message: 'Child components and pages must not import @/App to avoid circular dependencies',
     fileFilter: (f) => f.startsWith('ui/src/') && f !== 'ui/src/main.tsx' && f !== 'ui/src/App.tsx',
     pattern: /from\s+['"]@\/App['"]/,
   },
@@ -181,9 +181,9 @@ const IDENT_CHAR_RE = /[A-Za-z0-9_]/;
 const RAW_STRING_START_RE = /b?r(#*)"/y;
 
 /**
- * 拆分 Rust 源码，返回同长度的两份文本
- * code 只留代码，非代码片段与字符串内容替换为空格
- * strings 只留字符串内容，其余替换为空格
+ * Split Rust source into two equal-length strings
+ * `code` keeps executable code with comments and string contents replaced by spaces
+ * `strings` keeps string contents with everything else replaced by spaces
  */
 export function splitRustText(src) {
   const n = src.length;
@@ -313,9 +313,9 @@ function makeLineLocator(text) {
 }
 
 /**
- * 查找 tracing 日志宏中输出令牌明文的位置
- * 按整个宏调用匹配，跨行写法同样命中
- * 放行 `token_suffix(...)` 包裹的取值，以及 `token_suffix`、`token_name` 等不同名标识符
+ * Find locations where tracing macros log plaintext tokens
+ * Matches full macro invocations, including multi-line calls
+ * Allows values wrapped in `token_suffix(...)` and unrelated identifiers like `token_suffix` or `token_name`
  */
 export function findLogTokenLeaks(content) {
   const { code, strings } = splitRustText(content);
@@ -348,22 +348,22 @@ export function findLogTokenLeaks(content) {
 }
 
 const HOTSPOTS = [
-  { prefix: 'crates/zevan-core/src/mcp_server.rs', hint: '触及 /gateway 协议入口与鉴权守卫，须核对受保护契约' },
-  { prefix: 'crates/zevan-core/src/state/', hint: '触及全局共享状态，须核对锁作用域不跨 .await 与后台任务取消退出' },
-  { prefix: 'crates/zevan-core/src/upstream.rs', hint: '触及上游生命周期，须核对双平台进程树回收与验活序号保护' },
-  { prefix: 'crates/zevan-core/src/config/', hint: '触及本地配置结构，字段变更须在 CHANGELOG 说明是否需要重建' },
-  { prefix: 'crates/zevan-core/src/managed/', hint: '触及托管进程与容器生命周期，须核对端口预检、单飞取消与进程树清理' },
-  { prefix: 'crates/zevan-core/src/store', hint: '触及 SQLite 存储与调用脱敏，表结构变更须在 CHANGELOG 说明是否需要重建' },
-  { prefix: 'crates/zevan-core/src/backup.rs', hint: '触及备份导入导出，须核对 env/headers/args/url 全字段默认脱敏' },
-  { prefix: 'crates/zevan-core/src/api/', hint: '触及管理接口，须核对路径参数校验、双令牌隔离与纯展示字段不泄漏至协议面' },
-  { prefix: 'ui/src/components/route-topology.tsx', hint: '触及总览拓扑画布核心组件，须核对 SSE 订阅与卸载清理' },
+  { prefix: 'crates/zevan-core/src/mcp_server.rs', hint: 'Touches /gateway protocol entry and auth guards; verify protected contracts' },
+  { prefix: 'crates/zevan-core/src/state/', hint: 'Touches shared global state; verify locks do not cross .await and background tasks cancel cleanly' },
+  { prefix: 'crates/zevan-core/src/upstream.rs', hint: 'Touches upstream lifecycle; verify cross-platform process tree cleanup and liveness sequence guards' },
+  { prefix: 'crates/zevan-core/src/config/', hint: 'Touches local config schema; document any rebuild requirement in CHANGELOG' },
+  { prefix: 'crates/zevan-core/src/managed/', hint: 'Touches managed processes and container lifecycle; verify port precheck, single-flight cancellation, and process tree cleanup' },
+  { prefix: 'crates/zevan-core/src/store', hint: 'Touches SQLite storage and call redaction; document schema changes in CHANGELOG' },
+  { prefix: 'crates/zevan-core/src/backup.rs', hint: 'Touches backup import/export; verify default redaction across env/headers/args/url' },
+  { prefix: 'crates/zevan-core/src/api/', hint: 'Touches admin APIs; verify path validation, dual-token isolation, and display-only field isolation' },
+  { prefix: 'ui/src/components/route-topology.tsx', hint: 'Touches overview topology canvas; verify SSE subscription and unmount cleanup' },
 ];
 
 const REVIEW_SENSITIVE_RE =
   /^(?:\.agents\/skills\/|AGENTS\.md$|lefthook\.yml$|scripts\/|ui\/scripts\/|ui\/package\.json$)/;
 
 /**
- * 找出评审时会被执行或当作指令读取的改动文件
+ * Find modified files that are executed or read as instructions during review
  */
 export function findReviewSensitivePaths(files) {
   return files.filter((f) => REVIEW_SENSITIVE_RE.test(f));
@@ -381,16 +381,16 @@ const ICON_OUTPUTS = [
 ];
 
 /**
- * 图标产物有改动但生成脚本没改时返回提示
+ * Warn when generated icon outputs changed without modifying the icon generator script
  */
 export function checkGeneratedIcons(files) {
   const changed = ICON_OUTPUTS.filter((f) => files.includes(f));
   if (changed.length === 0 || files.includes('ui/scripts/gen-icons.mjs')) return null;
   return {
     level: 'WARN',
-    category: '生成产物',
+    category: 'Generated Assets',
     location: changed.join(', '),
-    message: '未修改 ui/scripts/gen-icons.mjs，但图标文件有变动。请确认这不是 pnpm build 附带的无关差异',
+    message: 'Icon assets changed without modifying ui/scripts/gen-icons.mjs; verify this is not incidental pnpm build output',
   };
 }
 
@@ -400,8 +400,8 @@ function excerptOf(line, rule, matched) {
 }
 
 /**
- * 扫描单个文件并返回检出列表
- * changedLines 为改动行号 Set、'all' 或 null，改动行报 BLOCKER，其余报 WARN
+ * Scan a single file and return findings
+ * `changedLines` is a Set of modified line numbers, 'all', or null; modified lines are BLOCKER, others WARN
  */
 export function scanText(relPath, content, options = {}) {
   const { changedLines = null } = options;
@@ -427,7 +427,7 @@ export function scanText(relPath, content, options = {}) {
         ruleId: rule.id,
         location: `${relPath}:${idx + 1}`,
         line: idx + 1,
-        message: `${rule.message}\n    摘录: ${excerptOf(line, rule, hit[0])}`,
+        message: `${rule.message}\n    Excerpt: ${excerptOf(line, rule, hit[0])}`,
       });
     }
   }
@@ -440,11 +440,11 @@ export function scanText(relPath, content, options = {}) {
       }
       findings.push({
         level,
-        category: '日志脱敏',
+        category: 'Log Redaction',
         ruleId: 'log-token',
         location: `${relPath}:${hit.line}`,
         line: hit.line,
-        message: `禁止在日志宏中输出 ${hit.ident} 明文，需要尾号时使用 token_suffix\n    摘录: ${lines[hit.line - 1].trim().slice(0, 120)}`,
+        message: `Do not log plaintext ${hit.ident} in tracing macros; use token_suffix when a tail is needed\n    Excerpt: ${lines[hit.line - 1].trim().slice(0, 120)}`,
       });
     }
   }
@@ -453,13 +453,13 @@ export function scanText(relPath, content, options = {}) {
 }
 
 /**
- * 解析命令行参数，默认相对 master
+ * Parse CLI arguments (defaults to comparing against master)
  */
 export function parseArgs(argv) {
   let mode = null;
   let baseRef = DEFAULT_BASE;
   const setMode = (next) => {
-    if (mode && mode !== next) throw new Error('--base、--staged 与 --all 只能选择其一');
+    if (mode && mode !== next) throw new Error('--base, --staged, and --all are mutually exclusive');
     mode = next;
   };
 
@@ -471,12 +471,12 @@ export function parseArgs(argv) {
       setMode('all');
     } else if (arg === '--base') {
       const value = argv[i + 1];
-      if (!value || value.startsWith('-')) throw new Error('--base 需要指定分支或提交');
+      if (!value || value.startsWith('-')) throw new Error('--base requires a branch or commit reference');
       setMode('base');
       baseRef = value;
       i += 1;
     } else {
-      throw new Error(`未知参数 ${arg}`);
+      throw new Error(`Unknown argument ${arg}`);
     }
   }
 
@@ -484,7 +484,7 @@ export function parseArgs(argv) {
 }
 
 /**
- * 解析基准分支及其与 HEAD 的最近公共祖先
+ * Resolve base ref and its merge-base commit with HEAD
  */
 export function resolveBase(repoRoot, baseRef) {
   for (const ref of [baseRef, `origin/${baseRef}`]) {
@@ -496,18 +496,18 @@ export function resolveBase(repoRoot, baseRef) {
       continue;
     }
   }
-  throw new Error(`无法解析基准分支 ${baseRef}，请用 --base <ref> 指定`);
+  throw new Error(`Unable to resolve base ref ${baseRef}; specify one with --base <ref>`);
 }
 
 /**
- * 收集待扫描文件及其改动行
+ * Collect target files to scan along with their modified line sets
  */
 export function collectTargetContext(repoRoot, { mode, baseRef }) {
   if (mode === 'staged') {
     const files = splitLines(runGit(['diff', '--cached', '--name-only', '--diff-filter=ACMR'], repoRoot));
     const diffText = runGit(['diff', '--cached', ...DIFF_FLAGS], repoRoot);
     return {
-      label: '暂存区 (--staged)',
+      label: 'staged (--staged)',
       files,
       changedByFile: parseUnifiedDiffChangedLines(diffText),
       untracked: new Set(),
@@ -516,7 +516,7 @@ export function collectTargetContext(repoRoot, { mode, baseRef }) {
 
   if (mode === 'all') {
     return {
-      label: '全仓受控文件 (--all)',
+      label: 'all tracked files (--all)',
       files: splitLines(runGit(['ls-files', '-co', '--exclude-standard'], repoRoot)),
       changedByFile: new Map(),
       untracked: new Set(),
@@ -530,7 +530,7 @@ export function collectTargetContext(repoRoot, { mode, baseRef }) {
   const untrackedFiles = splitLines(runGit(['ls-files', '--others', '--exclude-standard'], repoRoot));
   const diffText = runGit(['diff', ...DIFF_FLAGS, mergeBase, '--'], repoRoot);
   return {
-    label: `相对 ${ref} 的改动，含工作区与未跟踪文件（merge-base ${mergeBase.slice(0, 7)}）`,
+    label: `changes against ${ref}, including working tree and untracked files (merge-base ${mergeBase.slice(0, 7)})`,
     files: Array.from(new Set([...tracked, ...untrackedFiles])).sort(),
     changedByFile: parseUnifiedDiffChangedLines(diffText),
     untracked: new Set(untrackedFiles),
@@ -556,7 +556,7 @@ function runCli(argv) {
   try {
     args = parseArgs(argv);
   } catch (err) {
-    console.error(`参数错误: ${err.message}\n${USAGE}`);
+    console.error(`Argument error: ${err.message}\n${USAGE}`);
     return 2;
   }
 
@@ -566,7 +566,7 @@ function runCli(argv) {
     repoRoot = runGit(['rev-parse', '--show-toplevel'], process.cwd()).trim();
     ctx = collectTargetContext(repoRoot, args);
   } catch (err) {
-    console.error(`预检失败: ${gitErrorMessage(err)}`);
+    console.error(`Preflight failed: ${gitErrorMessage(err)}`);
     return 2;
   }
 
@@ -576,9 +576,9 @@ function runCli(argv) {
   if (!fs.existsSync(path.join(repoRoot, 'ui/dist/.gitkeep'))) {
     findings.push({
       level: 'BLOCKER',
-      category: '构建守卫',
+      category: 'Build Guard',
       location: 'ui/dist/.gitkeep',
-      message: '缺少占位文件 ui/dist/.gitkeep，会导致未构建前端时 cargo 编译失败',
+      message: 'Missing placeholder file ui/dist/.gitkeep, which breaks cargo compilation before building the frontend',
     });
   }
 
@@ -598,38 +598,38 @@ function runCli(argv) {
     findings.push(...scanText(relPath, content, { changedLines }));
   }
 
-  console.log('=== Zevan 提交前预检 ===');
-  console.log(`扫描范围: ${label}，共 ${files.length} 个文件`);
+  console.log('=== Zevan Preflight Scan ===');
+  console.log(`Scope: ${label} (${files.length} file(s))`);
 
   if (args.mode !== 'all') {
     const sensitive = findReviewSensitivePaths(files);
     if (sensitive.length > 0) {
-      console.log('\n[评审提示] 本次改动包含评审时会被执行或当作指令读取的文件：');
+      console.log('\n[Review Notice] This change touches files executed or read as instructions during review:');
       for (const f of sensitive.slice(0, 10)) console.log(`  - ${f}`);
-      if (sensitive.length > 10) console.log(`  - 另有 ${sensitive.length - 10} 个文件`);
-      console.log('  评审外部 PR 时，请使用 master 上的 AGENTS.md、技能和脚本，不要执行 PR 中被改动的版本。');
+      if (sensitive.length > 10) console.log(`  - and ${sensitive.length - 10} more file(s)`);
+      console.log('  When reviewing external PRs, use AGENTS.md, skills, and scripts from master rather than modified versions in the PR.');
     }
 
     const hitHotspots = HOTSPOTS.filter((h) => files.some((f) => f.startsWith(h.prefix)));
     if (hitHotspots.length > 0) {
-      console.log('\n[触及核心热点提示]');
+      console.log('\n[Core Hotspot Notice]');
       for (const h of hitHotspots) console.log(`  - ${h.prefix}: ${h.hint}`);
     }
   }
 
   if (files.length === 0) {
-    console.log('\n没有需要扫描的改动。需要扫描全仓时请使用 --all。');
+    console.log('\nNo changes to scan. Use --all to scan the entire repository.');
   }
 
   const blockers = findings.filter((f) => f.level === 'BLOCKER');
   const warnings = findings.filter((f) => f.level === 'WARN');
 
   if (findings.length === 0) {
-    console.log('\n✓ 预检通过：0 阻断项，0 警告项。');
+    console.log('\n✓ Preflight passed: 0 blockers, 0 warnings.');
     return 0;
   }
 
-  console.log(`\n检出结果：${blockers.length} 个阻断项 (BLOCKER)，${warnings.length} 个警告项 (WARN)\n`);
+  console.log(`\nFindings: ${blockers.length} blocker(s) (BLOCKER), ${warnings.length} warning(s) (WARN)\n`);
   for (const item of findings) {
     console.log(`[${item.level}] [${item.category}] ${item.location}`);
     console.log(`  ${item.message}`);

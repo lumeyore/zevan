@@ -1,4 +1,4 @@
-//! 上游进程与远程传输握手
+//! Upstream subprocess and remote transport spawning and MCP handshake.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -32,7 +32,7 @@ use crate::{
     upstream_log::spawn_stderr_collector_with_ring,
 };
 
-/// 启动上游传输并完成 MCP 初始化握手
+/// Spawns an upstream transport and completes the MCP initialization handshake.
 pub(crate) async fn spawn_and_handshake(
     expanded: &ExpandedUpstream,
     handler: UpstreamClientHandler,
@@ -51,7 +51,7 @@ pub(crate) async fn spawn_and_handshake(
     match expanded.transport {
         TransportKind::Stdio => {
             let resolved_bin = which::which(&expanded.command)
-                .map_err(|e| format!("未找到可执行命令 `{}`: {e}", expanded.command))?;
+                .map_err(|e| format!("executable command `{}` not found: {e}", expanded.command))?;
 
             let mut cmd = build_platform_tokio_command(&resolved_bin, &expanded.args)?;
 
@@ -83,7 +83,7 @@ pub(crate) async fn spawn_and_handshake(
             let (proc_transport, stderr_opt) = TokioChildProcess::builder(wrap)
                 .stderr(Stdio::piped())
                 .spawn()
-                .map_err(|e| format!("启动进程 `{}` 失败: {e}", expanded.command))?;
+                .map_err(|e| format!("failed to spawn process `{}`: {e}", expanded.command))?;
 
             let pid = proc_transport.id();
             #[cfg(windows)]
@@ -97,7 +97,7 @@ pub(crate) async fn spawn_and_handshake(
             let service = handler
                 .serve_with_lifecycle(proc_transport, ClientLifecycleMode::Initialize)
                 .await
-                .map_err(|e| redact_error_text(&format!("stdio MCP 握手失败: {e}")))?;
+                .map_err(|e| redact_error_text(&format!("stdio MCP handshake failed: {e}")))?;
             Ok((service, pid, process_tree))
         }
         TransportKind::Http => {
@@ -109,14 +109,14 @@ pub(crate) async fn spawn_and_handshake(
                 }
                 let val = v.trim();
                 let hname = HeaderName::from_bytes(key.as_bytes())
-                    .map_err(|e| format!("请求头名称非法 `{key}`: {e}"))?;
-                let hval =
-                    HeaderValue::from_str(val).map_err(|e| format!("请求头值非法 `{key}`: {e}"))?;
+                    .map_err(|e| format!("invalid header name `{key}`: {e}"))?;
+                let hval = HeaderValue::from_str(val)
+                    .map_err(|e| format!("invalid header value `{key}`: {e}"))?;
                 custom_headers.insert(hname, hval);
             }
 
             let client = shared_http_client()
-                .map_err(|e| format!("构建 HTTP 客户端失败: {e}"))?
+                .map_err(|e| format!("failed to build HTTP client: {e}"))?
                 .clone();
 
             let cfg = StreamableHttpClientTransportConfig::with_uri(expanded.url.clone())
@@ -127,7 +127,9 @@ pub(crate) async fn spawn_and_handshake(
             let service = handler
                 .serve_with_lifecycle(transport, ClientLifecycleMode::Initialize)
                 .await
-                .map_err(|e| redact_error_text(&format!("Streamable HTTP MCP 握手失败: {e}")))?;
+                .map_err(|e| {
+                    redact_error_text(&format!("Streamable HTTP MCP handshake failed: {e}"))
+                })?;
             Ok((service, None, None))
         }
         TransportKind::Sse => {
@@ -140,7 +142,7 @@ pub(crate) async fn spawn_and_handshake(
             let service = handler
                 .serve_with_lifecycle(transport, ClientLifecycleMode::Initialize)
                 .await
-                .map_err(|e| redact_error_text(&format!("SSE MCP 握手失败: {e}")))?;
+                .map_err(|e| redact_error_text(&format!("SSE MCP handshake failed: {e}")))?;
             Ok((service, None, None))
         }
     }

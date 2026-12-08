@@ -2,6 +2,6 @@
 import type { ServiceLogEntry } from "./ServiceLogEntry";
 
 /**
- * 上游运行日志查询响应
+ * Response for querying upstream runtime logs.
  */
 export type UpstreamLogsResponse = { scope: string, name: string, lines: Array<string>, entries: Array<ServiceLogEntry>, total: number, capacity: number, };

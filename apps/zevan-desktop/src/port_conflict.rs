@@ -1,10 +1,12 @@
-//! 启动端口冲突探测、新端口校验与配置写回
+//! Startup port conflict detection, replacement port validation, and config writeback.
 
 use std::{
+    borrow::Cow,
     io::Read,
     net::SocketAddr,
     path::PathBuf,
     process::{Command, Stdio},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -12,37 +14,118 @@ use std::{
 use std::os::windows::process::CommandExt;
 
 use serde::Serialize;
-use zevan_core::{
-    ConfigSnapshot, DataPaths, RunningGateway, ZevanError, redact_error_text, save_versioned_json,
-    start_gateway,
+use tauri::{
+    AppHandle, Manager, WebviewUrl, WebviewWindowBuilder,
+    http::{
+        Response as HttpResponse, StatusCode,
+        header::{CONTENT_SECURITY_POLICY, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS},
+    },
 };
+use zevan_core::{
+    AppConfig, ConfigSnapshot, DataPaths, ResolvedLanguage, RunningGateway, ZevanError,
+    redact_error_text, save_versioned_json, start_gateway,
+};
+
+use crate::{
+    DesktopState, PORT_CONFLICT_WIN_LABEL, focus_existing_window,
+    icons::load_app_icon,
+    locale::{desktop_strings, read_configured_resolved_language},
+};
+
+pub(crate) const DIAG_URI_SCHEME: &str = "zevan-diag";
+const PORT_CONFLICT_HTML: &[u8] = include_bytes!("port_conflict.html");
+const DIAG_PAGE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost https://ipc.localhost; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/// Serves the embedded standalone port conflict diagnostic HTML with strict CSP.
+pub(crate) fn serve_diagnostic_page() -> HttpResponse<Cow<'static, [u8]>> {
+    HttpResponse::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(CONTENT_SECURITY_POLICY, DIAG_PAGE_CSP)
+        .header(X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(Cow::Borrowed(PORT_CONFLICT_HTML))
+        .unwrap_or_else(|_| HttpResponse::new(Cow::Borrowed(PORT_CONFLICT_HTML)))
+}
+
+fn diagnostic_window_url() -> Option<url::Url> {
+    #[cfg(windows)]
+    let raw = format!("http://{DIAG_URI_SCHEME}.localhost/index.html");
+    #[cfg(not(windows))]
+    let raw = format!("{DIAG_URI_SCHEME}://localhost/index.html");
+    url::Url::parse(&raw).ok()
+}
+
+/// Shows or creates the standalone local port conflict diagnostic window (500x360px).
+pub(crate) fn show_or_create_port_conflict_window(app: &AppHandle) {
+    let Some(state) = app.try_state::<Arc<DesktopState>>() else {
+        return;
+    };
+    if state.is_quitting() {
+        return;
+    }
+
+    if let Some(win) = app.get_webview_window(PORT_CONFLICT_WIN_LABEL) {
+        focus_existing_window(&win);
+        return;
+    }
+
+    let Some(diag_url) = diagnostic_window_url() else {
+        return;
+    };
+
+    let diag_title = desktop_strings(state.resolve_effective_language()).port_conflict_window_title;
+    let build_base = || {
+        WebviewWindowBuilder::new(
+            app,
+            PORT_CONFLICT_WIN_LABEL,
+            WebviewUrl::CustomProtocol(diag_url.clone()),
+        )
+        .title(diag_title)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(true)
+        .inner_size(500.0, 360.0)
+        .center()
+    };
+
+    let mut builder = build_base();
+    if let Ok(win_icon) = load_app_icon() {
+        builder = match builder.icon(win_icon) {
+            Ok(with_icon) => with_icon,
+            Err(_) => build_base(),
+        };
+    }
+    if let Ok(win) = builder.build() {
+        let _ = win.set_focus();
+    }
+}
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// 权限不足或探测失败时的降级进程展示名
-pub(crate) const RESTRICTED_PROCESS_LABEL: &str = "系统或其他权限受限进程";
+/// Fallback display label when process details are restricted or unavailable.
+pub(crate) const RESTRICTED_PROCESS_LABEL: &str = "System or restricted process";
 
 const PROBE_COMMAND_TIMEOUT: Duration = Duration::from_millis(1200);
 #[cfg(windows)]
 const WINDOWS_CIM_TIMEOUT: Duration = Duration::from_millis(3000);
 
-/// 占用端口的进程诊断快照
+/// Diagnostic snapshot of the process occupying the port.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ConflictProcessInfo {
-    // 占用进程 PID
+    // Occupying process PID
     pub pid: Option<u32>,
-    // 占用进程可执行文件名或降级提示
+    // Occupying process executable name or fallback label
     pub process_name: String,
-    // 完整启动命令行
+    // Full launch command line
     pub command_line: Option<String>,
-    // 权限受限或未能识别进程标记
+    // Whether inspection was restricted or the process could not be identified
     pub restricted: bool,
 }
 
 impl ConflictProcessInfo {
-    /// 构造权限受限降级进程信息
+    /// Builds fallback process info when inspection permissions are restricted.
     pub(crate) fn restricted_fallback(pid: Option<u32>) -> Self {
         Self {
             pid,
@@ -53,31 +136,29 @@ impl ConflictProcessInfo {
     }
 }
 
-/// 端口冲突诊断窗视图数据
+/// View data sent to the standalone port conflict diagnostic window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PortConflictInfo {
-    // 监听主机地址
     pub host: String,
-    // 当前冲突端口号
     pub port: u16,
-    // 占用进程诊断快照
     pub process: ConflictProcessInfo,
+    pub resolved_language: ResolvedLanguage,
 }
 
-/// 重试原端口的返回结果
+/// Result returned when retrying the original gateway port.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RetryPortResult {
-    // 网关是否已成功拉起
+    // Whether the gateway started successfully
     pub started: bool,
-    // 仍冲突时的最新诊断快照
+    // Latest conflict snapshot if the port is still occupied
     pub info: Option<PortConflictInfo>,
-    // 失败提示文案
+    // Failure message
     pub error: Option<String>,
 }
 
-/// 判断网关启动错误是否为端口已被占用
+/// Checks whether a gateway startup error indicates the address is already in use.
 pub(crate) fn is_addr_in_use_error(err: &ZevanError) -> bool {
     matches!(
         err,
@@ -85,7 +166,7 @@ pub(crate) fn is_addr_in_use_error(err: &ZevanError) -> bool {
     )
 }
 
-/// 拆分监听地址为主机文本与端口号
+/// Splits a listen address into host string and port number.
 pub(crate) fn split_listen_host_port(listen: &str) -> (String, u16) {
     let trimmed = listen.trim();
     if let Ok(addr) = trimmed.parse::<SocketAddr>() {
@@ -106,48 +187,57 @@ pub(crate) fn split_listen_host_port(listen: &str) -> (String, u16) {
     ("127.0.0.1".into(), 18765)
 }
 
-/// 保留原监听主机并替换端口号
+/// Replaces the port component while preserving the original listen host.
 pub(crate) fn replace_listen_port(listen: &str, new_port: u16) -> Result<String, String> {
     let (host, _) = split_listen_host_port(listen);
     let candidate = format!("{host}:{new_port}");
     let parsed: SocketAddr = candidate
         .parse()
-        .map_err(|e| format!("监听地址格式非法 `{candidate}`: {e}"))?;
+        .map_err(|e| format!("invalid listen address `{candidate}`: {e}"))?;
     Ok(parsed.to_string())
 }
 
-/// 校验用户输入的新端口号
+/// Validates a user-entered replacement port number.
 pub(crate) fn validate_new_port(raw_input: &str, conflict_port: u16) -> Result<u16, String> {
     let trimmed = raw_input.trim();
     if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("请输入 1024–65535 之间的有效端口号".into());
+        return Err(
+            "[PORT_INVALID] Please enter a valid port number between 1024 and 65535".into(),
+        );
     }
-    let port: u16 = trimmed
-        .parse()
-        .map_err(|_| "请输入 1024–65535 之间的有效端口号".to_string())?;
+    let port: u16 = trimmed.parse().map_err(|_| {
+        "[PORT_INVALID] Please enter a valid port number between 1024 and 65535".to_string()
+    })?;
     if port < 1024 {
-        return Err("请输入 1024–65535 之间的有效端口号".into());
+        return Err(
+            "[PORT_INVALID] Please enter a valid port number between 1024 and 65535".into(),
+        );
     }
     if port == conflict_port {
         return Err(format!(
-            "端口 {conflict_port} 当前已被占用，请输入其他有效端口"
+            "[PORT_SAME:{conflict_port}] Port {conflict_port} is already in use; please enter another port"
         ));
     }
     Ok(port)
 }
 
-/// 脱敏冲突占用进程命令行中的敏感凭据
+/// Redacts sensitive credentials from the occupying process command line.
 pub(crate) fn redact_conflict_command_line(raw: Option<String>) -> Option<String> {
     raw.map(|cmd| redact_error_text(cmd.trim()))
         .filter(|cmd| !cmd.is_empty())
 }
 
-/// 格式化用于剪贴板复制的占用进程摘要
+/// Formats the occupying process summary for clipboard copy.
 pub(crate) fn format_conflict_clipboard_text(info: &PortConflictInfo) -> String {
     let proc = &info.process;
+    let display_name = if proc.restricted {
+        desktop_strings(info.resolved_language).restricted_process_label
+    } else {
+        proc.process_name.as_str()
+    };
     let head = match proc.pid {
-        Some(pid) => format!("{} (PID {pid})", proc.process_name),
-        None => proc.process_name.clone(),
+        Some(pid) => format!("{display_name} (PID {pid})"),
+        None => display_name.to_string(),
     };
     match proc.command_line.as_deref().map(str::trim) {
         Some(cmd) if !cmd.is_empty() => format!("{head}\n{}", redact_error_text(cmd)),
@@ -155,28 +245,40 @@ pub(crate) fn format_conflict_clipboard_text(info: &PortConflictInfo) -> String 
     }
 }
 
-/// 读取当前数据目录配置的监听主机与端口
+/// Formats a structured port-bind failure carrying only the raw I/O reason for UI localization.
+pub(crate) fn format_port_bind_failed_error(port: u16, detail: impl std::fmt::Display) -> String {
+    format!("[PORT_BIND_FAILED:{port}] {detail}")
+}
+
+/// Formats a structured gateway startup failure carrying only the raw reason for UI localization.
+pub(crate) fn format_gateway_start_failed_error(detail: impl std::fmt::Display) -> String {
+    format!("[GATEWAY_START_FAILED] {detail}")
+}
+
+/// Reads the configured listen host and port from `config.json` without initializing the data dir.
 pub(crate) fn read_configured_listen_target(data_dir: Option<PathBuf>) -> (String, u16) {
     let Ok(paths) = DataPaths::resolve(data_dir) else {
         return ("127.0.0.1".into(), 18765);
     };
-    let Ok(snap) = ConfigSnapshot::load_or_init(&paths) else {
+    let Ok(cfg) = AppConfig::load_readonly(&paths) else {
         return ("127.0.0.1".into(), 18765);
     };
-    split_listen_host_port(&snap.config.data.listen)
+    split_listen_host_port(&cfg.listen)
 }
 
-/// 构建指定监听目标的冲突诊断信息
+/// Builds diagnostic metadata for the conflicting listen target.
 pub(crate) fn build_port_conflict_info(host: String, port: u16) -> PortConflictInfo {
     let process = detect_port_owner(port);
+    let resolved_language = read_configured_resolved_language(None);
     PortConflictInfo {
         host,
         port,
         process,
+        resolved_language,
     }
 }
 
-/// 校验新端口可用性后原子写回配置并启动网关
+/// Validates availability of the new port, atomically persists config, and starts the gateway.
 pub(crate) async fn apply_new_port_and_start_gateway(
     data_dir: Option<PathBuf>,
     conflict_port: u16,
@@ -191,16 +293,16 @@ pub(crate) async fn apply_new_port_and_start_gateway(
     updated_cfg.listen = new_listen.clone();
     updated_cfg.validate().map_err(|e| e.to_string())?;
 
-    // 写盘前预检端口可用，避免把冲突端口写入配置文件
+    // Probe port availability before writing so a conflicting port is never persisted.
     match tokio::net::TcpListener::bind(&new_listen).await {
         Ok(probe_listener) => drop(probe_listener),
         Err(io_err) if io_err.kind() == std::io::ErrorKind::AddrInUse => {
             return Err(format!(
-                "端口 {new_port} 已被其他进程占用，请输入其他有效端口"
+                "[PORT_IN_USE:{new_port}] Port {new_port} is already in use by another process"
             ));
         }
         Err(io_err) => {
-            return Err(format!("无法绑定端口 {new_port}：{io_err}"));
+            return Err(format_port_bind_failed_error(new_port, io_err));
         }
     }
 
@@ -211,12 +313,12 @@ pub(crate) async fn apply_new_port_and_start_gateway(
         Some(&snap.config.revision),
         &updated_cfg,
     )
-    .map_err(|e| format!("写入配置文件失败：{e}"))?;
+    .map_err(|e| format!("failed to write config file: {e}"))?;
 
     match start_gateway(data_dir).await {
         Ok(gw) => Ok(gw),
         Err(err) => {
-            // 启动瞬时失败时回滚原配置监听字段
+            // Roll back the listen field if gateway startup fails transiently.
             if let Err(rollback_err) = save_versioned_json(
                 &paths.config_file,
                 &paths.backups_dir,
@@ -225,7 +327,7 @@ pub(crate) async fn apply_new_port_and_start_gateway(
                 &snap.config.data,
             ) {
                 tracing::warn!(
-                    "回滚端口配置失败: file={}, err={rollback_err}",
+                    "failed to roll back listen port config: file={}, err={rollback_err}",
                     paths
                         .config_file
                         .file_name()
@@ -235,16 +337,16 @@ pub(crate) async fn apply_new_port_and_start_gateway(
             }
             if is_addr_in_use_error(&err) {
                 Err(format!(
-                    "端口 {new_port} 已被其他进程占用，请输入其他有效端口"
+                    "[PORT_IN_USE:{new_port}] Port {new_port} is already in use by another process"
                 ))
             } else {
-                Err(format!("启动网关失败：{err}"))
+                Err(format_gateway_start_failed_error(err))
             }
         }
     }
 }
 
-/// 探测占用指定 TCP 监听端口的本机进程
+/// Detects the local process occupying a TCP listening port.
 pub(crate) fn detect_port_owner(port: u16) -> ConflictProcessInfo {
     #[cfg(windows)]
     {
@@ -370,7 +472,7 @@ fn read_linux_proc_cmdline(pid: u32) -> Option<String> {
     parse_proc_cmdline_bytes(&bytes)
 }
 
-/// 运行探测命令并在超时内收集标准输出
+/// Runs a probe command and captures stdout within a timeout.
 fn run_command_capture(mut cmd: Command, timeout: Duration) -> Option<String> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -408,7 +510,7 @@ fn run_command_capture(mut cmd: Command, timeout: Duration) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// 提取地址末尾的端口号与主机部分
+/// Extracts the trailing port number and host part from an endpoint string.
 fn parse_endpoint_host_and_port(endpoint: &str) -> Option<(&str, u16)> {
     let trimmed = endpoint.trim();
     let (host, raw_port) = trimmed.rsplit_once(':')?;
@@ -416,7 +518,7 @@ fn parse_endpoint_host_and_port(endpoint: &str) -> Option<(&str, u16)> {
     Some((host, port))
 }
 
-/// 判断外部地址是否为监听态零端口占位
+/// Checks whether a foreign address is a zero-port placeholder for a listening socket.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn is_listening_foreign_addr(foreign: &str) -> bool {
     let trimmed = foreign.trim();
@@ -426,7 +528,7 @@ fn is_listening_foreign_addr(foreign: &str) -> bool {
     matches!(parse_endpoint_host_and_port(trimmed), Some((_, 0)))
 }
 
-/// 从 Windows `netstat -ano -p tcp` 输出解析监听指定端口的 PID
+/// Parses the listening PID for a port from Windows `netstat -ano -p tcp` output.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn parse_windows_netstat_pid(output: &str, target_port: u16) -> Option<u32> {
     let mut wildcard_match: Option<u32> = None;
@@ -454,7 +556,7 @@ pub(crate) fn parse_windows_netstat_pid(output: &str, target_port: u16) -> Optio
     wildcard_match
 }
 
-/// 从 Windows `tasklist /FO CSV /NH` 输出解析匹配 PID 的进程名
+/// Parses the process name matching a PID from Windows `tasklist /FO CSV /NH` output.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn parse_windows_tasklist_csv_name(output: &str, expected_pid: u32) -> Option<String> {
     for line in output.lines() {
@@ -502,7 +604,7 @@ fn parse_simple_csv_line(line: &str) -> Vec<String> {
     out
 }
 
-/// 解析 PowerShell CIM 查询输出的进程名与命令行
+/// Parses process name and command line from PowerShell CIM query output.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn parse_windows_cim_output(output: &str) -> (Option<String>, Option<String>) {
     let mut lines = output.lines();
@@ -518,7 +620,7 @@ pub(crate) fn parse_windows_cim_output(output: &str) -> (Option<String>, Option<
     (name, cmd)
 }
 
-/// 解析 Unix `lsof -Fpc` 输出的 PID 与进程名
+/// Parses PID and process name from Unix `lsof -Fpc` output.
 #[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn parse_lsof_field_output(output: &str) -> Option<(u32, Option<String>)> {
     let mut found_pid: Option<u32> = None;
@@ -547,7 +649,7 @@ pub(crate) fn parse_lsof_field_output(output: &str) -> Option<(u32, Option<Strin
     found_pid.map(|pid| (pid, found_name))
 }
 
-/// 解析 Linux `ss -lptn` 输出中监听指定端口的 PID 与进程名
+/// Parses PID and process name listening on a port from Linux `ss -lptn` output.
 #[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn parse_linux_ss_output(
     output: &str,
@@ -588,7 +690,7 @@ pub(crate) fn parse_linux_ss_output(
     None
 }
 
-/// 将 `/proc/<pid>/cmdline` 零分隔字节转换为可读命令行
+/// Converts NUL-delimited `/proc/<pid>/cmdline` bytes into a readable command line.
 #[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn parse_proc_cmdline_bytes(bytes: &[u8]) -> Option<String> {
     if bytes.is_empty() {
@@ -623,7 +725,7 @@ fn basename_of_command(cmd: &str) -> &str {
 mod tests {
     use super::*;
 
-    /// 校验新端口范围、非数字与冲突端口拦截
+    /// Verifies replacement port range, non-numeric rejection, and conflict port checks.
     #[test]
     fn validate_new_port_enforces_range_and_conflict_exclusion() {
         assert_eq!(validate_new_port("18790", 18765), Ok(18790));
@@ -639,9 +741,42 @@ mod tests {
 
         let same_err = validate_new_port("18765", 18765).unwrap_err();
         assert!(same_err.contains("18765"));
+
+        // Structured bind/start errors carry only the raw reason so UI templates add the localized prefix once
+        assert_eq!(
+            format_port_bind_failed_error(19000, "permission denied"),
+            "[PORT_BIND_FAILED:19000] permission denied"
+        );
+        assert_eq!(
+            format_gateway_start_failed_error("database locked"),
+            "[GATEWAY_START_FAILED] database locked"
+        );
     }
 
-    /// 校验监听地址主机保留与端口替换
+    #[test]
+    fn read_configured_listen_target_uses_readonly_config_without_init() {
+        let dir = tempfile::tempdir().unwrap();
+        let uninitialized = dir.path().join("fresh-home");
+        assert_eq!(
+            read_configured_listen_target(Some(uninitialized.clone())),
+            ("127.0.0.1".to_string(), 18765)
+        );
+        assert!(!uninitialized.exists());
+
+        let paths = DataPaths::from_root(dir.path().to_path_buf());
+        std::fs::create_dir_all(&paths.projects_dir).unwrap();
+        let mut cfg = AppConfig::generate_default();
+        cfg.listen = "127.0.0.1:19420".into();
+        std::fs::write(&paths.config_file, serde_json::to_vec_pretty(&cfg).unwrap()).unwrap();
+        std::fs::write(paths.project_file("broken"), "{ broken").unwrap();
+
+        assert_eq!(
+            read_configured_listen_target(Some(dir.path().to_path_buf())),
+            ("127.0.0.1".to_string(), 19420)
+        );
+    }
+
+    /// Verifies listen address host preservation and port replacement.
     #[test]
     fn listen_host_preservation_and_port_replacement() {
         assert_eq!(
@@ -662,7 +797,7 @@ mod tests {
         );
     }
 
-    /// 校验 Windows netstat、tasklist 与 CIM 输出解析
+    /// Verifies Windows netstat, tasklist, and CIM output parsing.
     #[test]
     fn parse_windows_probe_outputs() {
         let netstat_sample = "\
@@ -674,12 +809,12 @@ Active Connections
   TCP    127.0.0.1:18765        0.0.0.0:0              LISTENING       18432
   TCP    127.0.0.1:19000        0.0.0.0:0              ABHOREN         24680
 ";
-        // 优先命中精确回环监听行，忽略 ESTABLISHED 连接行
+        // Prefer exact loopback listening lines and ignore ESTABLISHED connections
         assert_eq!(
             parse_windows_netstat_pid(netstat_sample, 18765),
             Some(18432)
         );
-        // 本地化状态文本下仍凭零端口外部地址识别监听行
+        // Recognize listening lines by zero-port foreign address under localized state text
         assert_eq!(
             parse_windows_netstat_pid(netstat_sample, 19000),
             Some(24680)
@@ -705,7 +840,7 @@ Active Connections
         );
     }
 
-    /// 校验 Unix lsof、Linux ss 与 procfs cmdline 解析
+    /// Verifies Unix lsof, Linux ss, and procfs cmdline parsing.
     #[test]
     fn parse_unix_probe_outputs() {
         let lsof_sample = "p18432\ncnode\np18499\ncpython3\n";
@@ -723,7 +858,7 @@ LISTEN  0       128     0.0.0.0:22           0.0.0.0:*
             parse_linux_ss_output(ss_sample, 18765),
             Some((18432, Some("node".into())))
         );
-        // 权限不足未输出 users 段时返回 None 交由上层降级展示
+        // Return None when missing permissions omit the users column so callers render a fallback
         assert_eq!(parse_linux_ss_output(ss_sample, 22), None);
 
         let cmdline_bytes =
@@ -734,17 +869,26 @@ LISTEN  0       128     0.0.0.0:22           0.0.0.0:*
         );
     }
 
-    /// 校验复制摘要与受限进程降级文本
+    /// Verifies clipboard summary formatting and restricted-process fallback text.
     #[test]
     fn format_clipboard_and_restricted_fallback() {
         let restricted = PortConflictInfo {
             host: "127.0.0.1".into(),
             port: 18765,
             process: ConflictProcessInfo::restricted_fallback(None),
+            resolved_language: ResolvedLanguage::En,
         };
         assert_eq!(
             format_conflict_clipboard_text(&restricted),
             RESTRICTED_PROCESS_LABEL
+        );
+        let restricted_ja = PortConflictInfo {
+            resolved_language: ResolvedLanguage::Ja,
+            ..restricted.clone()
+        };
+        assert_eq!(
+            format_conflict_clipboard_text(&restricted_ja),
+            desktop_strings(ResolvedLanguage::Ja).restricted_process_label
         );
 
         let normal = PortConflictInfo {
@@ -756,13 +900,14 @@ LISTEN  0       128     0.0.0.0:22           0.0.0.0:*
                 command_line: Some("node server.js --port 18765".into()),
                 restricted: false,
             },
+            resolved_language: ResolvedLanguage::En,
         };
         assert_eq!(
             format_conflict_clipboard_text(&normal),
             "node.exe (PID 18432)\nnode server.js --port 18765"
         );
 
-        // 含命令行密钥、连接串与高特征令牌时默认脱敏，防止展示与复制泄露
+        // Redact CLI secrets, DSNs, and high-confidence tokens before display or clipboard copy
         let raw_secret_cmd = "node server.js --token raw_cli_tok --dsn postgres://admin:raw_pg_pw@127.0.0.1:5432/app --header \"Authorization: Bearer sk-proj-rawsecret9988\" zv_adm_rawadmin1";
         let redacted_cmd = redact_conflict_command_line(Some(raw_secret_cmd.into())).unwrap();
         let secret_info = PortConflictInfo {
@@ -774,6 +919,7 @@ LISTEN  0       128     0.0.0.0:22           0.0.0.0:*
                 command_line: Some(raw_secret_cmd.into()),
                 restricted: false,
             },
+            resolved_language: ResolvedLanguage::En,
         };
         let copied = format_conflict_clipboard_text(&secret_info);
         for secret in [
@@ -795,7 +941,7 @@ LISTEN  0       128     0.0.0.0:22           0.0.0.0:*
         assert!(copied.contains("<REDACTED>"));
     }
 
-    /// 校验端口冲突识别、占用拦截与新端口持久化拉起网关
+    /// Verifies conflict detection, occupied-port rejection, and starting gateway on a persisted new port.
     #[tokio::test]
     async fn apply_new_port_persists_listen_and_starts_gateway() {
         let blocker_a = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -831,7 +977,7 @@ LISTEN  0       128     0.0.0.0:22           0.0.0.0:*
         };
         assert!(is_addr_in_use_error(&err));
 
-        // 切换到另一个同样被占用的端口时报错且不污染原配置
+        // Switching to another occupied port fails without corrupting the existing config
         let second_conflict = apply_new_port_and_start_gateway(
             Some(root.clone()),
             occupied_port_a,
@@ -845,7 +991,7 @@ LISTEN  0       128     0.0.0.0:22           0.0.0.0:*
             format!("127.0.0.1:{occupied_port_a}")
         );
 
-        // 切换到可用新端口后原子写回配置并成功拉起网关
+        // Switching to an available port persists config atomically and starts the gateway
         let gw = apply_new_port_and_start_gateway(
             Some(root.clone()),
             occupied_port_a,
@@ -871,7 +1017,7 @@ LISTEN  0       128     0.0.0.0:22           0.0.0.0:*
         drop(blocker_b);
     }
 
-    /// 校验含中文路径的剪贴板摘要及端口冲突启动失败不误关已有活跃会话
+    /// Verifies clipboard summary with Chinese paths and conflict failures do not close active sessions.
     #[tokio::test]
     async fn chinese_clipboard_summary_and_port_conflict_keeps_peer_sessions_open() {
         let info = PortConflictInfo {
@@ -883,6 +1029,7 @@ LISTEN  0       128     0.0.0.0:22           0.0.0.0:*
                 command_line: Some("node D:\\中文项目\\服务入口.js --port 18765".into()),
                 restricted: false,
             },
+            resolved_language: ResolvedLanguage::ZhCn,
         };
         assert_eq!(
             format_conflict_clipboard_text(&info),

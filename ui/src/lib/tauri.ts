@@ -1,8 +1,10 @@
 /**
- * Tauri 2 桌面运行时桥接层
- * 依赖 tauri.conf.json 中的 `withGlobalTauri: true` 与 capabilities 窗口权限
- * 普通浏览器环境下安全降级为无操作
+ * Tauri 2 desktop runtime bridge
+ * Relies on `withGlobalTauri: true` in tauri.conf.json and window capabilities
+ * Degrades safely to no-ops in standard browser environments
  */
+
+import { translate } from '@/lib/locale-store';
 
 interface TauriWindowHandle {
   minimize: () => Promise<void>;
@@ -29,43 +31,43 @@ interface GlobalTauriApi {
 }
 
 export interface AppUpdateCheckResult {
-  // 当前应用版本号
+  // Current application version
   currentVersion: string;
-  // 远端最新版本号
+  // Latest remote version
   latestVersion: string;
-  // 是否存在可升级版本
+  // Whether an upgradeable version is available
   hasUpdate: boolean;
-  // 远端更新摘要
+  // Remote release notes summary
   notes?: string | null;
-  // 远端发布日期
+  // Remote release publication date
   pubDate?: string | null;
-  // 安装包预估字节数
+  // Estimated installer size in bytes
   downloadSize?: number | null;
-  // 是否支持应用内安装
+  // Whether in-app installation is supported
   canAutoInstall: boolean;
-  // 对应发行页外链
+  // External URL to the matching release page
   releaseUrl: string;
 }
 
 export interface UpdateDownloadProgress {
-  // 已下载字节数
+  // Downloaded byte count
   downloaded: number;
-  // 总字节数
+  // Total byte count
   total?: number | null;
-  // 下载百分比进度
+  // Download completion percentage
   percent?: number | null;
 }
 
 export interface SystemFontOption {
-  // CSS 规范字体族名
+  // Canonical CSS font family name
   family: string;
-  // 优先简体中文展示名称
+  // Preferred localized display name
   label: string;
-  // 是否为中文或东亚字体
+  // Whether this is a Chinese or East Asian font
   isCjk: boolean;
 }
 
-/** 桌面主窗口受控 Tauri IPC 命令签名表，与 main.rs 与 capabilities/default.json 一一对应 */
+/** Controlled Tauri IPC command signature table matching main.rs and capabilities/default.json */
 export interface TauriMainWindowCommandMap {
   get_desktop_admin_token: { args: undefined; result: string | null };
   check_app_update: { args: undefined; result: AppUpdateCheckResult };
@@ -75,6 +77,7 @@ export interface TauriMainWindowCommandMap {
   list_system_fonts: { args: undefined; result: SystemFontOption[] };
   pick_directory: { args: { initialDir?: string }; result: string | null };
   pick_compose_files: { args: { initialDir?: string }; result: string[] };
+  refresh_desktop_locale: { args: undefined; result: string };
   'plugin:window|minimize': { args: { label: 'main' }; result: undefined };
   'plugin:window|toggle_maximize': { args: { label: 'main' }; result: undefined };
   'plugin:window|is_maximized': { args: { label: 'main' }; result: boolean };
@@ -92,6 +95,7 @@ export const TAURI_MAIN_WINDOW_CUSTOM_COMMANDS = [
   'list_system_fonts',
   'pick_directory',
   'pick_compose_files',
+  'refresh_desktop_locale',
 ] as const;
 
 type TauriCommandInvokeArgs<K extends TauriMainWindowCommand> =
@@ -233,8 +237,8 @@ export function subscribeDesktopWindowResize(onChange: (maximized: boolean) => v
 }
 
 /**
- * 通过 Tauri IPC 获取运行中网关的有效管理令牌
- * 并发调用共享在途请求
+ * Fetch the active admin token from the running gateway via Tauri IPC
+ * Concurrent callers share the in-flight request
  */
 export async function fetchDesktopAdminToken(): Promise<string | null> {
   if (inFlightDesktopAdminToken) {
@@ -251,38 +255,38 @@ export async function fetchDesktopAdminToken(): Promise<string | null> {
   return req;
 }
 
-/** 严格调用桌面端受控命令并透传错误 */
+/** Strictly invoke a controlled desktop command and propagate errors */
 async function invokeTauriStrict<K extends TauriMainWindowCommand>(
   cmd: K,
   ...rest: TauriCommandInvokeArgs<K>
 ): Promise<TauriMainWindowCommandMap[K]['result']> {
   if (!isTauriDesktop()) {
-    throw new Error('当前环境不是 Zevan 桌面端');
+    throw new Error(translate('common.tauriNotDesktop'));
   }
   const invoker = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke;
   if (!invoker) {
-    throw new Error('桌面端桥接通道不可用');
+    throw new Error(translate('common.tauriBridgeUnavailable'));
   }
   const args = rest[0] as Record<string, unknown> | undefined;
   return invoker<TauriMainWindowCommandMap[K]['result']>(cmd, args);
 }
 
-/** 读取已缓存的最近一次更新检查结果 */
+/** Read the cached result from the most recent update check */
 export function getCachedAppUpdateCheck(): AppUpdateCheckResult | null {
   return cachedUpdateCheck;
 }
 
-/** 查询本会话是否已执行自动静默检查 */
+/** Check whether the automatic silent update check ran this session */
 export function hasAutoCheckedAppUpdate(): boolean {
   return autoCheckStarted;
 }
 
-/** 标记本会话已触发自动静默检查 */
+/** Mark the automatic silent update check as triggered for this session */
 export function markAutoCheckedAppUpdate(): void {
   autoCheckStarted = true;
 }
 
-/** 订阅更新检查结果推送 */
+/** Subscribe to update check result broadcasts */
 export function subscribeAppUpdateCheck(listener: UpdateCheckListener): () => void {
   updateCheckListeners.add(listener);
   return () => {
@@ -290,13 +294,13 @@ export function subscribeAppUpdateCheck(listener: UpdateCheckListener): () => vo
   };
 }
 
-/** 校验浏览器降级外链白名单 */
+/** Validate allowlisted external URLs for browser fallback */
 function isAllowedExternalUrl(raw: string): boolean {
   const trimmed = raw.trim();
   return trimmed === ALLOWED_EXTERNAL_PREFIX || trimmed.startsWith(`${ALLOWED_EXTERNAL_PREFIX}/`);
 }
 
-/** 检查桌面端应用更新 */
+/** Check for desktop application updates */
 export async function checkAppUpdate(): Promise<AppUpdateCheckResult> {
   if (inFlightUpdateCheck) {
     return inFlightUpdateCheck;
@@ -316,35 +320,35 @@ export async function checkAppUpdate(): Promise<AppUpdateCheckResult> {
   return promise;
 }
 
-/** 下载并验签待安装更新包 */
+/** Download and verify the pending update package */
 export async function downloadAppUpdate(): Promise<number> {
   return invokeTauriStrict('download_app_update');
 }
 
-/** 停止网关并安装已下载更新包 */
+/** Stop the gateway and install the downloaded update package */
 export async function installDownloadedUpdate(): Promise<void> {
   await invokeTauriStrict('install_downloaded_update');
 }
 
-/** 打开官方仓库白名单外链 */
+/** Open an allowlisted official repository external link */
 export async function openExternalUrl(url: string): Promise<void> {
   if (isTauriDesktop()) {
     await invokeTauriStrict('open_external_url', { url });
     return;
   }
   if (!isAllowedExternalUrl(url)) {
-    throw new Error('仅允许访问 Zevan 官方仓库页面');
+    throw new Error(translate('common.tauriExternalUrlDenied'));
   }
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
-/** 清空桌面字体模块缓存供单元测试使用 */
+/** Clear desktop font cache for unit tests */
 export function resetDesktopSystemFontsCacheForTests(): void {
   cachedSystemFonts = null;
   inFlightSystemFonts = null;
 }
 
-/** 读取桌面端已安装的系统字体列表 */
+/** Read installed system fonts from the desktop runtime */
 export async function listDesktopSystemFonts(): Promise<SystemFontOption[] | null> {
   if (!isTauriDesktop()) return null;
   if (cachedSystemFonts) return cachedSystemFonts;
@@ -365,7 +369,7 @@ export async function listDesktopSystemFonts(): Promise<SystemFontOption[] | nul
   return promise;
 }
 
-/** 打开桌面端系统文件夹选择器 */
+/** Open the native desktop folder picker */
 export async function pickProjectDirectory(initialDir?: string): Promise<string | null> {
   if (!isTauriDesktop()) return null;
   const trimmed = initialDir?.trim();
@@ -375,7 +379,7 @@ export async function pickProjectDirectory(initialDir?: string): Promise<string 
   return typeof picked === 'string' && picked.trim().length > 0 ? picked : null;
 }
 
-/** 打开桌面端系统文件选择器多选 Docker Compose 文件 */
+/** Open the native desktop multi-file picker for Docker Compose files */
 export async function pickComposeFiles(initialDir?: string): Promise<string[]> {
   if (!isTauriDesktop()) return [];
   const trimmed = initialDir?.trim();
@@ -387,7 +391,12 @@ export async function pickComposeFiles(initialDir?: string): Promise<string[]> {
     : [];
 }
 
-/** 订阅更新包下载进度事件 */
+/** Refreshes tray menu labels and window titles immediately after a language switch. */
+export async function refreshDesktopLocale(): Promise<string | null> {
+  return invokeTauri('refresh_desktop_locale');
+}
+
+/** Subscribe to update download progress events */
 export function subscribeUpdateDownloadProgress(
   onProgress: (progress: UpdateDownloadProgress) => void,
 ): () => void {

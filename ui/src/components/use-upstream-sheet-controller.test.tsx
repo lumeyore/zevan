@@ -8,6 +8,9 @@ import {
 } from '@/components/use-upstream-sheet-controller';
 import type { ManagedPreflightResult } from '@/lib/api';
 import * as api from '@/lib/api';
+import { LocaleProvider, useI18n } from '@/lib/i18n';
+import { enBundle } from '@/locales/en';
+import zhCnBundle from '@/locales/zh-CN';
 import { installMiniDom } from '@/test-utils/mini-dom';
 
 function deferred<T>() {
@@ -23,10 +26,14 @@ function deferred<T>() {
 function ControllerHarness({
   open,
   onReady,
+  onI18n,
 }: {
   open: boolean;
   onReady: (ctrl: UpstreamSheetController) => void;
+  onI18n?: (i18n: ReturnType<typeof useI18n>) => void;
 }) {
+  const i18n = useI18n();
+  onI18n?.(i18n);
   const ctrl = useUpstreamSheetController({
     open,
     onOpenChange: () => {},
@@ -60,7 +67,7 @@ describe('useUpstreamSheetController paste resolution and preflight seq guard', 
     expect(picked?.draft.transport).toBe('http');
     expect(picked?.draft.url).toBe('http://127.0.0.1:18080/mcp');
 
-    // 单服务或多服务首项包含 fieldError（如非法远程 URL）时拒绝自动填入
+    // Reject auto-fill when single service or first multi-service entry has a fieldError (e.g. invalid remote URL)
     const invalidSingle = JSON.stringify({
       mcpServers: {
         broken: { type: 'http', url: 'not-a-valid-url' },
@@ -117,7 +124,7 @@ describe('useUpstreamSheetController paste resolution and preflight seq guard', 
 
     await renderHarness(true);
 
-    // 多服务 JSON 粘贴取首项并填入表单
+    // Pasting multi-service JSON selects the first entry and fills the form
     const multiText = JSON.stringify({
       mcpServers: {
         svc1: { type: 'http', url: 'http://127.0.0.1:19100/mcp' },
@@ -136,7 +143,7 @@ describe('useUpstreamSheetController paste resolution and preflight seq guard', 
     expect(latestCtrl.form.transport).toBe('http');
     expect(latestCtrl.form.url).toBe('http://127.0.0.1:19100/mcp');
 
-    // 含 fieldError 的 JSON 粘贴不拦截也不覆盖表单
+    // Pasting JSON with fieldError neither intercepts nor overwrites the form
     const preventBad = vi.fn();
     act(() => {
       latestCtrl.handleFormJsonPaste({
@@ -149,7 +156,7 @@ describe('useUpstreamSheetController paste resolution and preflight seq guard', 
     expect(preventBad).not.toHaveBeenCalled();
     expect(latestCtrl.name).toBe('svc1');
 
-    // 发起托管预检并在途时调用 clearPreflight（模拟切换协议/模式）：晚到响应必须被丢弃
+    // Calling clearPreflight while preflight is in flight (protocol/mode switch) must discard the late response
     act(() => {
       latestCtrl.patchForm({
         managedEnabled: true,
@@ -190,6 +197,81 @@ describe('useUpstreamSheetController paste resolution and preflight seq guard', 
     });
     expect(latestCtrl.actions.preflightResult).toBeNull();
     expect(latestCtrl.actions.preflightLoading).toBe(false);
+
+    await act(async () => {
+      root.unmount();
+      await Promise.resolve();
+    });
+  });
+
+  it('re-translates kvMaps, idleSleepError, jsonAnalysis, and jsonBlockingError immediately on locale switch', async () => {
+    vi.spyOn(api, 'fetchTokens').mockResolvedValue({
+      revision: '',
+      listen: '127.0.0.1:18765',
+      mcpBaseUrl: 'http://127.0.0.1:18765/gateway',
+      adminToken: 'zv_adm_test',
+      entryTokens: [],
+    });
+
+    const env = installMiniDom({
+      rafMode: 'manual',
+      matchMediaDefault: true,
+      canvasContext: false,
+    });
+    teardownDom = env.cleanup;
+    const container = env.doc.createElement('div');
+    env.doc.body.appendChild(container);
+    const root = createRoot(container as unknown as HTMLElement);
+
+    let ctrl!: UpstreamSheetController;
+    let i18n!: ReturnType<typeof useI18n>;
+    await act(async () => {
+      root.render(
+        <LocaleProvider initialLocale="en" initialPreference="en" persist={false}>
+          <ControllerHarness
+            open
+            onReady={(next) => {
+              ctrl = next;
+            }}
+            onI18n={(next) => {
+              i18n = next;
+            }}
+          />
+        </LocaleProvider>,
+      );
+      await Promise.resolve();
+    });
+
+    act(() => {
+      ctrl.patchForm({
+        envRows: [{ id: 'row-1', key: '', value: 'secret-val' }],
+        sleepPolicy: 'on_demand',
+        idleSleepMinutes: '0',
+      });
+      ctrl.handleSwitchMode('json');
+      ctrl.handleJsonInputChange('{}');
+    });
+
+    expect(ctrl.kvMaps.env.error).toBe(enBundle.messages['upstreamsForm.kv.missingKey']);
+    expect(ctrl.idleSleepError).toBe(enBundle.messages['upstreamsForm.fields.idleMinutesError']);
+    expect(ctrl.jsonAnalysis.kind).toBe('error');
+    if (ctrl.jsonAnalysis.kind === 'error') {
+      expect(ctrl.jsonAnalysis.error).toBe(enBundle.messages['upstreamsForm.json.emptyObject']);
+    }
+    expect(ctrl.jsonBlockingError).toBe(enBundle.messages['upstreamsForm.json.emptyObject']);
+
+    // Switching language updates all four derived strings without editing form inputs.
+    await act(async () => {
+      await i18n.setLanguage('zh-CN');
+    });
+
+    expect(ctrl.kvMaps.env.error).toBe(zhCnBundle.messages['upstreamsForm.kv.missingKey']);
+    expect(ctrl.idleSleepError).toBe(zhCnBundle.messages['upstreamsForm.fields.idleMinutesError']);
+    expect(ctrl.jsonAnalysis.kind).toBe('error');
+    if (ctrl.jsonAnalysis.kind === 'error') {
+      expect(ctrl.jsonAnalysis.error).toBe(zhCnBundle.messages['upstreamsForm.json.emptyObject']);
+    }
+    expect(ctrl.jsonBlockingError).toBe(zhCnBundle.messages['upstreamsForm.json.emptyObject']);
 
     await act(async () => {
       root.unmount();

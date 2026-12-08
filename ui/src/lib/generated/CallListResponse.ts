@@ -3,6 +3,6 @@ import type { CallRecord } from "./CallRecord";
 import type { CallStatusCounts } from "./CallStatusCounts";
 
 /**
- * 分页调用日志列表响应
+ * Paginated call audit log response.
  */
 export type CallListResponse = { items: Array<CallRecord>, total: number, page: number, pageSize: number, totalPages: number, statusCounts: CallStatusCounts, };

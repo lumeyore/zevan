@@ -1,42 +1,44 @@
-import type { UpstreamSummary } from '@/lib/api';
+import type { ResolvedLanguage, UpstreamSummary } from '@/lib/api';
+import { translateForLocale } from '@/lib/locale-store';
 import { resolveProjectColorHex } from '@/lib/palette';
 
 export interface UpstreamScopeGroupMeta {
-  // 项目展示名称
+  // Project display name
   name?: string;
-  // 项目路由色标
+  // Project route color tag
   color?: string | null;
 }
 
 export interface UpstreamScopeGroup {
-  // 分组唯一键
+  // Unique group key
   key: string;
-  // 分组作用域标识
+  // Group scope identifier
   scope: string;
-  // 分组标题文本
+  // Group header title
   label: string;
-  // 是否为项目分组
+  // Whether this is a project group
   isProject: boolean;
-  // 项目色标十六进制值
+  // Project accent hex color
   colorHex?: string;
-  // 是否渲染分组头
+  // Whether to render the group header
   showHeader: boolean;
-  // 分组下的服务列表
+  // Services belonging to this group
   items: UpstreamSummary[];
 }
 
-/** 按当前作用域筛选条件将服务列表轻分组 */
+/** Group services lightly according to the active scope filter */
 export function groupUpstreamsByScope(
   list: UpstreamSummary[],
   scopeFilter: string,
   projectMetaMap: ReadonlyMap<string, UpstreamScopeGroupMeta>,
   projectOrder: readonly string[] = [],
+  locale?: ResolvedLanguage,
 ): UpstreamScopeGroup[] {
   if (list.length === 0) {
     return [];
   }
 
-  // 全局筛选或指定单个项目时不叠加多余分组头
+  // Omit redundant group headers when filtering globally or on a single project
   if (scopeFilter !== 'all' && scopeFilter !== 'project') {
     const isProject = scopeFilter !== 'global';
     const meta = isProject ? projectMetaMap.get(scopeFilter) : undefined;
@@ -44,7 +46,9 @@ export function groupUpstreamsByScope(
       {
         key: scopeFilter,
         scope: scopeFilter,
-        label: isProject ? meta?.name || scopeFilter : '全局',
+        label: isProject
+          ? meta?.name || scopeFilter
+          : translateForLocale('common.global', undefined, locale),
         isProject,
         colorHex: isProject ? resolveProjectColorHex(meta?.color) : undefined,
         showHeader: false,
@@ -85,7 +89,9 @@ export function groupUpstreamsByScope(
     return {
       key: scope,
       scope,
-      label: isProject ? meta?.name || scope : '全局',
+      label: isProject
+        ? meta?.name || scope
+        : translateForLocale('common.global', undefined, locale),
       isProject,
       colorHex: isProject ? resolveProjectColorHex(meta?.color) : undefined,
       showHeader: true,

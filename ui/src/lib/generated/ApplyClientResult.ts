@@ -2,6 +2,6 @@
 import type { ClientConfigSnapshot } from "./ClientConfigSnapshot";
 
 /**
- * 客户端一键接入写入响应
+ * Response for applying one-click client setup.
  */
 export type ApplyClientResult = { ok: boolean, client: string, targetPath: string, snapshot: ClientConfigSnapshot | null, zevanConfigured: boolean, archivedUpstreams: Array<string>, unchanged: boolean, };

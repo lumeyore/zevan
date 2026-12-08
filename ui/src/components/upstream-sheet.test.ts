@@ -218,10 +218,19 @@ describe('upstream-sheet v2 drawer interactions & regression guards', () => {
       matchMediaDefault: true,
       canvasContext: false,
     });
-    teardownDom = env.cleanup;
     const container = env.doc.createElement('div');
     env.doc.body.appendChild(container);
     const root = createRoot(container as unknown as HTMLElement);
+    let mounted = true;
+    const unmount = async () => {
+      if (!mounted) return;
+      mounted = false;
+      act(() => root.unmount());
+    };
+    teardownDom = () => {
+      void unmount();
+      env.cleanup();
+    };
     const onOpenChange = vi.fn();
 
     const renderSheet = (detail: UpstreamDetail | null, projects: string[] = []) =>
@@ -243,12 +252,6 @@ describe('upstream-sheet v2 drawer interactions & regression guards', () => {
             ),
           ),
         );
-        await Promise.resolve();
-      });
-
-    const unmount = () =>
-      act(async () => {
-        root.unmount();
         await Promise.resolve();
       });
 
@@ -275,7 +278,7 @@ describe('upstream-sheet v2 drawer interactions & regression guards', () => {
     const { container, env, onOpenChange, renderSheet, unmount } = mockTokensAndMount();
     await renderSheet(null, ['alpha']);
 
-    // 顶栏：未选虚线图标占位、贴底线 Tab、智能粘贴按钮；主体含作用域/服务名行与按需显示别名按钮
+    // Header: unselected dashed icon slot, flush bottom-border tabs, smart-paste button; body: scope/name row and on-demand alias trigger
     expect(
       container.findFirst((el) => el.getAttribute('data-upstream-icon-empty') === 'true'),
     ).not.toBeNull();
@@ -294,7 +297,7 @@ describe('upstream-sheet v2 drawer interactions & regression guards', () => {
     ).not.toBeNull();
     expect(container.textContent).toContain('添加环境变量');
 
-    // 未改动直接关闭秒关不弹确认弹窗
+    // Closing without changes dismisses immediately without confirmation dialog
     const closeBtn = container.findFirst((el) => el.getAttribute('aria-label') === '关闭');
     act(() => {
       closeBtn?.click();
@@ -304,7 +307,7 @@ describe('upstream-sheet v2 drawer interactions & regression guards', () => {
       container.findFirst((el) => el.getAttribute('data-testid') === 'mock-confirm-dialog'),
     ).toBeNull();
 
-    // 空态切入 JSON Tab：保持干净空编辑器，不生成 example-server 或 url:"" 报错
+    // Switching empty form to JSON tab keeps a clean empty editor without generating example-server or url:"" error
     const jsonTab = container.findFirst(
       (el) => el.getAttribute('role') === 'tab' && el.textContent.includes('JSON 配置'),
     );
@@ -321,7 +324,7 @@ describe('upstream-sheet v2 drawer interactions & regression guards', () => {
       expect(addToolbar?.textContent).toContain(action);
     }
 
-    // 切回表单 -> 切至 HTTP -> 开启托管，校验运行环境保留现网标签且仅存在唯一「高级设置」
+    // Switching back to form -> HTTP -> managed verifies runtime labels remain intact with a single Advanced Settings section
     const formTab = container.findFirst(
       (el) => el.getAttribute('role') === 'tab' && el.textContent.includes('表单配置'),
     );
@@ -349,15 +352,19 @@ describe('upstream-sheet v2 drawer interactions & regression guards', () => {
       env.flushRaf(16);
     });
     expect(scrollSpy).toHaveBeenCalledWith({ behavior: 'smooth', block: 'nearest' });
-    for (const label of ['运行环境', '空闲休眠', '本地程序', 'Python', 'Node', 'Docker']) {
+    for (const label of ['运行环境', '空闲休眠', '本地程序']) {
       expect(managedPanel?.textContent).toContain(label);
     }
+    const optionTexts = env.doc.body.findAll((el) => el.getAttribute('role') === 'option');
+    expect(optionTexts.map((el) => el.textContent.trim())).toEqual(
+      expect.arrayContaining(['本地程序', 'Python', 'Node', 'Docker']),
+    );
     expect(managedPanel?.textContent).not.toContain('二进制');
     expect(container.textContent).toContain('高级设置');
     expect(container.textContent).not.toContain('高级参数');
     expect(container.textContent).not.toContain('高级选项');
 
-    // 客户端可见范围切至「指定可见」后仅展示客户端图标按钮（无文字标签）
+    // Switching client visibility to allowlist renders client icon buttons only (no text labels)
     const onlyRadio = container.findFirst(
       (el) => el.getAttribute('role') === 'radio' && el.textContent.includes('指定可见'),
     );
@@ -372,7 +379,7 @@ describe('upstream-sheet v2 drawer interactions & regression guards', () => {
     expect(ccBtn?.getAttribute('aria-label')).toBe('Claude Code');
     expect(ccBtn?.textContent.trim()).toBe('');
 
-    // 有未保存修改时（已切换至 HTTP + 托管），点击关闭弹出 ConfirmDialog，点继续编辑保留，点放弃修改关闭
+    // With unsaved changes (HTTP + managed), closing opens ConfirmDialog: continue keeps drawer open, discard closes it
     onOpenChange.mockClear();
     expect(
       container.findFirst((el) => el.getAttribute('data-testid') === 'sheet-dirty-dot'),
@@ -415,7 +422,7 @@ describe('upstream-sheet v2 drawer interactions & regression guards', () => {
     const { container, renderSheet, unmount } = mockTokensAndMount();
     await renderSheet(makeEditDetail('stdio', { withSecrets: false }));
 
-    // 编辑态顶栏展示生效默认图标 + 右下角极小编辑角标；无智能粘贴、无重复作用域/服务名行
+    // Edit header shows active default icon with corner edit badge; omits smart paste and duplicate scope/name row
     expect(
       container.findFirst((el) => el.getAttribute('data-upstream-icon') === 'bridge'),
     ).not.toBeNull();
@@ -432,7 +439,7 @@ describe('upstream-sheet v2 drawer interactions & regression guards', () => {
       container.findFirst((el) => el.getAttribute('data-testid') === 'add-scope-name-row'),
     ).toBeNull();
 
-    // 通信协议分段在编辑态保持直接展示，命令已自动拆出参数胶囊
+    // Transport segmented control stays visible in edit mode and command splits into argument chips automatically
     expect(
       container.findFirst(
         (el) =>
@@ -447,14 +454,14 @@ describe('upstream-sheet v2 drawer interactions & regression guards', () => {
     const argChips = container.findAll((el) => el.getAttribute('data-command-chip') === 'arg');
     expect(argChips.map((el: MiniElement) => el.textContent)).toEqual(['-y', '@example/mcp-demo']);
 
-    // 空环境变量在编辑态直接提供 + 添加环境变量，不再锁定为 (未配置)
+    // Empty env in edit mode offers "+ Add env var" directly instead of locking to "(Not configured)"
     expect(container.textContent).toContain('添加环境变量');
     expect(container.textContent).not.toContain('(未配置)');
     expect(
       container.findFirst((el) => el.getAttribute('data-testid') === 'sheet-dirty-dot'),
     ).toBeNull();
 
-    // 含凭据与已有别名的服务：别名自动展开，JSON 模式无误报“已修改草稿”
+    // Service with credentials and existing alias auto-expands alias and shows no false "modified draft" in JSON mode
     await renderSheet(makeEditDetail('http', { withSecrets: true, title: '演示服务' }));
     expect(
       container.findFirst((el) => el.getAttribute('data-testid') === 'alias-field-row'),
@@ -524,10 +531,10 @@ describe('upstream-sheet v2 drawer interactions & regression guards', () => {
   });
 
   it('supports 3-way Docker mode switch to Compose and default 60s timeout suggestion', async () => {
-    const { container, renderSheet, unmount } = mockTokensAndMount();
+    const { container, env, renderSheet, unmount } = mockTokensAndMount();
     await renderSheet(null, []);
 
-    // 切至 HTTP + 开启托管 + 选 Docker 后校验 3 项单选点与 Compose 表单
+    // Switching to HTTP + managed + Docker verifies the 3 radio options and Compose fields
     act(() => {
       container.findFirst((el) => el.getAttribute('data-transport') === 'http')?.click();
     });
@@ -541,10 +548,10 @@ describe('upstream-sheet v2 drawer interactions & regression guards', () => {
       const panel = container.findFirst(
         (el) => el.getAttribute('data-testid') === 'remote-managed-panel',
       );
-      panel?.findFirst((el) => el.getAttribute('role') === 'combobox')?.click();
+      panel?.findFirst((el) => el.getAttribute('aria-haspopup') === 'listbox')?.click();
     });
     act(() => {
-      container
+      env.doc.body
         .findAll((el) => el.getAttribute('role') === 'option')
         .find((el) => el.textContent.trim() === 'Docker')
         ?.click();
@@ -573,7 +580,7 @@ describe('upstream-sheet v2 drawer interactions & regression guards', () => {
       container.findFirst((el) => el.getAttribute('data-testid') === 'pick-compose-files-btn'),
     ).toBeNull();
 
-    // 展开高级设置，校验 Compose 子服务与新建首次切换默认启动超时 60s
+    // Expanding Advanced Settings verifies Compose sub-services and default 60s startup timeout on first toggle
     act(() => {
       container
         .findFirst((el) => el.getAttribute('data-testid') === 'unified-advanced-section')

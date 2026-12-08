@@ -11,6 +11,7 @@ import {
   updateUpstream,
 } from '@/lib/api';
 import { formatConnectionError, formatDuration, getErrorMessage } from '@/lib/format';
+import { formatPlural, translate } from '@/lib/locale-store';
 import { appToast, notifyRecheckOfflineResult } from '@/lib/toast';
 
 export interface ProjectUpstreamActionsOptions {
@@ -24,7 +25,7 @@ export interface ProjectUpstreamActionsOptions {
   onChanged?: () => void;
 }
 
-/** 管理项目详情页专属服务的单测、批量测、启停切换、图标修改与离线重检 */
+/** Manage single/batch tests, enable toggles, icon updates, and offline rechecks for project services */
 export function useProjectUpstreamActions({
   projectId,
   mountedRef,
@@ -92,12 +93,21 @@ export function useProjectUpstreamActions({
       if (res.ok) {
         setTestStates((prev) => ({ ...prev, [uname]: 'success' }));
         appToast.success(
-          `${displayName} 握手通过 (${formatDuration(res.durationMs)})`,
-          `已缓存 ${res.tools.length} 项工具`,
+          translate('projects.actions.handshakePassed', {
+            name: displayName,
+            duration: formatDuration(res.durationMs),
+          }),
+          formatPlural(res.tools.length, {
+            one: translate('projects.actions.cachedToolsOne'),
+            other: translate('projects.actions.cachedToolsOther'),
+          }),
         );
       } else {
         setTestStates((prev) => ({ ...prev, [uname]: 'error' }));
-        appToast.error(`${displayName} 连接失败`, formatConnectionError(res.error).summary);
+        appToast.error(
+          translate('projects.actions.connectFailed', { name: displayName }),
+          formatConnectionError(res.error).summary,
+        );
       }
 
       await loadDetail(targetProjectId);
@@ -105,7 +115,7 @@ export function useProjectUpstreamActions({
     } catch (err: unknown) {
       if (!mountedRef.current || activeProjectRef.current !== targetProjectId) return;
       setTestStates((prev) => ({ ...prev, [uname]: 'error' }));
-      appToast.error('测试连接异常', getErrorMessage(err));
+      appToast.error(translate('projects.actions.testException'), getErrorMessage(err));
     } finally {
       if (mountedRef.current && activeProjectRef.current === targetProjectId) {
         testResetTimersRef.current[uname] = setTimeout(() => {
@@ -118,7 +128,7 @@ export function useProjectUpstreamActions({
     }
   };
 
-  // 批量测试当前项目下所有已启用且待连接的专属服务
+  // Batch-test all enabled pending project-scoped services
   const handleBatchTestUnprobed = async (unprobedNames: string[]) => {
     if (batchTestingRef.current || unprobedNames.length === 0) return;
     const targetProjectId = projectId;
@@ -164,14 +174,32 @@ export function useProjectUpstreamActions({
       });
 
       if (failed === 0) {
-        appToast.success(`已完成 ${passed} 项待连接服务测试`, `共获取 ${totalTools} 项可用工具`);
+        appToast.success(
+          formatPlural(passed, {
+            one: translate('projects.actions.batchAllPassedOne'),
+            other: translate('projects.actions.batchAllPassedOther'),
+          }),
+          formatPlural(totalTools, {
+            one: translate('projects.actions.batchTotalToolsOne'),
+            other: translate('projects.actions.batchTotalToolsOther'),
+          }),
+        );
       } else if (passed > 0) {
         appToast.info(
-          `测试完成：${passed} 项通过，${failed} 项失败`,
-          `已获取 ${totalTools} 项工具`,
+          translate('projects.actions.batchPartialTitle', { passed, failed }),
+          formatPlural(totalTools, {
+            one: translate('projects.actions.batchPartialToolsOne'),
+            other: translate('projects.actions.batchPartialToolsOther'),
+          }),
         );
       } else {
-        appToast.error(`${failed} 项待连接服务均连接失败`, '请检查服务命令、端点或认证配置');
+        appToast.error(
+          formatPlural(failed, {
+            one: translate('projects.actions.batchAllFailedOne'),
+            other: translate('projects.actions.batchAllFailedOther'),
+          }),
+          translate('projects.actions.batchCheckConfigHint'),
+        );
       }
 
       await loadDetail(targetProjectId);
@@ -195,7 +223,7 @@ export function useProjectUpstreamActions({
     }
   };
 
-  // 行内切换项目专属服务的启用/停用状态
+  // Toggle enabled/disabled state inline for a project-scoped service
   const handleToggleProjectUpstreamEnabled = async (
     uname: string,
     displayName: string,
@@ -206,7 +234,7 @@ export function useProjectUpstreamActions({
     togglingUpstreamsRef.current.add(uname);
     setTogglingUpstreams((prev) => ({ ...prev, [uname]: true }));
 
-    // 乐观更新本地 manifest 与状态映射
+    // Optimistically update local manifest and status map
     const prevDetailSnapshot = latestDetailRef.current;
     setDetail((prev) => {
       if (!prev?.manifest.upstreams?.[uname]) return prev;
@@ -243,10 +271,15 @@ export function useProjectUpstreamActions({
         upDetail.definition.transport === 'http' || upDetail.definition.transport === 'sse';
       const autoProbing = res?.autoProbing ?? (nextEnabled && isRemote);
       if (autoProbing) {
-        appToast.toolMutationSuccess(`已启用 ${displayName}，正在后台获取工具目录…`);
+        appToast.toolMutationSuccess(
+          translate('projects.actions.enabledAutoProbe', { name: displayName }),
+        );
       } else {
         appToast.toolMutationSuccess(
-          nextEnabled ? `已启用 ${displayName}` : `已停用 ${displayName}`,
+          translate(
+            nextEnabled ? 'projects.actions.enabledService' : 'projects.actions.disabledService',
+            { name: displayName },
+          ),
         );
       }
       await loadDetail(targetProjectId);
@@ -259,7 +292,7 @@ export function useProjectUpstreamActions({
         if (prevDetailSnapshot) {
           setDetail(prevDetailSnapshot);
         }
-        appToast.error('切换服务启停失败', getErrorMessage(err));
+        appToast.error(translate('projects.actions.toggleFailed'), getErrorMessage(err));
       }
     } finally {
       togglingUpstreamsRef.current.delete(uname);
@@ -274,7 +307,7 @@ export function useProjectUpstreamActions({
     }
   };
 
-  // 读取未脱敏详情后打开编辑抽屉
+  // Fetch unredacted detail before opening the edit drawer
   const handleOpenEditUpstream = useCallback(
     async (uname: string) => {
       const targetProjectId = projectId;
@@ -298,13 +331,13 @@ export function useProjectUpstreamActions({
         ) {
           return;
         }
-        appToast.error('读取服务详情失败', getErrorMessage(err));
+        appToast.error(translate('projects.actions.loadDetailFailed'), getErrorMessage(err));
       }
     },
     [projectId, mountedRef, activeProjectRef],
   );
 
-  // 读取未脱敏明文与最新 revision 后持久化更新服务图标
+  // Fetch unredacted config and latest revision before persisting service icon update
   const handleSaveProjectUpstreamIcon = async (nextIcon: string | undefined) => {
     if (!iconPickerTarget || savingUpstreamIcon) return;
     const targetProjectId = projectId;
@@ -329,14 +362,14 @@ export function useProjectUpstreamActions({
       const meta = resolveUpstreamIconMeta(nextIcon);
       appToast.success(
         nextIcon
-          ? `已将 ${targetName} 图标更新为「${meta.name}」`
-          : `已将 ${targetName} 恢复为默认图标`,
+          ? translate('projects.actions.iconUpdated', { name: targetName, icon: meta.name })
+          : translate('projects.actions.iconReset', { name: targetName }),
       );
       await loadDetail(targetProjectId);
       onChanged?.();
     } catch (err: unknown) {
       if (mountedRef.current && activeProjectRef.current === targetProjectId) {
-        appToast.error('更新服务图标失败', getErrorMessage(err));
+        appToast.error(translate('projects.actions.iconUpdateFailed'), getErrorMessage(err));
       }
     } finally {
       if (mountedRef.current && activeProjectRef.current === targetProjectId) {
@@ -357,7 +390,7 @@ export function useProjectUpstreamActions({
       notifyRecheckOfflineResult(res);
     } catch (err: unknown) {
       if (!mountedRef.current || activeProjectRef.current !== targetProjectId) return;
-      appToast.error('重检离线服务失败', getErrorMessage(err));
+      appToast.error(translate('projects.actions.recheckFailed'), getErrorMessage(err));
     } finally {
       if (mountedRef.current && activeProjectRef.current === targetProjectId) {
         setRecheckingOffline(false);

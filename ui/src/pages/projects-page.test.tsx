@@ -592,7 +592,7 @@ describe('ProjectsPage interactive v3 flows', () => {
     const putCall = calls.find((c) => c.endpoint === '/upstreams/alpha/docs' && c.method === 'PUT');
     expect(JSON.parse(putCall?.body || '{}').definition.enabled).toBe(false);
 
-    // 切 Tab 校验实时路由与暴露工具页签，并确认内容区无双重 mt-4 留白
+    // Switch tabs to verify Live Route and Exposed Tools and confirm no duplicate mt-4 spacing in content area
     expect(host.findFirst((el) => el.getAttribute('role') === 'tabpanel')?.className).toContain(
       'mt-0',
     );

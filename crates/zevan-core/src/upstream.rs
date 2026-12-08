@@ -1,4 +1,4 @@
-//! 上游传输启动、连接探测、实例池与生命周期控制
+//! Upstream transport launching, connectivity probing, instance pooling, and lifecycle control.
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -12,7 +12,7 @@ use std::{
 
 use chrono::Utc;
 use parking_lot::Mutex;
-#[expect(deprecated, reason = "兼容 MCP 2025-03-26 协议 roots 能力")]
+#[expect(deprecated, reason = "compatible with MCP 2025-03-26 roots capability")]
 use rmcp::model::{ListRootsResult, Root};
 use rmcp::{
     ClientHandler, ErrorData as McpError, Peer, RoleClient, RoleServer,
@@ -53,7 +53,7 @@ use crate::{
 
 pub(crate) use crate::upstream_log::{read_upstream_log_tail, truncate_upstream_log};
 
-/// 实例池唯一键
+/// Unique key identifying a pooled upstream instance.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum InstanceKey {
     Global {
@@ -104,11 +104,11 @@ impl InstanceKey {
     }
 }
 
-/// 上游目录变更事件，通知网关重算视图并推送 `list_changed`
+/// Event signaling upstream catalog changes to trigger view recomputation and `list_changed`.
 #[derive(Debug, Clone, Copy)]
 pub struct UpstreamChangedEvent;
 
-/// 单条上游在飞请求的进度路由与空闲计时重置句柄
+/// Progress routing and idle-timer reset handle for an in-flight upstream request.
 #[derive(Clone)]
 pub(crate) struct ProgressRoute {
     pub downstream_peer: Option<Peer<RoleServer>>,
@@ -116,7 +116,7 @@ pub(crate) struct ProgressRoute {
     pub idle_reset: Arc<Notify>,
 }
 
-/// 保证任意退出路径自动清理进度路由条目
+/// RAII guard that removes a progress route entry on any exit path.
 struct ProgressRouteGuard {
     routes: Arc<Mutex<HashMap<ProgressToken, ProgressRoute>>>,
     token: ProgressToken,
@@ -128,7 +128,7 @@ impl Drop for ProgressRouteGuard {
     }
 }
 
-/// 上游侧 `ClientHandler` 实现
+/// Upstream-side MCP `ClientHandler` implementation.
 #[derive(Clone)]
 pub(crate) struct UpstreamClientHandler {
     upstream_name: String,
@@ -140,7 +140,7 @@ pub(crate) struct UpstreamClientHandler {
     changed_tx: mpsc::UnboundedSender<UpstreamChangedEvent>,
 }
 
-#[expect(deprecated, reason = "兼容 MCP 2025-03-26 协议 roots 能力")]
+#[expect(deprecated, reason = "compatible with MCP 2025-03-26 roots capability")]
 impl ClientHandler for UpstreamClientHandler {
     fn get_info(&self) -> ClientConfig {
         let caps = if self.project_root.is_some() {
@@ -230,7 +230,7 @@ impl ClientHandler for UpstreamClientHandler {
                 };
                 if let Err(err) = store.upsert_catalog(&entry) {
                     tracing::warn!(
-                        "写入上游目录缓存失败: scope={}, upstream={}, err={err}",
+                        "failed to write upstream catalog cache: scope={}, upstream={}, err={err}",
                         defined_in,
                         upstream
                     );
@@ -242,7 +242,7 @@ impl ClientHandler for UpstreamClientHandler {
 }
 
 pub(crate) struct ManagedInstance {
-    // 进程内唯一实例编号
+    // Process-unique instance sequence ID
     pub instance_id: u64,
     pub defined_in: String,
     pub runtime_fingerprint: String,
@@ -313,26 +313,26 @@ pub struct UpstreamRuntimeStatus {
     pub stderr_tail: Vec<String>,
 }
 
-/// 单个上游在本次进程周期内的连通性状态
+/// In-memory connectivity state of an upstream for the current process lifecycle.
 ///
-/// 仅驻留内存，重启后自动清空
+/// Stored only in memory and cleared automatically on restart.
 #[derive(Debug, Clone)]
 pub enum UpstreamLiveness {
-    /// 本轮已通过测试、探测或实际调用验证连通
+    /// Connectivity verified during this run via test, probe, or live call.
     Verified {
-        /// 最近一次验活通过的 Unix 秒级时间戳
+        /// Unix timestamp in seconds of the latest successful verification.
         ts: i64,
-        /// 验活时连接特征指纹，配置变更时失效
+        /// Connection fingerprint at verification time; invalidated on config change.
         fingerprint: String,
-        /// 进程内单调递增写入序号
+        /// Process-local monotonically increasing write sequence number.
         seq: u64,
     },
-    /// 本轮最近一次连接、探测或实例异常失败
+    /// Latest connection, probe, or runtime failure during this run.
     Failed {
         status: UpstreamRuntimeStatus,
-        /// 失败时连接特征指纹，配置变更时重置
+        /// Connection fingerprint at failure time; reset on config change.
         fingerprint: Option<String>,
-        /// 进程内单调递增写入序号
+        /// Process-local monotonically increasing write sequence number.
         seq: u64,
     },
 }
@@ -366,7 +366,7 @@ impl UpstreamLiveness {
     }
 }
 
-/// 判定上游运行展示状态
+/// Resolves the display status of an upstream service.
 pub(crate) fn resolve_upstream_status(
     enabled: bool,
     running_count: usize,
@@ -392,7 +392,7 @@ pub(crate) fn resolve_upstream_status(
     }
 }
 
-/// 构造探测失败结果
+/// Constructs a failed probe execution result.
 fn failed_probe_execution(
     start: Instant,
     server_info: Option<Implementation>,
@@ -411,20 +411,20 @@ fn failed_probe_execution(
     }))
 }
 
-/// 连接探测行为控制参数
+/// Options controlling connectivity probe behavior.
 #[derive(Debug, Clone, Default)]
 pub struct ProbeOptions {
-    /// 可选单次探测总超时上限，`None` 沿用上游配置
+    /// Optional overall timeout cap for a single probe (`None` uses upstream timeout).
     pub timeout_cap: Option<Duration>,
-    /// 是否将结果直接写入运行时 `liveness` 表
+    /// Whether to record the probe outcome directly in the runtime `liveness` table.
     pub record_liveness: bool,
-    /// 是否在探测函数内直接写入目录缓存并广播变更
+    /// Whether to persist discovered tool catalogs and emit change events directly.
     pub persist_catalog: bool,
-    /// 可选取消令牌，支持停机或过期时中止探测
+    /// Optional cancellation token to abort the probe on shutdown or staleness.
     pub cancel_token: Option<CancellationToken>,
 }
 
-/// 后台单次探测结果，区分正常结束与取消
+/// Outcome of a background probe execution distinguishing completion from cancellation.
 pub enum ProbeExecution {
     Completed(Box<TestConnectionResult>),
     Cancelled,
@@ -461,7 +461,7 @@ pub struct CallUpstreamParams<'a> {
     pub idle_timeout: Duration,
 }
 
-/// 透传单次上游 RPC 请求的目标实例与调用上下文
+/// Target instance and call context for forwarding a single upstream RPC request.
 pub struct PeerForwardTarget<'a> {
     pub key: InstanceKey,
     pub defined_in: &'a str,
@@ -489,13 +489,13 @@ enum UpstreamRawOutcome {
     TimedOut(Duration),
 }
 
-/// 上游唤醒事件通知回调类型
+/// Callback invoked when an upstream begins waking up.
 pub(crate) type UpstreamWakingCallback = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
-/// 上游故障通知回调类型
+/// Callback invoked when an upstream transitions to a failed state.
 pub(crate) type UpstreamFailureCallback = Arc<dyn Fn() + Send + Sync>;
 
-/// `SharedUpstreamPool` 内部共享状态引用
+/// Shared internal state references of `SharedUpstreamPool`.
 #[derive(Clone)]
 struct PoolSharedRefs {
     instances: Arc<Mutex<HashMap<InstanceKey, Arc<ManagedInstance>>>>,
@@ -512,23 +512,23 @@ impl PoolSharedRefs {
     }
 }
 
-/// 监视实例退出上下文
+/// Context passed to an instance exit watcher.
 struct WatchExitContext {
-    // 实例池唯一键
+    // Unique instance pool key
     key: InstanceKey,
-    // 监视目标实例编号
+    // Watched instance sequence ID
     instance_id: u64,
-    // 定义作用域
+    // Defining upstream scope
     defined_in: String,
-    // 上游名称
+    // Upstream name
     upstream: String,
-    // 目录连接指纹
+    // Catalog connection fingerprint
     catalog_fp: String,
-    // 标准错误尾部缓存
+    // Stderr tail ring buffer
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
 }
 
-/// 按键与实例编号条件移除实例
+/// Conditionally removes an instance from the pool only if its instance ID matches.
 fn remove_instance_if_id(
     instances: &Mutex<HashMap<InstanceKey, Arc<ManagedInstance>>>,
     key: &InstanceKey,
@@ -545,7 +545,7 @@ fn remove_instance_if_id(
     }
 }
 
-/// 处理受监视实例退出事件
+/// Handles an exit notification from a watched upstream instance.
 fn handle_watched_instance_exit(
     shared_refs: &PoolSharedRefs,
     ctx: WatchExitContext,
@@ -574,22 +574,22 @@ fn handle_watched_instance_exit(
     }
 }
 
-/// 包装内部可变字典以支持后台监控协程回收
+/// Shared upstream instance pool supporting background watcher eviction and lifecycle control.
 pub struct SharedUpstreamPool {
     paths: DataPaths,
     store: Arc<ZevanStore>,
     shared: PoolSharedRefs,
-    // 单调递增实例编号器
+    // Monotonic instance ID generator
     next_instance_id: AtomicU64,
     flight_locks: Mutex<HashMap<InstanceKey, Arc<AsyncMutex<()>>>>,
     changed_tx: mpsc::UnboundedSender<UpstreamChangedEvent>,
-    /// 服务级内存环形日志缓冲
+    /// Per-service in-memory log ring buffer.
     service_logs: Arc<ServiceLogStore>,
-    /// 受托管 HTTP/SSE 进程与容器管理器
+    /// Managed HTTP/SSE local process and container runtime manager.
     managed_runtime: Arc<ManagedRuntimeManager>,
-    /// 处于显式或空闲休眠态的 STDIO 服务集合
+    /// Set of STDIO services currently in explicit or idle sleep state.
     sleeping_stdio: Mutex<HashSet<(String, String)>>,
-    /// 唤醒中广播回调
+    /// Callback broadcast when a service starts waking.
     waking_cb: Mutex<Option<UpstreamWakingCallback>>,
 }
 
@@ -608,7 +608,7 @@ impl SharedUpstreamPool {
         Self::new_with_runtime(paths, store, changed_tx, service_logs, managed_runtime)
     }
 
-    /// 注入共享日志存储与托管运行时构造实例池
+    /// Constructs an upstream pool with injected shared log store and managed runtime manager.
     pub fn new_with_runtime(
         paths: DataPaths,
         store: Arc<ZevanStore>,
@@ -635,34 +635,34 @@ impl SharedUpstreamPool {
         }
     }
 
-    /// 绑定服务唤醒中广播回调
+    /// Registers the upstream waking broadcast callback.
     pub fn set_waking_callback(&self, cb: UpstreamWakingCallback) {
         *self.waking_cb.lock() = Some(cb);
     }
 
-    /// 绑定上游故障通知回调
+    /// Registers the upstream failure notification callback.
     pub fn set_failure_callback(&self, cb: UpstreamFailureCallback) {
         *self.shared.failure_cb.lock() = Some(cb);
     }
 
-    /// 触发唤醒中广播回调
+    /// Emits the waking callback for the given upstream.
     fn emit_waking(&self, scope: &str, name: &str) {
         if let Some(cb) = self.waking_cb.lock().clone() {
             cb(scope, name);
         }
     }
 
-    /// 返回服务日志环形缓冲引用
+    /// Returns a reference to the service log store.
     pub fn service_logs(&self) -> &Arc<ServiceLogStore> {
         &self.service_logs
     }
 
-    /// 返回托管运行时管理器引用
+    /// Returns a reference to the managed runtime manager.
     pub fn managed_runtime(&self) -> &Arc<ManagedRuntimeManager> {
         &self.managed_runtime
     }
 
-    /// 读取当前验活状态表的单调序号快照
+    /// Returns the current monotonic sequence number of the liveness table.
     pub fn current_liveness_seq(&self) -> u64 {
         self.shared.liveness_seq.load(Ordering::Acquire)
     }
@@ -671,8 +671,8 @@ impl SharedUpstreamPool {
         self.shared.liveness_seq.fetch_add(1, Ordering::AcqRel) + 1
     }
 
-    /// 按指定选项执行一次性连接探测，探完即释放
-    /// 失败时不清除 SQLite 历史工具目录缓存
+    /// Performs a one-shot connectivity probe and tears down the temporary connection afterward.
+    /// Failures preserve any existing cached tool catalog in SQLite.
     pub async fn probe_connection(
         &self,
         upstream_name: &str,
@@ -702,7 +702,7 @@ impl SharedUpstreamPool {
             && let Err(err) = fs::create_dir_all(&service_data_dir_path)
         {
             let err_msg = redact_error_text(&format!(
-                "创建服务隔离数据目录失败 `{}`: {err}",
+                "failed to create service data directory `{}`: {err}",
                 service_data_dir_path.display()
             ));
             if options.record_liveness {
@@ -838,12 +838,11 @@ impl SharedUpstreamPool {
             }
             Err(_) => {
                 let timeout_secs = effective_timeout.as_secs();
-                let msg = match expanded.transport {
-                    TransportKind::Stdio => format!("启动与握手超时（>{timeout_secs}s）"),
-                    TransportKind::Http | TransportKind::Sse => {
-                        format!("连接与握手超时（>{timeout_secs}s）")
-                    }
+                let kind = match expanded.transport {
+                    TransportKind::Stdio => "startup",
+                    TransportKind::Http | TransportKind::Sse => "connection",
                 };
+                let msg = format!("{kind} and handshake timed out (>{timeout_secs}s)");
                 let tail = snapshot_tail(&stderr_tail);
                 if options.record_liveness {
                     self.record_failure(
@@ -865,7 +864,7 @@ impl SharedUpstreamPool {
             .map(|info| (info.server_info.clone(), info.instructions.clone()))
             .unwrap_or((None, None));
 
-        // 后台轻量探测共享单次总超时预算
+        // Share a single overall timeout budget during lightweight background probes
         let tools_timeout = if options.timeout_cap.is_some() {
             effective_timeout
                 .saturating_sub(start.elapsed())
@@ -892,7 +891,7 @@ impl SharedUpstreamPool {
         let mut service = service;
         let _ = service.close().await;
 
-        // 落库与写回状态前二次核对取消令牌
+        // Re-check cancellation token before persisting catalog or updating liveness
         if options
             .cancel_token
             .as_ref()
@@ -919,7 +918,7 @@ impl SharedUpstreamPool {
                     };
                     if let Err(err) = self.store.upsert_catalog(&entry) {
                         tracing::warn!(
-                            "写入上游目录缓存失败: scope={}, upstream={}, err={err}",
+                            "failed to write upstream catalog cache: scope={}, upstream={}, err={err}",
                             defined_in,
                             upstream_name
                         );
@@ -938,7 +937,7 @@ impl SharedUpstreamPool {
                 }))
             }
             Ok(Err(e)) => {
-                let msg = redact_error_text(&format!("拉取 tools/list 失败: {e}"));
+                let msg = redact_error_text(&format!("failed to fetch tools/list: {e}"));
                 let tail = snapshot_tail(&stderr_tail);
                 if options.record_liveness {
                     self.record_failure(
@@ -954,7 +953,7 @@ impl SharedUpstreamPool {
             }
             Err(_) => {
                 let msg = format!(
-                    "拉取 tools/list 超时（>{}s）",
+                    "fetching tools/list timed out (>{}s)",
                     tools_timeout.as_secs().max(1)
                 );
                 let tail = snapshot_tail(&stderr_tail);
@@ -973,7 +972,7 @@ impl SharedUpstreamPool {
         }
     }
 
-    /// 返回所有运行中实例当前的活跃进度路由总数
+    /// Returns the total count of active progress routes across all running instances.
     pub fn active_progress_route_count(&self) -> usize {
         let instances: Vec<Arc<ManagedInstance>> =
             self.shared.instances.lock().values().cloned().collect();
@@ -983,7 +982,7 @@ impl SharedUpstreamPool {
             .sum()
     }
 
-    /// 统一发送可取消、带进度路由与空闲超时的上游请求
+    /// Sends a cancellable upstream RPC request with progress routing and idle timeout tracking.
     async fn send_upstream_request(
         &self,
         target: PeerForwardTarget<'_>,
@@ -1097,7 +1096,7 @@ impl SharedUpstreamPool {
         outcome
     }
 
-    /// 脱敏上游请求错误并按传输断连情况驱逐失效实例
+    /// Redacts an upstream service error and evicts the instance on transport disconnect.
     fn handle_request_service_error(
         &self,
         key: &InstanceKey,
@@ -1110,7 +1109,7 @@ impl SharedUpstreamPool {
                 key,
                 instance.instance_id,
                 "exited",
-                "上游连接或进程在调用期间断开",
+                "upstream connection or process disconnected during call",
             );
         } else if matches!(
             err,
@@ -1150,7 +1149,7 @@ impl SharedUpstreamPool {
                     );
                     UpstreamCallOutcome::Result(result)
                 }
-                _ => UpstreamCallOutcome::Failed("上游返回了非预期工具调用响应类型".into()),
+                _ => UpstreamCallOutcome::Failed("unexpected tool call response type".into()),
             },
             UpstreamRawOutcome::Failed(err_text) => UpstreamCallOutcome::Failed(err_text),
             UpstreamRawOutcome::Cancelled => UpstreamCallOutcome::Cancelled,
@@ -1158,7 +1157,7 @@ impl SharedUpstreamPool {
         }
     }
 
-    /// 透传资源读取请求，共用进度路由、取消与空闲超时机制
+    /// Forwards a resource read request sharing progress routing, cancellation, and idle timeout.
     pub async fn read_resource(
         &self,
         target: PeerForwardTarget<'_>,
@@ -1168,18 +1167,18 @@ impl SharedUpstreamPool {
         match self.send_upstream_request(target, req).await {
             UpstreamRawOutcome::Response(resp, _) => match *resp {
                 ServerResult::ReadResourceResult(res) => Ok(res),
-                _ => Err("上游返回了非预期资源响应类型".into()),
+                _ => Err("upstream returned unexpected resource response type".into()),
             },
             UpstreamRawOutcome::Failed(err_text) => Err(err_text),
             UpstreamRawOutcome::Cancelled => Err("request cancelled".into()),
             UpstreamRawOutcome::TimedOut(timeout) => Err(format!(
-                "UPSTREAM_TIMEOUT: 上游在 {}ms 内未返回结果或进度",
+                "UPSTREAM_TIMEOUT: upstream returned no result or progress within {}ms",
                 timeout.as_millis()
             )),
         }
     }
 
-    /// 透传提示词读取请求，共用进度路由、取消与空闲超时机制
+    /// Forwards a prompt get request sharing progress routing, cancellation, and idle timeout.
     pub async fn get_prompt(
         &self,
         target: PeerForwardTarget<'_>,
@@ -1189,12 +1188,12 @@ impl SharedUpstreamPool {
         match self.send_upstream_request(target, req).await {
             UpstreamRawOutcome::Response(resp, _) => match *resp {
                 ServerResult::GetPromptResult(res) => Ok(res),
-                _ => Err("上游返回了非预期提示词响应类型".into()),
+                _ => Err("upstream returned unexpected prompt response type".into()),
             },
             UpstreamRawOutcome::Failed(err_text) => Err(err_text),
             UpstreamRawOutcome::Cancelled => Err("request cancelled".into()),
             UpstreamRawOutcome::TimedOut(timeout) => Err(format!(
-                "UPSTREAM_TIMEOUT: 上游在 {}ms 内未返回结果或进度",
+                "UPSTREAM_TIMEOUT: upstream returned no result or progress within {}ms",
                 timeout.as_millis()
             )),
         }
@@ -1224,7 +1223,7 @@ impl SharedUpstreamPool {
             {
                 return Ok(existing);
             }
-            // 托管宿主已休眠或重启时先移除旧客户端连接
+            // Drop stale client connection when the managed host slept or restarted
             let _ = self.shared.instances.lock().remove(key);
             existing.stop();
         }
@@ -1279,7 +1278,7 @@ impl SharedUpstreamPool {
             && let Err(err) = fs::create_dir_all(&service_data_dir_path)
         {
             let err_msg = redact_error_text(&format!(
-                "创建服务隔离数据目录失败 `{}`: {err}",
+                "failed to create service data directory `{}`: {err}",
                 service_data_dir_path.display()
             ));
             let catalog_fp = def.catalog_fingerprint(fp_root);
@@ -1355,11 +1354,11 @@ impl SharedUpstreamPool {
             Err(_) => {
                 let msg = match expanded.transport {
                     TransportKind::Stdio => format!(
-                        "上游 `{upstream_name}` 启动超时（>{}s）",
+                        "upstream `{upstream_name}` startup timed out (>{}s)",
                         expanded.startup_timeout_sec
                     ),
                     TransportKind::Http | TransportKind::Sse => format!(
-                        "上游 `{upstream_name}` 连接超时（>{}s）",
+                        "upstream `{upstream_name}` connection timed out (>{}s)",
                         expanded.startup_timeout_sec
                     ),
                 };
@@ -1432,8 +1431,8 @@ impl SharedUpstreamPool {
         tokio::spawn(async move {
             let quit = service.waiting().await;
             let detail = match quit {
-                Ok(reason) => format!("上游连接退出: {reason:?}"),
-                Err(join_err) => format!("上游任务异常终止: {join_err}"),
+                Ok(reason) => format!("upstream connection exited: {reason:?}"),
+                Err(join_err) => format!("upstream task aborted: {join_err}"),
             };
             handle_watched_instance_exit(
                 &shared_refs,
@@ -1489,7 +1488,7 @@ impl SharedUpstreamPool {
                 };
                 if let Err(err) = store.upsert_catalog(&entry) {
                     tracing::warn!(
-                        "写入上游目录缓存失败: scope={}, upstream={}, err={err}",
+                        "failed to write upstream catalog cache: scope={}, upstream={}, err={err}",
                         def_in,
                         up_name
                     );
@@ -1520,7 +1519,7 @@ impl SharedUpstreamPool {
         Some(inst)
     }
 
-    /// 剔除异常实例并记录状态
+    /// Evicts an unhealthy instance and records its failure state.
     fn evict_instance(&self, key: &InstanceKey, instance_id: u64, kind: &str, reason: &str) {
         let removed = remove_instance_if_id(&self.shared.instances, key, instance_id);
         if let Some(inst) = removed {
@@ -1537,7 +1536,7 @@ impl SharedUpstreamPool {
         }
     }
 
-    /// 清理未持有的串行启动锁
+    /// Prunes unheld singleflight startup locks matching the predicate.
     fn prune_idle_flight_locks<F>(&self, should_remove: F)
     where
         F: Fn(&InstanceKey) -> bool,
@@ -1566,7 +1565,7 @@ impl SharedUpstreamPool {
         self.prune_idle_flight_locks(|k| k.session_id() == Some(session_id));
     }
 
-    /// 按展示键停止运行中的客户端实例或托管宿主进程/容器
+    /// Stops a running client instance or managed host process/container by display key.
     pub async fn stop_by_display_key_async(&self, display_key: &str) -> ZevanResult<()> {
         if let Some(rest) = display_key.strip_prefix("managed:")
             && let Some((scope, name)) = rest.split_once(':')
@@ -1577,7 +1576,7 @@ impl SharedUpstreamPool {
                 return Ok(());
             }
             return Err(ZevanError::NotFound(format!(
-                "托管实例 `{display_key}` 不在运行中"
+                "managed instance `{display_key}` is not running"
             )));
         }
         self.stop_by_display_key(display_key)
@@ -1591,17 +1590,17 @@ impl SharedUpstreamPool {
         };
         let Some(inst) = removed else {
             return Err(ZevanError::NotFound(format!(
-                "实例 `{display_key}` 不在运行中"
+                "instance `{display_key}` is not running"
             )));
         };
         inst.stop();
         Ok(())
     }
 
-    /// 同步最新配置快照到运行实例池与本轮验活态
-    /// - 停止已删除、已停用或 `runtime_fingerprint` 变更的运行中实例
-    /// - 清理已删除、已停用或 `catalog_fingerprint` 变更的上游验活态
-    ///   仅改工具过滤或显示名时保留既有验活态
+    /// Reconciles running instances and in-memory liveness against the latest config snapshot.
+    /// - Stops instances that were removed, disabled, or changed `runtime_fingerprint`.
+    /// - Clears liveness for upstreams removed, disabled, or with changed `catalog_fingerprint`.
+    ///   Preserves existing liveness when only tool filters or display names changed.
     pub fn reconcile_with_config(&self, valid_fps: &HashMap<(String, String), (String, String)>) {
         let mut to_stop = Vec::new();
         {
@@ -1634,7 +1633,7 @@ impl SharedUpstreamPool {
             });
     }
 
-    /// 按最新配置快照淘汰已移除服务的日志、休眠标记与空闲启动锁
+    /// Drops logs, sleep markers, and idle startup locks for removed upstreams.
     pub fn retain_configured_resources(&self, snap: &ConfigSnapshot) {
         self.service_logs
             .retain_keys(|scope, name| snap.find_upstream(scope, name).is_some());
@@ -1651,7 +1650,7 @@ impl SharedUpstreamPool {
         });
     }
 
-    /// 项目改名时停止旧实例并清理旧验活记录
+    /// Stops instances and clears liveness entries belonging to a renamed project ID.
     pub fn on_project_renamed(&self, old_project_id: &str) {
         let mut to_stop = Vec::new();
         {
@@ -1682,7 +1681,7 @@ impl SharedUpstreamPool {
         self.prune_idle_flight_locks(|k| k.project_id() == Some(old_project_id));
     }
 
-    /// 停止指定 `(scope, name)` 的所有运行中客户端连接实例
+    /// Stops all running client connection instances for `(defined_in, upstream)`.
     pub fn stop_upstream_instances(&self, defined_in: &str, upstream: &str) -> usize {
         let mut to_stop = Vec::new();
         {
@@ -1704,8 +1703,8 @@ impl SharedUpstreamPool {
         stopped
     }
 
-    /// 启动或唤醒单个上游服务（支持托管 HTTP/SSE 与 STDIO）
-    /// `share: session` 的 STDIO 服务改为一次性探活并刷新目录缓存，避免遗留不可复用的 manual 进程
+    /// Starts or wakes a single upstream service (managed HTTP/SSE or STDIO).
+    /// For `share: session` STDIO services, performs a one-shot probe to refresh the catalog without leaving an unshared process.
     pub async fn start_upstream(
         &self,
         scope: &str,
@@ -1748,12 +1747,12 @@ impl SharedUpstreamPool {
                 ProbeExecution::Completed(res) if res.ok => Ok(()),
                 ProbeExecution::Completed(res) => Err(res.error.unwrap_or_else(|| {
                     if def.is_managed() {
-                        "上游连接探活失败".into()
+                        "upstream connection probe failed".into()
                     } else {
-                        "STDIO 会话服务探活失败".into()
+                        "stdio session service probe failed".into()
                     }
                 })),
-                ProbeExecution::Cancelled => Err("启动探活已取消".into()),
+                ProbeExecution::Cancelled => Err("startup probe cancelled".into()),
             };
         }
         let key = build_instance_key(def.effective_share(), name, project_id, "manual");
@@ -1763,7 +1762,7 @@ impl SharedUpstreamPool {
         Ok(())
     }
 
-    /// 优雅休眠或停用单个上游服务
+    /// Gracefully puts a single upstream service to sleep or stops it.
     pub async fn sleep_upstream(
         &self,
         scope: &str,
@@ -1793,7 +1792,7 @@ impl SharedUpstreamPool {
         stopped_clients > 0
     }
 
-    /// 重启单个上游服务
+    /// Restarts a single upstream service.
     pub async fn restart_upstream(
         &self,
         scope: &str,
@@ -1807,7 +1806,7 @@ impl SharedUpstreamPool {
             .await
     }
 
-    /// 休眠全部运行中的 STDIO 与托管 HTTP/SSE 服务
+    /// Puts all running STDIO and managed HTTP/SSE services to sleep.
     pub async fn sleep_all_upstreams(
         &self,
         snap: &ConfigSnapshot,
@@ -1857,7 +1856,7 @@ impl SharedUpstreamPool {
         slept
     }
 
-    /// 按单服务休眠策略回收空闲实例与托管宿主
+    /// Reaps idle pooled instances and managed hosts according to per-service sleep policies.
     pub async fn reap_idle_with_policy(
         &self,
         snap: &ConfigSnapshot,
@@ -1956,7 +1955,7 @@ impl SharedUpstreamPool {
             .await;
     }
 
-    /// 采集单个服务的统一生命周期状态快照
+    /// Captures the unified lifecycle snapshot for a single service.
     #[cfg(test)]
     pub fn lifecycle_snapshot(
         &self,
@@ -2074,7 +2073,7 @@ impl SharedUpstreamPool {
         }
     }
 
-    /// 单次快照异步采集主进程及所有运行中托管/STDIO 服务内存
+    /// Asynchronously samples gateway self memory and all running managed/STDIO services in one snapshot.
     pub(crate) async fn sample_running_memory_with_self(
         &self,
     ) -> (Option<u64>, HashMap<(String, String), Option<u64>>) {
@@ -2114,7 +2113,7 @@ impl SharedUpstreamPool {
         .unwrap_or((None, HashMap::new()))
     }
 
-    /// 采集单个服务的统一生命周期快照并同步派生对外展示状态
+    /// Captures the lifecycle snapshot and derives the display status for a single service.
     pub fn lifecycle_snapshot_and_status(
         &self,
         scope: &str,
@@ -2157,7 +2156,7 @@ impl SharedUpstreamPool {
         (lifecycle, status)
     }
 
-    /// 综合生命周期与历史契约计算上游对外展示状态
+    /// Derives the external display status combining lifecycle state and legacy liveness semantics.
     pub fn resolve_display_status(
         &self,
         scope: &str,
@@ -2189,7 +2188,7 @@ impl SharedUpstreamPool {
         resolve_upstream_status(def.enabled, running_count, liveness.as_ref(), has_catalog)
     }
 
-    /// 优雅停止全部上游实例与受托管进程容器
+    /// Gracefully stops all pooled upstream instances and managed processes/containers.
     pub async fn stop_all_graceful(&self) {
         self.stop_all();
         self.managed_runtime.stop_all_async().await;
@@ -2326,8 +2325,8 @@ impl SharedUpstreamPool {
             .collect()
     }
 
-    /// 校验序号与运行实例后写回后台异步探测结果
-    /// 探测期间已有新状态或运行实例时跳过写回
+    /// Writes back a background probe result after checking sequence numbers and live instances.
+    /// Skips writing if newer liveness state or a running instance appeared during the probe.
     pub fn apply_startup_probe_outcome(
         &self,
         defined_in: &str,
@@ -2369,7 +2368,7 @@ impl SharedUpstreamPool {
                             .error
                             .as_deref()
                             .map(redact_error_text)
-                            .unwrap_or_else(|| "连接探测失败".to_string()),
+                            .unwrap_or_else(|| "connection probe failed".to_string()),
                         stderr_tail: result.stderr_tail.clone(),
                     },
                     fingerprint: Some(catalog_fp.to_string()),
@@ -2440,7 +2439,7 @@ pub(crate) fn build_instance_key(
     }
 }
 
-/// 比对规范化后的工具清单与说明是否相对缓存发生真实变化
+/// Checks whether normalized tool definitions or instructions actually differ from the cached catalog.
 fn catalog_entry_differs(
     existing: &CatalogEntry,
     canonical_tools: &[Tool],
@@ -2475,7 +2474,7 @@ mod tests {
         );
         pool.record_verified("proj-x", "svc-c", "cat_fp_c");
 
-        // 构造指纹不变、URL 变更及停用三类上游样例
+        // Build three upstream samples: unchanged fingerprint, changed URL, and disabled
         let mut valid_fps = HashMap::new();
         valid_fps.insert(
             ("global".to_string(), "svc-a".to_string()),
@@ -2494,7 +2493,7 @@ mod tests {
         assert!(pool.get_liveness("global", "svc-b").is_none());
         assert!(pool.get_liveness("proj-x", "svc-c").is_none());
 
-        // 过期失败不覆盖新手动验活，同秒后发探测生效
+        // Stale failure must not overwrite newer manual verification while later probes in the same second apply
         let stale_seq = 0;
         let failed_res = TestConnectionResult {
             ok: false,
@@ -2523,7 +2522,7 @@ mod tests {
         ));
     }
 
-    /// 校验旧实例退出不误删同键新实例
+    /// Verifies a lagging exit watcher for an old instance does not evict a newer instance under the same key.
     #[tokio::test]
     async fn watcher_exit_of_stale_instance_preserves_newer_instance_for_same_key() {
         use rmcp::{ServerHandler, ServiceExt, model::ServerCapabilities};
@@ -2543,7 +2542,7 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded_channel();
         let pool = SharedUpstreamPool::new(paths, store, tx);
 
-        // 构造内存模拟上游实例
+        // Build in-memory mock upstream instances
         let mut servers = Vec::new();
         let mut clients = Vec::new();
         let mut managed_pair = Vec::new();
@@ -2580,7 +2579,7 @@ mod tests {
             managed_pair.push(inst);
         }
 
-        // 依次写入同键新旧实例
+        // Insert old then newer instance under the same key
         {
             let mut map = pool.shared.instances.lock();
             map.insert(key.clone(), managed_pair[0].clone());
@@ -2588,7 +2587,7 @@ mod tests {
         }
         pool.record_verified("global", "slow-stdio", "cat_fp");
 
-        // 模拟旧实例监视器滞后退出
+        // Simulate lagging exit watcher firing for the old instance
         handle_watched_instance_exit(
             &pool.shared,
             WatchExitContext {
@@ -2604,7 +2603,7 @@ mod tests {
         );
         pool.evict_instance(&key, 1, "exited", "旧实例调用失败");
 
-        // 校验新实例与健康态保留
+        // Verify newer instance and healthy state remain intact
         {
             let map = pool.shared.instances.lock();
             let current = map.get(&key).expect("new instance must remain");
@@ -2615,7 +2614,7 @@ mod tests {
             Some(UpstreamLiveness::Verified { .. })
         ));
 
-        // 触发当前实例退出并校验清理
+        // Trigger exit for the current instance and verify eviction
         handle_watched_instance_exit(
             &pool.shared,
             WatchExitContext {
@@ -2643,7 +2642,7 @@ mod tests {
         }
     }
 
-    /// 校验上游失败回传与状态记录脱敏网址凭据
+    /// Verifies upstream call and probe failures redact URL credentials in errors and liveness records.
     #[tokio::test]
     async fn call_tool_and_probe_redacts_url_credentials_in_errors_and_liveness() {
         let dir = tempfile::tempdir().unwrap();
@@ -2653,7 +2652,7 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded_channel();
         let pool = SharedUpstreamPool::new(paths, store, tx);
 
-        // 启动立即断连测试监听
+        // Bind a test listener that closes connections immediately
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let drop_port = listener.local_addr().unwrap().port();
         let drop_ct = CancellationToken::new();
@@ -2722,7 +2721,7 @@ mod tests {
             );
         }
 
-        // 同步校验 SSE 传输失败脱敏
+        // Also verify credential redaction on SSE transport failures
         let mut sse_def = def.clone();
         sse_def.transport = TransportKind::Sse;
         let sse_exec = pool
@@ -2759,7 +2758,7 @@ mod tests {
         let _ = drop_srv.await;
     }
 
-    /// 校验冷启动目录比对在规范化后不会因非字典序 inputSchema 键序误判为变更
+    /// Verifies cold-start catalog comparison ignores non-lexicographic `inputSchema` key ordering.
     #[test]
     fn catalog_entry_differs_ignores_non_lexicographic_input_schema_key_order() {
         let mut raw_schema = serde_json::Map::new();

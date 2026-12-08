@@ -1,4 +1,5 @@
 import { CopyButton } from '@/components/motion/copy-button';
+import { useI18n } from '@/lib/i18n';
 import {
   type RedactedTextSegment as CodeTextSegment,
   REDACTED_MARKER,
@@ -19,17 +20,19 @@ interface CodeSnippetProps {
   maxHeightClassName?: string;
 }
 
-/** 渲染带复制原文与可选脱敏琥珀微标的代码面板 */
+/** Renders a copyable code block with optional redacted-marker highlights. */
 export function CodeSnippet({
   title,
   language,
   code,
-  copyNotice = '已复制配置代码',
+  copyNotice,
   highlightRedacted = false,
   className,
   maxHeightClassName = 'max-h-64',
 }: CodeSnippetProps) {
+  const { t } = useI18n();
   const segments = highlightRedacted ? splitRedactedSegments(code) : null;
+  const resolvedCopyNotice = copyNotice ?? t('common.copyConfigCode');
 
   return (
     <div
@@ -52,8 +55,8 @@ export function CodeSnippet({
         <CopyButton
           value={code}
           showLabel
-          labels={{ copy: '复制', copied: '已复制' }}
-          onCopy={() => appToast.success(copyNotice)}
+          labels={{ copy: t('common.copy'), copied: t('common.copied') }}
+          onCopy={() => appToast.success(resolvedCopyNotice)}
           className="h-6 shrink-0 rounded-[6px] px-1.5 text-[0.6875rem] border-border"
         />
       </div>
@@ -68,14 +71,14 @@ export function CodeSnippet({
             ? segments.map((seg, idx) =>
                 seg.redacted ? (
                   <span
-                    // biome-ignore lint/suspicious/noArrayIndexKey: 静态顺序切片渲染
+                    // biome-ignore lint/suspicious/noArrayIndexKey: static sequential slice rendering
                     key={`redact-${idx}`}
                     className="inline-block rounded-[4px] border border-amber-500/35 bg-amber-500/12 px-1.5 py-[0.5px] font-semibold text-amber-700 dark:border-amber-400/35 dark:bg-amber-400/14 dark:text-amber-300"
                   >
                     {seg.text}
                   </span>
                 ) : (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: 静态顺序切片渲染
+                  // biome-ignore lint/suspicious/noArrayIndexKey: static sequential slice rendering
                   <span key={`txt-${idx}`}>{seg.text}</span>
                 ),
               )

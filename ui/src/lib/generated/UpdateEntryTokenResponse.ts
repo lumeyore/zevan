@@ -2,6 +2,6 @@
 import type { UpdatedEntryTokenItem } from "./UpdatedEntryTokenItem";
 
 /**
- * 更新入口令牌响应
+ * Response for updating an entry token.
  */
 export type UpdateEntryTokenResponse = { ok: boolean, revision: string, item: UpdatedEntryTokenItem, };

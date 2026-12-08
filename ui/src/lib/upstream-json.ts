@@ -2,79 +2,107 @@ import type {
   DockerManagedMode,
   ManagedRuntimeKind,
   ManagedUpstreamConfig,
+  ResolvedLanguage,
   SleepPolicy,
   TransportKind,
   UpstreamDef,
 } from '@/lib/api';
 import { kvToLines, normalizeVisibilityClientList } from '@/lib/format';
+import { translateForLocale } from '@/lib/locale-store';
+import {
+  DEFAULT_UPSTREAM_ICON_ID,
+  detectWrapperTable,
+  isPlainObject,
+  looksLikeBareServiceObject,
+  normalizeUpstreamIconValue,
+  parseOptionalBoolean,
+  parseOptionalEnum,
+  parseOptionalInt,
+  parseOptionalTrimmedString,
+  parseStringArray,
+  parseStringMap,
+  replaceObjectKey,
+  stripJsonCommentsAndTrailingCommas,
+  suggestUpstreamSlug,
+  validateUpstreamIconSlug,
+  validateUpstreamSlug,
+} from '@/lib/upstream-json-validate';
+
+export {
+  DEFAULT_UPSTREAM_ICON_ID,
+  normalizeUpstreamIconValue,
+  suggestUpstreamSlug,
+  validateUpstreamIconSlug,
+  validateUpstreamSlug,
+};
 
 export interface UpstreamFormDraft {
-  // 显示标题
+  // Display title
   title: string;
-  // 用途说明
+  // Purpose note
   description: string;
-  // 自定义图标标识
+  // Custom icon identifier
   icon: string;
-  // 传输协议
+  // Transport protocol
   transport: TransportKind;
-  // 复用范围
+  // Reuse scope
   share: string;
-  // 启动超时秒数
+  // Startup timeout in seconds
   startupTimeoutSec: string;
-  // 启用状态
+  // Enabled state
   enabled: boolean;
-  // 启动命令
+  // Startup command
   command: string;
-  // 工作目录
+  // Working directory
   cwd: string;
-  // 命令参数文本
+  // Command arguments text
   argsText: string;
-  // 环境变量文本
+  // Environment variables text
   envText: string;
-  // 远程服务地址
+  // Remote service URL
   url: string;
-  // 请求头文本
+  // Request headers text
   headersText: string;
-  // 工具白名单文本
+  // Tool allowlist text
   allowCsv: string;
-  // 工具黑名单文本
+  // Tool denylist text
   denyCsv: string;
-  // 客户端可见白名单
+  // Client visibility allowlist
   agentsOnly: string[];
-  // 休眠策略
+  // Idle sleep policy
   sleepPolicy?: SleepPolicy;
-  // 空闲自动休眠秒数
+  // Idle auto-sleep timeout in seconds
   idleSleepSec?: number;
-  // 托管运行配置
+  // Managed runtime configuration
   managed?: ManagedUpstreamConfig;
 }
 
 export interface ParsedServiceCandidate {
-  // 原始名称
+  // Raw service name
   rawName: string | null;
-  // 规整名称
+  // Normalized service name
   suggestedName: string | null;
-  // 表单草稿值
+  // Form draft values
   draft: UpstreamFormDraft;
-  // 字段级校验错误
+  // Field-level validation error
   fieldError: string | null;
 }
 
 export interface FormatUpstreamJsonOnPasteOptions {
-  // 优先覆盖的服务名称
+  // Preferred override service name
   overrideName?: string | null;
-  // 多服务中已选中的键名
+  // Selected key in multi-service JSON
   selectedCandidate?: string | null;
 }
 
 export interface FormattedUpstreamJsonPasteResult {
-  // 写回输入框的文本
+  // Text written back to editor input
   text: string;
-  // 是否已格式化
+  // Whether JSON text was formatted
   formatted: boolean;
-  // 解析结果
+  // Parsed result
   parsed: ParsedUpstreamJsonResult;
-  // 最终解析出的服务名称
+  // Final resolved service name
   resolvedName: string | null;
 }
 
@@ -91,240 +119,7 @@ export type ParsedUpstreamJsonResult =
       item: ParsedServiceCandidate;
     };
 
-export const DEFAULT_UPSTREAM_ICON_ID = 'bridge';
-
-/** 判断是否为普通键值对象 */
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-/** 校验上游服务名称格式 */
-export function validateUpstreamSlug(raw: string): string | null {
-  const value = raw.trim();
-  if (!value) {
-    return '请填写服务名称';
-  }
-  if (value.length > 16) {
-    return '服务名称长度须在 1 到 16 个字符之间';
-  }
-  if (value.startsWith('-') || value.endsWith('-')) {
-    return '服务名称不能以连字符开头或结尾';
-  }
-  if (!/^[a-z0-9-]+$/.test(value)) {
-    return '服务名称仅支持小写字母、数字和连字符';
-  }
-  if (value === 'zevan') {
-    return '服务名称不能使用保留名称 zevan';
-  }
-  return null;
-}
-
-/** 校验服务图标标识格式，与后端 1..=32 位小写 slug 契约一致 */
-export function validateUpstreamIconSlug(raw: unknown): string | null {
-  if (raw === undefined || raw === null) {
-    return null;
-  }
-  if (typeof raw !== 'string') {
-    return '字段 "icon" 必须为字符串';
-  }
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return null;
-  }
-  const lower = trimmed.toLowerCase();
-  if (lower === DEFAULT_UPSTREAM_ICON_ID || lower === 'protocol-bridge') {
-    return null;
-  }
-  if (trimmed.length > 32) {
-    return '字段 "icon" 长度须在 1 到 32 个字符之间';
-  }
-  if (trimmed.startsWith('-') || trimmed.endsWith('-')) {
-    return '字段 "icon" 不能以连字符开头或结尾';
-  }
-  if (!/^[a-z0-9-]+$/.test(trimmed)) {
-    return '字段 "icon" 仅支持小写字母、数字和连字符';
-  }
-  return null;
-}
-
-/** 归一化持久化服务图标标识，默认别名返回 undefined，合法 slug 予以保留 */
-export function normalizeUpstreamIconValue(icon?: string | null): string | undefined {
-  const clean = (icon || '').trim().toLowerCase();
-  if (!clean || clean === DEFAULT_UPSTREAM_ICON_ID || clean === 'protocol-bridge') {
-    return undefined;
-  }
-  if (validateUpstreamIconSlug(clean) !== null) {
-    return undefined;
-  }
-  return clean;
-}
-
-/** 将外部键名规整为合法服务名称 */
-export function suggestUpstreamSlug(raw: string): string {
-  const cleaned = raw
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 16)
-    .replace(/-+$/g, '');
-  return cleaned;
-}
-
-/** 判断对象是否直接具备单服务特征字段 */
-function looksLikeBareServiceObject(obj: Record<string, unknown>): boolean {
-  const serviceKeys = [
-    'command',
-    'url',
-    'serverUrl',
-    'httpUrl',
-    'transport',
-    'type',
-    'args',
-    'env',
-    'headers',
-    'cwd',
-  ];
-  return serviceKeys.some((k) => k in obj);
-}
-
-/** 解析键值字符串字典 */
-function parseStringMap(
-  raw: unknown,
-  fieldLabel: string,
-): { map?: Record<string, string>; error?: string } {
-  if (raw === undefined || raw === null) {
-    return { map: {} };
-  }
-  if (!isPlainObject(raw)) {
-    return { error: `字段 "${fieldLabel}" 必须为 JSON 对象` };
-  }
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(raw)) {
-    const key = k.trim();
-    if (!key) continue;
-    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
-      out[key] = String(v);
-    } else {
-      return { error: `字段 "${fieldLabel}.${key}" 的值必须为字符串` };
-    }
-  }
-  return { map: out };
-}
-
-/** 解析字符串数组字段 */
-function parseStringArray(raw: unknown, fieldLabel: string): { list?: string[]; error?: string } {
-  if (raw === undefined || raw === null) {
-    return { list: [] };
-  }
-  if (!Array.isArray(raw)) {
-    return { error: `字段 "${fieldLabel}" 必须为字符串数组` };
-  }
-  const out: string[] = [];
-  for (let i = 0; i < raw.length; i += 1) {
-    const item = raw[i];
-    if (typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean') {
-      out.push(String(item));
-    } else {
-      return { error: `字段 "${fieldLabel}[${i}]" 必须为字符串` };
-    }
-  }
-  return { list: out };
-}
-
-/** 剥离 JSON 注释与尾逗号 */
-function stripJsonCommentsAndTrailingCommas(raw: string): string {
-  let noComments = '';
-  let inString = false;
-  let i = 0;
-
-  while (i < raw.length) {
-    const ch = raw[i];
-    if (inString) {
-      noComments += ch;
-      if (ch === '\\' && i + 1 < raw.length) {
-        noComments += raw[i + 1];
-        i += 2;
-        continue;
-      }
-      if (ch === '"') {
-        inString = false;
-      }
-      i += 1;
-      continue;
-    }
-
-    if (ch === '"') {
-      inString = true;
-      noComments += ch;
-      i += 1;
-      continue;
-    }
-
-    if (ch === '/' && raw[i + 1] === '/') {
-      i += 2;
-      while (i < raw.length && raw[i] !== '\n') {
-        i += 1;
-      }
-      continue;
-    }
-
-    if (ch === '/' && raw[i + 1] === '*') {
-      i += 2;
-      while (i < raw.length && !(raw[i] === '*' && raw[i + 1] === '/')) {
-        if (raw[i] === '\n') {
-          noComments += '\n';
-        }
-        i += 1;
-      }
-      i += 2;
-      continue;
-    }
-
-    noComments += ch;
-    i += 1;
-  }
-
-  let out = '';
-  inString = false;
-  for (let idx = 0; idx < noComments.length; idx += 1) {
-    const ch = noComments[idx];
-    if (inString) {
-      out += ch;
-      if (ch === '\\' && idx + 1 < noComments.length) {
-        out += noComments[idx + 1];
-        idx += 1;
-        continue;
-      }
-      if (ch === '"') {
-        inString = false;
-      }
-      continue;
-    }
-
-    if (ch === '"') {
-      inString = true;
-      out += ch;
-      continue;
-    }
-
-    if (ch === ',') {
-      let look = idx + 1;
-      while (look < noComments.length && /\s/.test(noComments[look])) {
-        look += 1;
-      }
-      if (noComments[look] === '}' || noComments[look] === ']') {
-        continue;
-      }
-    }
-
-    out += ch;
-  }
-
-  return out;
-}
-
-/** 提取候选项对应的推荐服务名称 */
+/** Extract recommended service name from a parsed candidate */
 export function resolveCandidateServiceName(item: ParsedServiceCandidate): string | null {
   const suggested = item.suggestedName?.trim();
   if (suggested) return suggested;
@@ -332,103 +127,24 @@ export function resolveCandidateServiceName(item: ParsedServiceCandidate): strin
   return raw || null;
 }
 
-type WrapperKind = 'mcpServers' | 'context_servers' | 'servers' | 'mcp.servers' | 'mcp';
-
-/** 识别外层客户端包裹节点 */
-function detectWrapperTable(
-  parsed: Record<string, unknown>,
-): { kind: WrapperKind; table: unknown } | null {
-  if ('mcpServers' in parsed) {
-    return { kind: 'mcpServers', table: parsed.mcpServers };
-  }
-  if ('context_servers' in parsed && !looksLikeBareServiceObject(parsed)) {
-    return { kind: 'context_servers', table: parsed.context_servers };
-  }
-  if ('servers' in parsed && !looksLikeBareServiceObject(parsed)) {
-    return { kind: 'servers', table: parsed.servers };
-  }
-  if ('mcp' in parsed && isPlainObject(parsed.mcp) && !looksLikeBareServiceObject(parsed)) {
-    if ('servers' in parsed.mcp && !looksLikeBareServiceObject(parsed.mcp)) {
-      return { kind: 'mcp.servers', table: parsed.mcp.servers };
-    }
-    return { kind: 'mcp', table: parsed.mcp };
-  }
-  return null;
+function createLocaleTranslator(locale?: ResolvedLanguage) {
+  return (
+    key: Parameters<typeof translateForLocale>[0],
+    params?: Record<string, string | number>,
+  ) => translateForLocale(key, params, locale);
 }
 
-/** 按原键序替换对象中的单个键名 */
-function replaceObjectKey(
-  obj: Record<string, unknown>,
-  oldKey: string,
-  newKey: string,
-): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(obj)) {
-    out[k === oldKey ? newKey : k] = v;
-  }
-  return out;
-}
-
-/** 校验可选字符串字段并返回去首尾空白的非空值 */
-function parseOptionalTrimmedString(
-  val: unknown,
-  field: string,
-): { value?: string; error?: string } {
-  if (val === undefined || val === null) return {};
-  if (typeof val !== 'string') {
-    return { error: `字段 "${field}" 必须为字符串` };
-  }
-  const trimmed = val.trim();
-  return trimmed ? { value: trimmed } : {};
-}
-
-/** 校验可选布尔字段 */
-function parseOptionalBoolean(val: unknown, field: string): { value?: boolean; error?: string } {
-  if (val === undefined || val === null) return {};
-  if (typeof val !== 'boolean') {
-    return { error: `字段 "${field}" 必须为布尔值` };
-  }
-  return { value: val };
-}
-
-/** 校验可选有限数值字段并按最小下限取整 */
-function parseOptionalInt(
-  val: unknown,
-  field: string,
-  min: 0 | 1,
-): { value?: number; error?: string } {
-  if (val === undefined || val === null) return {};
-  if (typeof val !== 'number' || !Number.isFinite(val) || (min === 1 ? val <= 0 : val < 0)) {
-    return {
-      error: min === 1 ? `字段 "${field}" 必须为大于 0 的数字` : `字段 "${field}" 必须为非负数字`,
-    };
-  }
-  return { value: Math.max(min, Math.round(val)) };
-}
-
-/** 校验可选枚举字符串字段 */
-function parseOptionalEnum<T extends string>(
-  val: unknown,
-  field: string,
-  allowed: readonly T[],
-  hint: string,
-): { value?: T; error?: string } {
-  if (val === undefined || val === null) return {};
-  if (typeof val !== 'string') {
-    return { error: `字段 "${field}" 必须为字符串，支持 ${hint}` };
-  }
-  const clean = val.trim().toLowerCase() as T;
-  if (allowed.includes(clean)) {
-    return { value: clean };
-  }
-  return { error: `字段 "${field}" 取值无效 "${val}"，支持 ${hint}` };
-}
-
-/** 解析单个服务配置对象为表单草稿 */
+/** Parse a single service config object into a form draft */
 function parseServiceEntryObject(
   rawName: string | null,
   obj: Record<string, unknown>,
+  locale?: ResolvedLanguage,
 ): ParsedServiceCandidate {
+  const tr = createLocaleTranslator(locale);
+  const strField = (val: unknown, field: string) => parseOptionalTrimmedString(val, field, locale);
+  const arrField = (val: unknown, field: string) => parseStringArray(val, field, locale);
+  const intField = (val: unknown, field: string, min: 0 | 1) =>
+    parseOptionalInt(val, field, min, locale);
   const suggested = rawName ? suggestUpstreamSlug(rawName) || null : null;
   const fail = (fieldError: string): ParsedServiceCandidate => ({
     rawName,
@@ -466,38 +182,38 @@ function parseServiceEntryObject(
     } else if (rawType === 'sse') {
       transport = 'sse';
     } else {
-      return fail(`不支持的传输类型 "${rawType}"，仅支持 stdio、http 或 sse`);
+      return fail(tr('upstreamsForm.json.unsupportedTransport', { type: rawType }));
     }
   } else if (rawCommand && !rawUrl) {
     transport = 'stdio';
   } else if (rawUrl && !rawCommand) {
     transport = rawUrl.replace(/\/+$/, '').toLowerCase().endsWith('/sse') ? 'sse' : 'http';
   } else if (rawCommand && rawUrl) {
-    return fail('配置不能同时包含 command 与 url，请明确单一传输方式');
+    return fail(tr('upstreamsForm.json.bothCommandAndUrl'));
   } else {
-    return fail('缺少必填字段：STDIO 服务需填写 command，HTTP/SSE 服务需填写 url');
+    return fail(tr('upstreamsForm.json.missingEndpoint'));
   }
 
   if (obj.command !== undefined && typeof obj.command !== 'string') {
-    return fail('字段 "command" 必须为字符串');
+    return fail(tr('upstreamsForm.json.fieldMustBeString', { field: 'command' }));
   }
   if (rawUrlVal !== undefined && typeof rawUrlVal !== 'string') {
-    return fail('字段 "url" 必须为字符串');
+    return fail(tr('upstreamsForm.json.fieldMustBeString', { field: 'url' }));
   }
 
-  const argsParsed = parseStringArray(obj.args, 'args');
+  const argsParsed = parseStringArray(obj.args, 'args', locale);
   if (argsParsed.error) return fail(argsParsed.error);
 
-  const envParsed = parseStringMap(obj.env, 'env');
+  const envParsed = parseStringMap(obj.env, 'env', locale);
   if (envParsed.error) return fail(envParsed.error);
 
   const headersSource =
     obj.headers ?? obj.httpHeaders ?? obj.http_headers ?? nestedTransport?.headers;
-  const headersParsed = parseStringMap(headersSource, 'headers');
+  const headersParsed = parseStringMap(headersSource, 'headers', locale);
   if (headersParsed.error) return fail(headersParsed.error);
 
   if (obj.cwd !== undefined && typeof obj.cwd !== 'string') {
-    return fail('字段 "cwd" 必须为字符串');
+    return fail(tr('upstreamsForm.json.fieldMustBeString', { field: 'cwd' }));
   }
 
   let share = '__default__';
@@ -506,7 +222,7 @@ function parseServiceEntryObject(
     if (s === 'session' || s === 'project' || s === 'global') {
       share = s;
     } else if (s !== 'auto' && s !== '__default__') {
-      return fail(`字段 "share" 取值无效 "${obj.share}"，支持 session、project 或 global`);
+      return fail(tr('upstreamsForm.json.invalidShare', { value: obj.share }));
     }
   }
 
@@ -514,13 +230,13 @@ function parseServiceEntryObject(
   if (obj.startupTimeoutSec !== undefined && obj.startupTimeoutSec !== null) {
     const sec = Number(obj.startupTimeoutSec);
     if (!Number.isFinite(sec) || sec <= 0) {
-      return fail('超时时间必须为大于 0 的数字');
+      return fail(tr('upstreamsForm.json.timeoutMustBePositive'));
     }
     startupTimeoutSec = String(Math.max(1, Math.round(sec)));
   } else if (obj.timeout !== undefined && obj.timeout !== null) {
     const ms = Number(obj.timeout);
     if (!Number.isFinite(ms) || ms <= 0) {
-      return fail('超时时间必须为大于 0 的数字');
+      return fail(tr('upstreamsForm.json.timeoutMustBePositive'));
     }
     startupTimeoutSec = String(Math.max(1, Math.round(ms / 1000)));
   }
@@ -531,11 +247,11 @@ function parseServiceEntryObject(
   let denyCsv = '';
   if (obj.tools !== undefined) {
     if (!isPlainObject(obj.tools)) {
-      return fail('字段 "tools" 必须为包含 allow / deny 的对象');
+      return fail(tr('upstreamsForm.json.toolsMustBeObject'));
     }
-    const allowParsed = parseStringArray(obj.tools.allow, 'tools.allow');
+    const allowParsed = parseStringArray(obj.tools.allow, 'tools.allow', locale);
     if (allowParsed.error) return fail(allowParsed.error);
-    const denyParsed = parseStringArray(obj.tools.deny, 'tools.deny');
+    const denyParsed = parseStringArray(obj.tools.deny, 'tools.deny', locale);
     if (denyParsed.error) return fail(denyParsed.error);
     allowCsv = (allowParsed.list || []).join(', ');
     denyCsv = (denyParsed.list || []).join(', ');
@@ -544,14 +260,14 @@ function parseServiceEntryObject(
   let agentsOnly: string[] = [];
   if (obj.agents !== undefined && obj.agents !== null) {
     if (!isPlainObject(obj.agents)) {
-      return fail('字段 "agents" 必须为包含 only 数组的对象');
+      return fail(tr('upstreamsForm.json.agentsMustBeObject'));
     }
-    const onlyParsed = parseStringArray(obj.agents.only, 'agents.only');
+    const onlyParsed = parseStringArray(obj.agents.only, 'agents.only', locale);
     if (onlyParsed.error) return fail(onlyParsed.error);
     agentsOnly = normalizeVisibilityClientList(onlyParsed.list);
   }
 
-  const iconErr = validateUpstreamIconSlug(obj.icon);
+  const iconErr = validateUpstreamIconSlug(obj.icon, locale);
   if (iconErr) return fail(iconErr);
 
   const explicitTitle = typeof obj.title === 'string' ? obj.title.trim() : '';
@@ -563,98 +279,89 @@ function parseServiceEntryObject(
     obj.sleepPolicy,
     'sleepPolicy',
     ['on_demand', 'always_on', 'manual'],
-    'on_demand、always_on 或 manual',
+    tr('upstreamsForm.json.sleepPolicyHint'),
+    locale,
   );
   if (sleepPolicyParsed.error) return fail(sleepPolicyParsed.error);
   const sleepPolicy = sleepPolicyParsed.value;
 
-  const idleSleepParsed = parseOptionalInt(obj.idleSleepSec, 'idleSleepSec', 0);
+  const idleSleepParsed = intField(obj.idleSleepSec, 'idleSleepSec', 0);
   if (idleSleepParsed.error) return fail(idleSleepParsed.error);
   const idleSleepSec = idleSleepParsed.value;
 
   let managed: ManagedUpstreamConfig | undefined;
   if (obj.managed !== undefined && obj.managed !== null) {
     if (!isPlainObject(obj.managed)) {
-      return fail('字段 "managed" 必须为 JSON 对象');
+      return fail(tr('upstreamsForm.json.fieldMustBeObject', { field: 'managed' }));
     }
     const m = obj.managed;
     if (m.enabled !== undefined && typeof m.enabled !== 'boolean') {
-      return fail('字段 "managed.enabled" 必须为布尔值');
+      return fail(tr('upstreamsForm.json.fieldMustBeBoolean', { field: 'managed.enabled' }));
     }
     const runtimeParsed = parseOptionalEnum<ManagedRuntimeKind>(
       m.runtime,
       'managed.runtime',
       ['binary', 'python', 'node', 'docker'],
-      'binary、python、node 或 docker',
+      tr('upstreamsForm.json.managedRuntimeHint'),
+      locale,
     );
     if (runtimeParsed.error) return fail(runtimeParsed.error);
     const runtime: ManagedRuntimeKind = runtimeParsed.value ?? 'binary';
 
-    const mCommand = parseOptionalTrimmedString(m.command, 'managed.command');
+    const mCommand = strField(m.command, 'managed.command');
     if (mCommand.error) return fail(mCommand.error);
-    const mCwd = parseOptionalTrimmedString(m.cwd, 'managed.cwd');
+    const mCwd = strField(m.cwd, 'managed.cwd');
     if (mCwd.error) return fail(mCwd.error);
-    const mReadyUrl = parseOptionalTrimmedString(m.readyUrl, 'managed.readyUrl');
+    const mReadyUrl = strField(m.readyUrl, 'managed.readyUrl');
     if (mReadyUrl.error) return fail(mReadyUrl.error);
 
-    const mArgsParsed = parseStringArray(m.args, 'managed.args');
+    const mArgsParsed = arrField(m.args, 'managed.args');
     if (mArgsParsed.error) return fail(mArgsParsed.error);
-    const mEnvParsed = parseStringMap(m.env, 'managed.env');
+    const mEnvParsed = parseStringMap(m.env, 'managed.env', locale);
     if (mEnvParsed.error) return fail(mEnvParsed.error);
 
-    const startTimeoutParsed = parseOptionalInt(m.startTimeoutSec, 'managed.startTimeoutSec', 1);
+    const startTimeoutParsed = intField(m.startTimeoutSec, 'managed.startTimeoutSec', 1);
     if (startTimeoutParsed.error) return fail(startTimeoutParsed.error);
-    const stopGraceParsed = parseOptionalInt(m.stopGraceSec, 'managed.stopGraceSec', 1);
+    const stopGraceParsed = intField(m.stopGraceSec, 'managed.stopGraceSec', 1);
     if (stopGraceParsed.error) return fail(stopGraceParsed.error);
-    const autoRestartParsed = parseOptionalBoolean(m.autoRestart, 'managed.autoRestart');
+    const autoRestartParsed = parseOptionalBoolean(m.autoRestart, 'managed.autoRestart', locale);
     if (autoRestartParsed.error) return fail(autoRestartParsed.error);
-    const maxRestartsParsed = parseOptionalInt(m.maxRestarts, 'managed.maxRestarts', 0);
+    const maxRestartsParsed = intField(m.maxRestarts, 'managed.maxRestarts', 0);
     if (maxRestartsParsed.error) return fail(maxRestartsParsed.error);
 
     let docker: ManagedUpstreamConfig['docker'];
     if (m.docker !== undefined && m.docker !== null) {
       if (!isPlainObject(m.docker)) {
-        return fail('字段 "managed.docker" 必须为 JSON 对象');
+        return fail(tr('upstreamsForm.json.fieldMustBeObject', { field: 'managed.docker' }));
       }
       const dm = m.docker;
       const dModeParsed = parseOptionalEnum<DockerManagedMode>(
         dm.mode,
         'managed.docker.mode',
         ['managed', 'attach', 'compose'],
-        'managed、attach 或 compose',
+        tr('upstreamsForm.json.dockerModeHint'),
+        locale,
       );
       if (dModeParsed.error) return fail(dModeParsed.error);
-      const dContainer = parseOptionalTrimmedString(
-        dm.containerName,
-        'managed.docker.containerName',
-      );
+      const dContainer = strField(dm.containerName, 'managed.docker.containerName');
       if (dContainer.error) return fail(dContainer.error);
-      const dImage = parseOptionalTrimmedString(dm.image, 'managed.docker.image');
+      const dImage = strField(dm.image, 'managed.docker.image');
       if (dImage.error) return fail(dImage.error);
-      const dNetwork = parseOptionalTrimmedString(dm.networkMode, 'managed.docker.networkMode');
+      const dNetwork = strField(dm.networkMode, 'managed.docker.networkMode');
       if (dNetwork.error) return fail(dNetwork.error);
-      const dPortsParsed = parseStringArray(dm.ports, 'managed.docker.ports');
+      const dPortsParsed = arrField(dm.ports, 'managed.docker.ports');
       if (dPortsParsed.error) return fail(dPortsParsed.error);
-      const dVolumesParsed = parseStringArray(dm.volumes, 'managed.docker.volumes');
+      const dVolumesParsed = arrField(dm.volumes, 'managed.docker.volumes');
       if (dVolumesParsed.error) return fail(dVolumesParsed.error);
-      const dExtraArgsParsed = parseStringArray(dm.extraArgs, 'managed.docker.extraArgs');
+      const dExtraArgsParsed = arrField(dm.extraArgs, 'managed.docker.extraArgs');
       if (dExtraArgsParsed.error) return fail(dExtraArgsParsed.error);
-      const dComposeFiles = parseStringArray(dm.composeFiles, 'managed.docker.composeFiles');
+      const dComposeFiles = arrField(dm.composeFiles, 'managed.docker.composeFiles');
       if (dComposeFiles.error) return fail(dComposeFiles.error);
-      const dComposeProject = parseOptionalTrimmedString(
-        dm.composeProject,
-        'managed.docker.composeProject',
-      );
+      const dComposeProject = strField(dm.composeProject, 'managed.docker.composeProject');
       if (dComposeProject.error) return fail(dComposeProject.error);
-      const dComposeEnvFile = parseOptionalTrimmedString(
-        dm.composeEnvFile,
-        'managed.docker.composeEnvFile',
-      );
+      const dComposeEnvFile = strField(dm.composeEnvFile, 'managed.docker.composeEnvFile');
       if (dComposeEnvFile.error) return fail(dComposeEnvFile.error);
-      const dComposeServices = parseStringArray(
-        dm.composeServices,
-        'managed.docker.composeServices',
-      );
+      const dComposeServices = arrField(dm.composeServices, 'managed.docker.composeServices');
       if (dComposeServices.error) return fail(dComposeServices.error);
 
       docker = {
@@ -714,16 +421,16 @@ function parseServiceEntryObject(
 
   let fieldError: string | null = null;
   if (transport === 'stdio' && !rawCommand) {
-    fieldError = 'STDIO 服务必须提供非空 "command" 字段';
+    fieldError = tr('upstreamsForm.json.stdioNeedsCommand');
   } else if (transport !== 'stdio') {
     if (!rawUrl) {
-      fieldError = `${transport.toUpperCase()} 服务必须提供非空 "url" 字段`;
+      fieldError = tr('upstreamsForm.json.remoteNeedsUrl', { transport: transport.toUpperCase() });
     } else if (
       !rawUrl.startsWith('http://') &&
       !rawUrl.startsWith('https://') &&
       !rawUrl.startsWith('${')
     ) {
-      fieldError = '服务 "url" 必须以 http:// 或 https:// 开头';
+      fieldError = tr('upstreamsForm.json.urlSchemeError');
     }
   }
 
@@ -735,7 +442,7 @@ function parseServiceEntryObject(
   };
 }
 
-/** 创建空白表单草稿 */
+/** Create an empty form draft */
 function createEmptyDraft(): UpstreamFormDraft {
   return {
     title: '',
@@ -757,40 +464,45 @@ function createEmptyDraft(): UpstreamFormDraft {
   };
 }
 
-/** 解析单服务 JSON 并识别多服务 */
+/** Parse single-service JSON and detect multi-service bundles */
 export function parseSingleUpstreamJson(
   raw: string,
   selectedCandidate?: string | null,
+  locale?: ResolvedLanguage,
 ): ParsedUpstreamJsonResult {
+  const tr = createLocaleTranslator(locale);
   const cleaned = stripJsonCommentsAndTrailingCommas(raw).trim();
-  if (!cleaned) {
-    return { kind: 'empty' };
-  }
+  if (!cleaned) return { kind: 'empty' };
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(cleaned);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : '格式不合法';
-    return { kind: 'error', error: `JSON 语法错误：${msg}` };
+    const msg = err instanceof Error ? err.message : tr('upstreamsForm.json.invalidFormat');
+    return { kind: 'error', error: tr('upstreams.playground.jsonSyntaxError', { message: msg }) };
   }
 
   if (!isPlainObject(parsed)) {
-    return { kind: 'error', error: '根节点必须为 JSON 对象' };
+    return { kind: 'error', error: tr('upstreamsForm.json.rootMustBeObject') };
   }
 
-  // 解析客户端常见外层包裹结构
   const wrapper = detectWrapperTable(parsed);
   const wrapperLabel = wrapper?.kind ?? 'mcpServers';
   const wrapperTable = wrapper?.table;
 
   if (wrapperTable !== undefined) {
     if (!isPlainObject(wrapperTable)) {
-      return { kind: 'error', error: `"${wrapperLabel}" 字段必须为 JSON 对象` };
+      return {
+        kind: 'error',
+        error: tr('upstreamsForm.json.wrapperMustBeObject', { wrapper: wrapperLabel }),
+      };
     }
     const keys = Object.keys(wrapperTable).filter((k) => k.trim().length > 0);
     if (keys.length === 0) {
-      return { kind: 'error', error: `"${wrapperLabel}" 中未包含任何服务配置` };
+      return {
+        kind: 'error',
+        error: tr('upstreamsForm.json.wrapperEmpty', { wrapper: wrapperLabel }),
+      };
     }
     if (keys.length > 1) {
       const hitKey =
@@ -799,12 +511,12 @@ export function parseSingleUpstreamJson(
       if (hitKey) {
         const entryVal = wrapperTable[hitKey];
         selected = isPlainObject(entryVal)
-          ? parseServiceEntryObject(hitKey, entryVal)
+          ? parseServiceEntryObject(hitKey, entryVal, locale)
           : {
               rawName: hitKey,
               suggestedName: suggestUpstreamSlug(hitKey) || null,
               draft: createEmptyDraft(),
-              fieldError: `服务 "${hitKey}" 的配置值必须为 JSON 对象`,
+              fieldError: tr('upstreamsForm.json.entryMustBeObject', { key: hitKey }),
             };
       }
       return { kind: 'multi', candidates: keys, selected };
@@ -812,39 +524,34 @@ export function parseSingleUpstreamJson(
     const singleKey = keys[0];
     const singleVal = wrapperTable[singleKey];
     if (!isPlainObject(singleVal)) {
-      return { kind: 'error', error: `服务 "${singleKey}" 的配置值必须为 JSON 对象` };
+      return {
+        kind: 'error',
+        error: tr('upstreamsForm.json.entryMustBeObject', { key: singleKey }),
+      };
     }
-    return { kind: 'single', item: parseServiceEntryObject(singleKey, singleVal) };
+    return { kind: 'single', item: parseServiceEntryObject(singleKey, singleVal, locale) };
   }
 
-  // 解析顶层裸服务对象
   if (looksLikeBareServiceObject(parsed)) {
     const bareName =
       typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : null;
-    return { kind: 'single', item: parseServiceEntryObject(bareName, parsed) };
+    return { kind: 'single', item: parseServiceEntryObject(bareName, parsed, locale) };
   }
 
-  // 解析带服务名的单层对象
   const topKeys = Object.keys(parsed).filter((k) => k.trim().length > 0);
   if (topKeys.length === 0) {
-    return {
-      kind: 'error',
-      error: 'JSON 对象为空，请填写 command（STDIO）或 url（HTTP/SSE）',
-    };
+    return { kind: 'error', error: tr('upstreamsForm.json.emptyObject') };
   }
   const allValuesAreObjects = topKeys.every((k) => isPlainObject(parsed[k]));
   if (!allValuesAreObjects) {
-    return {
-      kind: 'error',
-      error: '缺少必填字段：STDIO 服务需提供 command，HTTP/SSE 服务需提供 url',
-    };
+    return { kind: 'error', error: tr('upstreamsForm.json.missingEndpointAlt') };
   }
 
   if (topKeys.length > 1) {
     const hitKey =
       selectedCandidate && topKeys.includes(selectedCandidate) ? selectedCandidate : null;
     const selected = hitKey
-      ? parseServiceEntryObject(hitKey, parsed[hitKey] as Record<string, unknown>)
+      ? parseServiceEntryObject(hitKey, parsed[hitKey] as Record<string, unknown>, locale)
       : null;
     return { kind: 'multi', candidates: topKeys, selected };
   }
@@ -852,11 +559,11 @@ export function parseSingleUpstreamJson(
   const onlyKey = topKeys[0];
   return {
     kind: 'single',
-    item: parseServiceEntryObject(onlyKey, parsed[onlyKey] as Record<string, unknown>),
+    item: parseServiceEntryObject(onlyKey, parsed[onlyKey] as Record<string, unknown>, locale),
   };
 }
 
-/** 同步更新 JSON 文本中的单服务名称 */
+/** Synchronize a single service name inside JSON text */
 export function syncServiceNameInJson(rawJson: string, nextName: string): string {
   const cleanName = nextName.trim();
   if (!cleanName) {
@@ -923,7 +630,7 @@ export function syncServiceNameInJson(rawJson: string, nextName: string): string
   return rawJson;
 }
 
-/** 更新单个服务对象中的图标字段 */
+/** Update the icon field on a single service object */
 function applyServiceIconField(
   entry: Record<string, unknown>,
   cleanIcon: string | undefined,
@@ -958,7 +665,7 @@ function applyServiceIconField(
   return { next: { icon: cleanIcon, ...entry }, changed: true };
 }
 
-/** 同步更新 JSON 文本中的单服务图标 */
+/** Synchronize a single service icon inside JSON text */
 export function syncServiceIconInJson(
   rawJson: string,
   nextIcon?: string | null,
@@ -1047,7 +754,7 @@ export function syncServiceIconInJson(
   return rawJson;
 }
 
-/** 解析并格式化粘贴的上游 JSON */
+/** Parse and format pasted upstream JSON */
 export function formatUpstreamJsonOnPaste(
   raw: string,
   options?: FormatUpstreamJsonOnPasteOptions,
@@ -1091,7 +798,7 @@ export function formatUpstreamJsonOnPaste(
   };
 }
 
-/** 序列化上游配置为单服务 JSON */
+/** Serialize an upstream config into single-service JSON */
 export function serializeUpstreamToJson(name: string, def: UpstreamDef): string {
   const serverKey = name.trim() || 'example-server';
   const entry: Record<string, unknown> = {};
