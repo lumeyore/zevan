@@ -2,23 +2,23 @@
 
 # <img src="./apps/zevan-desktop/icons/128x128.png" alt="Zevan" width="32" height="32" align="absmiddle" />&nbsp; Zevan
 
-**A desktop MCP gateway for multiple AI agents.**
+**A local MCP gateway for multiple AI clients.**
 
-Centralize MCP servers across Claude Code, Cursor, Codex, and other clients. Configure once and share everywhere.
+Centralize MCP services for Claude Code, Cursor, Codex, and other clients with project-level isolation, on-demand tool discovery, and idle process sleep.
 
 <p>
-  <img src="https://img.shields.io/badge/version-v0.2.1-4d6bfe" alt="version">
+  <img src="https://img.shields.io/badge/version-v0.2.2-4d6bfe" alt="version">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="license"></a>
-  <a href="#compatibility"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4d6bfe" alt="platform"></a>
-  <a href="#compatibility"><img src="https://img.shields.io/badge/MCP-2025--03--26%20%7C%202026--07--28-339933" alt="MCP"></a>
+  <a href="#security-and-compatibility"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4d6bfe" alt="platform"></a>
+  <a href="#security-and-compatibility"><img src="https://img.shields.io/badge/MCP-2025--03--26%20%7C%202026--07--28-339933" alt="MCP"></a>
   <a href="https://linux.do/"><img src="https://img.shields.io/badge/LINUX-DO-FFB003.svg" alt="LINUX DO"></a>
 </p>
 
 **English** · [简体中文](./docs/README.zh-CN.md) · [繁體中文](./docs/README.zh-TW.md) · [日本語](./docs/README.ja.md) · [한국어](./docs/README.ko.md) · [Deutsch](./docs/README.de.md) · [Français](./docs/README.fr.md) · [Español](./docs/README.es.md)
 
-<a href="#screenshots">Screenshots</a> · <a href="#installation">Installation</a> · <a href="#supported-clients">Supported Clients</a> · <a href="#security">Security</a> · <a href="#compatibility">Compatibility</a>
+<a href="#quick-start">Quick Start</a> · <a href="#core-capabilities">Core Capabilities</a> · <a href="#screenshots">Screenshots</a> · <a href="#supported-clients">Supported Clients</a> · <a href="#security-and-compatibility">Security and Compatibility</a>
 
-<img src="./docs/images/en/overview-light.png" alt="Overview · Live routing and managed status" />
+<img src="./docs/images/en/overview-light.png" alt="Overview · Live routing and managed status" width="880" />
 
 </div>
 
@@ -26,168 +26,129 @@ Centralize MCP servers across Claude Code, Cursor, Codex, and other clients. Con
 
 ## What Zevan Solves
 
-Each AI agent stores its own MCP configuration, so adding or updating a server means editing the same entry across every client. Most agents also load the same MCP config in every session, exposing project-specific servers to unrelated workspaces and bloating the context window.
+Running Claude Code, Cursor, Codex, and other AI clients side by side typically introduces three MCP management problems:
 
-Zevan provides a single local MCP gateway endpoint. Connect each agent once, maintain upstream servers in one console, and share them across every client. The gateway isolates upstreams by project, detects the active workspace automatically, and routes only the tools that project needs.
+- **Fragmented configuration**: Each client uses its own config path, file format, and schema. Adding or updating an upstream server requires manually syncing changes across multiple files.
+- **Cross-project service noise**: Most clients load a single user-level MCP list across every session, exposing project-specific databases, documentation, or internal tools to unrelated workspaces.
+- **Tool bloat and idle processes**: As upstreams grow, full parameter schemas for dozens of tools are injected into context on every turn, while local `stdio` subprocesses and Docker containers stay resident and consume memory even when unused.
+
+Zevan places a local MCP gateway between AI clients and upstream services, separating client onboarding, service configuration, and process lifecycles.
+
+## Architecture
+
+The Zevan core is written in Rust with a Tauri 2 desktop shell, serving a unified HTTP MCP endpoint on loopback `http://127.0.0.1:18765/gateway` by default. Each AI client keeps a single entry pointing to Zevan, while all upstream MCP services are maintained centrally in the desktop gateway and take effect immediately on save.
 
 ![Zevan Architecture](./docs/images/en/architecture.png)
 
-## Why Zevan
+## Quick Start
 
-- **Maintain a single upstream configuration.** Add, edit, enable, or disable upstream servers from the desktop console while each client keeps one entry pointing to the local gateway. Changes take effect immediately on save.
-- **Load project tools on demand.** The default endpoint exposes only **Global** tools and the registered project index at startup, then mounts project-specific tools when entering a workspace so unrelated tools stay out of model context.
-- **Spawn processes on demand and reclaim them automatically.** Local `stdio` upstreams start child processes on first call, reuse them by Global, per-project, or per-session scope, and clean up the process tree when idle or after a session ends.
-- **Run Managed local services that wake on use and sleep when idle.** Local binaries, Python, Node.js, and Docker (managed images, existing containers, or Compose stacks) serving HTTP/SSE endpoints can be run as **Managed** services. Zevan starts them on first call and puts them into **Sleeping** state when idle; the sidebar **Memory** panel aggregates memory usage across Zevan and active services with single-service and sleep-all controls.
-- **One-click onboarding for popular agents with rollback snapshots.** Zevan merges a `zevan` entry using each client's native schema and backs up the original config first, so you can diff and roll back anytime in **Config Snapshots**. → [Supported Clients](#supported-clients)
-- **Per-client tokens and visibility controls.** Issue separate entry tokens for each client to distinguish traffic in live topology and logs, and restrict upstreams to **All Clients** or **Selected Clients**. → [Security](#security)
-- **Live tool routing topology.** The Overview and Projects pages use animated links to show which clients connect to which Global or project upstreams and which tool is currently running, surfacing **Running**, **Sleeping**, **Ready**, **Unconnected**, **Offline**, and **Disabled** states at a glance.
-- **Native Rust core with low resident overhead.** The gateway core is written in Rust and packaged with a Tauri 2 desktop shell, keeping background memory usage minimal.
-- **Keep prompt prefix caches intact.** Putting services to sleep or waking them does not change the tool list seen by clients. With **Prefix Cache Protection** enabled, mid-conversation configuration changes wait for a new session before taking effect, reducing unnecessary cache invalidation.
+### 1. Install and Launch
+
+Download the release package for your platform from [GitHub Releases](https://github.com/lumeyore/zevan/releases): Windows provides x64 / ARM64 NSIS installers and single-file portable executables, macOS provides Apple Silicon / Intel `.dmg` images, and Linux provides x64 / ARM64 `.deb`, `.rpm`, and single-file `.AppImage` packages. After launch, the gateway listens on `http://127.0.0.1:18765/gateway` by default.
+
+### 2. Scan and Import Existing Configs
+
+Open **Import Config** and click **Start Scan**. Zevan reads user-level and project-level configs across supported local clients in read-only mode without modifying any source files. Duplicate service definitions across clients are merged automatically with field-level diffs highlighted so you can review and select what to import. Clients with no external MCP configured or connected only to Zevan are grouped in the filter bar under **N other clients with nothing to import**, with a hover list showing the exact clients scanned.
+
+### 3. Generate a Token and Connect Clients
+
+Open **Client Access**, generate a dedicated entry token for the target client, and click **One-Click Connect**. Before writing, Zevan previews the full diff, merges the `zevan` entry in the client's native format, and backs up the original config to `~/.zevan/backups/client-configs/`. You can inspect diffs and roll back anytime in **Config Snapshots**.
+
+For manual setup, copy a client-specific snippet from **Client Access → View config snippet**. Zevan adapts schema differences automatically per client; below is a standard JSON example:
+
+```json
+{
+  "mcpServers": {
+    "zevan": {
+      "type": "http",
+      "url": "http://127.0.0.1:18765/gateway",
+      "headers": {
+        "Authorization": "Bearer <your-entry-token>"
+      }
+    }
+  }
+}
+```
+
+### Build from Source and CLI Mode
+
+Building from source requires Rust `1.98.1`, Node.js 22+, and pnpm 12. Build the frontend static assets before launching the desktop app or embedded `/ui/` web console:
+
+```bash
+pnpm --dir ui install
+pnpm --dir ui run build
+cargo run -p zevan-desktop
+```
+
+To run the gateway in headless CLI mode, execute `cargo run -p zevan-core --bin zevan`, and optionally set a custom data directory with `--data-dir <dir>` or the `ZEVAN_HOME` environment variable. See [CONTRIBUTING.md](./docs/CONTRIBUTING.md) for the full development environment setup and contributor guidelines.
+
+## Core Capabilities
+
+### Centralized Management and Project Isolation
+
+All upstream services are maintained in `~/.zevan/global.json` instead of duplicating configs per project. Each service takes one scope: **Global**, **Selected projects**, or **Unbound**, and can be linked to multiple projects sharing a single configuration and runtime instance. Removing a service from a project or deleting a project always preserves the service itself; when its last linked project is removed, the service transitions automatically to **Unbound** standby rather than leaking into Global.
+
+The gateway provides two entrypoints: default `/gateway` mounts services associated with the active workspace automatically, while `/gateway?project=<id>` enforces strict isolation by exposing only that project's linked services, excluding Global services, and rejecting unregistered project IDs.
+
+### Universal On-Demand Tool Discovery
+
+With multiple upstreams connected, a single session often exposes dozens of tool definitions, consuming substantial context on every turn. Zevan enables **On-demand tool discovery** for all clients by default: whenever visible tools in a session exceed `10`, the gateway folds the catalog into three entry tools—`zevan__use_project`, `zevan__find_tools`, and `zevan__call_tool`—so the model searches and loads full definitions only when needed.
+
+If a client or debugging session needs the full catalog, append `?tools=all` to the gateway URL without disabling the global setting.
+
+### Local Process and Docker Hosting
+
+For local `stdio` upstreams, Zevan spawns child processes on first call, supports Global, per-project, or per-session reuse policies, and reclaims the entire process tree when idle or after a session ends.
+
+For local HTTP/SSE services, Zevan provides a **Managed** runtime covering local binaries, Python, Node.js, Docker images, existing containers, and Docker Compose stacks. Managed services wake automatically on first call and sleep when idle, releasing memory down to `0 MB`. The sidebar **Memory** panel reports live memory usage in `MB` for Zevan itself alongside active processes and containers, with per-service sleep and **Sleep All** controls.
+
+### Day-to-Day Controls and Observability
+
+- **Auto-probe on first call**: Newly added or imported services do not require manual connection tests up front. When a client request hits an unprobed upstream for the first time, Zevan probes it automatically and caches its tool catalog locally.
+- **Prefix Cache Protection**: Putting services to sleep or waking them does not alter the tool list exposed to clients. With **Prefix Cache Protection** enabled, mid-conversation configuration changes wait until a new session, or can be pushed immediately with **Sync**.
+- **Per-tool customization and playground**: On the **MCP Services** and **Projects** pages, toggle individual tools, disable unused tools in one click, and override tool aliases or descriptions globally or per client without editing upstream definitions. An inline tool playground lets you run JSON arguments against any tool and inspect responses without writing to call logs.
+- **Live routing, redacted logs, and multilingual UI**: **Overview** and project detail pages render live routing topology showing client traffic paths and service states. **Call Logs** supports filtering by project, client, service, and status, inspecting automatically redacted request/response payloads, and replaying calls in place. The desktop app, system tray, and native dialogs support 8 languages plus **Follow System**, switchable instantly in **Settings** or the `Ctrl+K` / `⌘K` command palette.
 
 ## Screenshots
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./docs/images/en/overview-light.png" alt="Overview · Live routing and managed status" /><br />
-      <sub>Overview · Live routing and managed status</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./docs/images/en/overview-dark.png" alt="Overview · Dark theme" /><br />
-      <sub>Overview · Dark theme</sub>
-    </td>
-  </tr>
-</table>
+### MCP Services
 
-<details>
-<summary>Show more screenshots</summary>
+<p align="center">
+  <img src="./docs/images/en/services-tools.png" alt="Single-track grouping (Global / Selected projects / Unbound), multi-project tags, per-tool token estimates, and 7-day call counts" width="860" /><br />
+  <sub>Single-track grouping (Global / Selected projects / Unbound), multi-project tags, per-tool token estimates, and 7-day call counts</sub>
+</p>
 
-#### Overview Popovers
+### Projects
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./docs/images/en/overview-context.png" alt="Context token breakdown: Global resident vs. on-demand project tools" /><br />
-      <sub>Context token breakdown: Global resident vs. on-demand project tools</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./docs/images/en/overview-resource.png" alt="Sidebar Memory breakdown and one-click sleep" /><br />
-      <sub>Sidebar Memory breakdown and one-click sleep</sub>
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <img src="./docs/images/en/projects-detail.png" alt="Workspace-scoped service isolation, cross-project shared services, and isolated access" width="860" /><br />
+  <sub>Workspace-scoped service isolation, cross-project shared services, and isolated access</sub>
+</p>
 
-#### MCP Services
+### Client Access
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./docs/images/en/services-tools.png" alt="Per-tool token estimates, 7-day call counts, and disabling unused tools" /><br />
-      <sub>Per-tool token estimates, 7-day call counts, and disabling unused tools</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./docs/images/en/services-managed.png" alt="Docker Compose Managed runtime and on-demand sleep policy" /><br />
-      <sub>Docker Compose Managed runtime and on-demand sleep policy</sub>
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="./docs/images/en/services-add-managed.png" alt="Add service with local process or container Managed configuration" width="50%" /><br />
-      <sub>Add service with local process or container Managed configuration</sub>
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <img src="./docs/images/en/clients-access.png" alt="Per-client entry tokens, route colors, live online status, and One-Click Connect" width="860" /><br />
+  <sub>Per-client entry tokens, route colors, live online status, and One-Click Connect</sub>
+</p>
 
-#### Projects
+### Call Logs
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./docs/images/en/projects-list.png" alt="Project cards and active session states" /><br />
-      <sub>Project cards and active session states</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./docs/images/en/projects-detail.png" alt="Project-specific services and isolated endpoint setup" /><br />
-      <sub>Project-specific services and isolated endpoint setup</sub>
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="./docs/images/en/projects-routing.png" alt="Live project routing and cross-project isolation" width="50%" /><br />
-      <sub>Live project routing and cross-project isolation</sub>
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <img src="./docs/images/en/logs-list.png" alt="Multi-filter call log tracking built-in discovery calls and upstream latency" width="860" /><br />
+  <sub>Multi-filter call log tracking built-in discovery calls and upstream latency</sub>
+</p>
 
-#### Client Access & Config Snapshots
+### Core Settings
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./docs/images/en/clients-access.png" alt="Per-client tokens, route colors, and visibility scope" /><br />
-      <sub>Per-client tokens, route colors, and visibility scope</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./docs/images/en/clients-setup-diff.png" alt="One-Click Connect preflight check and full diff" /><br />
-      <sub>One-Click Connect preflight check and full diff</sub>
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="./docs/images/en/clients-snapshots.png" alt="Historical config snapshot diff and one-click rollback" width="50%" /><br />
-      <sub>Historical config snapshot diff and one-click rollback</sub>
-    </td>
-  </tr>
-</table>
-
-#### Import Config
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./docs/images/en/import-supported.png" alt="Automatic detection across 19 AI clients" /><br />
-      <sub>Automatic detection across 19 AI clients</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./docs/images/en/import-scan-diff.png" alt="Read-only scan, deduplication, and cross-client diff" /><br />
-      <sub>Read-only scan, deduplication, and cross-client diff</sub>
-    </td>
-  </tr>
-</table>
-
-#### Call Logs
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./docs/images/en/logs-list.png" alt="Multi-dimensional filters and live call stream" /><br />
-      <sub>Multi-dimensional filters and live call stream</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./docs/images/en/logs-inspector.png" alt="Redacted payload inspector and in-place replay" /><br />
-      <sub>Redacted payload inspector and in-place replay</sub>
-    </td>
-  </tr>
-</table>
-
-#### Settings & Quick Jump
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./docs/images/en/settings-runtime.png" alt="Core runtime, auto-redaction, and Prefix Cache Protection" /><br />
-      <sub>Core runtime, auto-redaction, and Prefix Cache Protection</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./docs/images/en/command-palette-dark.png" alt="Ctrl+K global quick jump palette" /><br />
-      <sub>Ctrl+K global quick jump palette</sub>
-    </td>
-  </tr>
-</table>
-
-</details>
+<p align="center">
+  <img src="./docs/images/en/settings-runtime.png" alt="On-demand tool discovery toggle, Prefix Cache Protection, and automatic payload redaction" width="860" /><br />
+  <sub>On-demand tool discovery toggle, Prefix Cache Protection, and automatic payload redaction</sub>
+</p>
 
 ## Supported Clients
+
+Zevan includes built-in configuration adapters for 19 AI clients, with 16 supporting both one-click merge writes and read-only user-level and project-level config scan and import:
 
 | Client | One-Click Connect | Config Scan & Import |
 | --- | --- | --- |
@@ -211,75 +172,35 @@ Zevan provides a single local MCP gateway endpoint. Connect each agent once, mai
 | Cline | Snippet only | — |
 | Zed | Snippet only | — |
 
-Schema differences are generated automatically per client; Antigravity and Windsurf use `serverUrl`.
+Config file paths, formats, and schema conventions are handled automatically per client. The **Client Access** page also provides a ready-to-copy global rule snippet for `AGENTS.md` or `CLAUDE.md` to reliably guide directory-aware clients into calling `zevan__use_project` and `zevan__call_tool`.
 
-## Other Capabilities
+## Security and Compatibility
 
-| Capability | Description |
+### Security Boundaries
+
+| Risk | Mitigation |
 | --- | --- |
-| **Connection testing & tool test runs** | Verify connectivity and fetch the tool catalog before saving; run any tool directly with JSON arguments from the list without writing to call logs or metrics. |
-| **Call logs & audit inspection** | Filter historical calls by client, service, or status, inspect latency, errors, and redacted request/response payloads, and replay calls in place. |
-| **Remote probing & Offline recheck** | Monitor Global and active project remote services automatically; retry **Offline** services in the background or trigger a manual recheck in one click. |
-| **On-demand routing rules** | **Client Access** provides ready-to-copy client rule snippets for `AGENTS.md` or `CLAUDE.md` to reliably trigger `zevan__use_project` and `zevan__call_tool`. |
-| **Config migration & in-app updates** | Export redacted config bundles and preview diffs before importing; the desktop app checks for updates, verifies package signatures, and upgrades in place. |
-| **Tool token estimates & Customize** | Estimate context tokens per service and tool; **Customize** tool aliases and descriptions globally or per client without editing upstream definitions. |
-| **Prefix Cache Protection** | Defers mid-conversation tool list updates to reduce prompt prefix cache misses, with manual sync available whenever needed. |
-| **Multilingual interface** | Supports 8 languages (English, Simplified Chinese, Traditional Chinese, Japanese, Korean, German, French, and Spanish) plus follow-system detection across the console, system tray, and native dialogs, with instant switching in Settings or `Ctrl+K`. |
+| **Token privilege escalation** | Entry tokens can access `/gateway` only. Admin endpoints under `/api/v1/*` require a separate admin token sent strictly via request headers, never in URL parameters or logs. |
+| **Non-local and cross-origin requests** | The gateway binds strictly to loopback `127.0.0.1`, and every request undergoes `Host` and `Origin` validation. |
+| **Cross-project and cross-client access** | `/gateway` mounts project tools by workspace directory, while `/gateway?project=<id>` hard-isolates a single project and rejects unregistered IDs. Each upstream supports **All Clients** or **Selected Clients** visibility allowlists. |
+| **Credential leaks and display leakage** | Call payloads, runtime logs, and default exported config bundles redact credentials automatically. Display-only fields such as notes and route colors never enter MCP protocol responses. |
 
-## Installation
+Local configuration, the SQLite database `zevan.db`, config snapshots, and logs are stored in `~/.zevan/` by default and can be relocated with the `ZEVAN_HOME` environment variable. Before uninstalling, roll back client configs in **Config Snapshots**, then remove the data directory for a clean cleanup.
 
-Download the release package for your platform from [GitHub Releases](https://github.com/lumeyore/zevan/releases): Windows provides x64 / ARM64 NSIS installers and single-file portable executables, macOS provides Apple Silicon / Intel `.dmg` images, and Linux provides x64 / ARM64 `.deb`, `.rpm`, and single-file `.AppImage` packages. The gateway listens on `http://127.0.0.1:18765/gateway` by default. On first launch, scan existing configs in **Import Config** or add servers in **MCP Services**, then generate a token in **Client Access** and click **One-Click Connect**.
-
-For manual setup, copy a client-specific snippet from **Client Access → View config snippet**. Below is the standard JSON format; replace `url` with `serverUrl` for Antigravity and Windsurf:
-
-```json
-{
-  "mcpServers": {
-    "zevan": {
-      "type": "http",
-      "url": "http://127.0.0.1:18765/gateway",
-      "headers": {
-        "Authorization": "Bearer <your-entry-token>"
-      }
-    }
-  }
-}
-```
-
-### Build from Source
-
-```bash
-pnpm --dir ui install
-pnpm --dir ui run build
-cargo run -p zevan-desktop
-```
-
-See [docs/CONTRIBUTING.md](./docs/CONTRIBUTING.md) for prerequisites, CLI mode, verification gates, and contribution guidelines.
-
-## Security
-
-| Risk | How Zevan Handles It |
-| --- | --- |
-| **Token privilege escalation** | Entry tokens can access `/gateway` only. Admin endpoints under `/api/v1/*` require a separate admin token sent strictly via request headers. |
-| **Non-local and cross-origin requests** | The gateway binds strictly to loopback `127.0.0.1`, and every request passes `Host` and `Origin` validation. |
-| **Cross-project tool leakage** | Default `/gateway` loads project tools on demand by workspace; `/gateway?project=<id>` exposes only that project's services and rejects unregistered project IDs. |
-| **Credential leaks in logs and exports** | Call payloads, runtime logs, and default exported config bundles redact credentials automatically. Display-only fields such as notes and route colors never enter MCP protocol responses. |
-
-Local configuration, the `zevan.db` database, snapshots, and logs live in `~/.zevan/` by default and can be relocated with the `ZEVAN_HOME` environment variable. Before uninstalling, roll back client configs in **Config Snapshots**, then remove that directory for a clean uninstall.
-
-## Compatibility
+### Platforms and Protocol
 
 | Platform | Architectures | Release Formats | Notes |
 | --- | --- | --- | --- |
-| Windows | x64 / ARM64 | NSIS installer (`-setup.exe`), portable executable (`-portable.exe`) | Desktop app requires the system WebView2 Runtime |
-| macOS | Apple Silicon / Intel | `.dmg` | Native WebKit with signed in-app updates |
+| Windows | x64 / ARM64 | NSIS installer (`-setup.exe`), single-file portable (`-portable.exe`) | Desktop app requires the system WebView2 Runtime |
+| macOS | Apple Silicon / Intel | `.dmg` | Native WebKit with signature-verified in-app updates |
 | Linux | x64 / ARM64 | `.deb`, `.rpm`, single-file `.AppImage` | Desktop app requires system WebKitGTK and tray runtime libraries |
 
-- Exposes a pure HTTP MCP entrypoint externally supporting MCP `2025-03-26` and `2026-07-28`; upstreams support `stdio`, Streamable HTTP, and legacy HTTP+SSE.
-- **API stability tiers**: The `/gateway` endpoint and query parameters, built-in meta-tool names and semantics (`zevan__use_project` and `zevan__call_tool`), `config.json` and `global.json` config fields, and `zevan` CLI arguments are stable interfaces with versioned migrations documented in `CHANGELOG.md`. Admin endpoints under `/api/v1` are internal to the embedded management console and may change across versions.
+The gateway exposes a pure HTTP MCP entrypoint compatible with MCP `2025-03-26` and `2026-07-28`; upstreams support `stdio`, Streamable HTTP, and legacy HTTP+SSE. The `/gateway` query parameters, built-in meta-tool semantics, `config.json` / `global.json` fields, and `zevan` CLI flags are stable interfaces whose schema changes are handled via automatic migrations and documented in [CHANGELOG.md](./CHANGELOG.md). Endpoints under `/api/v1/*` are internal to the embedded web console and may change across versions.
 
-## License
+Zevan is designed as a single-user local MCP gateway. It does not currently support LAN or public remote deployment, multi-tenant user accounts, non-MCP protocol proxying, or an MCP server marketplace.
 
-Report bugs or request features via [GitHub Issues](https://github.com/lumeyore/zevan/issues). Report security vulnerabilities privately following [SECURITY.md](./SECURITY.md).
+## Contributing
 
-Licensed under [MIT](./LICENSE). Third-party license notices are listed in [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
+Submit bug reports and feature requests via [GitHub Issues](https://github.com/lumeyore/zevan/issues), removing tokens and local paths before attaching logs or configs. Report security vulnerabilities privately following [SECURITY.md](./SECURITY.md). See [CONTRIBUTING.md](./docs/CONTRIBUTING.md) to contribute code or documentation, and [CHANGELOG.md](./CHANGELOG.md) for release history.
+
+Released under the [MIT License](./LICENSE). Third-party license notices are listed in [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).

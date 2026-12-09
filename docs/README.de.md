@@ -2,23 +2,23 @@
 
 # <img src="../apps/zevan-desktop/icons/128x128.png" alt="Zevan" width="32" height="32" align="absmiddle" />&nbsp; Zevan
 
-**Desktop-MCP-Gateway für Multi-Agent-Workflows.**
+**Lokales MCP-Gateway für mehrere KI-Clients.**
 
-Verwalte MCP-Dienste aus Claude Code, Cursor, Codex und weiteren Clients zentral an einem Ort — einmal konfigurieren, überall nutzen.
+Zentrale Verwaltung von MCP-Diensten für Claude Code, Cursor, Codex und weitere Clients mit Projektisolation, bedarfsabhängiger Tool-Erkennung und automatischem Ruhezustand für Prozesse.
 
 <p>
-  <img src="https://img.shields.io/badge/version-v0.2.1-4d6bfe" alt="version">
+  <img src="https://img.shields.io/badge/version-v0.2.2-4d6bfe" alt="version">
   <a href="../LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="license"></a>
-  <a href="#kompatibilität"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4d6bfe" alt="platform"></a>
-  <a href="#kompatibilität"><img src="https://img.shields.io/badge/MCP-2025--03--26%20%7C%202026--07--28-339933" alt="MCP"></a>
+  <a href="#sicherheit-und-kompatibilität"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4d6bfe" alt="platform"></a>
+  <a href="#sicherheit-und-kompatibilität"><img src="https://img.shields.io/badge/MCP-2025--03--26%20%7C%202026--07--28-339933" alt="MCP"></a>
   <a href="https://linux.do/"><img src="https://img.shields.io/badge/LINUX-DO-FFB003.svg" alt="LINUX DO"></a>
 </p>
 
 [English](../README.md) · [简体中文](./README.zh-CN.md) · [繁體中文](./README.zh-TW.md) · [日本語](./README.ja.md) · [한국어](./README.ko.md) · **Deutsch** · [Français](./README.fr.md) · [Español](./README.es.md)
 
-<a href="#vorschau">Vorschau</a> · <a href="#installation">Installation</a> · <a href="#unterstützte-clients">Unterstützte Clients</a> · <a href="#sicherheit">Sicherheit</a> · <a href="#kompatibilität">Kompatibilität</a>
+<a href="#schnellstart">Schnellstart</a> · <a href="#kernfunktionen">Kernfunktionen</a> · <a href="#vorschau">Vorschau</a> · <a href="#unterstützte-clients">Unterstützte Clients</a> · <a href="#sicherheit-und-kompatibilität">Sicherheit und Kompatibilität</a>
 
-<img src="./images/en/overview-light.png" alt="Übersicht · Live-Routing und verwaltete Dienste" />
+<img src="./images/en/overview-light.png" width="880" alt="Übersicht · Live-Routing und verwaltete Dienste" />
 
 </div>
 
@@ -26,168 +26,129 @@ Verwalte MCP-Dienste aus Claude Code, Cursor, Codex und weiteren Clients zentral
 
 ## Welches Problem löst Zevan?
 
-Jeder KI-Agent pflegt eine eigene MCP-Konfiguration: Sobald ein Dienst hinzukommt oder geändert wird, muss dieselbe Anpassung in jedem Client wiederholt werden. Gleichzeitig teilen die meisten Agents ihre MCP-Konfiguration standardmäßig über alle Sitzungen hinweg, sodass projektspezifische Dienste auch in fremde Sitzungen geladen werden und das Kontextfenster belasten.
+Wer mehrere KI-Clients wie Claude Code, Cursor und Codex parallel nutzt, stößt bei der MCP-Konfiguration typischerweise auf drei Probleme:
 
-Zevan stellt ein zentrales lokales MCP-Gateway bereit. Jeder Client verbindet sich nur einmal mit dem Gateway, während alle Upstream-Dienste zentral gepflegt und clientübergreifend genutzt werden. Das Gateway isoliert Upstream-Dienste nach dem aktiven Projekt und routet nur die dort benötigten Tools, sodass fachfremde Tools aus anderen Sitzungen fernbleiben.
+- **Verteilte Konfigurationen**: Jeder Client verwendet eigene Dateipfade, Formate und Feldstrukturen. Jede Änderung an einem Upstream-Dienst muss in mehreren Dateien einzeln nachgezogen werden.
+- **Störung durch fremde Projektdienste**: Die meisten Clients laden standardmäßig dieselbe globale MCP-Liste in alle Sitzungen, sodass projektspezifische Datenbanken, Dokumente oder interne Werkzeuge in unbeteiligte Arbeitsbereiche gelangen.
+- **Aufgeblähte Tool-Listen und dauerhaft laufende Prozesse**: Mit steigender Zahl an Upstreams werden vollständige Parameterdefinitionen vieler Tools in jeder Gesprächsrunde direkt in den Kontext geladen; lokale `stdio`-Kindprozesse und Docker-Container bleiben zudem auch ohne Aufrufe aktiv und belegen Arbeitsspeicher.
 
-![Zevan Architekturdiagramm](./images/en/architecture.png)
+Zevan schaltet zwischen Clients und Upstream-Diensten eine lokale MCP-Gateway-Schicht und trennt Client-Anbindung, Dienstkonfiguration und Prozesslebenszyklus sauber voneinander.
 
-## Warum Zevan
+## Architekturüberblick
 
-- **Nur eine Upstream-Konfiguration pflegen.** Alle Upstream-Dienste werden zentral in der Desktop-Konsole angelegt, bearbeitet und gesteuert; jeder Client behält nur einen Eintrag auf das lokale Gateway, und Änderungen greifen sofort nach dem Speichern.
-- **Projekt-Tools bei Bedarf laden.** Der Standard-Endpunkt stellt zunächst nur globale Tools (Global) und den Index registrierter Projekte bereit; projektspezifische Tools werden erst beim Eintritt in den passenden Arbeitsbereich eingebunden und gelangen nicht in unbeteiligte Kontexte.
-- **Prozesse bei Bedarf starten und automatisch freigeben.** Lokale `stdio`-Upstreams starten ihren Kindprozess erst beim ersten Aufruf, unterstützen Freigabe-Richtlinien auf Global-, Projekt- oder Sitzungsebene und räumen den Prozessbaum bei Leerlauf oder Sitzungsende zuverlässig ab.
-- **Lokale HTTP/SSE-Dienste als Verwaltet betreiben.** Lokale Binärdateien, Python, Node.js sowie Docker-Dienste (verwaltete Images, bestehende Container, Compose-Stacks) lassen sich direkt über Zevan betreiben: Sie starten beim ersten Aufruf (`Aktiv`), wechseln im Leerlauf in den Zustand `Ruhend` und geben Speicher wieder frei. Das Seitenleisten-Panel „Speicher“ fasst den Verbrauch von Zevan und allen aktiven Diensten zusammen und pausiert Dienste einzeln oder gesammelt.
-- **Ein-Klick-Verbindung für gängige Agents mit Konfigurations-Snapshots.** Zevan führt den `zevan`-Eintrag passend zum jeweiligen Client-Format zusammen, sichert zuvor automatisch die Originaldatei und ermöglicht unter „Konfigurations-Snapshots“ jederzeit Diff-Vergleiche und ein Rollback per Klick. → [Unterstützte Clients](#unterstützte-clients)
-- **Getrennte Client-Tokens und Sichtbarkeitsregeln.** Für jeden Client lässt sich ein eigenes Zugangs-Token erzeugen, um Quellen in Topologie und Protokollen klar zu unterscheiden und jeden Upstream auf „Alle Clients“ oder „Ausgewählte“ einzuschränken. → [Sicherheit](#sicherheit)
-- **Live-Visualisierung der Tool-Routen.** Übersicht und Projektansicht zeigen über animierte Verbindungen in Echtzeit, welche Clients auf welche globalen oder projektspezifischen Upstreams zugreifen, welches Tool gerade läuft und welchen Status jeder Dienst hat (`Bereit`, `Nicht verbunden`, `Offline`, `Deaktiviert`).
-- **Nativ in Rust, leichtgewichtig im Dauerbetrieb.** Der Gateway-Kern ist in Rust implementiert, die Desktop-Oberfläche basiert auf Tauri 2 — mit minimalem Speicherverbrauch auch im Hintergrund.
-- **Präfix-Cache des Modells stabil halten.** Das Pausieren und Aufwecken von Diensten verändert nicht die für Clients sichtbare Tool-Liste. Ist „Präfix-Cache-Schutz“ aktiviert, greifen Konfigurationsänderungen mitten im Gespräch erst in neuen Sitzungen, was unnötige Cache-Invalidierungen reduziert.
+Der Kern von Zevan ist in Rust geschrieben, die Desktop-Anwendung basiert auf Tauri 2. Standardmäßig stellt das Gateway auf der lokalen Loopback-Adresse `http://127.0.0.1:18765/gateway` einen einheitlichen HTTP-MCP-Endpunkt bereit. Jeder KI-Client benötigt nur noch einen Eintrag auf Zevan; alle Upstream-MCP-Dienste werden zentral im Desktop-Gateway gepflegt und gelten unmittelbar nach dem Speichern.
+
+![Zevan-Architekturdiagramm](./images/en/architecture.png)
+
+## Schnellstart
+
+### 1. Installieren und starten
+
+Das passende Paket für die eigene Plattform von [GitHub Releases](https://github.com/lumeyore/zevan/releases) herunterladen und ausführen: Für Windows stehen x64-/ARM64-NSIS-Installer sowie portable Einzeldateien bereit, für macOS `.dmg`-Images für Apple Silicon und Intel, für Linux x64-/ARM64-Pakete als `.deb`, `.rpm` und einzelnes `.AppImage`. Nach dem Start lauscht das Gateway standardmäßig auf `http://127.0.0.1:18765/gateway`.
+
+### 2. Vorhandene Konfigurationen scannen und importieren
+
+Unter „Konfig importieren“ auf „Scan starten“ klicken: Zevan liest Benutzer- und Projektkonfigurationen unterstützter lokaler Clients rein schreibgeschützt aus, ohne Quelldateien zu verändern. Über mehrere Clients hinweg doppelt definierte Dienste werden automatisch zusammengeführt und mit hervorgehobenen Feldunterschieden angezeigt; nach Prüfung lassen sich die gewünschten Einträge direkt importieren. Clients ohne externe MCP-Einträge oder mit ausschließlicher Zevan-Anbindung erscheinen in der Filterleiste unter „N weitere Clients ohne importierbare Einträge“; per Mauszeiger lässt sich die konkrete Liste zur Kontrolle des Scan-Umfangs einblenden.
+
+### 3. Token erzeugen und Clients verbinden
+
+Unter „Client-Zugriff“ ein eigenes Zugangs-Token für den Ziel-Client erzeugen und auf „Ein-Klick-Verbindung“ klicken. Vor dem Schreiben zeigt Zevan den vollständigen Diff, führt den Eintrag `zevan` im nativen Format des Ziel-Clients zusammen und sichert die Originaldatei unter `~/.zevan/backups/client-configs/`. Bei Bedarf lassen sich unter „Konfigurations-Snapshots“ Unterschiede vergleichen und frühere Stände per Klick wiederherstellen.
+
+Für eine manuelle Einrichtung steht das passende Snippet je Client unter „Client-Zugriff → Konfigurationssnippet anzeigen“ zum Kopieren bereit. Client-spezifische Feldunterschiede übernimmt Zevan automatisch; folgendes Standard-JSON dient als Beispiel:
+
+```json
+{
+  "mcpServers": {
+    "zevan": {
+      "type": "http",
+      "url": "http://127.0.0.1:18765/gateway",
+      "headers": {
+        "Authorization": "Bearer <dein-zugangs-token>"
+      }
+    }
+  }
+}
+```
+
+### Aus dem Quellcode bauen und CLI-Modus
+
+Zum Bauen aus dem Quellcode werden Rust `1.98.1`, Node.js 22+ und pnpm 12 benötigt. Vor dem Start der Desktop-App oder der integrierten `/ui/`-Oberfläche müssen zuerst die statischen Frontend-Artefakte gebaut werden:
+
+```bash
+pnpm --dir ui install
+pnpm --dir ui run build
+cargo run -p zevan-desktop
+```
+
+Für den Betrieb im kopflosen CLI-Modus `cargo run -p zevan-core --bin zevan` ausführen; ein separates Datenverzeichnis lässt sich über `--data-dir <Verzeichnis>` oder die Umgebungsvariable `ZEVAN_HOME` festlegen. Vollständige Entwicklungsvoraussetzungen und Beitragsregeln sind in [CONTRIBUTING.md](./CONTRIBUTING.md) dokumentiert.
+
+## Kernfunktionen
+
+### Zentrale Verwaltung und Projektisolation
+
+Alle Upstream-Dienste werden zentral in `~/.zevan/global.json` gepflegt, ohne Konfigurationskopien pro Projekt anzulegen. Jeder Dienst erhält genau einen Geltungsbereich: **Global**, **Ausgewählte Projekte** oder **Nicht gebunden**. Ein Dienst lässt sich mehreren Projekten gleichzeitig zuordnen und teilt dabei Konfiguration sowie Laufzeitinstanz. Beim Entfernen aus einem Projekt oder beim Löschen eines Projekts bleibt der Dienst selbst erhalten; fällt das letzte zugeordnete Projekt weg, wechselt er automatisch in den Bereitschaftszustand „Nicht gebunden“ und wird nicht global freigegeben.
+
+Auf der Zugriffsebene stehen zwei Endpunkte bereit: Der Standard-Endpunkt `/gateway` bindet anhand des aktuellen Arbeitsverzeichnisses automatisch die zum Projekt gehörenden Dienste ein. `/gateway?project=<id>` dient als strikt isolierter Einstieg, gibt ausschließlich Dienste des Zielprojekts ohne globale Dienste frei und weist nicht registrierte Projekt-IDs ab.
+
+### Universelle bedarfsabhängige Tool-Erkennung
+
+Bei mehreren angebundenen Upstreams umfasst eine einzelne Sitzung schnell Dutzende Tool-Definitionen, deren vollständige Übertragung in jeder Gesprächsrunde viel Kontext belegt. Zevan aktiviert die „Bedarfsabhängige Tool-Erkennung“ standardmäßig für alle Clients: Übersteigt die Zahl der in der aktuellen Sitzung sichtbaren Tools `10`, fasst das Gateway die Tool-Liste automatisch zu den drei Einstiegs-Tools `zevan__use_project`, `zevan__find_tools` und `zevan__call_tool` zusammen, über die das Modell Ziel-Tools bei Bedarf sucht und deren vollständige Definition abruft.
+
+Benötigt ein bestimmter Client oder eine Debug-Sitzung die komplette Tool-Liste, genügt ohne Deaktivieren der globalen Einstellung das Anhängen von `?tools=all` an die Gateway-URL.
+
+### Verwaltung lokaler Prozesse und Docker-Container
+
+Für lokale `stdio`-Upstreams startet Zevan den Kindprozess erst beim ersten Aufruf, unterstützt Wiederverwendungsrichtlinien auf Global-, Projekt- oder Sitzungsebene und räumt bei Leerlauf oder Sitzungsende den gesamten Prozessbaum automatisch ab.
+
+Auch für HTTP/SSE-Dienste auf lokalen Ports bietet Zevan den Modus „Verwaltet“ — für lokale Binärdateien, Python und Node.js ebenso wie für Docker-Images, bestehende Container und Docker-Compose-Stacks. Verwaltete Dienste starten beim ersten Aufruf automatisch, wechseln bei Leerlauf selbstständig in den Ruhezustand und geben dabei bis auf `0 MB` Speicher frei. Das Seitenleisten-Panel „Speicher“ summiert den Verbrauch von Zevan selbst sowie aller aktiven Prozesse und Container in `MB` in Echtzeit und erlaubt das Pausieren einzelner Instanzen oder über „Alle pausieren“.
+
+### Steuerung und Beobachtbarkeit
+
+- **Automatisches Erkennen beim ersten Aufruf**: Neu angelegte oder importierte Dienste müssen nicht einzeln manuell getestet werden; trifft eine Client-Anfrage erstmals auf einen noch nicht geprüften Upstream, erkennt Zevan den Dienst automatisch und speichert den Tool-Katalog lokal zwischen.
+- **Präfix-Cache-Schutz**: Ruhezustand und Neustart von Diensten verändern nicht die für Clients sichtbare Tool-Liste. Ist „Präfix-Cache-Schutz“ aktiviert, greifen Konfigurationsänderungen während eines laufenden Gesprächs erst ab neuen Sitzungen; für eine sofortige Übertragung lässt sich manuell „Sync“ auslösen.
+- **Tool-Anpassung und Testlauf**: Auf den Seiten „MCP-Dienste“ und „Projekte“ lassen sich einzelne Tools aktivieren oder deaktivieren, dauerhaft ungenutzte Tools gesammelt über „Unbenutzte deaktivieren“ abschalten sowie Aliase und Beschreibungen global oder pro Client überschreiben, ohne den Upstream zu verändern. Ein integrierter Einzel-Tool-Test prüft Antworten direkt mit JSON-Argumenten, ohne die Aufrufprotokolle zu belasten.
+- **Live-Routing, maskierte Protokolle und mehrsprachige Oberfläche**: „Übersicht“ und Projektdetails zeigen eine Live-Routing-Topologie mit Aufrufwegen und Dienstzuständen. „Aufrufprotokolle“ filtert nach Projekt, Client, Dienst und Status, zeigt automatisch maskierte Ein- und Ausgabedaten und ermöglicht direkte Wiederholungen. Desktop-App, Infobereich und native Dialoge bringen 8 Sprachen samt „Systemstandard“ mit und lassen sich in den „Einstellungen“ oder über `Ctrl+K` / `⌘K` unmittelbar umschalten.
 
 ## Vorschau
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./images/en/overview-light.png" alt="Übersicht · Live-Routing und verwaltete Dienste" /><br />
-      <sub>Übersicht · Live-Routing und verwaltete Dienste</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./images/en/overview-dark.png" alt="Übersicht · Dunkles Design" /><br />
-      <sub>Übersicht · Dunkles Design</sub>
-    </td>
-  </tr>
-</table>
+### MCP-Dienste
 
-<details>
-<summary>Weitere Screenshots der Oberfläche anzeigen</summary>
+<p align="center">
+  <img src="./images/en/services-tools.png" width="860" alt="Einheitliche Gruppierung, projektbezogene Farbmarkierungen sowie Token-Schätzung und 7-Tage-Aufrufzahlen pro Tool" /><br />
+  <sub>Einheitliche Gruppierung, projektbezogene Farbmarkierungen sowie Token-Schätzung und 7-Tage-Aufrufzahlen pro Tool</sub>
+</p>
 
-#### Übersichts-Overlays
+### Projekte
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./images/en/overview-context.png" alt="Kontext-Token-Aufschlüsselung: Global dauerhaft und Projekt nach Bedarf" /><br />
-      <sub>Kontext-Token-Aufschlüsselung: Global dauerhaft und Projekt nach Bedarf</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./images/en/overview-resource.png" alt="Seitenleisten-Panel Speicher mit Details und Ein-Klick-Ruhezustand" /><br />
-      <sub>Seitenleisten-Panel Speicher mit Details und Ein-Klick-Ruhezustand</sub>
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <img src="./images/en/projects-detail.png" width="860" alt="Arbeitsbereichs-Isolation, isolierter Projektzugang und projektübergreifend gemeinsam genutzte Dienste" /><br />
+  <sub>Arbeitsbereichs-Isolation, isolierter Projektzugang und projektübergreifend gemeinsam genutzte Dienste</sub>
+</p>
 
-#### MCP-Dienste
+### Client-Zugriff
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./images/en/services-tools.png" alt="Token-Schätzung pro Tool, 7-Tage-Aufrufe und Deaktivieren ungenutzter Tools" /><br />
-      <sub>Token-Schätzung pro Tool, 7-Tage-Aufrufe und Deaktivieren ungenutzter Tools</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./images/en/services-managed.png" alt="Docker-Compose-Verwaltung und automatischer Ruhezustand" /><br />
-      <sub>Docker-Compose-Verwaltung und automatischer Ruhezustand</sub>
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="./images/en/services-add-managed.png" alt="Dienst hinzufügen mit Konfiguration für lokale Prozesse oder Container" width="50%" /><br />
-      <sub>Dienst hinzufügen mit Konfiguration für lokale Prozesse oder Container</sub>
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <img src="./images/en/clients-access.png" width="860" alt="Client-spezifische Zugangstokens, Routenfarben, Live-Status und Ein-Klick-Verbindung" /><br />
+  <sub>Client-spezifische Zugangstokens, Routenfarben, Live-Status und Ein-Klick-Verbindung</sub>
+</p>
 
-#### Projekte
+### Aufrufprotokolle
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./images/en/projects-list.png" alt="Projektkarten und Status aktiver Sitzungen" /><br />
-      <sub>Projektkarten und Status aktiver Sitzungen</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./images/en/projects-detail.png" alt="Projektexklusive Dienste und isolierter Einstiegspunkt" /><br />
-      <sub>Projektexklusive Dienste und isolierter Einstiegspunkt</sub>
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="./images/en/projects-routing.png" alt="Projekt-Live-Routing und projektübergreifende Isolation" width="50%" /><br />
-      <sub>Projekt-Live-Routing und projektübergreifende Isolation</sub>
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <img src="./images/en/logs-list.png" width="860" alt="Mehrfach gefilterte Aufrufprotokolle mit integrierter Tool-Erkennung und Upstream-Latenz" /><br />
+  <sub>Mehrfach gefilterte Aufrufprotokolle mit integrierter Tool-Erkennung und Upstream-Latenz</sub>
+</p>
 
-#### Client-Zugriff und Konfigurations-Snapshots
+### Grundeinstellungen
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./images/en/clients-access.png" alt="Client-Tokens, Routenfarben und Sichtbarkeitsbereich" /><br />
-      <sub>Client-Tokens, Routenfarben und Sichtbarkeitsbereich</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./images/en/clients-setup-diff.png" alt="Vorabprüfung der Ein-Klick-Verbindung und vollständiger Diff" /><br />
-      <sub>Vorabprüfung der Ein-Klick-Verbindung und vollständiger Diff</sub>
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="./images/en/clients-snapshots.png" alt="Snapshot-Vergleich und Ein-Klick-Rollback" width="50%" /><br />
-      <sub>Snapshot-Vergleich und Ein-Klick-Rollback</sub>
-    </td>
-  </tr>
-</table>
-
-#### Konfiguration importieren
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./images/en/import-supported.png" alt="Automatische Erkennung von 19 verbreiteten KI-Clients" /><br />
-      <sub>Automatische Erkennung von 19 verbreiteten KI-Clients</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./images/en/import-scan-diff.png" alt="Schreibgeschützter Scan, Deduplizierung und clientübergreifender Diff" /><br />
-      <sub>Schreibgeschützter Scan, Deduplizierung und clientübergreifender Diff</sub>
-    </td>
-  </tr>
-</table>
-
-#### Aufrufprotokolle
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./images/en/logs-list.png" alt="Mehrdimensionale Filter und Echtzeit-Aufrufprotokolle" /><br />
-      <sub>Mehrdimensionale Filter und Echtzeit-Aufrufprotokolle</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./images/en/logs-inspector.png" alt="Maskierter Detail-Inspektor und direkte Wiederholung" /><br />
-      <sub>Maskierter Detail-Inspektor und direkte Wiederholung</sub>
-    </td>
-  </tr>
-</table>
-
-#### Einstellungen und Schnellzugriff
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./images/en/settings-runtime.png" alt="Basisbetrieb, automatische Maskierung und Präfix-Cache-Schutz" /><br />
-      <sub>Basisbetrieb, automatische Maskierung und Präfix-Cache-Schutz</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./images/en/command-palette-dark.png" alt="Globale Befehlspalette mit Ctrl+K" /><br />
-      <sub>Globale Befehlspalette mit Ctrl+K</sub>
-    </td>
-  </tr>
-</table>
-
-</details>
+<p align="center">
+  <img src="./images/en/settings-runtime.png" width="860" alt="Schalter für bedarfsabhängige Tool-Erkennung, Präfix-Cache-Schutz und automatische Payload-Maskierung" /><br />
+  <sub>Schalter für bedarfsabhängige Tool-Erkennung, Präfix-Cache-Schutz und automatische Payload-Maskierung</sub>
+</p>
 
 ## Unterstützte Clients
+
+Zevan bringt Konfigurationsadapter für 19 verbreitete KI-Clients mit; davon unterstützen 16 sowohl das Zusammenführen per Ein-Klick-Verbindung als auch den schreibgeschützten Konfigurationsscan auf Benutzer- und Projektebene:
 
 | Client | Ein-Klick-Verbindung | Konfigurationsscan & Import |
 | --- | --- | --- |
@@ -211,75 +172,35 @@ Zevan stellt ein zentrales lokales MCP-Gateway bereit. Jeder Client verbindet si
 | Cline | Nur Konfigurationssnippet | — |
 | Zed | Nur Konfigurationssnippet | — |
 
-Formatunterschiede zwischen Clients werden automatisch berücksichtigt; Antigravity und Windsurf verwenden `serverUrl`.
+Dateipfade, Formate und Feldkonventionen der einzelnen Clients berücksichtigt Zevan automatisch ohne manuelle Nacharbeit. Auf der Seite „Client-Zugriff“ steht zudem ein kopierbares globales Regel-Snippet bereit, das in `AGENTS.md` oder `CLAUDE.md` eingefügt Clients zuverlässig anweist, `zevan__use_project` und `zevan__call_tool` verzeichnisbasiert aufzurufen.
 
-## Weitere Funktionen
+## Sicherheit und Kompatibilität
 
-| Funktion | Beschreibung |
+### Sicherheitsgrenzen
+
+| Risiko | Behandlung |
 | --- | --- |
-| **Verbindungstest & Tool-Testlauf** | Vor dem Speichern lässt sich die Verbindung prüfen und die Tool-Liste abrufen; einzelne Tools können direkt mit JSON-Parametern getestet werden, ohne Protokolle oder Statistiken zu beeinflussen. |
-| **Aufrufprotokolle & Audit-Analyse** | Verlauf nach Client, Dienst oder Status filtern, Laufzeiten, Fehlermeldungen sowie automatisch maskierte Eingabe- und Ausgabedaten prüfen und Aufrufe direkt wiederholen. |
-| **Remote-Statusprüfung & Offline-Nachprüfung** | Überwacht automatisch den Status globaler und projektaktiver Remote-Dienste; Dienste im Zustand `Offline` werden im Hintergrund erneut geprüft und lassen sich jederzeit per Klick nachprüfen. |
-| **Routing-Regeln für Bedarfsladen** | Unter „Client-Zugriff“ stehen fertige Regel-Snippets bereit: Nach dem Einfügen in `AGENTS.md` oder `CLAUDE.md` werden `zevan__use_project` und `zevan__call_tool` zuverlässig ausgelöst. |
-| **Konfigurationsmigration & In-App-Updates** | Exportiert maskierte Konfigurationspakete mit Diff-Vorschau vor dem Import; die Desktop-App erkennt neue Versionen automatisch, prüft Signaturen und aktualisiert direkt. |
-| **Token-Schätzung & Tool-Anpassung** | Schätzt die Kontext-Token-Belegung pro Dienst und Tool; Tool-Aliase und Beschreibungen lassen sich unter „Anpassen“ standardmäßig oder pro Client ändern, ohne den Upstream anzutasten. |
-| **Präfix-Cache-Schutz** | Unterdrückt im laufenden Gespräch Updates der Tool-Liste, um unnötige Invalidierungen des Modell-Präfix-Caches zu vermeiden; bei Bedarf lassen sich aktive Sitzungen manuell synchronisieren. |
-| **Mehrsprachige Oberfläche** | Unterstützt 8 Sprachen (Englisch, Chinesisch vereinfacht und traditionell, Japanisch, Koreanisch, Deutsch, Französisch, Spanisch) sowie „Systemstandard“; sofortiger Wechsel ohne Neuladen in „Einstellungen“ oder über `Ctrl+K` für Konsole, Infobereich-Menü, native Dialoge und Portkonflikt-Diagnose. |
+| **Token-Rechteausweitung** | Zugangs-Tokens gelten ausschließlich für `/gateway`. Die Verwaltungs-API `/api/v1/*` erfordert ein separates Admin-Token, das nur über HTTP-Header übermittelt wird und weder in URL-Parametern noch in Protokollen erscheint. |
+| **Externe und Cross-Origin-Zugriffe** | Das Gateway bindet sich ausschließlich an die lokale Loopback-Adresse `127.0.0.1`; jede Anfrage durchläuft eine `Host`- und `Origin`-Prüfung. |
+| **Projekt- und clientübergreifende Zugriffe** | `/gateway` bindet Projekt-Tools anhand des Arbeitsverzeichnisses ein, während `/gateway?project=<id>` ein einzelnes Projekt strikt isoliert und unbekannte IDs abweist. Für jeden Upstream lässt sich eine Client-Allowlist über „Alle Clients“ oder „Ausgewählte“ festlegen. |
+| **Zugangsdaten-Lecks und Anzeigeverschmutzung** | Aufruf-Payloads, Laufzeitprotokolle und standardmäßig exportierte Konfigurationspakete maskieren Zugangsdaten automatisch; reine Anzeigefelder wie Notizen und Routenfarben gelangen nie in MCP-Protokollantworten. |
 
-## Installation
+Lokale Konfiguration, die SQLite-Datenbank `zevan.db`, Konfigurations-Snapshots und Protokolle liegen standardmäßig unter `~/.zevan/` und lassen sich über die Umgebungsvariable `ZEVAN_HOME` umleiten. Vor einer Deinstallation können Client-Konfigurationen über „Konfigurations-Snapshots“ per Klick zurückgesetzt werden; anschließend genügt das Löschen des Datenverzeichnisses.
 
-Lade das passende Paket für deine Plattform von [GitHub Releases](https://github.com/lumeyore/zevan/releases) herunter und starte es: Für Windows stehen x64-/ARM64-NSIS-Installer sowie portable Einzeldateien bereit, für macOS `.dmg`-Images (Apple Silicon / Intel) und für Linux x64-/ARM64-Pakete als `.deb`, `.rpm` und `.AppImage`. Das Gateway lauscht standardmäßig auf `http://127.0.0.1:18765/gateway`. Nach dem ersten Start unter „Konfiguration importieren“ lokale Clients scannen oder Dienste unter „MCP-Dienste“ hinzufügen, danach unter „Client-Zugriff“ ein Token erzeugen und „Ein-Klick-Verbindung“ ausführen.
-
-Für die manuelle Einrichtung steht unter „Client-Zugriff → Konfigurationssnippet anzeigen“ das passende Snippet je Client bereit. Das folgende generische JSON-Beispiel gilt für Standard-Clients; bei Antigravity und Windsurf ist `url` durch `serverUrl` zu ersetzen:
-
-```json
-{
-  "mcpServers": {
-    "zevan": {
-      "type": "http",
-      "url": "http://127.0.0.1:18765/gateway",
-      "headers": {
-        "Authorization": "Bearer <dein-einstiegs-token>"
-      }
-    }
-  }
-}
-```
-
-### Aus dem Quellcode bauen
-
-```bash
-pnpm --dir ui install
-pnpm --dir ui run build
-cargo run -p zevan-desktop
-```
-
-Systemvoraussetzungen, CLI-Modus, Prüf-Gates und Beitragsrichtlinien sind in [docs/CONTRIBUTING.md](./CONTRIBUTING.md) dokumentiert.
-
-## Sicherheit
-
-| Risiko | Schutz in Zevan |
-| --- | --- |
-| **Token-Rechteausweitung** | Einstiegs-Tokens gelten ausschließlich für `/gateway`; Verwaltungs-Endpunkte unter `/api/v1/*` akzeptieren nur das separate Admin-Token über HTTP-Header. |
-| **Externe und Cross-Origin-Zugriffe** | Das Gateway lauscht strikt auf dem Loopback-Interface `127.0.0.1`; jede Anfrage durchläuft eine `Host`- und `Origin`-Prüfung. |
-| **Tool-Vermischung zwischen Projekten** | `/gateway` lädt Projekt-Tools nach Bedarf anhand des Arbeitsbereichs; `/gateway?project=<id>` gibt ausschließlich Dienste des Zielprojekts frei und lehnt unbekannte Projekte ab. |
-| **Offenlegung von Zugangsdaten in Logs und Exporten** | Aufruf-Payloads, Laufzeitlogs und Standard-Exporte maskieren Geheimnisse automatisch; reine Anzeigefelder wie Notizen und Farben gelangen nie in MCP-Antworten. |
-
-Lokale Konfiguration, Datenbank `zevan.db`, Snapshots und Protokolle liegen standardmäßig unter `~/.zevan/` und lassen sich über die Umgebungsvariable `ZEVAN_HOME` umleiten. Vor einer Deinstallation können Client-Konfigurationen über „Konfigurations-Snapshots“ zurückgesetzt werden; anschließend genügt das Löschen dieses Verzeichnisses.
-
-## Kompatibilität
+### Plattformen und Protokolle
 
 | Plattform | Architekturen | Paketformate | Hinweise |
 | --- | --- | --- | --- |
-| Windows | x64 / ARM64 | NSIS-Installer (`-setup.exe`), portables Einzelpaket (`-portable.exe`) | Desktop-App nutzt die System-WebView2-Laufzeit |
+| Windows | x64 / ARM64 | NSIS-Installer (`-setup.exe`), portables Einzelpaket (`-portable.exe`) | Desktop-App benötigt die System-WebView2-Laufzeit |
 | macOS | Apple Silicon / Intel | `.dmg` | Natives WebKit, unterstützt signierte In-App-Updates |
 | Linux | x64 / ARM64 | `.deb`, `.rpm`, einzelnes `.AppImage` | Desktop-App benötigt System-WebKitGTK und Tray-Bibliotheken |
 
-- Nach außen stellt das Gateway ausschließlich einen reinen HTTP-MCP-Endpunkt bereit und unterstützt MCP `2025-03-26` sowie `2026-07-28`; als Upstreams werden `stdio`, Streamable HTTP und klassisches HTTP+SSE unterstützt.
-- **Stabilitätsstufen der Schnittstellen**: Der Endpunkt `/gateway` samt Query-Parametern, Namen und Semantik der integrierten Meta-Tools (`zevan__use_project` und `zevan__call_tool`), die Schema-Felder von `config.json` und `global.json` sowie die CLI-Parameter von `zevan` gelten als stabile Schnittstellen; Schema-Änderungen erfolgen per Versionsmigration und werden im CHANGELOG dokumentiert. Die Verwaltungs-API `/api/v1` ist intern für die integrierte Konsole bestimmt und kann sich zwischen Versionen ändern.
+Nach außen stellt das Gateway einen reinen HTTP-MCP-Endpunkt bereit und ist kompatibel mit MCP `2025-03-26` sowie `2026-07-28`; als Upstreams werden `stdio`, Streamable HTTP und klassisches HTTP+SSE unterstützt. Die Parameter von `/gateway`, die Semantik der integrierten Meta-Tools, die Felder von `config.json` und `global.json` sowie die CLI-Parameter von `zevan` gelten als stabile Schnittstellen; Strukturänderungen erfolgen per automatischer Migration und werden in [CHANGELOG.md](../CHANGELOG.md) dokumentiert. `/api/v1/*` ist ausschließlich für die integrierte Verwaltungsoberfläche bestimmt und kann sich zwischen Versionen ändern.
 
-## Lizenz
+Zevan ist als lokales Einzelbenutzer-MCP-Gateway ausgelegt und unterstützt derzeit weder LAN- oder Internet-Remote-Deployments noch Mandanten-Kontosysteme, Nicht-MCP-Protokollproxys oder einen MCP-Dienstmarktplatz.
 
-Fehlerberichte und Funktionswünsche bitte über [GitHub Issues](https://github.com/lumeyore/zevan/issues) einreichen; Sicherheitslücken vertraulich gemäß [SECURITY.md](../SECURITY.md) melden.
+## Mitwirken
 
-Veröffentlicht unter der [MIT-Lizenz](../LICENSE); Lizenzhinweise zu Open-Source-Drittkomponenten finden sich in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+Fehlerberichte und Funktionswünsche bitte über [GitHub Issues](https://github.com/lumeyore/zevan/issues) einreichen und vor dem Anhängen von Protokollen oder Konfigurationen alle Tokens sowie lokalen Pfade entfernen; Sicherheitslücken bitte vertraulich gemäß [SECURITY.md](../SECURITY.md) melden. Hinweise zu Code- und Dokumentationsbeiträgen enthält [CONTRIBUTING.md](./CONTRIBUTING.md), Versionsänderungen sind in [CHANGELOG.md](../CHANGELOG.md) festgehalten.
+
+Dieses Projekt steht unter der [MIT-Lizenz](../LICENSE); Lizenzhinweise zu Drittkomponenten finden sich in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).

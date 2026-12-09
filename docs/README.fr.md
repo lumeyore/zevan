@@ -2,23 +2,23 @@
 
 # <img src="../apps/zevan-desktop/icons/128x128.png" alt="Zevan" width="32" height="32" align="absmiddle" />&nbsp; Zevan
 
-**Passerelle MCP de bureau pour environnements multi-agents.**
+**Passerelle MCP locale pour environnements multi-clients IA.**
 
-Centralisez les services MCP répartis entre Claude Code, Cursor, Codex et d’autres clients : configurez une seule fois, partagez partout.
+Centralisez la gestion des services MCP pour Claude Code, Cursor, Codex et d’autres clients, avec isolation par projet, découverte d’outils à la demande et mise en veille automatique des processus.
 
 <p>
-  <img src="https://img.shields.io/badge/version-v0.2.1-4d6bfe" alt="version">
+  <img src="https://img.shields.io/badge/version-v0.2.2-4d6bfe" alt="version">
   <a href="../LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="license"></a>
-  <a href="#compatibilité"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4d6bfe" alt="platform"></a>
-  <a href="#compatibilité"><img src="https://img.shields.io/badge/MCP-2025--03--26%20%7C%202026--07--28-339933" alt="MCP"></a>
+  <a href="#sécurité-et-compatibilité"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4d6bfe" alt="platform"></a>
+  <a href="#sécurité-et-compatibilité"><img src="https://img.shields.io/badge/MCP-2025--03--26%20%7C%202026--07--28-339933" alt="MCP"></a>
   <a href="https://linux.do/"><img src="https://img.shields.io/badge/LINUX-DO-FFB003.svg" alt="LINUX DO"></a>
 </p>
 
 [English](../README.md) · [简体中文](./README.zh-CN.md) · [繁體中文](./README.zh-TW.md) · [日本語](./README.ja.md) · [한국어](./README.ko.md) · [Deutsch](./README.de.md) · **Français** · [Español](./README.es.md)
 
-<a href="#aperçu">Aperçu</a> · <a href="#installation">Installation</a> · <a href="#clients-pris-en-charge">Clients pris en charge</a> · <a href="#sécurité">Sécurité</a> · <a href="#compatibilité">Compatibilité</a>
+<a href="#démarrage-rapide">Démarrage rapide</a> · <a href="#fonctionnalités-clés">Fonctionnalités clés</a> · <a href="#aperçu">Aperçu</a> · <a href="#clients-pris-en-charge">Clients pris en charge</a> · <a href="#sécurité-et-compatibilité">Sécurité et compatibilité</a>
 
-<img src="./images/en/overview-light.png" alt="Vue d’ensemble · Routage en direct et services gérés" />
+<img src="./images/en/overview-light.png" width="880" alt="Vue d’ensemble · Routage en direct et état des services gérés" />
 
 </div>
 
@@ -26,168 +26,114 @@ Centralisez les services MCP répartis entre Claude Code, Cursor, Codex et d’a
 
 ## Quel problème résout Zevan ?
 
-Chaque agent IA conserve sa propre configuration MCP : dès qu’un service est ajouté ou ajusté, il faut reproduire la même modification dans chaque client. Par ailleurs, la plupart des agents partagent par défaut leur configuration MCP entre toutes les sessions, chargeant des outils dédiés à un projet dans d’autres sessions et encombrant la fenêtre de contexte.
+Lorsque plusieurs clients IA tels que Claude Code, Cursor et Codex sont utilisés conjointement, la gestion des configurations MCP se heurte généralement à trois problèmes :
 
-Zevan fournit une passerelle MCP locale unifiée. Chaque client ne se connecte qu’une seule fois à la passerelle, tandis que tous les services amont sont administrés au même endroit et partagés entre clients. La passerelle isole les services par projet actif et route automatiquement les outils nécessaires, en empêchant les outils hors périmètre d’entrer dans les autres sessions.
+- **Configurations dispersées** : chaque client utilise un chemin de fichier, un format et une structure différents ; tout ajout ou ajustement d’un service amont doit être reporté manuellement dans chaque fichier.
+- **Interférence de services hors projet** : la plupart des clients chargent par défaut la même liste MCP utilisateur dans toutes les sessions, exposant des bases de données, documents ou outils internes dédiés à un seul projet dans des espaces de travail sans rapport.
+- **Inflation d’outils et processus résidents** : lorsque le nombre de services amont augmente, les définitions complètes de dizaines d’outils sont chargées dans le contexte à chaque tour de conversation, tandis que les sous-processus locaux `stdio` et conteneurs Docker restent résidents en mémoire même sans appel.
+
+Zevan intercale une passerelle MCP locale entre les clients et les services amont, en séparant la connexion des clients, la configuration des services et le cycle de vie des processus.
+
+## Aperçu de l’architecture
+
+Le cœur de Zevan est écrit en Rust et l’application de bureau repose sur Tauri 2. Par défaut, la passerelle expose un point d’entrée MCP HTTP unifié sur la boucle locale `http://127.0.0.1:18765/gateway`. Chaque client IA ne conserve qu’une seule entrée pointant vers Zevan, tandis que l’ensemble des services MCP amont est administré de manière centralisée depuis la console de bureau et prend effet immédiatement à l’enregistrement.
 
 ![Architecture de Zevan](./images/en/architecture.png)
 
-## Pourquoi Zevan
+## Démarrage rapide
 
-- **Une seule configuration amont à maintenir.** Tous les services amont s’ajoutent, se modifient et s’activent depuis la console de bureau ; chaque client ne conserve qu’une seule entrée vers la passerelle locale, et chaque enregistrement prend effet immédiatement.
-- **Chargement à la demande par projet.** Le point d’entrée par défaut expose initialement les outils globaux (`Global`) et l’index des projets enregistrés, puis monte les outils dédiés d’un projet une fois dans son espace de travail afin que les outils non pertinents n’entrent pas dans le contexte du modèle.
-- **Démarrage à la demande et nettoyage automatique des processus.** Les services amont locaux `stdio` ne lancent leur sous-processus qu’au premier appel, prennent en charge le partage global, par projet ou par session, et nettoient l’arbre de processus après inactivité ou fin de session.
-- **Exécution locale en mode Géré : réveil à la demande, mise en veille automatique.** Les services HTTP/SSE fournis par un binaire local, Python, Node.js ou Docker (image gérée, conteneur existant, pile Compose) peuvent aussi être pilotés en mode `Géré` : ils démarrent au premier appel (`Actif`), passent `En veille` après inactivité pour libérer la RAM, et le panneau latéral « Mémoire » agrège l’empreinte de Zevan et des services actifs avec mise en veille individuelle ou globale.
-- **Connexion 1 clic pour les agents courants avec instantanés d’historique.** Zevan fusionne l’entrée `zevan` selon le format de chaque client, sauvegarde automatiquement la configuration d’origine avant écriture et permet de comparer et restaurer en un clic depuis « Instantanés ». → [Clients pris en charge](#clients-pris-en-charge)
-- **Jetons par client et contrôle de visibilité.** Générez un jeton d’accès propre à chaque client afin d’identifier les sources dans la topologie et les journaux, tout en limitant chaque service amont à « Tous » ou à des clients « Sélectionnés ». → [Sécurité](#sécurité)
-- **Visualisation en direct du routage d’outils.** La Vue d’ensemble et la page Projets affichent par liens dynamiques quels clients atteignent quels services globaux ou projet, quel outil s’exécute et l’état de chaque service (`Prêt`, `Non connecté`, `Hors ligne`, `Désactivé`).
-- **Natif en Rust, léger en permanence.** Le cœur de la passerelle est écrit en Rust et l’application de bureau repose sur Tauri 2, avec une consommation mémoire réduite même en arrière-plan.
-- **Préservation du cache de préfixe du modèle.** La mise en veille et le réveil d’un service ne modifient pas la liste d’outils vue par les clients. Avec « Protection du cache de préfixe » activée, les changements effectués en cours de conversation n’entrent en vigueur qu’à la session suivante, limitant les invalidations de cache.
+### 1. Installer et lancer
+
+Téléchargez le paquet correspondant à votre plateforme depuis [GitHub Releases](https://github.com/lumeyore/zevan/releases) et lancez-le : installeur NSIS et version portable autonome pour Windows x64 / ARM64, `.dmg` Apple Silicon / Intel pour macOS, et `.deb`, `.rpm` ainsi qu’`.AppImage` autonome pour Linux x64 / ARM64. Au démarrage, la passerelle écoute par défaut sur `http://127.0.0.1:18765/gateway`.
+
+### 2. Analyser et importer les configurations existantes
+
+Ouvrez « Importer config » et cliquez sur « Lancer l’analyse ». Zevan identifie en lecture seule les configurations utilisateur et projet des clients locaux pris en charge sans modifier aucun fichier source. Les services définis en double sur plusieurs clients sont automatiquement fusionnés avec mise en évidence des champs divergents ; il suffit ensuite de cocher les éléments souhaités pour les importer. Les clients sans MCP externe configuré ou connectés uniquement à Zevan sont regroupés dans la barre de filtre sous « N autres clients sans élément à importer », avec infobulle listant chaque client pour vérifier la couverture de l’analyse.
+
+### 3. Générer un jeton et connecter les clients
+
+Ouvrez « Accès clients », générez un jeton d’entrée dédié pour le client cible, puis cliquez sur « Connexion 1 clic ». Avant toute écriture, Zevan affiche le diff complet, fusionne l’entrée `zevan` dans le format natif du client et sauvegarde automatiquement la configuration d’origine dans `~/.zevan/backups/client-configs/`. En cas de besoin, vous pouvez comparer les versions et restaurer en un clic depuis « Instantanés ».
+
+Pour une configuration manuelle, copiez l’extrait prêt à l’emploi dans « Accès clients → Voir l’extrait de config ». Les différences de structure propres à chaque client sont adaptées automatiquement par Zevan ; voici un exemple JSON standard :
+
+```json
+{
+  "mcpServers": {
+    "zevan": {
+      "type": "http",
+      "url": "http://127.0.0.1:18765/gateway",
+      "headers": {
+        "Authorization": "Bearer <votre-jeton-dentree>"
+      }
+    }
+  }
+}
+```
+
+### Compiler depuis les sources et mode CLI
+
+La compilation depuis les sources requiert Rust `1.98.1`, Node.js 22+ et pnpm 12. Avant de lancer l’application de bureau ou l’interface intégrée `/ui/`, compilez d’abord les ressources statiques du frontend :
+
+```bash
+pnpm --dir ui install
+pnpm --dir ui run build
+cargo run -p zevan-desktop
+```
+
+Pour exécuter la passerelle en ligne de commande sans interface graphique, lancez `cargo run -p zevan-core --bin zevan`. Un répertoire de données distinct peut être spécifié via `--data-dir <répertoire>` ou la variable d’environnement `ZEVAN_HOME`. Les prérequis complets et les règles de contribution figurent dans [CONTRIBUTING.md](./CONTRIBUTING.md).
+
+## Fonctionnalités clés
+
+### Gestion centralisée et isolation par projet
+
+Tous les services amont sont enregistrés dans `~/.zevan/global.json`, sans dupliquer de copies de configuration par projet. Chaque service possède une seule portée : **Global**, **Projets sélectionnés** ou **Non lié**, et peut être associé simultanément à plusieurs projets partageant la même configuration et la même instance d’exécution. Retirer un service d’un projet ou supprimer un projet conserve toujours le service lui-même ; lorsque le dernier projet associé est retiré, le service bascule automatiquement en « Non lié » en attente, sans jamais être exposé en Global.
+
+La couche d’accès propose deux points d’entrée : `/gateway` monte automatiquement les services du projet correspondant au répertoire de travail courant, tandis que `/gateway?project=<id>` assure une isolation stricte en n’exposant que les services associés au projet cible, sans services globaux, tout en bloquant les identifiants de projet non enregistrés.
+
+### Découverte universelle d’outils à la demande
+
+Lorsque plusieurs services amont sont connectés, une même session regroupe souvent des dizaines de définitions d’outils dont l’injection complète occupe durablement le contexte à chaque tour. Zevan active par défaut « Découverte d’outils à la demande » pour tous les clients : dès qu’une session compte plus de `10` outils visibles, la passerelle replie automatiquement la liste en trois méta-outils d’entrée, `zevan__use_project`, `zevan__find_tools` et `zevan__call_tool`, afin que le modèle recherche et charge uniquement les définitions complètes nécessaires.
+
+Si un client ou une session de débogage a besoin de la liste complète sans désactiver le réglage global, ajoutez simplement `?tools=all` à l’URL de la passerelle.
+
+### Gestion des processus locaux et de Docker
+
+Pour les services amont locaux `stdio`, Zevan démarre le sous-processus à la demande au premier appel, prend en charge la réutilisation globale, par projet ou par session, et nettoie automatiquement l’ensemble de l’arbre de processus après inactivité ou fin de session.
+
+Pour les services HTTP/SSE écoutant sur un port local, Zevan propose également un mode d’exécution « Géré » couvrant les binaires locaux, Python, Node.js, les images Docker, les conteneurs existants et les piles Docker Compose. Les services gérés se réveillent automatiquement au premier appel et passent en veille après inactivité pour redescendre à `0 MB`. Le panneau latéral « Mémoire » affiche en temps réel la consommation en `MB` du cœur de Zevan et de chaque processus ou conteneur actif, avec mise en veille individuelle ou globale via « Tout suspendre ».
+
+### Contrôles courants et observabilité
+
+- **Sonde automatique au premier appel** : inutile de tester manuellement chaque service ajouté ou importé ; dès qu’une première requête client vise un service non sondé, Zevan effectue la sonde automatiquement et met son catalogue d’outils en cache local.
+- **Protection du cache de préfixe** : la mise en veille et le réveil d’un service ne modifient pas la liste d’outils vue par le client. Lorsque « Protection du cache de préfixe » est activée, les modifications de configuration effectuées en cours de conversation sont différées jusqu’à la session suivante ; un clic sur « Synchroniser » permet de les pousser immédiatement.
+- **Personnalisation et test par outil** : dans « Services MCP » et « Projets », vous pouvez activer ou désactiver chaque outil individuellement, désactiver en un clic les outils sans appel récent via « Désactiver inutilisés », et redéfinir l’alias ou la description d’un outil globalement ou par client sans altérer le service amont. La liste intègre un « Test d’outil » direct acceptant des paramètres JSON sans polluer le journal d’appels.
+- **Routage en direct, journaux masqués et interface multilingue** : « Vue d’ensemble » et la fiche de chaque projet affichent une topologie de routage en direct indiquant le flux d’appels clients et l’état des services. « Journal d’appels » permet de filtrer par projet, client, service et statut, d’inspecter les entrées et sorties masquées automatiquement et de rejouer une requête sur place. L’application de bureau, la zone de notification et les dialogues natifs prennent en charge 8 langues ainsi que « Suivre le système », commutables instantanément depuis « Paramètres » ou la palette `Ctrl+K` / `⌘K`.
 
 ## Aperçu
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./images/en/overview-light.png" alt="Vue d’ensemble · Routage en direct et services gérés" /><br />
-      <sub>Vue d’ensemble · Routage en direct et services gérés</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./images/en/overview-dark.png" alt="Vue d’ensemble · Thème sombre" /><br />
-      <sub>Vue d’ensemble · Thème sombre</sub>
-    </td>
-  </tr>
-</table>
+### Services MCP
 
-<details>
-<summary>Afficher plus de captures d’écran</summary>
+<p align="center"><img src="./images/en/services-tools.png" width="860" alt="Services MCP : regroupement par portée unique, étiquettes couleur multi-projets, estimation en tokens et appels sur 7 jours par outil" /><br /><sub>Regroupement par portée unique, étiquettes couleur multi-projets, estimation en tokens et appels sur 7 jours par outil</sub></p>
 
-#### Superpositions de la Vue d’ensemble
+### Projets
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./images/en/overview-context.png" alt="Répartition des tokens du contexte : résident global et projet à la demande" /><br />
-      <sub>Répartition des tokens du contexte : résident global et projet à la demande</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./images/en/overview-resource.png" alt="Détail du panneau Mémoire et mise en veille globale en un clic" /><br />
-      <sub>Détail du panneau Mémoire et mise en veille globale en un clic</sub>
-    </td>
-  </tr>
-</table>
+<p align="center"><img src="./images/en/projects-detail.png" width="860" alt="Projets : isolation par espace de travail et services partagés entre plusieurs projets" /><br /><sub>Isolation par espace de travail et services partagés entre plusieurs projets</sub></p>
 
-#### Services MCP
+### Accès clients
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./images/en/services-tools.png" alt="Estimation des tokens par outil, appels sur 7 jours et désactivation des outils inutilisés" /><br />
-      <sub>Estimation des tokens par outil, appels sur 7 jours et désactivation des outils inutilisés</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./images/en/services-managed.png" alt="Gestion Docker Compose et politique de mise en veille à la demande" /><br />
-      <sub>Gestion Docker Compose et politique de mise en veille à la demande</sub>
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="./images/en/services-add-managed.png" alt="Ajout d’un service et configuration de processus local ou conteneur géré" width="50%" /><br />
-      <sub>Ajout d’un service et configuration de processus local ou conteneur géré</sub>
-    </td>
-  </tr>
-</table>
+<p align="center"><img src="./images/en/clients-access.png" width="860" alt="Accès clients : jetons dédiés par client, couleurs de route, état en ligne et connexion en un clic" /><br /><sub>Jetons dédiés par client, couleurs de route, état en ligne et connexion en un clic</sub></p>
 
-#### Projets
+### Journal d’appels
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./images/en/projects-list.png" alt="Cartes multi-projets et état des sessions actives" /><br />
-      <sub>Cartes multi-projets et état des sessions actives</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./images/en/projects-detail.png" alt="Services dédiés au projet et point d’entrée isolé" /><br />
-      <sub>Services dédiés au projet et point d’entrée isolé</sub>
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="./images/en/projects-routing.png" alt="Routage en direct par projet et isolation inter-projets" width="50%" /><br />
-      <sub>Routage en direct par projet et isolation inter-projets</sub>
-    </td>
-  </tr>
-</table>
+<p align="center"><img src="./images/en/logs-list.png" width="860" alt="Journal d’appels : filtrage multicritère affichant la découverte intégrée et la latence des services amont" /><br /><sub>Journal filtrable multicritère affichant les appels de découverte intégrée et la latence des services amont</sub></p>
 
-#### Accès clients et instantanés
+### Paramètres de fonctionnement
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./images/en/clients-access.png" alt="Jetons multi-clients, couleurs de route et portée de visibilité" /><br />
-      <sub>Jetons multi-clients, couleurs de route et portée de visibilité</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./images/en/clients-setup-diff.png" alt="Prévisualisation de la connexion 1 clic et diff complet" /><br />
-      <sub>Prévisualisation de la connexion 1 clic et diff complet</sub>
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="./images/en/clients-snapshots.png" alt="Comparaison des instantanés de configuration et restauration en un clic" width="50%" /><br />
-      <sub>Comparaison des instantanés de configuration et restauration en un clic</sub>
-    </td>
-  </tr>
-</table>
-
-#### Importer config
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./images/en/import-supported.png" alt="Détection automatique de 19 clients IA populaires" /><br />
-      <sub>Détection automatique de 19 clients IA populaires</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./images/en/import-scan-diff.png" alt="Analyse en lecture seule, déduplication et diff multi-clients" /><br />
-      <sub>Analyse en lecture seule, déduplication et diff multi-clients</sub>
-    </td>
-  </tr>
-</table>
-
-#### Journal d’appels
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./images/en/logs-list.png" alt="Filtrage multidimensionnel et flux d’appels en temps réel" /><br />
-      <sub>Filtrage multidimensionnel et flux d’appels en temps réel</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./images/en/logs-inspector.png" alt="Inspecteur détaillé masqué et rejeu sur place" /><br />
-      <sub>Inspecteur détaillé masqué et rejeu sur place</sub>
-    </td>
-  </tr>
-</table>
-
-#### Paramètres et accès rapide
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./images/en/settings-runtime.png" alt="Fonctionnement, masquage automatique et protection du cache de préfixe" /><br />
-      <sub>Fonctionnement, masquage automatique et protection du cache de préfixe</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./images/en/command-palette-dark.png" alt="Palette globale de navigation rapide Ctrl+K" /><br />
-      <sub>Palette globale de navigation rapide Ctrl+K</sub>
-    </td>
-  </tr>
-</table>
-
-</details>
+<p align="center"><img src="./images/en/settings-runtime.png" width="860" alt="Paramètres de fonctionnement : découverte d’outils à la demande, protection du cache de préfixe et masquage automatique des charges utiles" /><br /><sub>Découverte d’outils à la demande, protection du cache de préfixe et masquage automatique des charges utiles</sub></p>
 
 ## Clients pris en charge
+
+Zevan intègre l’adaptation de configuration pour 19 clients IA courants, dont 16 prennent en charge la connexion par fusion en un clic ainsi que l’analyse et l’importation en lecture seule aux niveaux utilisateur et projet :
 
 | Client | Connexion 1 clic | Analyse et import de config |
 | --- | --- | --- |
@@ -211,75 +157,35 @@ Zevan fournit une passerelle MCP locale unifiée. Chaque client ne se connecte q
 | Cline | Extrait uniquement | — |
 | Zed | Extrait uniquement | — |
 
-Les différences de schéma sont générées automatiquement selon chaque client ; Antigravity et Windsurf utilisent `serverUrl`.
+Les chemins de configuration, formats et conventions de champs propres à chaque client sont adaptés automatiquement par Zevan, sans intervention manuelle. La page « Accès clients » fournit également un extrait de règle globale prêt à copier dans `AGENTS.md` ou `CLAUDE.md` afin de guider de manière fiable l’appel de `zevan__use_project` et `zevan__call_tool` selon le répertoire actif.
 
-## Autres fonctionnalités
+## Sécurité et compatibilité
 
-| Fonctionnalité | Description |
+### Frontières de sécurité
+
+| Risque | Traitement |
 | --- | --- |
-| **Test de connexion et essai d’outils** | Vérifiez la connectivité et récupérez la liste des outils avant d’enregistrer ; testez directement un outil avec des paramètres JSON sans impacter les journaux ni les statistiques. |
-| **Journal d’appels et audit** | Filtrez l’historique par client, service ou statut, examinez la latence, les erreurs ainsi que les entrées/sorties masquées, et rejouez l’appel sur place. |
-| **Sondes distantes et revérification hors ligne** | Surveille automatiquement l’état des services distants globaux et des projets actifs ; les services `Hors ligne` sont réessayés périodiquement en arrière-plan ou revérifiés manuellement en un clic. |
-| **Règles de routage à la demande** | La page « Accès clients » fournit un extrait de règle prêt à coller dans `AGENTS.md` ou `CLAUDE.md` pour déclencher de manière fiable `zevan__use_project` et `zevan__call_tool`. |
-| **Migration de configuration et mises à jour intégrées** | Exportez un paquet de configuration masqué avec aperçu des différences avant import ; l’application de bureau détecte automatiquement les nouvelles versions, vérifie leur signature et met à jour directement. |
-| **Estimation des tokens et personnalisation d’outils** | Estime l’empreinte en tokens de chaque service et outil ; utilisez « Personnaliser » pour redéfinir l’alias ou la description d’un outil par défaut ou par client sans modifier le service amont. |
-| **Protection du cache de préfixe** | Une fois activée, suspend la diffusion des changements de liste d’outils en cours de conversation pour réduire les invalidations du cache de préfixe du modèle, avec synchronisation manuelle à la demande. |
-| **Interface multilingue** | Prend en charge 8 langues (anglais, chinois simplifié et traditionnel, japonais, coréen, allemand, français, espagnol) ainsi que « Suivre le système » ; changement instantané sans rechargement depuis « Paramètres » ou `Ctrl+K`, couvrant la console, le menu de la zone de notification, les dialogues natifs et le diagnostic de conflit de port. |
+| **Élévation de privilèges des jetons** | Les jetons d’entrée n’accèdent qu’à `/gateway` ; les endpoints d’administration `/api/v1/*` requièrent un jeton d’administration distinct, transmis uniquement par en-tête HTTP et absent des paramètres d’URL comme des journaux. |
+| **Requêtes non locales et inter-origines** | La passerelle écoute exclusivement sur la boucle locale `127.0.0.1`, et toutes les requêtes sont contrôlées via `Host` et `Origin`. |
+| **Débordement inter-projets et inter-clients** | `/gateway` monte les outils projet selon le répertoire courant, `/gateway?project=<id>` isole strictement un projet unique et rejette tout identifiant non enregistré ; chaque service amont dispose d’une liste blanche client réglable sur « Tous » ou « Sélectionnés ». |
+| **Fuite d’identifiants et pollution d’affichage** | Les charges utiles d’appel, les journaux d’exécution et les paquets exportés par défaut masquent automatiquement les identifiants ; les champs purement visuels comme les notes et couleurs de route n’entrent jamais dans les réponses MCP. |
 
-## Installation
+La configuration locale, la base SQLite `zevan.db`, les instantanés et les journaux sont stockés par défaut dans `~/.zevan/`, emplacement modifiable via la variable d’environnement `ZEVAN_HOME`. Avant toute désinstallation, restaurez vos configurations clients en un clic dans « Instantanés », puis supprimez le répertoire de données.
 
-Téléchargez le paquet correspondant à votre plateforme depuis [GitHub Releases](https://github.com/lumeyore/zevan/releases) et lancez-le : installeur NSIS et version portable autonome (x64 / ARM64) pour Windows, `.dmg` (Apple Silicon / Intel) pour macOS, et paquets `.deb`, `.rpm` ainsi qu’`.AppImage` autonome (x64 / ARM64) pour Linux. Par défaut, la passerelle écoute sur `http://127.0.0.1:18765/gateway`. Au premier lancement, analysez vos configurations locales dans « Importer config » ou ajoutez vos services dans « Services MCP », puis générez un jeton dans « Accès clients » et cliquez sur « Connexion 1 clic ».
-
-Pour une configuration manuelle, copiez l’extrait adapté depuis « Accès clients → Voir l’extrait de config ». Voici un exemple JSON générique ; pour Antigravity et Windsurf, remplacez `url` par `serverUrl` :
-
-```json
-{
-  "mcpServers": {
-    "zevan": {
-      "type": "http",
-      "url": "http://127.0.0.1:18765/gateway",
-      "headers": {
-        "Authorization": "Bearer <votre-jeton-dentree>"
-      }
-    }
-  }
-}
-```
-
-### Compiler depuis les sources
-
-```bash
-pnpm --dir ui install
-pnpm --dir ui run build
-cargo run -p zevan-desktop
-```
-
-Les prérequis d’environnement, le mode CLI, les contrôles de validation et le processus de contribution sont détaillés dans [docs/CONTRIBUTING.md](./CONTRIBUTING.md).
-
-## Sécurité
-
-| Risque | Protection assurée par Zevan |
-| --- | --- |
-| **Élévation de privilèges des jetons** | Les jetons d’entrée n’accèdent qu’à `/gateway` ; les endpoints d’administration `/api/v1/*` n’acceptent que le jeton d’administration distinct transmis uniquement par en-tête HTTP. |
-| **Accès distant et requêtes inter-origines** | La passerelle écoute strictement sur la boucle locale `127.0.0.1`, et chaque requête est vérifiée par les contrôles `Host` et `Origin`. |
-| **Fuite d’outils entre projets** | `/gateway` charge les outils de projet à la demande selon l’espace de travail ; `/gateway?project=<id>` expose uniquement les services dédiés du projet ciblé et rejette tout projet non enregistré. |
-| **Exposition de secrets dans les journaux et exports** | Les charges utiles d’appel, journaux d’exécution et exports par défaut masquent automatiquement les identifiants ; les champs purement visuels (notes, couleurs) n’entrent jamais dans les réponses MCP. |
-
-La configuration locale, la base `zevan.db`, les instantanés et les journaux sont stockés par défaut dans `~/.zevan/` (modifiable via la variable d’environnement `ZEVAN_HOME`). Avant de désinstaller l’application, restaurez vos configurations clients depuis « Instantanés », puis supprimez simplement ce répertoire.
-
-## Compatibilité
+### Plateformes et protocoles
 
 | Plateforme | Architectures | Formats de distribution | Remarques |
 | --- | --- | --- | --- |
-| Windows | x64 / ARM64 | Installeur NSIS (`-setup.exe`), exécutable portable (`-portable.exe`) | L’application de bureau repose sur le runtime système WebView2 |
-| macOS | Apple Silicon / Intel | `.dmg` | WebKit natif, prend en charge les mises à jour signées intégrées |
-| Linux | x64 / ARM64 | `.deb`, `.rpm`, `.AppImage` autonome | L’application de bureau requiert WebKitGTK et les bibliothèques système de barre d’état |
+| Windows | x64 / ARM64 | Installeur NSIS (`-setup.exe`), exécutable portable (`-portable.exe`) | L’application de bureau requiert le runtime système WebView2 |
+| macOS | Apple Silicon / Intel | `.dmg` | WebKit natif, avec mises à jour intégrées vérifiées par signature |
+| Linux | x64 / ARM64 | `.deb`, `.rpm`, `.AppImage` autonome | L’application de bureau requiert WebKitGTK et les bibliothèques système de zone de notification |
 
-- La passerelle n’expose vers les clients qu’un point d’entrée MCP purement HTTP, compatible avec MCP `2025-03-26` et `2026-07-28` ; côté amont, elle prend en charge `stdio`, Streamable HTTP et HTTP+SSE historique.
-- **Niveaux de stabilité des interfaces** : le point d’entrée `/gateway` et ses paramètres de requête, les noms et sémantiques des méta-outils intégrés (`zevan__use_project` et `zevan__call_tool`), les champs de schéma de `config.json` et `global.json` ainsi que les options CLI de `zevan` constituent des interfaces stables, dont les évolutions passent par des migrations versionnées documentées dans le CHANGELOG. L’API `/api/v1` est interne à la console intégrée et peut évoluer entre versions.
+La passerelle expose vers l’extérieur un point d’entrée MCP purement HTTP compatible avec MCP `2025-03-26` et `2026-07-28` ; côté amont, elle prend en charge `stdio`, Streamable HTTP et HTTP+SSE historique. Les paramètres de `/gateway`, la sémantique des méta-outils intégrés, les champs de `config.json` / `global.json` et les options CLI de `zevan` constituent des interfaces stables, dont l’évolution s’effectue via des migrations automatiques documentées dans [CHANGELOG.md](../CHANGELOG.md) ; `/api/v1/*` est réservé à l’interface d’administration intégrée et peut évoluer selon les versions.
 
-## Licence
+Zevan est conçu comme une passerelle MCP locale mono-utilisateur ; le déploiement distant sur réseau local ou Internet, les comptes multi-locataires, le proxying de protocoles non MCP et une place de marché de services MCP ne sont pas pris en charge.
 
-Signalez les bugs et suggestions dans [GitHub Issues](https://github.com/lumeyore/zevan/issues) ; pour toute vulnérabilité de sécurité, suivez la procédure confidentielle décrite dans [SECURITY.md](../SECURITY.md).
+## Contribuer
 
-Distribué sous licence [MIT](../LICENSE) ; les mentions de licences des composants tiers open source figurent dans [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+Signalez les bugs et suggestions dans [GitHub Issues](https://github.com/lumeyore/zevan/issues) en retirant les jetons et chemins locaux avant de joindre des journaux ou configurations ; pour toute vulnérabilité de sécurité, suivez la divulgation confidentielle décrite dans [SECURITY.md](../SECURITY.md). Pour contribuer au code ou à la documentation, consultez [CONTRIBUTING.md](./CONTRIBUTING.md), et retrouvez l’historique des versions dans [CHANGELOG.md](../CHANGELOG.md).
+
+Ce projet est distribué sous licence [MIT](../LICENSE) ; les mentions de licences des composants tiers figurent dans [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).

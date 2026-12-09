@@ -2,192 +2,138 @@
 
 # <img src="../apps/zevan-desktop/icons/128x128.png" alt="Zevan" width="32" height="32" align="absmiddle" />&nbsp; Zevan
 
-**面向多 Agent 的桌面 MCP 閘道。**
+**面向多 AI 用戶端的本機 MCP 閘道。**
 
-集中管理分散於 Claude Code、Cursor、Codex 等用戶端的 MCP 服務，一次設定，多端共用。
+集中管理 Claude Code、Cursor、Codex 等用戶端的 MCP 服務，提供專案層級隔離、工具按需探索以及處理程序按需休眠。
 
 <p>
-  <img src="https://img.shields.io/badge/version-v0.2.1-4d6bfe" alt="version">
+  <img src="https://img.shields.io/badge/version-v0.2.2-4d6bfe" alt="version">
   <a href="../LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="license"></a>
-  <a href="#相容性"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4d6bfe" alt="platform"></a>
-  <a href="#相容性"><img src="https://img.shields.io/badge/MCP-2025--03--26%20%7C%202026--07--28-339933" alt="MCP"></a>
+  <a href="#安全與相容"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4d6bfe" alt="platform"></a>
+  <a href="#安全與相容"><img src="https://img.shields.io/badge/MCP-2025--03--26%20%7C%202026--07--28-339933" alt="MCP"></a>
   <a href="https://linux.do/"><img src="https://img.shields.io/badge/LINUX-DO-FFB003.svg" alt="LINUX DO"></a>
 </p>
 
 [English](../README.md) · [简体中文](./README.zh-CN.md) · **繁體中文** · [日本語](./README.ja.md) · [한국어](./README.ko.md) · [Deutsch](./README.de.md) · [Français](./README.fr.md) · [Español](./README.es.md)
 
-<a href="#介面預覽">介面預覽</a> · <a href="#安裝">安裝</a> · <a href="#支援的用戶端">支援的用戶端</a> · <a href="#安全性">安全性</a> · <a href="#相容性">相容性</a>
+<a href="#快速上手">快速上手</a> · <a href="#核心能力">核心能力</a> · <a href="#介面預覽">介面預覽</a> · <a href="#支援的用戶端">支援的用戶端</a> · <a href="#安全與相容">安全與相容</a>
 
-<img src="./images/en/overview-light.png" alt="總覽 · 即時路由與託管執行狀態" />
+<img src="./images/en/overview-light.png" width="880" alt="總覽 · 即時路由與託管狀態" />
 
 </div>
 
 ---
 
-## Zevan 解決什麼問題？
+## Zevan 解決什麼問題
 
-不同 Agent 各自維護獨立的 MCP 設定，每次新增或調整服務都必須在各個用戶端重複修改；同時，多數 Agent 會在所有工作階段載入同一份設定，使單一專案專用的 MCP 也被其他工作區載入，佔用模型上下文視窗。
+同時使用 Claude Code、Cursor、Codex 等多個 AI 用戶端時，MCP 設定通常會面臨三個問題：
 
-Zevan 在本機提供統一的 MCP 閘道入口，每個 Agent 只需接入一次，所有上游服務皆於單一主控台維護並跨端共用。閘道會依目前專案隔離上游服務，自動辨識工作區並按需路由對應工具，避免無關工具進入其他工作階段。
+- **設定分散**：各用戶端的設定檔路徑、格式與欄位結構各不相同，每增改一項上游服務，都需要在多個檔案中逐一同步。
+- **無關專案服務干擾**：多數用戶端預設在所有工作階段載入同一份使用者層級 MCP 清單，導致僅適用於單一專案的資料庫、文件或內部工具被帶入無關工作區的對話中。
+- **工具膨脹與處理程序常駐**：接入的上游增多後，大量工具的完整參數定義會在每輪對話中直接載入上下文；本機 `stdio` 子處理程序與 Docker 容器也會在無呼叫時持續駐留並佔用記憶體。
+
+Zevan 在用戶端與上游服務之間引入一層本機 MCP 閘道，將用戶端接入、服務設定與處理程序生命週期分開管理。
+
+## 架構概覽
+
+Zevan 核心使用 Rust 撰寫，桌面端基於 Tauri 2，預設在本機迴路位址 `http://127.0.0.1:18765/gateway` 提供統一的 HTTP MCP 入口。各 AI 用戶端只需保留一筆指向 Zevan 的設定，所有上游 MCP 服務均於桌面閘道集中維護，儲存後即時生效。
 
 ![Zevan 架構圖](./images/en/architecture.png)
 
-## 為什麼用 Zevan
+## 快速上手
 
-- **只維護一份上游設定。** 各類上游服務統一在桌面主控台新增、編輯與啟停，用戶端只需保留一筆指向本機閘道的項目，儲存後立即生效。
-- **依專案按需載入工具。** 預設入口啟動時僅暴露**全域**工具與已登記專案索引，進入對應工作區後再按需掛載專案專屬工具，無關工具不進入模型上下文。
-- **按需啟動並自動回收處理程序。** 本機 `stdio` 上游在首次呼叫時才啟動子處理程序，支援依全域、專案或工作階段策略共用，閒置或工作階段結束後自動回收處理程序樹。
-- **託管本機服務，用時喚醒、閒時休眠。** 本機程式、Python、Node.js 與 Docker（映像檔託管、現有容器、Compose 編排）提供的 HTTP/SSE 服務皆可交由 Zevan **託管執行**，首次呼叫時自動啟動，閒置後轉為**已休眠**釋放記憶體；側欄「**資源佔用**」彙整 Zevan 與各服務記憶體用量，可單獨或一鍵全部休眠。
-- **支援一鍵接入主流 Agent 並保留設定快照。** 依用戶端格式合併寫入 `zevan` 項目，寫入前自動備份原設定檔，隨時可在「設定快照」檢視差異並一鍵還原。→ [支援的用戶端](#支援的用戶端)
-- **依用戶端區分權杖與可見範圍。** 為各用戶端建立獨立入口權杖，在即時拓撲與日誌中區分呼叫來源，並將上游限制為**全部可見**或**指定可見**。→ [安全性](#安全性)
-- **即時視覺化工具路由鏈路。** 總覽與專案管理頁以動態連線呈現各用戶端連向哪些全域或專案上游、正在呼叫哪個工具，**執行中**、**已休眠**、**已就緒**、**待連線**、**離線**與**已停用**狀態一目了然。
-- **Rust 原生核心，常駐輕量。** 閘道核心以 Rust 撰寫，桌面端基於 Tauri 2，背景常駐記憶體開銷極低。
-- **不打亂模型的前綴快取。** 服務休眠與喚醒不會改變用戶端看到的工具清單；開啟「**前綴快取保護**」後，對話中途的設定變動也會等到新工作階段再生效，降低快取失效帶來的額外開銷。
+### 1. 安裝並啟動
+
+前往 [GitHub Releases](https://github.com/lumeyore/zevan/releases) 下載對應平台的發行檔執行即可：Windows 提供 x64 / ARM64 的 NSIS 安裝程式與單檔可攜版，macOS 提供 Apple Silicon / Intel `.dmg`，Linux 提供 x64 / ARM64 的 `.deb`、`.rpm` 與單檔 `.AppImage`。啟動後，閘道預設監聽 `http://127.0.0.1:18765/gateway`。
+
+### 2. 掃描並匯入現有設定
+
+進入「設定匯入」點擊「開始掃描」，Zevan 會以唯讀方式辨識本機受支援用戶端的使用者層級與專案層級設定，不修改任何原始檔案。跨用戶端重複定義的服務會自動合併並標出欄位差異，確認後勾選匯入即可。未設定外部 MCP 或僅接入了 Zevan 的用戶端會歸入篩選列的「另有 N 端無可匯入項」，懸停可檢視具體用戶端名單以核對掃描範圍。
+
+### 3. 產生權杖並接入用戶端
+
+進入「用戶端接入」為目標用戶端產生獨立入口權杖，點擊「一鍵接入」。寫入前 Zevan 會先展示完整 Diff，依目標用戶端原生格式合併寫入 `zevan` 項目，並將原設定檔備份至 `~/.zevan/backups/client-configs/`；需要還原時可在「設定快照」中比對差異並一鍵還原。
+
+如需手動設定，可在「用戶端接入 → 檢視設定片段」依用戶端複製；不同用戶端的欄位差異由 Zevan 自動對應，以下為標準 JSON 範例：
+
+```json
+{
+  "mcpServers": {
+    "zevan": {
+      "type": "http",
+      "url": "http://127.0.0.1:18765/gateway",
+      "headers": {
+        "Authorization": "Bearer <你的入口權杖>"
+      }
+    }
+  }
+}
+```
+
+### 從原始碼建置與命令列模式
+
+從原始碼建置需要 Rust `1.98.1`、Node.js 22+ 與 pnpm 12。啟動桌面端或內嵌 `/ui/` 管理介面之前，須先建置前端靜態產物：
+
+```bash
+pnpm --dir ui install
+pnpm --dir ui run build
+cargo run -p zevan-desktop
+```
+
+如需以無介面命令列模式執行閘道，可執行 `cargo run -p zevan-core --bin zevan`，並可透過 `--data-dir <目錄>` 或 `ZEVAN_HOME` 環境變數指定獨立資料目錄。完整開發環境與貢獻約定請參閱 [CONTRIBUTING.md](./CONTRIBUTING.md)。
+
+## 核心能力
+
+### 集中管理與專案隔離
+
+所有上游服務統一維護在 `~/.zevan/global.json` 中，不再依專案複製設定副本。每個服務僅設定一種生效範圍：**全域**、**指定專案**或**待關聯**，並支援同時關聯多個專案共用同一份設定與執行個體。移出服務或刪除專案時，服務本體均會保留；若最後一個關聯專案被移除，服務會自動轉為「待關聯」備用，不會暴露到全域。
+
+接入層提供兩種入口：預設 `/gateway` 依目前工作目錄自動掛載對應專案的關聯服務；`/gateway?project=<id>` 為強隔離入口，僅暴露目標專案關聯的服務並排除全域服務，同時攔截未登記的專案 ID。
+
+### 通用工具按需探索
+
+接入多個上游後，單一工作階段內常包含數十個工具定義，全量注入會在每輪對話中持續佔用大量上下文。Zevan 預設開啟面向所有用戶端的「工具按需探索」：當目前工作階段可見工具數超過 `10` 個時，閘道自動將工具清單收合為 `zevan__use_project`、`zevan__find_tools`、`zevan__call_tool` 三個入口工具，由模型按需檢索並展開目標工具的完整定義。
+
+若某個用戶端或偵錯工作階段需要檢視完整工具清單，無需關閉全域開關，在閘道位址後附加 `?tools=all` 即可回傳全量工具。
+
+### 本機處理程序與 Docker 託管
+
+對於本機 `stdio` 上游，Zevan 在首次呼叫時按需啟動子處理程序，支援依全域、專案或工作階段策略複用，在閒置或工作階段結束後自動回收整個處理程序樹。
+
+對於監聽本機連接埠的 HTTP/SSE 服務，Zevan 同樣提供託管執行模式，涵蓋本機程式、Python、Node.js，以及 Docker 映像檔、現有容器與 Docker Compose 編排。託管服務支援首次呼叫自動喚醒與閒置自動休眠，休眠後釋放至 `0 MB`；側欄「資源佔用」依 `MB` 即時彙整 Zevan 本體與各活躍處理程序、容器的記憶體開銷，支援單獨或一鍵全部休眠。
+
+### 常用控制與觀測
+
+- **首次呼叫自動探測**：新加入或匯入的服務無需逐一手動測試連線，用戶端首次請求命中未探測上游時會自動探測並將工具目錄寫入本機快取。
+- **前綴快取保護**：服務休眠與喚醒不改變用戶端看到的工具清單；開啟「前綴快取保護」後，對話中途的設定調整會延後至新工作階段生效，需要立即推送時可手動點擊「同步」。
+- **工具層級自訂與試執行**：在「MCP 服務」與「專案管理」頁可逐項啟停工具、一鍵停用長期零呼叫的工具，並依全部預設或指定用戶端覆蓋工具別名與描述而不改動上游定義；清單內建單工具試執行，傳入 JSON 參數即可原地驗證回傳且不計入呼叫日誌。
+- **即時路由、自動遮罩日誌與多語言介面**：「總覽」與專案詳情頁提供即時路由拓樸，呈現用戶端呼叫流向與服務狀態；「呼叫日誌」支援依專案、用戶端、服務與狀態篩選，檢視自動遮罩後的請求參數與回應結果並支援原地重新請求。桌面端、系統匣與原生對話框內建 8 種語言及跟隨系統模式，可在設定頁或 `Ctrl+K` / `⌘K` 面板中即時切換。
 
 ## 介面預覽
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./images/en/overview-light.png" alt="總覽 · 即時路由與託管執行狀態" /><br />
-      <sub>總覽 · 即時路由與託管執行狀態</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./images/en/overview-dark.png" alt="總覽 · 深色主題" /><br />
-      <sub>總覽 · 深色主題</sub>
-    </td>
-  </tr>
-</table>
+### MCP 服務
 
-<details>
-<summary>展開檢視更多功能介面截圖</summary>
+<p align="center"><img src="./images/en/services-tools.png" width="860" alt="單軌服務分組、多專案色標、單工具 Token 開銷估算與近 7 天呼叫次數" /><br /><sub>單軌服務分組、多專案色標、單工具 Token 開銷估算與近 7 天呼叫次數</sub></p>
 
-#### 總覽浮層
+### 專案管理
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./images/en/overview-context.png" alt="目前上下文 Token 拆解：全域常駐與專案按需" /><br />
-      <sub>目前上下文 Token 拆解：全域常駐與專案按需</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./images/en/overview-resource.png" alt="側欄資源佔用明細與一鍵休眠" /><br />
-      <sub>側欄資源佔用明細與一鍵休眠</sub>
-    </td>
-  </tr>
-</table>
+<p align="center"><img src="./images/en/projects-detail.png" width="860" alt="依工作區隔離專案服務，支援獨立接入與跨專案共用設定及執行個體" /><br /><sub>依工作區隔離專案服務，支援獨立接入與跨專案共用設定及執行個體</sub></p>
 
-#### MCP 服務
+### 用戶端接入
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./images/en/services-tools.png" alt="工具級 Token 估算、7 天呼叫統計與停用零呼叫工具" /><br />
-      <sub>工具級 Token 估算、7 天呼叫統計與停用零呼叫工具</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./images/en/services-managed.png" alt="Docker Compose 託管執行與按需休眠策略" /><br />
-      <sub>Docker Compose 託管執行與按需休眠策略</sub>
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="./images/en/services-add-managed.png" alt="新增服務與本機處理程序或容器託管執行設定" width="50%" /><br />
-      <sub>新增服務與本機處理程序或容器託管執行設定</sub>
-    </td>
-  </tr>
-</table>
+<p align="center"><img src="./images/en/clients-access.png" width="860" alt="各用戶端獨立權杖、路由色標、即時活躍狀態與一鍵接入" /><br /><sub>各用戶端獨立權杖、路由色標、即時活躍狀態與一鍵接入</sub></p>
 
-#### 專案管理
+### 呼叫日誌
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./images/en/projects-list.png" alt="多專案卡片與活躍工作階段狀態" /><br />
-      <sub>多專案卡片與活躍工作階段狀態</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./images/en/projects-detail.png" alt="專案專屬服務與獨立接入設定" /><br />
-      <sub>專案專屬服務與獨立接入設定</sub>
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="./images/en/projects-routing.png" alt="專案即時路由與跨專案隔離" width="50%" /><br />
-      <sub>專案即時路由與跨專案隔離</sub>
-    </td>
-  </tr>
-</table>
+<p align="center"><img src="./images/en/logs-list.png" width="860" alt="多維度篩選呼叫紀錄，呈現閘道內建按需探索與各上游呼叫耗時" /><br /><sub>多維度篩選呼叫紀錄，呈現閘道內建按需探索與各上游呼叫耗時</sub></p>
 
-#### 用戶端接入與設定快照
+### 基礎執行設定
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./images/en/clients-access.png" alt="多端權杖、路由色標與可見範圍" /><br />
-      <sub>多端權杖、路由色標與可見範圍</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./images/en/clients-setup-diff.png" alt="一鍵接入設定預檢與完整 Diff" /><br />
-      <sub>一鍵接入設定預檢與完整 Diff</sub>
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="./images/en/clients-snapshots.png" alt="歷史設定快照對比與一鍵還原" width="50%" /><br />
-      <sub>歷史設定快照對比與一鍵還原</sub>
-    </td>
-  </tr>
-</table>
-
-#### 設定匯入
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./images/en/import-supported.png" alt="19 款主流 AI 用戶端自動辨識" /><br />
-      <sub>19 款主流 AI 用戶端自動辨識</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./images/en/import-scan-diff.png" alt="唯讀掃描去重合併與多端差異 Diff" /><br />
-      <sub>唯讀掃描去重合併與多端差異 Diff</sub>
-    </td>
-  </tr>
-</table>
-
-#### 呼叫日誌
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./images/en/logs-list.png" alt="多維度篩選與即時呼叫紀錄" /><br />
-      <sub>多維度篩選與即時呼叫紀錄</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./images/en/logs-inspector.png" alt="脫敏詳情檢查器與原地重放" /><br />
-      <sub>脫敏詳情檢查器與原地重放</sub>
-    </td>
-  </tr>
-</table>
-
-#### 設定與快速跳轉
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="./images/en/settings-runtime.png" alt="基礎執行、自動遮罩與前綴快取保護" /><br />
-      <sub>基礎執行、自動遮罩與前綴快取保護</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="./images/en/command-palette-dark.png" alt="Ctrl+K 全域快速跳轉面板" /><br />
-      <sub>Ctrl+K 全域快速跳轉面板</sub>
-    </td>
-  </tr>
-</table>
-
-</details>
+<p align="center"><img src="./images/en/settings-runtime.png" width="860" alt="工具按需探索開關、前綴快取保護與呼叫參數／結果自動遮罩" /><br /><sub>工具按需探索開關、前綴快取保護與呼叫參數／結果自動遮罩</sub></p>
 
 ## 支援的用戶端
+
+Zevan 內建 19 款主流 AI 用戶端的設定支援，其中 16 款支援一鍵合併寫入以及使用者層級、專案層級唯讀掃描匯入：
 
 | 用戶端 | 一鍵接入 | 設定掃描匯入 |
 | --- | --- | --- |
@@ -211,75 +157,35 @@ Zevan 在本機提供統一的 MCP 閘道入口，每個 Agent 只需接入一�
 | Cline | 僅設定片段 | — |
 | Zed | 僅設定片段 | — |
 
-欄位格式差異會依用戶端自動產生，其中 Antigravity 與 Windsurf 使用 `serverUrl`。
+各用戶端的設定檔路徑、格式與欄位約定均由 Zevan 自動對應，無需手動處理。「用戶端接入」頁同時提供可直接複製的全域規則片段，加入 `AGENTS.md` 或 `CLAUDE.md` 後可穩定引導用戶端依目錄呼叫 `zevan__use_project` 與 `zevan__call_tool`。
 
-## 其他功能
+## 安全與相容
 
-| 功能 | 說明 |
+### 安全邊界
+
+| 風險點 | 處理方式 |
 | --- | --- |
-| **連線測試與單工具試執行** | 儲存前可先測試連線並取得工具清單；在工具清單中可直接輸入 JSON 參數試執行，結果不計入呼叫日誌與統計。 |
-| **呼叫日誌與稽核排查** | 支援依用戶端、服務、狀態等條件篩選歷史呼叫，檢視耗時、錯誤與自動遮罩後的請求和回傳內容，並可原地重放。 |
-| **遠端探測與離線重檢** | 自動監測全域與活躍專案的遠端服務狀態；服務**離線**後於背景定期重試，也可手動一鍵重新檢查。 |
-| **按需載入路由規則** | 「用戶端接入」頁提供現成的用戶端全域規則片段，貼入 `AGENTS.md` 或 `CLAUDE.md` 即可穩定觸發 `zevan__use_project` 與 `zevan__call_tool`。 |
-| **設定遷移與應用內更新** | 支援匯出已脫敏的設定備份包，匯入前可先預覽差異；桌面版自動檢查新版本，驗證簽章後直接下載更新。 |
-| **工具 Token 估算與自訂** | 估算每個服務與工具佔用的上下文 Token；可依預設或指定用戶端**自訂**工具別名與描述，不改動上游原始定義。 |
-| **前綴快取保護** | 開啟後對話中途不再推送工具清單變動，降低模型前綴快取失效，需要時手動同步即可。 |
-| **多語言介面** | 內建英文、簡體中文、繁體中文、日文、韓文、德文、法文與西班牙文 8 種語言及跟隨系統模式，涵蓋主控台、系統匣與原生對話框，可在設定頁或 `Ctrl+K` 命令面板即時切換。 |
+| **權杖越權** | 入口權杖僅能存取 `/gateway`；管理介面 `/api/v1/*` 要求獨立的管理權杖，且僅透過請求標頭傳遞，不出現在 URL 參數或日誌中。 |
+| **非本機與跨站請求** | 閘道僅監聽本機迴路位址 `127.0.0.1`，所有請求均經過 `Host` 與 `Origin` 驗證。 |
+| **跨專案與跨用戶端越權** | `/gateway` 依目錄掛載專案工具，`/gateway?project=<id>` 強隔離單一專案並攔截未登記 ID；每個上游均可依「全部可見」或「指定可見」設定用戶端白名單。 |
+| **憑證外洩與展示資訊混入** | 呼叫內容、執行日誌與預設匯出的設定包自動遮罩憑證；備註、路由色標等純展示欄位不進入 MCP 協定回應。 |
 
-## 安裝
+本機設定、SQLite 資料庫 `zevan.db`、設定快照與日誌預設存放於 `~/.zevan/`，可透過 `ZEVAN_HOME` 環境變數變更儲存路徑。移除前可先在「設定快照」中一鍵還原用戶端設定，隨後刪除資料目錄即可完成清理。
 
-前往 [GitHub Releases](https://github.com/lumeyore/zevan/releases) 下載對應平台發行檔即可執行：Windows 提供 x64 / ARM64 的 NSIS 安裝程式與單檔可攜版，macOS 提供 Apple Silicon / Intel `.dmg`，Linux 提供 x64 / ARM64 的 `.deb`、`.rpm` 與單檔 `.AppImage`。閘道預設監聽 `http://127.0.0.1:18765/gateway`，首次啟動後可在「設定匯入」掃描本機設定，或在「MCP 服務」手動新增，再到「用戶端接入」產生權杖並點擊「一鍵接入」。
-
-如需手動設定，可在「用戶端接入 → 檢視設定片段」依用戶端直接複製；以下為通用 JSON 範例，Antigravity 與 Windsurf 須將 `url` 改為 `serverUrl`：
-
-```json
-{
-  "mcpServers": {
-    "zevan": {
-      "type": "http",
-      "url": "http://127.0.0.1:18765/gateway",
-      "headers": {
-        "Authorization": "Bearer <你的入口權杖>"
-      }
-    }
-  }
-}
-```
-
-### 從原始碼建置
-
-```bash
-pnpm --dir ui install
-pnpm --dir ui run build
-cargo run -p zevan-desktop
-```
-
-環境需求、命令列模式、測試門檻與貢獻流程請參閱 [CONTRIBUTING.md](./CONTRIBUTING.md)。
-
-## 安全性
-
-| 風險項目 | Zevan 的處理方式 |
-| --- | --- |
-| **權杖越權** | 入口權杖僅能存取 `/gateway`，管理介面 `/api/v1/*` 僅接受獨立管理權杖且只透過請求標頭傳遞。 |
-| **非本機與跨站請求** | 閘道僅監聽本機迴路 `127.0.0.1`，所有請求均經過 `Host` 與 `Origin` 驗證。 |
-| **專案工具串擾** | 預設 `/gateway` 依工作區按需載入專案工具，`/gateway?project=<id>` 僅暴露目標專案專屬服務並攔截未登記專案。 |
-| **日誌與匯出外洩憑證** | 呼叫內容、執行日誌與預設匯出的設定包皆自動遮罩憑證，備註與色標等展示欄位不會進入 MCP 協定回應。 |
-
-本機設定、資料庫 `zevan.db`、快照與日誌預設存放於 `~/.zevan/`，可透過 `ZEVAN_HOME` 環境變數覆蓋；移除前可先於「設定快照」還原用戶端設定，徹底清除時刪除該目錄即可。
-
-## 相容性
+### 平台與協定
 
 | 平台 | 支援架構 | 發行格式 | 說明 |
 | --- | --- | --- | --- |
-| Windows | x64 / ARM64 | NSIS 安裝程式（`-setup.exe`）、單檔可攜版（`-portable.exe`） | 桌面版依賴系統 WebView2 執行階段 |
-| macOS | Apple Silicon / Intel | `.dmg` | 原生 WebKit，支援應用內簽章更新 |
-| Linux | x64 / ARM64 | `.deb`、`.rpm`、單檔 `.AppImage` | 桌面版依賴系統 WebKitGTK 與系統匣函式庫 |
+| Windows | x64 / ARM64 | NSIS 安裝程式（`-setup.exe`）、單檔可攜版（`-portable.exe`） | 桌面端依賴系統 WebView2 執行階段 |
+| macOS | Apple Silicon / Intel | `.dmg` | 原生 WebKit，支援簽章驗證的應用程式內更新 |
+| Linux | x64 / ARM64 | `.deb`、`.rpm`、單檔 `.AppImage` | 桌面端依賴系統 WebKitGTK 與系統匣執行函式庫 |
 
-- 閘道對外僅提供純 HTTP MCP 入口，相容 MCP `2025-03-26` 與 `2026-07-28`；上游支援 `stdio`、Streamable HTTP 與舊版 HTTP+SSE。
-- **介面穩定性分級**：`/gateway` 入口與查詢參數、內建中繼工具（`zevan__use_project` 與 `zevan__call_tool`）名稱與語意、`config.json` 與 `global.json` 設定欄位及 `zevan` 命令列參數屬穩定介面，結構異動會走版本遷移並記錄於 `CHANGELOG.md`；`/api/v1` 管理介面屬內部介面，僅供內建主控台使用，可能隨版本調整。
+閘道對外提供純 HTTP MCP 入口，相容 MCP `2025-03-26` 與 `2026-07-28`；上游支援 `stdio`、Streamable HTTP 與舊版 HTTP+SSE。`/gateway` 入口參數、內建中繼工具語意、`config.json` / `global.json` 欄位及 `zevan` 命令列參數屬於穩定介面，結構演進透過自動遷移處理並於 [CHANGELOG.md](../CHANGELOG.md) 中說明；`/api/v1/*` 僅供內建管理介面使用，可能隨版本調整。
 
-## 授權條款
+Zevan 定位為單一使用者本機 MCP 閘道，現階段不支援區域網路或公網遠端部署、多租戶帳號體系、非 MCP 協定代理及 MCP 服務市集。
 
-問題回報與功能建議請至 [GitHub Issues](https://github.com/lumeyore/zevan/issues)，安全漏洞請依 [SECURITY.md](../SECURITY.md) 私密通報。
+## 參與貢獻
 
-採用 [MIT](../LICENSE) 授權，第三方開源元件授權聲明見 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
+問題回報與功能建議請透過 [GitHub Issues](https://github.com/lumeyore/zevan/issues) 提交，附帶日誌或設定前請移除權杖與本機路徑資訊；安全漏洞請遵循 [SECURITY.md](../SECURITY.md) 私密通報。參與程式碼或文件貢獻請閱讀 [CONTRIBUTING.md](./CONTRIBUTING.md)，版本變更紀錄請見 [CHANGELOG.md](../CHANGELOG.md)。
+
+本專案採用 [MIT License](../LICENSE) 開源授權，第三方元件授權聲明見 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
