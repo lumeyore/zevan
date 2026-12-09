@@ -6,10 +6,12 @@ import {
   fetchTokens,
   fetchUpstreamDetail,
   type GatewayEvent,
+  listProjects,
   listUpstreams,
   type OverviewResponse,
   type PreviewToolItem,
   type ProjectDetail,
+  type ProjectSummary,
   previewProjectTools,
   type RecentCallSummary,
   subscribeGatewayEvents,
@@ -29,8 +31,10 @@ import {
   countOfflineProjectRemotes,
   groupPreviewTools,
   isProjectToolEnabled,
+  isUpstreamBoundToProject,
   mergeProjectOnlineClients,
   type ProjectDetailTab,
+  resolveDetailBoundServices,
 } from '@/lib/project-helpers';
 import { extractClientScopeProject } from '@/lib/route-ripples';
 import { createSerialWriteQueue } from '@/lib/serial-queue';
@@ -72,6 +76,9 @@ export function useProjectDetailController({
   const [deletingProject, setDeletingProject] = useState(false);
 
   const [upstreamStatusMap, setUpstreamStatusMap] = useState<Record<string, UpstreamSummary>>({});
+  const [allUpstreams, setAllUpstreams] = useState<UpstreamSummary[]>([]);
+  const [allProjects, setAllProjects] = useState<ProjectSummary[]>([]);
+  const [globalRevision, setGlobalRevision] = useState('');
   const [allUpstreamIconMap, setAllUpstreamIconMap] = useState<Record<string, string | null>>({});
   const [allDisabledUpstreams, setAllDisabledUpstreams] = useState<Set<string>>(() => new Set());
   const [overviewSnapshot, setOverviewSnapshot] = useState<OverviewResponse | null>(null);
@@ -85,6 +92,11 @@ export function useProjectDetailController({
   const mountedRef = useRef(true);
   const activeProjectRef = useRef(projectId);
   activeProjectRef.current = projectId;
+  const globalRevisionRef = useRef('');
+  const updateGlobalRevision = useCallback((nextRev: string) => {
+    globalRevisionRef.current = nextRev;
+    setGlobalRevision(nextRev);
+  }, []);
   const previewAgentRef = useRef('all');
   const detailSeqRef = useRef(0);
   const previewSeqRef = useRef(0);
@@ -176,16 +188,20 @@ export function useProjectDetailController({
       const pSeq = ++previewSeqRef.current;
       const currentAgent = previewAgentRef.current || 'all';
       try {
-        const [d, pv, upRes, tokRes, ovRes] = await Promise.all([
+        const [d, pv, upRes, tokRes, ovRes, projRes] = await Promise.all([
           fetchProjectDetail(targetId),
           previewProjectTools(targetId, currentAgent),
           listUpstreams().catch(() => ({
+            globalRevision: '',
             items: [] as UpstreamSummary[],
           })),
           fetchTokens().catch(() => ({
             entryTokens: [] as TokensResponse['entryTokens'],
           })),
           fetchOverview().catch(() => null),
+          listProjects().catch(() => ({
+            items: [] as ProjectSummary[],
+          })),
         ]);
         if (
           !mountedRef.current ||
@@ -200,11 +216,14 @@ export function useProjectDetailController({
         const disabledSet = new Set<string>();
         const failedNames: string[] = [];
         for (const item of upRes.items || []) {
-          iconMap[`${item.scope}/${item.name}`] = item.icon ?? item.definition?.icon ?? null;
+          const icon = item.icon ?? item.definition?.icon ?? null;
+          iconMap[`${item.scope}/${item.name}`] = icon;
+          iconMap[`${targetId}/${item.name}`] = icon;
           if (!item.enabled) {
             disabledSet.add(`${item.scope}/${item.name}`);
+            disabledSet.add(`${targetId}/${item.name}`);
           }
-          if (item.scope !== targetId) continue;
+          if (!isUpstreamBoundToProject(item, targetId)) continue;
           statusMap[item.name] = item;
           if (item.status === 'failed' || item.status === 'exited') {
             failedNames.push(item.name);
@@ -223,6 +242,9 @@ export function useProjectDetailController({
           setPreview(pv);
         }
         setRegisteredTokens(tokRes.entryTokens || []);
+        setAllUpstreams(upRes.items || []);
+        setAllProjects(projRes.items || []);
+        updateGlobalRevision(upRes.globalRevision || '');
         setUpstreamStatusMap(statusMap);
         setAllUpstreamIconMap(iconMap);
         setAllDisabledUpstreams(disabledSet);
@@ -268,7 +290,7 @@ export function useProjectDetailController({
         appToast.error(translate('projects.detail.loadFailed'), msg);
       }
     },
-    [projectId],
+    [projectId, updateGlobalRevision],
   );
 
   // Switch client perspective and refresh preview
@@ -320,9 +342,10 @@ export function useProjectDetailController({
     mountedRef,
     activeProjectRef,
     latestDetailRef,
-    setDetail,
+    globalRevisionRef,
+    onDetailUpdated: setDetail,
+    onGlobalRevisionUpdated: updateGlobalRevision,
     loadDetail,
-    scheduleAutoProbeRefresh,
     onChanged,
   });
 
@@ -376,7 +399,7 @@ export function useProjectDetailController({
       }
       if (ev.type === 'upstream_status_changed') {
         // Top-level shared stream already triggers refreshTrigger; refresh locally only when unmanaged
-        if (!onSubscribeGatewayEvent && ev.scope === curPid) {
+        if (!onSubscribeGatewayEvent && (ev.scope === curPid || ev.scope === 'global')) {
           scheduleDetailRefresh(false);
         }
         return;
@@ -577,15 +600,28 @@ export function useProjectDetailController({
     return null;
   }, [liveProjectCall, detail?.recentCall, overviewSnapshot?.recentCall, projectId]);
 
+  const boundServices = useMemo(
+    () => resolveDetailBoundServices(detail, projectId),
+    [detail, projectId],
+  );
+
+  const boundServiceNames = useMemo(
+    () => new Set(boundServices.map((svc) => svc.name)),
+    [boundServices],
+  );
+
   const knownProjectUpstreams = useMemo(() => {
-    const names = new Set<string>(Object.keys(detail?.manifest.upstreams || {}));
+    const names = new Set<string>(boundServices.map((svc) => svc.name));
+    for (const key of Object.keys(detail?.manifest.upstreams || {})) {
+      names.add(key);
+    }
     for (const tool of preview?.tools || []) {
       if (tool.upstream) {
         names.add(tool.upstream);
       }
     }
     return names;
-  }, [detail, preview]);
+  }, [boundServices, detail, preview]);
 
   const { totalEnabledTools, totalEnabledPreviewTokens } = useMemo(() => {
     let count = 0;
@@ -605,13 +641,19 @@ export function useProjectDetailController({
 
   const disabledUpstreams = useMemo(() => {
     const next = new Set(allDisabledUpstreams);
-    for (const [uname, udef] of Object.entries(detail?.manifest.upstreams || {})) {
-      const key = `${projectId}/${uname}`;
-      if (udef.enabled === false) next.add(key);
-      else next.delete(key);
+    for (const svc of boundServices) {
+      const projKey = `${projectId}/${svc.name}`;
+      const globalKey = `global/${svc.name}`;
+      if (!svc.enabled) {
+        next.add(projKey);
+        next.add(globalKey);
+      } else {
+        next.delete(projKey);
+        next.delete(globalKey);
+      }
     }
     return next;
-  }, [allDisabledUpstreams, detail?.manifest.upstreams, projectId]);
+  }, [allDisabledUpstreams, boundServices, projectId]);
 
   const activePlaygroundTool = useMemo(() => {
     if (!playgroundTool) return null;
@@ -655,6 +697,11 @@ export function useProjectDetailController({
     deletingProject,
     setDeletingProject,
     upstreamStatusMap,
+    allUpstreams,
+    allProjects,
+    globalRevision,
+    boundServices,
+    boundServiceNames,
     overviewSnapshot,
     upstreamFailures,
     rootCopied,

@@ -1,7 +1,9 @@
 //! Configuration I/O, hashing, backup rotation, template expansion, and redaction.
 
+mod catalog_backfill;
 mod clients;
 mod manifest;
+mod migration;
 mod snapshot;
 mod upstream;
 
@@ -12,13 +14,18 @@ use serde::{Deserialize, Serialize};
 
 use self::clients::{collapse_client_alias_key, default_agents};
 pub(crate) use self::{
+    catalog_backfill::backfill_migrated_catalogs,
     clients::{
         AgentMapping, PRESET_CLIENT_IDS, next_available_token_color, normalize_client_kind,
         normalize_token_color, normalize_visibility_agent_id, resolve_preset_client_id,
-        stable_color_for_key,
+        should_use_on_demand_discovery, stable_color_for_key,
     },
     manifest::{
         DEFAULT_IDLE_SLEEP_SEC, catalog_scope_key, dedup_trimmed_strings, normalize_optional_text,
+    },
+    migration::{
+        merge_legacy_project_upstreams_in_json, migrate_backup_v1_to_v2,
+        migrate_data_dir_v1_to_v2_on_disk, sanitize_imported_project_scope,
     },
     snapshot::{
         VersionedDoc, canonical_service_id, matches_service_id, validate_project_id,
@@ -30,11 +37,11 @@ pub(crate) use self::{
     },
 };
 pub use self::{
-    clients::{EntryToken, OverrideScopeType, ToolOverrideRecord},
+    clients::{EntryToken, OverrideScopeType, ToolOverrideRecord, ToolsModeOverride},
     manifest::{
         AgentVisibilityRules, DockerManagedMode, GlobalManifest, ManagedDockerConfig,
-        ManagedRuntimeKind, ManagedUpstreamConfig, ProjectManifest, ShareScope, SleepPolicy,
-        ToolFilterRules, TransportKind,
+        ManagedRuntimeKind, ManagedUpstreamConfig, ProjectManifest, ProjectScope, ProjectScopeMode,
+        ShareScope, SleepPolicy, ToolFilterRules, TransportKind,
     },
     snapshot::ConfigSnapshot,
     upstream::UpstreamDef,
@@ -52,14 +59,14 @@ use crate::{
     secret::SecretToken,
 };
 
-pub(crate) const CURRENT_CONFIG_SCHEMA_VERSION: u32 = 1;
-pub(crate) const CURRENT_GLOBAL_SCHEMA_VERSION: u32 = 1;
-pub(crate) const CURRENT_PROJECT_SCHEMA_VERSION: u32 = 1;
+pub(crate) const CURRENT_CONFIG_SCHEMA_VERSION: u32 = 2;
+pub(crate) const CURRENT_GLOBAL_SCHEMA_VERSION: u32 = 2;
+pub(crate) const CURRENT_PROJECT_SCHEMA_VERSION: u32 = 2;
 
 pub(crate) type SchemaMigrationFn = fn(&mut serde_json::Value);
-pub(crate) const CONFIG_MIGRATIONS: &[SchemaMigrationFn] = &[];
-pub(crate) const GLOBAL_MIGRATIONS: &[SchemaMigrationFn] = &[];
-pub(crate) const PROJECT_MIGRATIONS: &[SchemaMigrationFn] = &[];
+pub(crate) const CONFIG_MIGRATIONS: &[SchemaMigrationFn] = &[migration::migrate_config_v1_to_v2];
+pub(crate) const GLOBAL_MIGRATIONS: &[SchemaMigrationFn] = &[migration::migrate_global_v1_to_v2];
+pub(crate) const PROJECT_MIGRATIONS: &[SchemaMigrationFn] = &[migration::migrate_project_v1_to_v2];
 
 const _: () = assert!(
     CURRENT_CONFIG_SCHEMA_VERSION >= 1
@@ -182,6 +189,12 @@ pub struct AppConfig {
     /// Freeze tool lists for active sessions until manually synced.
     #[serde(default)]
     pub freeze_session_tools: bool,
+    /// Enable gateway on-demand tool discovery across all clients when tool count exceeds threshold.
+    #[serde(default = "default_on_demand_tool_discovery")]
+    pub on_demand_tool_discovery: bool,
+    /// Effective tool count threshold above which on-demand discovery activates.
+    #[serde(default = "default_on_demand_tool_threshold")]
+    pub on_demand_tool_threshold: usize,
     /// Preferred UI language (`"system"` or one of the 8 supported BCP-47 tags)
     #[serde(default, deserialize_with = "deserialize_ui_language_tolerant")]
     pub language: UiLanguage,
@@ -221,9 +234,19 @@ fn default_retention_days() -> u64 {
 const DEFAULT_CALL_IDLE_TIMEOUT_SEC: u64 = 300;
 const MIN_CALL_IDLE_TIMEOUT_SEC: u64 = 30;
 const MAX_CALL_IDLE_TIMEOUT_SEC: u64 = 3600;
+const DEFAULT_ON_DEMAND_TOOL_THRESHOLD: usize = 10;
+const MAX_ON_DEMAND_TOOL_THRESHOLD: usize = 1000;
 
 fn default_call_idle_timeout_sec() -> u64 {
     DEFAULT_CALL_IDLE_TIMEOUT_SEC
+}
+
+fn default_on_demand_tool_discovery() -> bool {
+    true
+}
+
+fn default_on_demand_tool_threshold() -> usize {
+    DEFAULT_ON_DEMAND_TOOL_THRESHOLD
 }
 
 /// Deserializes `AppConfig.language` tolerantly, falling back to `UiLanguage::System` on unknown or non-string values.
@@ -268,6 +291,8 @@ impl AppConfig {
             close_to_tray: true,
             auto_check_updates: true,
             freeze_session_tools: false,
+            on_demand_tool_discovery: default_on_demand_tool_discovery(),
+            on_demand_tool_threshold: default_on_demand_tool_threshold(),
             language: UiLanguage::System,
             tool_overrides: Vec::new(),
         }
@@ -374,6 +399,11 @@ impl AppConfig {
         {
             return Err(ZevanError::Validation(format!(
                 "callIdleTimeoutSec must be between {MIN_CALL_IDLE_TIMEOUT_SEC} and {MAX_CALL_IDLE_TIMEOUT_SEC}"
+            )));
+        }
+        if self.on_demand_tool_threshold > MAX_ON_DEMAND_TOOL_THRESHOLD {
+            return Err(ZevanError::Validation(format!(
+                "onDemandToolThreshold must be between 0 and {MAX_ON_DEMAND_TOOL_THRESHOLD}"
             )));
         }
 
@@ -726,7 +756,12 @@ mod tests {
 
         let snap = ConfigSnapshot::load_strict(&paths).unwrap();
         snap.config.data.validate().unwrap();
-        assert_eq!(snap.config.data.schema_version, 1);
+        assert_eq!(
+            snap.config.data.schema_version,
+            CURRENT_CONFIG_SCHEMA_VERSION
+        );
+        assert!(snap.config.data.on_demand_tool_discovery);
+        assert_eq!(snap.config.data.on_demand_tool_threshold, 10);
         assert_eq!(snap.config.data.language, UiLanguage::System);
         assert_eq!(snap.config.data.tool_overrides.len(), 2);
         assert_eq!(
@@ -804,7 +839,12 @@ mod tests {
 
             let readonly = AppConfig::load_readonly(&paths).unwrap();
             assert_eq!(readonly.language, UiLanguage::System);
-            assert_eq!(readonly.schema_version, schema_ver);
+            let expected_ver = if schema_ver < CURRENT_CONFIG_SCHEMA_VERSION {
+                CURRENT_CONFIG_SCHEMA_VERSION
+            } else {
+                schema_ver
+            };
+            assert_eq!(readonly.schema_version, expected_ver);
 
             let snap = ConfigSnapshot::load_strict(&paths).unwrap();
             assert_eq!(snap.config.data.language, UiLanguage::System);

@@ -6,12 +6,24 @@ use rmcp::{Peer, RoleServer, service::SubscriptionSink};
 
 use crate::{
     api::dto::GatewayEvent,
-    config::ConfigSnapshot,
+    config::{ConfigSnapshot, ToolsModeOverride},
     naming::{FrozenProjectIndex, SessionView, SessionViewBuilderCache},
     store::ZevanStore,
 };
 
 use super::{SessionRegistry, canonical_client_identity};
+
+impl SessionRegistry {
+    /// Replaces a single session's cached tool view after on-demand auto-activation probing.
+    pub(crate) fn replace_session_view(&self, session_id: &str, new_view: Arc<SessionView>) {
+        let epoch = self.next_view_epoch();
+        let mut sessions = self.sessions.write();
+        if let Some(sess) = sessions.get_mut(session_id) {
+            sess.view = new_view;
+            sess.view_epoch = epoch;
+        }
+    }
+}
 
 /// Result of session view recomputation and freeze synchronization.
 #[derive(Default)]
@@ -30,6 +42,7 @@ pub(crate) struct SessionRecomputeInput {
     pub effective_project: Option<String>,
     pub project_fell_back: bool,
     pub auto_mode: bool,
+    pub tools_override: ToolsModeOverride,
     pub agent: String,
     pub token_name: Option<String>,
     pub client_kind: Option<String>,
@@ -80,6 +93,7 @@ pub(super) fn collect_recompute_inputs(
             effective_project,
             project_fell_back,
             auto_mode: sess.auto_mode,
+            tools_override: sess.tools_override,
             agent: sess.agent.clone(),
             token_name: sess.token_name.clone(),
             client_kind: sess.client_kind.clone(),
@@ -101,7 +115,13 @@ pub(super) fn prepare_recompute_updates(
     if session_inputs.is_empty() {
         return prepared_updates;
     }
-    type ViewKey = (Option<String>, String, bool, Option<FrozenProjectIndex>);
+    type ViewKey = (
+        Option<String>,
+        String,
+        bool,
+        ToolsModeOverride,
+        Option<FrozenProjectIndex>,
+    );
     let mut built_views: HashMap<ViewKey, Arc<SessionView>> = HashMap::new();
     let mut sql_cache = SessionViewBuilderCache::new(snap, store);
 
@@ -115,6 +135,7 @@ pub(super) fn prepare_recompute_updates(
             input.effective_project.clone(),
             input.visibility_agent.clone(),
             input.auto_mode,
+            input.tools_override,
             prev_frozen,
         );
         let new_view = built_views
@@ -124,6 +145,7 @@ pub(super) fn prepare_recompute_updates(
                     input.effective_project.as_deref(),
                     &input.visibility_agent,
                     input.auto_mode,
+                    input.tools_override,
                     input.prev_view.auto_project_index.as_ref(),
                 ))
             })
@@ -159,6 +181,7 @@ pub(super) fn apply_recompute_updates(
         let params_unchanged = sess.view_epoch <= recompute_epoch
             && sess.project == inp.raw_project
             && sess.auto_mode == inp.auto_mode
+            && sess.tools_override == inp.tools_override
             && sess.agent == inp.agent
             && sess.token_name == inp.token_name
             && sess.client_kind == inp.client_kind
@@ -332,6 +355,7 @@ mod tests {
                     agent: "claude-code".into(),
                     token_name: None,
                     client_kind: Some("claude-code".into()),
+                    tools_override: crate::config::ToolsModeOverride::Auto,
                 },
                 client_name: "claude-code".into(),
                 client_version: "1.0".into(),

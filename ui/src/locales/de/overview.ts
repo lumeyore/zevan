@@ -96,10 +96,8 @@ export const deOverview: OverviewMessages = {
   'overview.page.headerSummary': '{services} Dienste aktiv · {tools}',
   'overview.page.contextPopoverTitle': 'Kontextbelegung',
   'overview.page.contextPopoverCloseAria': 'Kontextbelegung schließen',
-  'overview.page.globalResidentHeader': 'Global dauerhaft ({count})',
   'overview.page.globalResidentTooltipPrefix': 'Global dauerhaft ca.',
   'overview.page.noTokenUsage': 'Keine Belegung',
-  'overview.page.projectOnDemandHeader': 'Projekt nach Bedarf',
   'overview.page.projectOnDemandTooltipPrefix': 'Projekt nach Bedarf ca.',
   'overview.page.zeroTokensCollapse': 'Weitere {count} Einträge ausblenden (~0k)',
   'overview.page.zeroTokensExpand': 'Weitere {count} Einträge (~0k)',
@@ -150,4 +148,13 @@ export const deOverview: OverviewMessages = {
   'overview.page.addingBtn': 'Wird angelegt',
   'overview.page.addedBtn': 'Angelegt',
   'overview.page.saveAndOpenProject': 'Speichern & öffnen',
+
+  'overview.tokens.unboundExcluded': 'Nicht gebundene ausgeschlossen',
+  'overview.tokens.tier0Global': 'Global',
+  'overview.tokens.tier1Project': 'Projekt nach Bedarf',
+
+  'overview.summary.unboundCountOne': '{count} nicht gebunden',
+  'overview.summary.unboundCountOther': '{count} nicht gebunden',
+
+  'overview.servers.standby': 'Bereitschaft',
 };

@@ -2,7 +2,6 @@
 
 use std::{
     collections::HashMap,
-    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicU16, AtomicU64, Ordering},
@@ -11,10 +10,8 @@ use std::{
 };
 
 use indexmap::IndexMap;
-use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use parking_lot::RwLock;
-use tokio::sync::{Mutex, mpsc};
-use tokio_util::sync::CancellationToken;
+use tokio::sync::Mutex;
 
 use crate::{
     api::dto::UpstreamStatus,
@@ -23,10 +20,11 @@ use crate::{
         catalog_scope_key,
     },
     error::ZevanResult,
+    managed::ServiceLifecycleSnapshot,
     naming::{count_visible_tools, resolve_effective_upstreams},
-    store::ZevanStore,
+    store::{CachedCatalog, ZevanStore},
     tool_overrides::{ServiceTokenTotals, compute_service_token_totals},
-    upstream::{SharedUpstreamPool, resolve_upstream_status},
+    upstream::{SharedUpstreamPool, UpstreamRuntimeStatus, resolve_upstream_status},
 };
 
 /// Cache key for admin static aggregations.
@@ -256,28 +254,39 @@ impl ConfigCoord {
         }
 
         let mut services = HashMap::new();
-        let mut record_service =
-            |scope: &str, name: &str, def: &UpstreamDef, root: Option<&str>| -> ZevanResult<()> {
-                let fp = snap.catalog_fingerprint_for(scope, name, def, root);
-                let cached = store.get_catalog_cached(name, catalog_scope_key(scope), &fp)?;
-                let token_totals =
-                    compute_service_token_totals(snap, scope, name, def, cached.as_deref(), None);
-                services.insert(
-                    (scope.to_string(), name.to_string()),
-                    ServiceStaticAgg {
-                        has_catalog: cached.is_some(),
-                        total_tools: cached.as_ref().map_or(0, |c| c.entry.tools.len()),
-                        token_totals,
-                    },
-                );
-                Ok(())
-            };
+        let mut record_service = |logical_scope: &str,
+                                  runtime_scope: &str,
+                                  name: &str,
+                                  def: &UpstreamDef,
+                                  root: Option<&str>|
+         -> ZevanResult<()> {
+            let cached = load_effective_catalog(snap, store, runtime_scope, name, def, root)?;
+            let token_totals = compute_service_token_totals(
+                snap,
+                logical_scope,
+                name,
+                def,
+                cached.as_deref(),
+                None,
+            );
+            services.insert(
+                (logical_scope.to_string(), name.to_string()),
+                ServiceStaticAgg {
+                    has_catalog: cached.is_some(),
+                    total_tools: cached.as_ref().map_or(0, |c| c.entry.tools.len()),
+                    token_totals,
+                },
+            );
+            Ok(())
+        };
         for (name, def) in &snap.global.data.upstreams {
-            record_service("global", name, def, None)?;
-        }
-        for (pid, pdoc) in &snap.projects {
-            for (name, def) in &pdoc.data.upstreams {
-                record_service(pid, name, def, Some(&pdoc.data.root))?;
+            record_service("global", "global", name, def, None)?;
+            for (pid, pdoc) in &snap.projects {
+                if def.project_scope.contains_project(pid) {
+                    let (rt_scope, rt_root) =
+                        def.effective_runtime_scope(Some((pid.as_str(), pdoc.data.root.as_str())));
+                    record_service(pid, rt_scope, name, def, rt_root)?;
+                }
             }
         }
 
@@ -345,7 +354,7 @@ impl ConfigCoord {
         resolve_upstream_status(enabled, running_count, liveness.as_ref(), has_catalog)
     }
 
-    /// Summarizes readiness counts across enabled global and project upstreams.
+    /// Summarizes readiness counts across enabled, assigned upstream services.
     pub(crate) fn upstream_readiness_summary(
         &self,
         store: &ZevanStore,
@@ -354,28 +363,116 @@ impl ConfigCoord {
         let snap = self.current_snapshot();
         let mut ready = 0usize;
         let mut total = 0usize;
-        let mut tally = |scope: &str, project_root: Option<&str>, name: &str, def: &UpstreamDef| {
-            if !def.enabled {
-                return;
+        for (name, def) in &snap.global.data.upstreams {
+            if !def.enabled || def.project_scope.is_unassigned() {
+                continue;
             }
             total += 1;
-            let fp = snap.catalog_fingerprint_for(scope, name, def, project_root);
-            let status =
-                self.compute_upstream_status(store, upstream_pool, scope, name, def.enabled, &fp);
+            let has_catalog = load_effective_catalog(&snap, store, "global", name, def, None)
+                .ok()
+                .flatten()
+                .is_some();
+            let (_, status, _) = resolve_effective_lifecycle_and_status(
+                &snap,
+                upstream_pool,
+                "global",
+                name,
+                def,
+                has_catalog,
+                None,
+            );
             if crate::desktop::is_upstream_ready_for_tray(def.transport, status) {
                 ready += 1;
-            }
-        };
-        for (name, def) in &snap.global.data.upstreams {
-            tally("global", None, name, def);
-        }
-        for (pid, pdoc) in &snap.projects {
-            for (name, def) in &pdoc.data.upstreams {
-                tally(pid, Some(&pdoc.data.root), name, def);
             }
         }
         crate::desktop::UpstreamReadinessSummary { ready, total }
     }
+}
+
+/// Loads the first matching cached tool catalog across candidate `(catalog_scope, fingerprint)` keys.
+pub(crate) fn load_catalog_by_keys(
+    store: &ZevanStore,
+    name: &str,
+    keys: &[(String, String)],
+) -> ZevanResult<Option<Arc<CachedCatalog>>> {
+    for (cat_scope, fp) in keys {
+        if let Some(found) = store.get_catalog_cached(name, cat_scope, fp)? {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}
+
+/// Loads the effective cached catalog for an upstream, including bound project scopes when expanded.
+pub(crate) fn load_effective_catalog(
+    snap: &ConfigSnapshot,
+    store: &ZevanStore,
+    runtime_scope: &str,
+    name: &str,
+    def: &UpstreamDef,
+    project_root: Option<&str>,
+) -> ZevanResult<Option<Arc<CachedCatalog>>> {
+    let keys = snap.effective_catalog_lookup_keys(runtime_scope, name, def, project_root);
+    load_catalog_by_keys(store, name, &keys)
+}
+
+fn upstream_status_priority(status: UpstreamStatus) -> u8 {
+    match status {
+        UpstreamStatus::Running => 9,
+        UpstreamStatus::Starting => 8,
+        UpstreamStatus::Stopping => 7,
+        UpstreamStatus::Failed => 6,
+        UpstreamStatus::Exited => 5,
+        UpstreamStatus::Ready => 4,
+        UpstreamStatus::Sleeping => 3,
+        UpstreamStatus::Stopped => 2,
+        UpstreamStatus::Standby => 1,
+        UpstreamStatus::Unprobed | UpstreamStatus::Disabled => 0,
+    }
+}
+
+/// Resolves effective lifecycle snapshot, display status, and first failure across candidate scopes.
+pub(crate) fn resolve_effective_lifecycle_and_status(
+    snap: &ConfigSnapshot,
+    pool: &SharedUpstreamPool,
+    runtime_scope: &str,
+    name: &str,
+    def: &UpstreamDef,
+    has_catalog: bool,
+    memory_map: Option<&HashMap<(String, String), Option<u64>>>,
+) -> (
+    ServiceLifecycleSnapshot,
+    UpstreamStatus,
+    Option<UpstreamRuntimeStatus>,
+) {
+    let scopes = snap.effective_catalog_scopes(runtime_scope, def, None);
+    let mut best: Option<(ServiceLifecycleSnapshot, UpstreamStatus)> = None;
+    let mut first_failure: Option<UpstreamRuntimeStatus> = None;
+    let mut total_memory: Option<u64> = None;
+
+    for (cand_scope, _) in scopes {
+        let (lc, st) =
+            pool.lifecycle_snapshot_and_status(cand_scope, name, def, has_catalog, memory_map);
+        if first_failure.is_none() {
+            first_failure = pool.get_failure_status(cand_scope, name);
+        }
+        if let Some(mem) = lc.memory_bytes {
+            total_memory = Some(total_memory.unwrap_or(0).saturating_add(mem));
+        }
+        let replace = best
+            .as_ref()
+            .is_none_or(|(_, cur)| upstream_status_priority(st) > upstream_status_priority(*cur));
+        if replace {
+            best = Some((lc, st));
+        }
+    }
+    let (mut lc, st) = best.unwrap_or_else(|| {
+        pool.lifecycle_snapshot_and_status(runtime_scope, name, def, has_catalog, memory_map)
+    });
+    if total_memory.is_some() {
+        lc.memory_bytes = total_memory;
+    }
+    (lc, st, first_failure)
 }
 
 /// Builds the valid runtime and catalog fingerprint table from a fresh config snapshot.
@@ -384,128 +481,24 @@ pub(crate) fn build_valid_fingerprints(
 ) -> HashMap<(String, String), (String, String)> {
     let mut valid_fps = HashMap::new();
     for (name, def) in &fresh.global.data.upstreams {
-        if def.enabled {
+        if !def.enabled || def.project_scope.is_unassigned() {
+            continue;
+        }
+        for (scope, root) in fresh.effective_catalog_scopes("global", def, None) {
             valid_fps.insert(
-                ("global".to_string(), name.clone()),
+                (scope.to_string(), name.clone()),
                 (
                     fresh
-                        .runtime_fingerprint_for("global", name, def, None)
+                        .runtime_fingerprint_for(scope, name, def, root)
                         .into_owned(),
                     fresh
-                        .catalog_fingerprint_for("global", name, def, None)
+                        .catalog_fingerprint_for(scope, name, def, root)
                         .into_owned(),
                 ),
             );
         }
     }
-    for (pid, pdoc) in &fresh.projects {
-        for (name, def) in &pdoc.data.upstreams {
-            if def.enabled {
-                let root = Some(pdoc.data.root.as_str());
-                valid_fps.insert(
-                    (pid.clone(), name.clone()),
-                    (
-                        fresh
-                            .runtime_fingerprint_for(pid, name, def, root)
-                            .into_owned(),
-                        fresh
-                            .catalog_fingerprint_for(pid, name, def, root)
-                            .into_owned(),
-                    ),
-                );
-            }
-        }
-    }
     valid_fps
-}
-
-/// Watches `.json` changes in the config directory and invokes the reload callback with 350ms debouncing.
-pub(crate) fn spawn_config_watcher<F, Fut>(
-    watch_root: PathBuf,
-    shutdown_ct: CancellationToken,
-    mut on_change: F,
-) where
-    F: FnMut() -> Fut + Send + 'static,
-    Fut: std::future::Future<Output = ()> + Send,
-{
-    tokio::spawn(async move {
-        let (fs_tx, mut fs_rx) = mpsc::unbounded_channel::<()>();
-        let watcher_res: notify::Result<RecommendedWatcher> =
-            notify::recommended_watcher(move |res: notify::Result<Event>| {
-                if let Ok(ev) = res {
-                    let relevant = ev.paths.iter().any(|p| {
-                        let ext_ok = p.extension().and_then(|s| s.to_str()) == Some("json");
-                        let in_backups = p.components().any(|c| c.as_os_str() == "backups");
-                        let is_tmp = p
-                            .file_name()
-                            .and_then(|s| s.to_str())
-                            .is_some_and(|n| n.contains(".tmp."));
-                        ext_ok && !in_backups && !is_tmp
-                    });
-                    if relevant {
-                        let _ = fs_tx.send(());
-                    }
-                }
-            });
-
-        let Ok(mut watcher) = watcher_res else {
-            tracing::warn!("failed to initialize config file watcher");
-            return;
-        };
-        let _ = watcher.watch(&watch_root, RecursiveMode::Recursive);
-
-        loop {
-            tokio::select! {
-                _ = shutdown_ct.cancelled() => break,
-                maybe_ev = fs_rx.recv() => {
-                    if maybe_ev.is_none() {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(350)).await;
-                    while fs_rx.try_recv().is_ok() {}
-                    on_change().await;
-                }
-            }
-        }
-    });
-}
-
-/// Spawns background tasks for batched call-audit persistence and periodic rejected-request flushing.
-pub(crate) fn spawn_store_flush_tasks(store: Arc<ZevanStore>, shutdown_ct: CancellationToken) {
-    tokio::spawn(async move {
-        let notify = store.call_audit_notifier();
-        let mut tick = tokio::time::interval(Duration::from_secs(10));
-        tick.tick().await;
-        loop {
-            tokio::select! {
-                _ = shutdown_ct.cancelled() => break,
-                _ = notify.notified() => {
-                    tokio::select! {
-                        _ = shutdown_ct.cancelled() => {}
-                        _ = tokio::time::sleep(Duration::from_millis(25)) => {}
-                    }
-                    let s = store.clone();
-                    if let Ok(Err(err)) =
-                        tokio::task::spawn_blocking(move || s.flush_call_audit()).await
-                    {
-                        tracing::warn!("failed to flush call audit queue asynchronously: {err}");
-                    }
-                }
-                _ = tick.tick() => {
-                    let s = store.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        if let Err(err) = s.flush_call_audit() {
-                            tracing::warn!("failed to flush call audit queue on timer: {err}");
-                        }
-                        if let Err(err) = s.flush_rejected() {
-                            tracing::warn!("failed to flush rejected request counters on timer: {err}");
-                        }
-                    })
-                    .await;
-                }
-            }
-        }
-    });
 }
 
 #[cfg(test)]
@@ -543,5 +536,82 @@ mod tests {
         assert_eq!(prev.config.revision, "c1");
         assert!(coord.current_snapshot().reload_errors.is_empty());
         assert_eq!(coord.current_snapshot().config.revision, "c2");
+    }
+
+    #[test]
+    fn effective_catalog_readiness_and_valid_fps_handle_expanded_and_unassigned() {
+        use crate::config::{ProjectManifest, ProjectScope, TransportKind};
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::from_root(dir.path().to_path_buf());
+        let store = Arc::new(ZevanStore::open(&paths.db_file).unwrap());
+
+        let mut snap = dummy_snapshot("c1", "g1");
+        snap.projects.insert(
+            "alpha".into(),
+            VersionedDoc {
+                data: ProjectManifest {
+                    name: "Alpha".into(),
+                    root: "D:/Work/alpha".into(),
+                    ..Default::default()
+                },
+                revision: "ra".into(),
+            },
+        );
+        let mut exp_def = UpstreamDef {
+            transport: TransportKind::Stdio,
+            command: Some("node".into()),
+            cwd: Some("${projectRoot}".into()),
+            ..Default::default()
+        };
+        exp_def.project_scope = ProjectScope::selected(["alpha"]);
+        snap.global
+            .data
+            .upstreams
+            .insert("exp-stdio".into(), exp_def.clone());
+
+        let mut unassigned_def = UpstreamDef {
+            transport: TransportKind::Http,
+            url: Some("http://127.0.0.1:19851/mcp".into()),
+            ..Default::default()
+        };
+        unassigned_def.project_scope = ProjectScope::unassigned();
+        snap.global
+            .data
+            .upstreams
+            .insert("idle-unassigned".into(), unassigned_def);
+
+        // Cache catalog ONLY under bound project scope `"alpha"`.
+        let alpha_fp = snap
+            .catalog_fingerprint_for("alpha", "exp-stdio", &exp_def, Some("D:/Work/alpha"))
+            .into_owned();
+        store
+            .upsert_catalog(&crate::store::CatalogEntry {
+                fingerprint: alpha_fp,
+                upstream: "exp-stdio".into(),
+                project: "alpha".into(),
+                fetched_at: 1,
+                server_info: None,
+                instructions: None,
+                tools: vec![],
+            })
+            .unwrap();
+
+        let valid_fps = build_valid_fingerprints(&snap);
+        assert!(valid_fps.contains_key(&("alpha".into(), "exp-stdio".into())));
+        assert!(!valid_fps.keys().any(|(_, n)| n == "idle-unassigned"));
+
+        let found =
+            load_effective_catalog(&snap, &store, "global", "exp-stdio", &exp_def, None).unwrap();
+        assert!(
+            found.is_some(),
+            "global lookup of project-expanded service must fall back to bound project catalog"
+        );
+
+        let coord = ConfigCoord::new(snap);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let pool = SharedUpstreamPool::new(paths, Arc::clone(&store), tx);
+        let readiness = coord.upstream_readiness_summary(&store, &pool);
+        assert_eq!(readiness.total, 1);
+        assert_eq!(readiness.ready, 1);
     }
 }

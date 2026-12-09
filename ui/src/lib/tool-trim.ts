@@ -189,3 +189,55 @@ export function filterAndSortUpstreamTools<T extends GovernableToolLike>(
   }
   return filtered;
 }
+
+/** Match tool name `*` wildcard patterns aligned with `naming::wildcard_match` */
+function wildcardMatch(pattern: string, text: string): boolean {
+  if (pattern === '*') return true;
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+  return new RegExp(`^${escaped}$`).test(text);
+}
+
+/** Build backend `tools.allow` and `tools.deny` filter rules from tool enablement map */
+export function buildToolFilterRules(
+  allToolNames: string[],
+  checkedMap: Record<string, boolean>,
+  existingDeny: string[] = [],
+): { allow: string[]; deny: string[] } {
+  const allowedList = allToolNames.filter((toolName) => Boolean(checkedMap[toolName]));
+  if (allToolNames.length === 0) {
+    return { allow: [], deny: existingDeny };
+  }
+  if (allowedList.length === 0) {
+    return { allow: [], deny: ['*'] };
+  }
+  if (allowedList.length === allToolNames.length) {
+    return { allow: [], deny: [] };
+  }
+  const filteredDeny = existingDeny.filter(
+    (pat) => !allowedList.some((toolName) => wildcardMatch(pat, toolName)),
+  );
+  return { allow: allowedList, deny: filteredDeny };
+}
+
+/** Compare two tool enablement maps across the given tool list */
+export function areToolMapsEqual(
+  allToolNames: string[],
+  a: Record<string, boolean>,
+  b: Record<string, boolean>,
+): boolean {
+  for (const name of allToolNames) {
+    if (Boolean(a[name]) !== Boolean(b[name])) return false;
+  }
+  return true;
+}
+
+/** Build an enablement map keyed by original tool name */
+export function buildCheckedMapFromDetail(detail: {
+  tools?: ReadonlyArray<{ originalName: string; allowed: boolean }>;
+}): Record<string, boolean> {
+  const map: Record<string, boolean> = {};
+  for (const t of detail.tools || []) {
+    map[t.originalName] = t.allowed;
+  }
+  return map;
+}

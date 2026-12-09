@@ -11,7 +11,7 @@ use std::{
 use chrono::Utc;
 use rmcp::{Peer, RoleServer, service::SubscriptionSink};
 
-use crate::{api::dto::GatewayEvent, naming::SessionView};
+use crate::{api::dto::GatewayEvent, config::ToolsModeOverride, naming::SessionView};
 
 use super::{
     ActiveSession, SessionContext, SessionRegistration, SessionRegistry, build_client_id,
@@ -38,6 +38,7 @@ pub(super) fn make_inline_session(
         id: reg.id,
         project: reg.ctx.project,
         auto_mode: reg.ctx.auto_mode,
+        tools_override: reg.ctx.tools_override,
         agent: reg.ctx.agent,
         token_name: reg.ctx.token_name,
         client_kind: reg.ctx.client_kind,
@@ -73,6 +74,7 @@ pub struct AutoProjectSwitchParams<'a> {
     pub token_name: Option<&'a str>,
     pub client_kind: Option<&'a str>,
     pub target_project: Option<String>,
+    pub tools_override: ToolsModeOverride,
     pub new_view: Arc<SessionView>,
 }
 
@@ -97,14 +99,10 @@ pub(super) fn set_auto_session_project(
     let mut apply_to_session = |sess: &mut ActiveSession| {
         matched_session = true;
         effective_session_id = sess.id.clone();
-        if sess.project != params.target_project {
-            any_changed = true;
-        }
-        if sess.has_pending_tool_update {
-            sess.has_pending_tool_update = false;
-            cleared_pending = true;
-        }
+        any_changed |= sess.project != params.target_project;
+        cleared_pending |= std::mem::take(&mut sess.has_pending_tool_update);
         sess.project = params.target_project.clone();
+        sess.tools_override = params.tools_override;
         sess.view = params.new_view.clone();
         sess.view_epoch = switch_epoch;
         sess.touch_at(now_ts, now_inst);
@@ -136,9 +134,7 @@ pub(super) fn set_auto_session_project(
         matched_session.then_some(effective_session_id.as_str()),
         now_ts,
     );
-    if stream_changed {
-        any_changed = true;
-    }
+    any_changed |= stream_changed;
     if !matched_session && let Some(sid) = stream_sid {
         effective_session_id = sid;
     }
@@ -161,6 +157,7 @@ pub(super) fn set_auto_session_project(
                             agent: params.agent.to_string(),
                             token_name: params.token_name.map(String::from),
                             client_kind: params.client_kind.map(String::from),
+                            tools_override: params.tools_override,
                         },
                         client_name: String::new(),
                         client_version: String::new(),
@@ -254,9 +251,7 @@ pub(super) fn migrate_renamed_project(reg: &SessionRegistry, old_id: &str, new_i
                 rec.client_id = new_cid.clone();
                 recent
                     .entry(new_cid)
-                    .and_modify(|existing| {
-                        existing.last_seen_at = existing.last_seen_at.max(rec.last_seen_at);
-                    })
+                    .and_modify(|e| e.last_seen_at = e.last_seen_at.max(rec.last_seen_at))
                     .or_insert(rec);
             }
         }
@@ -307,6 +302,9 @@ mod tests {
 
         let mut g_ups = IndexMap::new();
         g_ups.insert("glob-svc".into(), http_upstream(18911));
+        let mut p_def = http_upstream(18912);
+        p_def.project_scope = crate::config::ProjectScope::selected(["alpha"]);
+        g_ups.insert("proj-svc".into(), p_def);
         save_versioned_json(
             &paths.global_file,
             &paths.backups_dir,
@@ -319,8 +317,6 @@ mod tests {
         )
         .unwrap();
 
-        let mut p_ups = IndexMap::new();
-        p_ups.insert("proj-svc".into(), http_upstream(18912));
         save_versioned_json(
             &paths.project_file("alpha"),
             &paths.backups_dir,
@@ -330,7 +326,6 @@ mod tests {
                 name: "Alpha".into(),
                 root: tmp.path().to_string_lossy().to_string(),
                 description: Some("数据检索".into()),
-                upstreams: p_ups,
                 ..Default::default()
             },
         )
@@ -439,10 +434,9 @@ mod tests {
     #[test]
     fn online_session_freezes_project_index_across_call_frequency_drift() {
         let (_tmp, paths, snap, store) = setup_fixture();
-        let pdoc = snap.projects.get("alpha").unwrap();
-        let pdef = pdoc.data.upstreams.get("proj-svc").unwrap();
+        let pdef = snap.global.data.upstreams.get("proj-svc").unwrap();
         let pfp = snap
-            .catalog_fingerprint_for("alpha", "proj-svc", pdef, Some(&pdoc.data.root))
+            .catalog_fingerprint_for("global", "proj-svc", pdef, None)
             .into_owned();
         let empty_schema = Arc::new(Map::new());
 
@@ -463,7 +457,7 @@ mod tests {
             .upsert_catalog(&CatalogEntry {
                 fingerprint: pfp,
                 upstream: "proj-svc".into(),
-                project: "alpha".into(),
+                project: String::new(),
                 fetched_at: 100,
                 server_info: None,
                 instructions: None,
@@ -546,6 +540,7 @@ mod tests {
         assert!(fresh_desc.contains("drop_legacy"));
 
         // Genuine project description edits unfreeze and refresh project_index with changed=true
+        let pdoc = snap.projects.get("alpha").unwrap();
         let mut updated_proj = pdoc.data.clone();
         updated_proj.description = Some("核心风控与数据检索".into());
         save_versioned_json(

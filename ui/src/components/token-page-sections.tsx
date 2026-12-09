@@ -11,6 +11,7 @@ import { EASE_OUT } from '@/lib/ease';
 import { formatTime, formatTokensK, normalizeVisibilityClientId } from '@/lib/format';
 import { useI18n } from '@/lib/i18n';
 import { formatPlural, translate } from '@/lib/locale-store';
+import { resolveUpstreamProjectScope } from '@/lib/project-scope';
 import { appToast, useCopyFeedback } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
@@ -39,9 +40,16 @@ export function resolveTokenActivitySummary(
   );
   const enabledList = (upstreams ?? []).filter((u) => u.enabled);
   const visible = matched?.accessibleServerKeys?.length
-    ? enabledList.filter((u) => matched.accessibleServerKeys.includes(`${u.scope}/${u.name}`))
+    ? enabledList.filter((u) => {
+        if (matched.accessibleServerKeys.includes(`${u.scope}/${u.name}`)) return true;
+        const ps = resolveUpstreamProjectScope(u);
+        return (
+          ps.mode === 'selected' &&
+          ps.projects.some((pid) => matched.accessibleServerKeys.includes(`${pid}/${u.name}`))
+        );
+      })
     : enabledList.filter((u) => {
-        if (u.scope !== 'global') return false;
+        if (u.scope !== 'global' || resolveUpstreamProjectScope(u).mode !== 'all') return false;
         const only = u.agents?.only ?? [];
         if (only.length === 0) return true;
         return Boolean(

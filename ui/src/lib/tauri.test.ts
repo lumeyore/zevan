@@ -17,7 +17,13 @@ describe('Tauri IPC three-way contract', () => {
         path.join(REPO_ROOT, 'apps', 'zevan-desktop', 'capabilities', 'default.json'),
         'utf8',
       ),
-    ) as { permissions: string[] };
+    ) as { windows: string[]; permissions: string[]; remote?: unknown };
+    const portConflictCap = JSON.parse(
+      fs.readFileSync(
+        path.join(REPO_ROOT, 'apps', 'zevan-desktop', 'capabilities', 'port-conflict.json'),
+        'utf8',
+      ),
+    ) as { windows: string[]; permissions: string[]; remote?: unknown };
 
     const handlerMatch = mainRs.match(/tauri::generate_handler!\[([\s\S]*?)\]/);
     expect(handlerMatch).not.toBeNull();
@@ -36,6 +42,9 @@ describe('Tauri IPC three-way contract', () => {
     );
 
     const defaultCapCustomPerms = defaultCap.permissions.filter((p) => p.startsWith('allow-'));
+    const portConflictCustomPerms = portConflictCap.permissions.filter((p) =>
+      p.startsWith('allow-'),
+    );
 
     const expectedPerms = TAURI_MAIN_WINDOW_CUSTOM_COMMANDS.map(
       (cmd) => `allow-${cmd.replaceAll('_', '-')}`,
@@ -44,7 +53,18 @@ describe('Tauri IPC three-way contract', () => {
     for (const cmd of TAURI_MAIN_WINDOW_CUSTOM_COMMANDS) {
       expect(registeredCommands).toContain(cmd);
     }
+    expect(defaultCap.windows).toEqual(['main']);
+    expect(defaultCap.remote).toBeUndefined();
+    expect(portConflictCap.windows).toEqual(['port-conflict']);
+    expect(portConflictCap.remote).toBeUndefined();
     expect(defaultCapCustomPerms).toEqual(expectedPerms);
     expect(runtimeCustomPerms).toEqual(expectedPerms);
+
+    const expectedAllCustomPerms = registeredCommands
+      .map((cmd) => `allow-${cmd.replaceAll('_', '-')}`)
+      .sort();
+    expect([...defaultCapCustomPerms, ...portConflictCustomPerms].sort()).toEqual(
+      expectedAllCustomPerms,
+    );
   });
 });

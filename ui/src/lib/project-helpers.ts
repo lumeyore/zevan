@@ -2,6 +2,8 @@ import type {
   OverviewClientItem,
   OverviewResponse,
   ProjectDetail,
+  ProjectScope,
+  ProjectServiceSummary,
   ResolvedLanguage,
   TokensResponse,
   TransportKind,
@@ -48,6 +50,67 @@ export interface ProjectCanvasServerItem {
 }
 
 export type ProjectDetailTab = 'services' | 'route' | 'tools';
+
+/** Check whether an upstream summary is bound to a specific project */
+export function isUpstreamBoundToProject(
+  upstream: Pick<UpstreamSummary, 'scope'> & { projectScope?: ProjectScope | null },
+  projectId: string,
+): boolean {
+  if (upstream.projectScope) {
+    return (
+      upstream.projectScope.mode === 'selected' &&
+      upstream.projectScope.projects.includes(projectId)
+    );
+  }
+  return upstream.scope === projectId;
+}
+
+/** Count bound services preserved on project deletion and how many will become unassigned */
+export function summarizeProjectDeleteImpact(
+  services: ReadonlyArray<{ projectScope?: ProjectScope | null }>,
+  projectId: string,
+): { bound: number; willUnbind: number } {
+  let bound = 0;
+  let willUnbind = 0;
+  for (const svc of services) {
+    const scope = svc.projectScope;
+    if (!scope) {
+      bound += 1;
+      willUnbind += 1;
+      continue;
+    }
+    if (scope.mode !== 'selected' || !scope.projects.includes(projectId)) continue;
+    bound += 1;
+    if (scope.projects.length <= 1) {
+      willUnbind += 1;
+    }
+  }
+  return { bound, willUnbind };
+}
+
+/** Resolve bound services from ProjectDetail, falling back to manifest upstreams if needed */
+export function resolveDetailBoundServices(
+  detail: ProjectDetail | null,
+  projectId: string,
+): ProjectServiceSummary[] {
+  if (!detail) return [];
+  if (detail.services && detail.services.length > 0) {
+    return detail.services;
+  }
+  return Object.entries(detail.manifest.upstreams || {}).map(([name, udef]) => ({
+    name,
+    title: udef.title ?? null,
+    description: udef.description ?? null,
+    icon: udef.icon ?? null,
+    transport: udef.transport,
+    enabled: udef.enabled !== false,
+    projectScope: udef.projectScope ?? { mode: 'selected', projects: [projectId] },
+    exposedTools: 0,
+    totalTools: 0,
+    status: udef.enabled === false ? 'disabled' : 'unprobed',
+    health: udef.enabled === false ? 'disabled' : 'unprobed',
+  }));
+}
 
 /** Format concise status label for a project card's dedicated service chip. */
 export function formatProjectServiceChipStatus(
@@ -351,10 +414,12 @@ export function groupPreviewTools(params: {
     const isEnabled = isProjectToolEnabled(t, disabledTools);
     let grp = map.get(t.upstream);
     if (!grp) {
+      const boundSvc = detail?.services?.find((svc) => svc.name === t.upstream);
       const resolvedIcon =
+        boundSvc?.icon ??
         (t.definedIn === projectId ? detail?.manifest.upstreams?.[t.upstream]?.icon : undefined) ??
-        allUpstreamIconMap[`${t.definedIn}/${t.upstream}`] ??
         allUpstreamIconMap[`global/${t.upstream}`] ??
+        allUpstreamIconMap[`${t.definedIn}/${t.upstream}`] ??
         null;
       grp = {
         upstream: t.upstream,
@@ -468,7 +533,7 @@ export function buildProjectCanvasServers(params: {
   if (!detail) return [];
   const overviewServerMap = new Map(
     (overviewSnapshot?.servers || [])
-      .filter((s) => s.scope === projectId)
+      .filter((s) => s.scope === projectId || s.projectId === projectId)
       .map((s) => [s.rawName || s.id, s]),
   );
   const previewToolByUpstream = new Map<string, string>();
@@ -477,21 +542,23 @@ export function buildProjectCanvasServers(params: {
       previewToolByUpstream.set(t.upstream, t.originalName);
     }
   }
-  return Object.entries(detail.manifest.upstreams || {}).map(([uname, udef]) => {
+  const boundServices = resolveDetailBoundServices(detail, projectId);
+  return boundServices.map((svc) => {
+    const uname = svc.name;
+    const udef = detail.manifest.upstreams?.[uname];
     const ovSrv = overviewServerMap.get(uname);
     const summary = upstreamStatusMap[uname];
     return {
       rawName: uname,
-      name: udef.title || uname,
-      icon: udef.icon ?? summary?.icon ?? ovSrv?.icon ?? null,
-      transport: udef.transport,
-      managed: Boolean(summary?.managed || udef.managed?.enabled),
-      enabled: udef.enabled !== false,
-      toolCount: summary?.exposedTools ?? ovSrv?.toolCount ?? 0,
+      name: svc.title || udef?.title || uname,
+      icon: svc.icon ?? udef?.icon ?? summary?.icon ?? ovSrv?.icon ?? null,
+      transport: svc.transport,
+      managed: Boolean(summary?.managed || udef?.managed?.enabled || ovSrv?.managed),
+      enabled: svc.enabled,
+      toolCount: summary?.exposedTools ?? ovSrv?.toolCount ?? svc.exposedTools,
       sampleTool: ovSrv?.lastTool ?? previewToolByUpstream.get(uname) ?? null,
       lastLatencyMs: ovSrv?.lastLatencyMs ?? null,
-      status:
-        summary?.status ?? ovSrv?.status ?? (udef.enabled === false ? 'disabled' : 'unprobed'),
+      status: summary?.status ?? ovSrv?.status ?? svc.status,
     };
   });
 }
@@ -506,25 +573,25 @@ export function buildExclusiveServicesSummary(params: {
 }): ProjectExclusiveServicesSummary {
   const { detail, upstreamStatusMap, overviewSnapshot, projectId, locale } = params;
   if (!detail) return summarizeProjectExclusiveServices([], locale);
-  const snapshots: ProjectExclusiveServiceSnapshot[] = Object.entries(
-    detail.manifest.upstreams || {},
-  ).map(([uname, udef]) => {
+  const boundServices = resolveDetailBoundServices(detail, projectId);
+  const snapshots: ProjectExclusiveServiceSnapshot[] = boundServices.map((svc) => {
+    const uname = svc.name;
     const summary = upstreamStatusMap[uname];
     const overviewServer = overviewSnapshot?.servers?.find(
-      (s) => s.scope === projectId && (s.rawName || s.id) === uname,
+      (s) => (s.scope === projectId || s.projectId === projectId) && (s.rawName || s.id) === uname,
     );
-    const isEnabled = udef.enabled !== false;
-    const runtimeStatus: UpstreamStatus = summary?.status ?? (isEnabled ? 'unprobed' : 'disabled');
+    const isEnabled = svc.enabled;
+    const runtimeStatus: UpstreamStatus = summary?.status ?? svc.status;
     const health = resolveUpstreamHealth({
       enabled: isEnabled,
       status: runtimeStatus,
-      health: summary?.health,
+      health: summary?.health ?? svc.health,
     });
     return {
       name: uname,
       enabled: isEnabled,
       health,
-      toolCount: summary?.exposedTools ?? overviewServer?.toolCount ?? 0,
+      toolCount: summary?.exposedTools ?? overviewServer?.toolCount ?? svc.exposedTools,
       estimatedTokens: summary?.estimatedTokens ?? overviewServer?.estimatedTokens ?? 0,
     };
   });
@@ -538,17 +605,19 @@ export function countOfflineProjectRemotes(
 ): number {
   if (!detail) return 0;
   let count = 0;
-  for (const [uname, udef] of Object.entries(detail.manifest.upstreams || {})) {
+  const boundServices = resolveDetailBoundServices(detail, detail.id);
+  for (const svc of boundServices) {
+    const uname = svc.name;
+    const udef = detail.manifest.upstreams?.[uname];
     const summary = upstreamStatusMap[uname];
-    const runtimeStatus: UpstreamStatus =
-      summary?.status ?? (udef.enabled === false ? 'disabled' : 'unprobed');
+    const runtimeStatus: UpstreamStatus = summary?.status ?? svc.status;
     if (
       isTrueOfflineRemoteUpstream({
-        enabled: udef.enabled,
-        managed: Boolean(summary?.managed || udef.managed?.enabled),
-        transport: udef.transport,
+        enabled: svc.enabled,
+        managed: Boolean(summary?.managed || udef?.managed?.enabled),
+        transport: svc.transport,
         status: runtimeStatus,
-        health: summary?.health,
+        health: summary?.health ?? svc.health,
       })
     ) {
       count += 1;

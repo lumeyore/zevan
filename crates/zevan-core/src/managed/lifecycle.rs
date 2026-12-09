@@ -388,6 +388,7 @@ impl ManagedRuntimeManager {
                     match latest.find_upstream(&scope, &name) {
                         Some((latest_def, latest_root))
                             if latest_def.enabled
+                                && !latest_def.project_scope.is_unassigned()
                                 && latest_def.is_managed()
                                 && latest_def.runtime_fingerprint(latest_root) == expected_fp =>
                         {
@@ -581,8 +582,9 @@ impl ManagedRuntimeManager {
                 }
                 match snap.find_upstream(scope, name) {
                     Some((def, project_root)) if def.is_managed() => {
-                        let keep =
-                            def.enabled && def.runtime_fingerprint(project_root) == rec.runtime_fp;
+                        let keep = def.enabled
+                            && !def.project_scope.is_unassigned()
+                            && def.runtime_fingerprint(project_root) == rec.runtime_fp;
                         if !keep {
                             out.push((scope.clone(), name.clone()));
                         }
@@ -655,43 +657,5 @@ impl ManagedRuntimeManager {
             join_set.spawn(execute_stop_handle(handle));
         }
         while join_set.join_next().await.is_some() {}
-    }
-
-    /// Asynchronously starts all enabled managed services configured with `always_on` policy.
-    pub fn spawn_always_on_services(self: &Arc<Self>, snap: &ConfigSnapshot) {
-        let mut targets = Vec::new();
-        for (name, def) in &snap.global.data.upstreams {
-            if def.enabled && def.is_managed() && def.sleep_policy == SleepPolicy::AlwaysOn {
-                targets.push(("global".to_string(), name.clone(), def.clone(), None, None));
-            }
-        }
-        for (pid, pdoc) in &snap.projects {
-            for (name, def) in &pdoc.data.upstreams {
-                if def.enabled && def.is_managed() && def.sleep_policy == SleepPolicy::AlwaysOn {
-                    targets.push((
-                        pid.clone(),
-                        name.clone(),
-                        def.clone(),
-                        Some(pid.clone()),
-                        Some(pdoc.data.root.clone()),
-                    ));
-                }
-            }
-        }
-        for (scope, name, def, project_id, project_root) in targets {
-            let mgr = Arc::clone(self);
-            tokio::spawn(async move {
-                let _ = mgr
-                    .ensure_running(
-                        &scope,
-                        &name,
-                        &def,
-                        project_id.as_deref(),
-                        project_root.as_deref(),
-                        || {},
-                    )
-                    .await;
-            });
-        }
     }
 }

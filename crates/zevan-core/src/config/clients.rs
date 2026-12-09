@@ -5,8 +5,55 @@ use std::{collections::HashMap, sync::OnceLock};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
-use super::manifest::{deserialize_optional_color, deserialize_optional_trimmed};
+use super::{
+    AppConfig,
+    manifest::{deserialize_optional_color, deserialize_optional_trimmed},
+};
 use crate::secret::SecretToken;
+
+/// Per-entry tool exposure mode override parsed from `?tools=...`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ToolsModeOverride {
+    /// Automatically choose full vs on-demand discovery based on config and threshold.
+    #[default]
+    Auto,
+    /// Force gateway on-demand tool discovery mode (`?tools=on-demand`).
+    OnDemand,
+    /// Force full tool exposure (`?tools=all`).
+    All,
+}
+
+impl ToolsModeOverride {
+    /// Parses a `?tools=...` query parameter value.
+    pub(crate) fn from_query(raw: Option<&str>) -> Self {
+        let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Self::Auto;
+        };
+        if val.eq_ignore_ascii_case("on-demand") {
+            Self::OnDemand
+        } else if val.eq_ignore_ascii_case("all") {
+            Self::All
+        } else {
+            Self::Auto
+        }
+    }
+}
+
+/// Decides whether gateway on-demand tool discovery should fold tools for this session view.
+/// Applies uniformly across all MCP clients based on explicit query override and threshold settings.
+pub(crate) fn should_use_on_demand_discovery(
+    cfg: &AppConfig,
+    effective_tool_count: usize,
+    tools_override: ToolsModeOverride,
+) -> bool {
+    match tools_override {
+        ToolsModeOverride::OnDemand => true,
+        ToolsModeOverride::All => false,
+        ToolsModeOverride::Auto => {
+            cfg.on_demand_tool_discovery && effective_tool_count > cfg.on_demand_tool_threshold
+        }
+    }
+}
 
 /// Built-in canonical preset client identifiers.
 pub(crate) const PRESET_CLIENT_IDS: &[&str] = &[
@@ -510,5 +557,78 @@ mod tests {
                 "failed for input `{input}`"
             );
         }
+    }
+
+    #[test]
+    fn universal_on_demand_discovery_threshold_and_overrides() {
+        let mut cfg = AppConfig::generate_default();
+        assert!(cfg.on_demand_tool_discovery);
+        assert_eq!(cfg.on_demand_tool_threshold, 10);
+
+        // Threshold boundary: <= 10 stays unfolded, > 10 folds uniformly.
+        assert!(!should_use_on_demand_discovery(
+            &cfg,
+            0,
+            ToolsModeOverride::Auto
+        ));
+        assert!(!should_use_on_demand_discovery(
+            &cfg,
+            10,
+            ToolsModeOverride::Auto
+        ));
+        assert!(should_use_on_demand_discovery(
+            &cfg,
+            11,
+            ToolsModeOverride::Auto
+        ));
+        assert!(should_use_on_demand_discovery(
+            &cfg,
+            50,
+            ToolsModeOverride::Auto
+        ));
+
+        // Explicit query overrides always take precedence over threshold and config toggle.
+        assert!(should_use_on_demand_discovery(
+            &cfg,
+            0,
+            ToolsModeOverride::OnDemand
+        ));
+        assert!(!should_use_on_demand_discovery(
+            &cfg,
+            50,
+            ToolsModeOverride::All
+        ));
+
+        // Disabling `onDemandToolDiscovery` turns off Auto folding while preserving `?tools=on-demand`.
+        cfg.on_demand_tool_discovery = false;
+        assert!(!should_use_on_demand_discovery(
+            &cfg,
+            50,
+            ToolsModeOverride::Auto
+        ));
+        assert!(should_use_on_demand_discovery(
+            &cfg,
+            2,
+            ToolsModeOverride::OnDemand
+        ));
+        assert!(!should_use_on_demand_discovery(
+            &cfg,
+            50,
+            ToolsModeOverride::All
+        ));
+
+        // Query parameter parser handles all documented values.
+        assert_eq!(
+            ToolsModeOverride::from_query(Some("on-demand")),
+            ToolsModeOverride::OnDemand
+        );
+        assert_eq!(
+            ToolsModeOverride::from_query(Some("ALL")),
+            ToolsModeOverride::All
+        );
+        assert_eq!(
+            ToolsModeOverride::from_query(Some("unknown")),
+            ToolsModeOverride::Auto
+        );
     }
 }

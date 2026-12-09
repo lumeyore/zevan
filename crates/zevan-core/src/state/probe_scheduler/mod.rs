@@ -1,6 +1,8 @@
 //! Probe scheduler facade and singleflight concurrency coordinator without sibling state dependencies.
 
+mod on_demand;
 mod runner;
+mod targets;
 mod tracker;
 
 use std::{
@@ -16,15 +18,18 @@ use parking_lot::Mutex;
 use tokio::sync::{Mutex as AsyncMutex, Notify, Semaphore};
 use tokio_util::sync::CancellationToken;
 
+pub(crate) use on_demand::{
+    OnDemandProbeRequest, ensure_scope_upstreams_probed, spawn_always_on_managed_with_probe,
+};
 pub(crate) use runner::{
-    ProbeEnv, ProbeHost, RemoteProbeTarget, recheck_offline_upstreams,
-    resolve_eligible_offline_target, spawn_offline_http_recheck,
+    ProbeEnv, ProbeHost, recheck_offline_upstreams, spawn_offline_http_recheck,
     spawn_project_http_probes_if_needed, spawn_startup_http_probes, spawn_upstream_auto_probe,
 };
 #[cfg(test)]
-pub(crate) use runner::{
-    RemoteProbeOutcome, build_remote_probe_target, execute_remote_probe_and_apply,
-};
+pub(crate) use runner::{RemoteProbeOutcome, execute_remote_probe_and_apply};
+#[cfg(test)]
+pub(crate) use targets::build_remote_probe_target;
+pub(crate) use targets::reset_offline_recheck_backoff;
 #[cfg(test)]
 pub(crate) use tracker::OfflineRecheckTracker;
 pub(crate) use tracker::ScopedUpstreamKey;
@@ -34,10 +39,8 @@ pub use tracker::{
 
 use tracker::AutoProbeTokenTable;
 
-/// Maximum concurrent remote upstream probes.
 pub(crate) const STARTUP_PROBE_CONCURRENCY: usize = 5;
 
-/// Cancels a batch of cancellation tokens outside any lock.
 fn cancel_tokens(tokens: Vec<CancellationToken>) {
     for ct in tokens {
         ct.cancel();
@@ -52,6 +55,7 @@ pub(crate) struct ProbeScheduler {
     remote_probe_sem: Arc<Semaphore>,
     offline_recheck_tracker: Mutex<tracker::OfflineRecheckTracker>,
     offline_recheck_notify: Notify,
+    on_demand: on_demand::OnDemandProbeState,
 }
 
 impl ProbeScheduler {
@@ -66,6 +70,7 @@ impl ProbeScheduler {
                 OfflineRecheckBackoff::default(),
             )),
             offline_recheck_notify: Notify::new(),
+            on_demand: on_demand::OnDemandProbeState::new(),
         }
     }
 
@@ -143,21 +148,22 @@ impl ProbeScheduler {
         if let Some(ct) = recheck_ct {
             ct.cancel();
         }
+        self.on_demand.clear_cooldown(scope, name);
         self.notify_offline_recheck();
     }
 
     /// Cancels all auto-probes and clears offline backoff state for a scope.
     pub(crate) fn cancel_scope_probes(&self, target_scope: &str) {
-        let auto_tokens = self.auto_probe_tokens.lock().remove_scope(target_scope);
-        cancel_tokens(auto_tokens);
+        cancel_tokens(self.auto_probe_tokens.lock().remove_scope(target_scope));
         self.auto_probe_locks
             .lock()
             .retain(|(scope, _), lock| !(scope == target_scope && Arc::strong_count(lock) == 1));
-        let recheck_tokens = self
-            .offline_recheck_tracker
-            .lock()
-            .remove_scope(target_scope);
-        cancel_tokens(recheck_tokens);
+        cancel_tokens(
+            self.offline_recheck_tracker
+                .lock()
+                .remove_scope(target_scope),
+        );
+        self.on_demand.clear_scope_cooldowns(target_scope);
         self.notify_offline_recheck();
     }
 
@@ -219,8 +225,9 @@ impl ProbeScheduler {
             .on_recheck_skipped(key, epoch, Instant::now());
     }
 
-    /// Resets the backoff entry for a single upstream.
+    /// Resets the backoff entry and on-demand failure cooldown for a single upstream.
     pub(crate) fn reset_key(&self, scope: &str, name: &str, current_offline_fp: Option<String>) {
+        self.on_demand.clear_cooldown(scope, name);
         let prev_ct = self.offline_recheck_tracker.lock().reset_key(
             scope,
             name,
@@ -230,27 +237,6 @@ impl ProbeScheduler {
         if let Some(ct) = prev_ct {
             ct.cancel();
         }
-    }
-
-    /// Resets backoff entries for a batch of targets and returns the active probe timeout cap.
-    pub(crate) fn reset_targets_and_timeout(&self, targets: &[RemoteProbeTarget]) -> Duration {
-        let (to_cancel, timeout_cap) = {
-            let mut tracker = self.offline_recheck_tracker.lock();
-            let now = Instant::now();
-            let cancelled: Vec<CancellationToken> = targets
-                .iter()
-                .filter_map(|t| {
-                    tracker.reset_key(&t.scope, &t.name, Some(t.catalog_fp.clone()), now)
-                })
-                .collect();
-            let cap = tracker
-                .backoff()
-                .probe_timeout_cap
-                .max(Duration::from_millis(200));
-            (cancelled, cap)
-        };
-        cancel_tokens(to_cancel);
-        timeout_cap
     }
 
     #[cfg(test)]

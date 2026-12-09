@@ -37,6 +37,7 @@ const BASE_DRAFTS: RuntimeDraftValues = {
   retentionDays: '30',
   recordPayloads: true,
   freezeSessionTools: false,
+  onDemandToolDiscovery: false,
 };
 
 const EMPTY_ERRORS = {
@@ -72,6 +73,8 @@ function makeSettingsResponse(overrides?: {
       callIdleTimeoutSec: 300,
       recordCallPayloads: true,
       freezeSessionTools,
+      onDemandToolDiscovery: false,
+      onDemandToolThreshold: 30,
       language: 'system',
       closeToTray: true,
       autoCheckUpdates: true,
@@ -97,7 +100,7 @@ describe('SettingsRuntimeCard & SettingsPage cache protection', () => {
     cleanupDom = null;
   });
 
-  it('renders only the 4 retained runtime fields with InfoTooltips and matches sync button states', () => {
+  it('renders only the 5 retained runtime fields with InfoTooltips and matches sync button states', () => {
     const offHtml = renderToStaticMarkup(
       createElement(SettingsRuntimeCard, {
         dataDir: 'D:/Workspaces/zevan-test',
@@ -109,6 +112,7 @@ describe('SettingsRuntimeCard & SettingsPage cache protection', () => {
         onTextChange: () => {},
         onRecordPayloadsChange: () => {},
         onFreezeSessionToolsChange: () => {},
+        onOnDemandToolDiscoveryChange: () => {},
         onSyncTools: () => {},
       }),
     );
@@ -121,11 +125,17 @@ describe('SettingsRuntimeCard & SettingsPage cache protection', () => {
         '前缀缓存保护说明',
         '开启后，进行中的对话不再自动刷新工具列表，可减少前缀缓存失效；新增或停用服务需新开对话生效，或点右侧「同步」手动推送。',
       ],
+      [
+        '工具按需发现说明',
+        '开启后，可见工具数超过 10 个时自动折叠为 zevan__find_tools 与 zevan__call_tool 按需发现；如需全量暴露，可在网关地址后加 ?tools=all。',
+      ],
     ];
     for (const [ariaLabel, snippet] of expectedTooltips) {
       expect(offHtml).toContain(`aria-label="${ariaLabel}"`);
       expect(offHtml).toContain(snippet);
     }
+    expect(offHtml).not.toContain('Claude Code');
+    expect(offHtml).not.toContain('Antigravity');
     for (const removed of ['实例空闲回收', '会话超时', '工具名长度上限']) {
       expect(offHtml).not.toContain(removed);
     }
@@ -145,6 +155,7 @@ describe('SettingsRuntimeCard & SettingsPage cache protection', () => {
         onTextChange: () => {},
         onRecordPayloadsChange: () => {},
         onFreezeSessionToolsChange: () => {},
+        onOnDemandToolDiscoveryChange: () => {},
         onSyncTools: () => {},
       }),
     );
@@ -164,6 +175,7 @@ describe('SettingsRuntimeCard & SettingsPage cache protection', () => {
         onTextChange: () => {},
         onRecordPayloadsChange: () => {},
         onFreezeSessionToolsChange: () => {},
+        onOnDemandToolDiscoveryChange: () => {},
         onSyncTools: () => {},
       }),
     );

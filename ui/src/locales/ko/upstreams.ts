@@ -55,6 +55,8 @@ export const koUpstreams: UpstreamsMessages = {
   'upstreams.runtime.idleSecs': '약 {secs}s 후 절전',
   'upstreams.runtime.sessionTail': '세션 ···{tail}',
   'upstreams.runtime.sharedInstance': '공유 인스턴스',
+  'upstreams.runtime.unboundHint': '미바인딩 · 자동 시작 안 함, 수동 연결 테스트만 지원',
+  'upstreams.runtime.sharedAcrossProjects': '단일 인스턴스 공유 · {count}개 프로젝트 공용',
   'upstreams.runtime.globalSharedInstance': '전역 공유 인스턴스',
   'upstreams.runtime.projectSharedInstance': '프로젝트 공유 인스턴스',
   'upstreams.runtime.clientSessionInstance': '클라이언트 세션 인스턴스',
@@ -348,4 +350,34 @@ export const koUpstreams: UpstreamsMessages = {
   'upstreams.page.confirmDisableDesc':
     '비활성화하면 실행 중인 인스턴스가 중지되고 연결된 클라이언트의 도구 목록에서 이 서비스가 제거됩니다.',
   'upstreams.page.disablingBtn': '비활성화 중…',
+
+  'upstreams.projectScope.label': '적용 범위',
+  'upstreams.projectScope.tooltip':
+    '미바인딩 서비스는 대기 상태로 컨텍스트를 차지하지 않습니다. 전역은 모든 자동 라우팅 세션에 적용됩니다. 지정 프로젝트는 하나의 구성과 단일 실행 인스턴스를 공유합니다.',
+  'upstreams.projectScope.selectedProjects': '지정 프로젝트',
+  'upstreams.projectScope.selectAtLeastOne': '1개 이상 선택하거나 "미바인딩"으로 전환하세요',
+  'upstreams.projectScope.noProjectsHint':
+    '등록된 프로젝트가 없습니다. 먼저 프로젝트를 만들거나 "미바인딩"으로 저장하세요.',
+  'upstreams.projectScope.selectedCountOne': '{count}개 선택됨',
+  'upstreams.projectScope.searchPlaceholder': '프로젝트 검색…',
+  'upstreams.projectScope.noMatchingProjects': '일치하는 프로젝트가 없습니다',
+  'upstreams.projectScope.selectedCountOther': '{count}개 선택됨',
+  'upstreams.projectScope.globalHint': '자동 라우팅 상주',
+  'upstreams.projectScope.unboundHint': '대기 보관 · ~0k',
+  'upstreams.projectScope.savedGlobal': '"{name}"을(를) 전역으로 변경했습니다',
+  'upstreams.projectScope.savedUnbound': '"{name}"을(를) 미바인딩으로 이동했습니다',
+  'upstreams.projectScope.savedProjects': '"{name}"의 적용 프로젝트를 업데이트했습니다',
+
+  'upstreams.sidebar.groupSelected': '지정 프로젝트',
+  'upstreams.sidebar.groupUnbound': '미바인딩',
+  'upstreams.sidebar.unboundChip': '미바인딩 ({count})',
+  'upstreams.sidebar.collapseGroup': '그룹 접기',
+  'upstreams.sidebar.expandGroup': '그룹 펼치기',
+  'upstreams.sidebar.emptyGroup': '서비스 없음',
+  'upstreams.sidebar.footerUnbound': '미바인딩 {count}',
+
+  'upstreams.deleteConfirm.boundProjectsOne':
+    '현재 {count}개 프로젝트({projects})에 바인딩되어 있습니다. 삭제하면 해당 프로젝트에서 제거됩니다.',
+  'upstreams.deleteConfirm.boundProjectsOther':
+    '현재 {count}개 프로젝트({projects})에 바인딩되어 있습니다. 삭제하면 모든 프로젝트에서 제거됩니다.',
 };

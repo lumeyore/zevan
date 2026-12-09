@@ -30,9 +30,11 @@ export const deImport: ImportMessages = {
 
   'import.filter.clientTabsAria': 'Nach Quell-Client filtern',
   'import.filter.allCount': 'Alle ({count})',
-  'import.filter.unhitOne': '{count} weiterer Client ohne Treffer',
-  'import.filter.unhitOther': '{count} weitere Clients ohne Treffer',
-  'import.filter.unhitTipAria': 'Liste nicht erkannter Clients',
+  'import.filter.unhitOne': '{count} weiterer Client ohne importierbare Einträge',
+  'import.filter.unhitOther': '{count} weitere Clients ohne importierbare Einträge',
+  'import.filter.unhitTipAria': 'Clients ohne importierbare Einträge',
+  'import.filter.unhitTip':
+    'Kein externer MCP konfiguriert oder nur mit Zevan verbunden: {clients}',
   'import.filter.listSep': ', ',
   'import.filter.mergedDupsOne': '· {count} Duplikat zusammengeführt',
   'import.filter.mergedDupsOther': '· {count} Duplikate zusammengeführt',

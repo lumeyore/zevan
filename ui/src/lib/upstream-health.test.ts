@@ -3,6 +3,9 @@ import type { ProjectDetail, TransportKind, UpstreamStatus } from '@/lib/api';
 import { countOfflineProjectRemotes } from '@/lib/project-helpers';
 import {
   aggregateRecheckOfflineResults,
+  summarizeScopedOfflineUpstreams,
+} from '@/lib/upstream-groups';
+import {
   getHealthDotClass,
   getHealthLabel,
   getUpstreamStatusMeta,
@@ -10,7 +13,6 @@ import {
   isTrueOfflineUpstream,
   resolveRuntimeStatusLabel,
   resolveUpstreamHealth,
-  summarizeScopedOfflineUpstreams,
   summarizeUpstreamHealthCounts,
 } from '@/lib/upstream-health';
 import { makeUpstreamSummary } from '@/test-utils/fixtures';
@@ -101,6 +103,46 @@ describe('upstream-health 5-state model', () => {
       offlineCount: 1,
       recheckableRemoteCount: 1,
       recheckScopes: ['global'],
+    });
+
+    // Single-track projectScope filtering excludes unassigned services from remote rechecks
+    const singleTrackItems = [
+      {
+        scope: 'global',
+        projectScope: { mode: 'all' as const, projects: [] },
+        enabled: true,
+        transport: 'http',
+        managed: false,
+        status: 'failed',
+      },
+      {
+        scope: 'global',
+        projectScope: { mode: 'selected' as const, projects: ['beta', 'gamma'] },
+        enabled: true,
+        transport: 'sse',
+        managed: false,
+        status: 'exited',
+      },
+      {
+        scope: 'global',
+        projectScope: { mode: 'unassigned' as const, projects: [] },
+        enabled: true,
+        transport: 'http',
+        managed: false,
+        status: 'failed',
+      },
+    ];
+    expect(summarizeScopedOfflineUpstreams(singleTrackItems, 'project', ['gamma'])).toEqual({
+      offlineCount: 1,
+      recheckableRemoteCount: 1,
+      recheckScopes: ['gamma'],
+    });
+    expect(
+      summarizeScopedOfflineUpstreams(singleTrackItems, 'project', ['__unassigned__']),
+    ).toEqual({
+      offlineCount: 1,
+      recheckableRemoteCount: 0,
+      recheckScopes: [],
     });
 
     expect(

@@ -180,18 +180,45 @@ const SUFFIX_CALL_RE = /\btoken_suffix\s*\(\s*&?\s*(?:[A-Za-z_]\w*\s*\.\s*)*$/;
 const IDENT_CHAR_RE = /[A-Za-z0-9_]/;
 const RAW_STRING_START_RE = /b?r(#*)"/y;
 
+export function sliceRustProd(content) {
+  const lines = content.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    if (/^\s*#\[cfg\(test\)\]\s*mod\s+tests\b/.test(lines[i])) {
+      return lines.slice(0, i).join('\n');
+    }
+    if (/^\s*#\[cfg\(test\)\]\s*$/.test(lines[i])) {
+      let j = i + 1;
+      while (j < lines.length && (/^\s*$/.test(lines[j]) || /^\s*#\[/.test(lines[j]))) {
+        j += 1;
+      }
+      if (j < lines.length && /^\s*mod\s+tests\b/.test(lines[j])) {
+        return lines.slice(0, i).join('\n');
+      }
+    }
+  }
+  return content;
+}
+
 /**
- * Split Rust source into two equal-length strings
+ * Split Rust source into three equal-length strings
  * `code` keeps executable code with comments and string contents replaced by spaces
  * `strings` keeps string contents with everything else replaced by spaces
+ * `comments` keeps comment contents with everything else replaced by spaces
  */
 export function splitRustText(src) {
   const n = src.length;
   const code = src.split('');
   const strs = code.map((ch) => (ch === '\n' || ch === '\r' ? ch : ' '));
+  const comments = code.map((ch) => (ch === '\n' || ch === '\r' ? ch : ' '));
   const isBreak = (i) => src[i] === '\n' || src[i] === '\r';
   const blank = (i) => {
     if (!isBreak(i)) code[i] = ' ';
+  };
+  const takeComment = (i) => {
+    if (!isBreak(i)) {
+      comments[i] = src[i];
+      code[i] = ' ';
+    }
   };
   const takeString = (from, to) => {
     for (let j = from; j < to; j += 1) {
@@ -208,7 +235,7 @@ export function splitRustText(src) {
 
     if (ch === '/' && next === '/') {
       while (i < n && src[i] !== '\n') {
-        blank(i);
+        takeComment(i);
         i += 1;
       }
       continue;
@@ -219,17 +246,17 @@ export function splitRustText(src) {
       while (i < n) {
         if (src[i] === '/' && src[i + 1] === '*') {
           depth += 1;
-          blank(i);
-          blank(i + 1);
+          takeComment(i);
+          takeComment(i + 1);
           i += 2;
         } else if (src[i] === '*' && src[i + 1] === '/') {
           depth -= 1;
-          blank(i);
-          blank(i + 1);
+          takeComment(i);
+          takeComment(i + 1);
           i += 2;
           if (depth === 0) break;
         } else {
-          blank(i);
+          takeComment(i);
           i += 1;
         }
       }
@@ -278,7 +305,7 @@ export function splitRustText(src) {
     i += 1;
   }
 
-  return { code: code.join(''), strings: strs.join('') };
+  return { code: code.join(''), strings: strs.join(''), comments: comments.join('') };
 }
 
 function findClosing(code, open) {
@@ -347,8 +374,225 @@ export function findLogTokenLeaks(content) {
   return hits.sort((a, b) => a.line - b.line);
 }
 
-const HOTSPOTS = [
+const NON_ENGLISH_COMMENT_RE = /[\u3400-\u9FFF\uF900-\uFAFF\u3040-\u30FF\uAC00-\uD7AF]/;
+const UNPOOLED_HTTP_CLIENT_RE = /\breqwest::(?:Client::(?:new|builder)|ClientBuilder::new)\s*\(/g;
+const REGEX_PRECEDING_CHAR_RE = /[([{\s,;:=!&|?+\-*%^~<>]/;
+const REGEX_PRECEDING_KW_RE = /\b(?:return|case|throw|in|of|typeof|void|delete|yield|await)$/;
+
+/**
+ * Extract `//` and `/* ... *\/` comments from JS, TS, TSX, or CSS source while skipping strings and regex literals
+ */
+function extractSlashComments(src, allowRegex) {
+  const n = src.length;
+  const out = [];
+  let i = 0;
+  let line = 1;
+  let lastNonWs = '';
+  let lastWord = '';
+
+  const skipQuoted = (quote) => {
+    i += 1;
+    while (i < n && src[i] !== quote) {
+      if (src[i] === '\n') line += 1;
+      i += src[i] === '\\' ? 2 : 1;
+    }
+    i += 1;
+    lastNonWs = quote;
+    lastWord = '';
+  };
+
+  while (i < n) {
+    const ch = src[i];
+    const next = src[i + 1];
+
+    if (ch === '\n') {
+      line += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === ' ' || ch === '\t' || ch === '\r') {
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '/' && src[i - 1] !== ':') {
+      const start = i;
+      const startLine = line;
+      while (i < n && src[i] !== '\n') i += 1;
+      out.push({ line: startLine, text: src.slice(start, i) });
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      const startLine = line;
+      let segStart = i;
+      let segLine = startLine;
+      i += 2;
+      while (i < n && !(src[i] === '*' && src[i + 1] === '/')) {
+        if (src[i] === '\n') {
+          out.push({ line: segLine, text: src.slice(segStart, i) });
+          line += 1;
+          segLine = line;
+          segStart = i + 1;
+        }
+        i += 1;
+      }
+      i = Math.min(n, i + 2);
+      out.push({ line: segLine, text: src.slice(segStart, i) });
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      skipQuoted(ch);
+      continue;
+    }
+    if (
+      allowRegex &&
+      ch === '/' &&
+      next !== '/' &&
+      next !== '*' &&
+      (lastNonWs === '' ||
+        REGEX_PRECEDING_CHAR_RE.test(lastNonWs) ||
+        REGEX_PRECEDING_KW_RE.test(lastWord))
+    ) {
+      let j = i + 1;
+      let inClass = false;
+      let closed = false;
+      while (j < n && src[j] !== '\n') {
+        if (src[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (src[j] === '[') inClass = true;
+        else if (src[j] === ']') inClass = false;
+        else if (src[j] === '/' && !inClass) {
+          closed = true;
+          j += 1;
+          while (j < n && /[a-z]/i.test(src[j])) j += 1;
+          break;
+        }
+        j += 1;
+      }
+      if (closed) {
+        i = j;
+        lastNonWs = '/';
+        lastWord = '';
+        continue;
+      }
+    }
+
+    if (/[A-Za-z0-9_$]/.test(ch)) {
+      const start = i;
+      while (i < n && /[A-Za-z0-9_$]/.test(src[i])) i += 1;
+      lastWord = src.slice(start, i);
+      lastNonWs = src[i - 1];
+      continue;
+    }
+    lastNonWs = ch;
+    lastWord = '';
+    i += 1;
+  }
+
+  return out;
+}
+
+/**
+ * Extract `#` comments from TOML or YAML lines while skipping quoted strings
+ */
+function extractHashComments(src) {
+  const out = [];
+  const lines = src.split(/\r?\n/);
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const line = lines[idx];
+    let quote = null;
+    for (let i = 0; i < line.length; i += 1) {
+      const ch = line[i];
+      if (quote) {
+        if (ch === '\\' && quote === '"') {
+          i += 1;
+        } else if (ch === quote) {
+          quote = null;
+        }
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        continue;
+      }
+      if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
+        out.push({ line: idx + 1, text: line.slice(i) });
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Find non-English (CJK, Kana, Hangul) comments in source, test, script, and config files
+ */
+export function findNonEnglishComments(relPath, content) {
+  if (relPath.startsWith('ui/src/locales/') || relPath.startsWith('ui/src/lib/generated/')) {
+    return [];
+  }
+  let segments = [];
+  if (relPath.endsWith('.rs')) {
+    const { comments } = splitRustText(content);
+    const lines = comments.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      if (NON_ENGLISH_COMMENT_RE.test(lines[i])) {
+        segments.push({ line: i + 1, text: lines[i].trim() });
+      }
+    }
+    return segments;
+  }
+  if (/\.(?:ts|tsx|js|mjs|cjs)$/.test(relPath)) {
+    segments = extractSlashComments(content, true);
+  } else if (relPath.endsWith('.css')) {
+    segments = extractSlashComments(content, false);
+  } else if (/\.(?:toml|yml|yaml)$/.test(relPath)) {
+    segments = extractHashComments(content);
+  } else {
+    return [];
+  }
+
+  const hits = [];
+  const seenLines = new Set();
+  for (const seg of segments) {
+    if (!seenLines.has(seg.line) && NON_ENGLISH_COMMENT_RE.test(seg.text)) {
+      seenLines.add(seg.line);
+      hits.push({ line: seg.line, text: seg.text.trim() });
+    }
+  }
+  return hits;
+}
+
+/**
+ * Find direct unpooled reqwest::Client construction in zevan-core production code outside sse_client.rs
+ */
+export function findUnpooledHttpClients(relPath, content) {
+  if (
+    !relPath.startsWith('crates/zevan-core/src/') ||
+    !relPath.endsWith('.rs') ||
+    relPath === 'crates/zevan-core/src/sse_client.rs'
+  ) {
+    return [];
+  }
+  const prod = sliceRustProd(content);
+  const { code } = splitRustText(prod);
+  const lineAt = makeLineLocator(prod);
+  const hits = [];
+  const seen = new Set();
+  for (const m of code.matchAll(UNPOOLED_HTTP_CLIENT_RE)) {
+    const line = lineAt(m.index);
+    if (!seen.has(line)) {
+      seen.add(line);
+      hits.push({ line, expr: m[0].replace(/\($/, '') });
+    }
+  }
+  return hits;
+}
+
+export const HOTSPOTS = [
   { prefix: 'crates/zevan-core/src/mcp_server.rs', hint: 'Touches /gateway protocol entry and auth guards; verify protected contracts' },
+  { prefix: 'crates/zevan-core/src/mcp_auth.rs', hint: 'Touches Host/Origin and dual-token auth guards; verify loopback and token isolation contracts' },
   { prefix: 'crates/zevan-core/src/state/', hint: 'Touches shared global state; verify locks do not cross .await and background tasks cancel cleanly' },
   { prefix: 'crates/zevan-core/src/upstream.rs', hint: 'Touches upstream lifecycle; verify cross-platform process tree cleanup and liveness sequence guards' },
   { prefix: 'crates/zevan-core/src/config/', hint: 'Touches local config schema; document any rebuild requirement in CHANGELOG' },
@@ -369,7 +613,7 @@ export function findReviewSensitivePaths(files) {
   return files.filter((f) => REVIEW_SENSITIVE_RE.test(f));
 }
 
-const ICON_OUTPUTS = [
+export const ICON_OUTPUTS = [
   'apps/zevan-desktop/icons/32x32.png',
   'apps/zevan-desktop/icons/128x128.png',
   'apps/zevan-desktop/icons/128x128@2x.png',
@@ -392,6 +636,114 @@ export function checkGeneratedIcons(files) {
     location: changed.join(', '),
     message: 'Icon assets changed without modifying ui/scripts/gen-icons.mjs; verify this is not incidental pnpm build output',
   };
+}
+
+export const SHALLOW_NEW_FILE_MIN_LINES = 25;
+
+function isShallowCheckTarget(relPath) {
+  if (!/\.(?:rs|ts|tsx)$/.test(relPath)) return false;
+  if (
+    /\.test\.(?:ts|tsx)$/.test(relPath) ||
+    /\.spec\.(?:ts|tsx)$/.test(relPath) ||
+    relPath.endsWith('.d.ts') ||
+    /(?:^|\/)(?:tests|__tests__|test-utils)\//.test(relPath)
+  ) {
+    return false;
+  }
+  if (relPath.startsWith('ui/src/lib/generated/') || relPath.startsWith('ui/src/locales/')) {
+    return false;
+  }
+  const base = path.posix.basename(relPath);
+  return base !== 'mod.rs' && base !== 'index.ts';
+}
+
+function stripSlashComments(src) {
+  const n = src.length;
+  const out = src.split('');
+  let i = 0;
+  while (i < n) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const quote = ch;
+      i += 1;
+      while (i < n && src[i] !== quote) {
+        i += src[i] === '\\' ? 2 : 1;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '/' && src[i - 1] !== ':') {
+      while (i < n && src[i] !== '\n') {
+        if (src[i] !== '\r') out[i] = ' ';
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      out[i] = ' ';
+      out[i + 1] = ' ';
+      i += 2;
+      while (i < n && !(src[i] === '*' && src[i + 1] === '/')) {
+        if (src[i] !== '\n' && src[i] !== '\r') out[i] = ' ';
+        i += 1;
+      }
+      if (i < n) {
+        out[i] = ' ';
+        if (i + 1 < n) out[i + 1] = ' ';
+        i += 2;
+      }
+      continue;
+    }
+    i += 1;
+  }
+  return out.join('');
+}
+
+/**
+ * Count non-blank, non-comment effective production code lines for a .rs/.ts/.tsx file
+ */
+export function countEffectiveCodeLines(relPath, content) {
+  if (relPath.endsWith('.rs')) {
+    const prod = sliceRustProd(content);
+    const { code, strings } = splitRustText(prod);
+    const codeLines = code.split(/\r?\n/);
+    const strLines = strings.split(/\r?\n/);
+    let count = 0;
+    for (let i = 0; i < codeLines.length; i += 1) {
+      if (codeLines[i].trim().length > 0 || (strLines[i] && strLines[i].trim().length > 0)) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+  const stripped = stripSlashComments(content);
+  let count = 0;
+  for (const line of stripped.split(/\r?\n/)) {
+    if (line.trim().length > 0) count += 1;
+  }
+  return count;
+}
+
+/**
+ * Warn on newly added non-test .rs/.ts/.tsx production files with fewer than minLines effective code lines
+ */
+export function checkShallowNewFiles(addedEntries, minLines = SHALLOW_NEW_FILE_MIN_LINES) {
+  const findings = [];
+  for (const { relPath, content } of addedEntries) {
+    if (!isShallowCheckTarget(relPath)) continue;
+    const effectiveLines = countEffectiveCodeLines(relPath, content);
+    if (effectiveLines < minLines) {
+      findings.push({
+        level: 'WARN',
+        category: 'Module Cohesion',
+        ruleId: 'shallow-new-module',
+        location: relPath,
+        message: `New production file has only ${effectiveLines} effective code line(s) (< ${minLines}); avoid splitting shallow pass-through wrappers to bypass file line limits`,
+      });
+    }
+  }
+  return findings;
 }
 
 function excerptOf(line, rule, matched) {
@@ -447,6 +799,28 @@ export function scanText(relPath, content, options = {}) {
         message: `Do not log plaintext ${hit.ident} in tracing macros; use token_suffix when a tail is needed\n    Excerpt: ${lines[hit.line - 1].trim().slice(0, 120)}`,
       });
     }
+
+    for (const hit of findUnpooledHttpClients(relPath, content)) {
+      findings.push({
+        level: levelOf(hit.line),
+        category: 'HTTP Pooling',
+        ruleId: 'unpooled-http-client',
+        location: `${relPath}:${hit.line}`,
+        line: hit.line,
+        message: `Do not construct ${hit.expr} directly in zevan-core production code; reuse crate::sse_client::shared_http_client()\n    Excerpt: ${lines[hit.line - 1].trim().slice(0, 120)}`,
+      });
+    }
+  }
+
+  for (const hit of findNonEnglishComments(relPath, content)) {
+    findings.push({
+      level: levelOf(hit.line),
+      category: 'Comment Language',
+      ruleId: 'non-english-comment',
+      location: `${relPath}:${hit.line}`,
+      line: hit.line,
+      message: `Write code, test, script, and config comments in concise English\n    Excerpt: ${hit.text.slice(0, 120)}`,
+    });
   }
 
   return findings;
@@ -505,12 +879,16 @@ export function resolveBase(repoRoot, baseRef) {
 export function collectTargetContext(repoRoot, { mode, baseRef }) {
   if (mode === 'staged') {
     const files = splitLines(runGit(['diff', '--cached', '--name-only', '--diff-filter=ACMR'], repoRoot));
+    const addedTracked = splitLines(
+      runGit(['diff', '--cached', '--name-only', '--diff-filter=A'], repoRoot),
+    );
     const diffText = runGit(['diff', '--cached', ...DIFF_FLAGS], repoRoot);
     return {
       label: 'staged (--staged)',
       files,
       changedByFile: parseUnifiedDiffChangedLines(diffText),
       untracked: new Set(),
+      addedFiles: new Set(addedTracked),
     };
   }
 
@@ -520,12 +898,16 @@ export function collectTargetContext(repoRoot, { mode, baseRef }) {
       files: splitLines(runGit(['ls-files', '-co', '--exclude-standard'], repoRoot)),
       changedByFile: new Map(),
       untracked: new Set(),
+      addedFiles: new Set(),
     };
   }
 
   const { ref, mergeBase } = resolveBase(repoRoot, baseRef);
   const tracked = splitLines(
     runGit(['diff', '--name-only', '--diff-filter=ACMR', mergeBase, '--'], repoRoot),
+  );
+  const addedTracked = splitLines(
+    runGit(['diff', '--name-only', '--diff-filter=A', mergeBase, '--'], repoRoot),
   );
   const untrackedFiles = splitLines(runGit(['ls-files', '--others', '--exclude-standard'], repoRoot));
   const diffText = runGit(['diff', ...DIFF_FLAGS, mergeBase, '--'], repoRoot);
@@ -534,6 +916,7 @@ export function collectTargetContext(repoRoot, { mode, baseRef }) {
     files: Array.from(new Set([...tracked, ...untrackedFiles])).sort(),
     changedByFile: parseUnifiedDiffChangedLines(diffText),
     untracked: new Set(untrackedFiles),
+    addedFiles: new Set([...addedTracked, ...untrackedFiles]),
   };
 }
 
@@ -570,8 +953,9 @@ function runCli(argv) {
     return 2;
   }
 
-  const { label, files, changedByFile, untracked } = ctx;
+  const { label, files, changedByFile, untracked, addedFiles } = ctx;
   const findings = [];
+  const addedEntries = [];
 
   if (!fs.existsSync(path.join(repoRoot, 'ui/dist/.gitkeep'))) {
     findings.push({
@@ -596,6 +980,13 @@ function runCli(argv) {
         ? 'all'
         : (changedByFile.get(relPath) ?? new Set());
     findings.push(...scanText(relPath, content, { changedLines }));
+    if (args.mode !== 'all' && addedFiles.has(relPath)) {
+      addedEntries.push({ relPath, content });
+    }
+  }
+
+  if (args.mode !== 'all' && addedEntries.length > 0) {
+    findings.push(...checkShallowNewFiles(addedEntries));
   }
 
   console.log('=== Zevan Preflight Scan ===');

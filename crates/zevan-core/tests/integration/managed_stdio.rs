@@ -12,7 +12,8 @@ use zevan_core::{
 
 use crate::harness::{
     TestGatewayHarness, managed_node_http_upstream, path_posix, project_manifest,
-    reserve_free_port, wait_until, write_managed_node_http_script, write_stdio_mcp_script,
+    reserve_free_port, wait_until, with_selected, write_managed_node_http_script,
+    write_stdio_mcp_script,
 };
 
 fn write_stdio_marker_script(path: &Path) {
@@ -45,20 +46,22 @@ async fn wave4a_p0_06_stdio_scoped_logs_isolated_and_live_truncate_effective() {
     let mut global = GlobalManifest::default();
     global
         .upstreams
-        .insert("same-name".into(), mk_marker("GLOBAL_ONLY_MARKER"));
-    let proj_manifest = project_manifest(
-        "Alpha Project",
-        script_dir.path(),
-        IndexMap::from([("same-name".into(), mk_marker("PROJECT_ONLY_MARKER"))]),
-    );
+        .insert("global-log".into(), mk_marker("GLOBAL_ONLY_MARKER"));
+    let mut proj_def = mk_marker("PROJECT_ONLY_MARKER");
+    proj_def.cwd = Some("${projectRoot}".into());
+    proj_def.share = Some(ShareScope::Project);
+    global
+        .upstreams
+        .insert("proj-log".into(), with_selected(proj_def, &["proj-alpha"]));
+    let proj_manifest = project_manifest("Alpha Project", script_dir.path());
 
     let h = TestGatewayHarness::start(global, vec![("proj-alpha", proj_manifest)]).await;
 
-    for scope in ["global", "proj-alpha"] {
+    for (scope, name) in [("global", "global-log"), ("proj-alpha", "proj-log")] {
         assert_eq!(
             h.admin_json(
                 reqwest::Method::POST,
-                &format!("/upstreams/{scope}/same-name/start"),
+                &format!("/upstreams/{scope}/{name}/start"),
                 None,
             )
             .await
@@ -72,8 +75,8 @@ async fn wave4a_p0_06_stdio_scoped_logs_isolated_and_live_truncate_effective() {
         Duration::from_millis(50),
         "STDIO scoped stderr logs flushed",
         || async {
-            let gl = h.admin_get("/upstreams/global/same-name/logs").await;
-            let pl = h.admin_get("/upstreams/proj-alpha/same-name/logs").await;
+            let gl = h.admin_get("/upstreams/global/global-log/logs").await;
+            let pl = h.admin_get("/upstreams/proj-alpha/proj-log/logs").await;
             (gl["entries"].to_string().contains("GLOBAL_ONLY_MARKER")
                 && pl["entries"].to_string().contains("PROJECT_ONLY_MARKER"))
             .then_some((gl, pl))
@@ -90,7 +93,7 @@ async fn wave4a_p0_06_stdio_scoped_logs_isolated_and_live_truncate_effective() {
     assert_eq!(
         h.admin_json(
             reqwest::Method::DELETE,
-            "/upstreams/global/same-name/logs",
+            "/upstreams/global/global-log/logs",
             None
         )
         .await
@@ -100,7 +103,7 @@ async fn wave4a_p0_06_stdio_scoped_logs_isolated_and_live_truncate_effective() {
     let (st_after, g_after) = h
         .admin_json(
             reqwest::Method::GET,
-            "/upstreams/global/same-name/logs",
+            "/upstreams/global/global-log/logs",
             None,
         )
         .await;
@@ -108,7 +111,7 @@ async fn wave4a_p0_06_stdio_scoped_logs_isolated_and_live_truncate_effective() {
     assert_eq!(g_after["total"], 0);
     assert!(g_after["entries"].as_array().unwrap().is_empty());
     assert!(
-        h.admin_get("/upstreams/proj-alpha/same-name/logs").await["entries"]
+        h.admin_get("/upstreams/proj-alpha/proj-log/logs").await["entries"]
             .to_string()
             .contains("PROJECT_ONLY_MARKER")
     );
@@ -168,7 +171,7 @@ async fn wave4a_p1_01_p1_06_p1_07_p2_04_stdio_datadir_fingerprints_instances_and
             }),
             ..Default::default()
         };
-        assert!(bad_def.validate("bad-dk", true).is_err());
+        assert!(bad_def.validate("bad-dk").is_err());
     }
 
     // Verify data-dir creation, session-scoped manual start, instance controls, and always-on in a live gateway

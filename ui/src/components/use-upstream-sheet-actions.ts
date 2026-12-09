@@ -9,6 +9,7 @@ import {
   createUpstream,
   deleteUpstream,
   type ManagedPreflightResult,
+  type ProjectScope,
   preflightManagedUpstream,
   type TestConnectionResult,
   testUpstreamConnection,
@@ -25,6 +26,7 @@ export interface UpstreamSavedContext {
   scope: string;
   name: string;
   autoProbing: boolean;
+  projectScope?: ProjectScope;
 }
 
 export interface UpstreamSheetActionsOptions {
@@ -37,7 +39,9 @@ export interface UpstreamSheetActionsOptions {
   activeKvError: string | null;
   idleSleepError: string | null;
   buildDefinition: () => UpstreamDef;
-  resolveSubmissionPayload: () => { cleanName: string; definition: UpstreamDef } | null;
+  resolveSubmissionPayload: (options?: {
+    skipProjectScope?: boolean;
+  }) => { cleanName: string; definition: UpstreamDef } | null;
   patchErrors: (patch: Partial<UpstreamSheetErrors>) => void;
   onOpenChange: (open: boolean) => void;
   onSaved: (saved?: UpstreamSavedContext) => void;
@@ -123,6 +127,11 @@ export function useUpstreamSheetActions({
     setPreflightError(null);
   }, [open, detail, clearAsyncTimers]);
 
+  const resolveProbeScope = () =>
+    form.projectScopeMode === 'selected' && form.selectedProjects.length > 0
+      ? form.selectedProjects[0]
+      : scope;
+
   const handlePreflightManaged = async () => {
     if (preflightLoading || form.transport === 'stdio' || !form.managedEnabled) return;
     const coreErr = validateManagedCoreFields(form);
@@ -132,7 +141,7 @@ export function useUpstreamSheetActions({
     }
     if (activeKvError || idleSleepError) return;
 
-    const effectiveScope = isEdit && detail ? detail.scope : scope;
+    const effectiveScope = resolveProbeScope();
     const rawName = isEdit && detail ? detail.name : name.trim();
     if (!isEdit && rawName) {
       const slugErr = validateUpstreamSlug(rawName);
@@ -175,9 +184,9 @@ export function useUpstreamSheetActions({
   };
 
   const handleTestConnection = async () => {
-    const resolved = resolveSubmissionPayload();
+    const resolved = resolveSubmissionPayload({ skipProjectScope: true });
     if (!resolved) return;
-    const effectiveScope = isEdit && detail ? detail.scope : scope;
+    const effectiveScope = resolveProbeScope();
     const seq = ++testSeqRef.current;
     if (testTimerRef.current) {
       clearTimeout(testTimerRef.current);
@@ -233,7 +242,7 @@ export function useUpstreamSheetActions({
     if (savingRef.current || saveBtnState === 'loading' || saveBtnState === 'success') return;
     const resolved = resolveSubmissionPayload();
     if (!resolved) return;
-    const effectiveScope = isEdit && detail ? detail.scope : scope;
+    const effectiveScope = 'global';
     const seq = ++saveSeqRef.current;
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
@@ -268,7 +277,12 @@ export function useUpstreamSheetActions({
         savingRef.current = false;
         if (!mountedRef.current || seq !== saveSeqRef.current) return;
         onOpenChange(false);
-        onSaved({ scope: effectiveScope, name: cleanName, autoProbing });
+        onSaved({
+          scope: effectiveScope,
+          name: cleanName,
+          autoProbing,
+          projectScope: definition.projectScope,
+        });
       }, 260);
     } catch (err: unknown) {
       if (!mountedRef.current || seq !== saveSeqRef.current) return;
@@ -287,7 +301,7 @@ export function useUpstreamSheetActions({
     if (!detail || deleting) return;
     setDeleting(true);
     try {
-      await deleteUpstream(detail.scope, detail.name, detail.revision);
+      await deleteUpstream('global', detail.name, detail.revision);
       if (!mountedRef.current) return;
       appToast.toolMutationSuccess(
         translate('upstreamsForm.actions.deletedToast', { name: detail.name }),

@@ -3,14 +3,12 @@ import {
   ArrowsClockwise,
   CaretRight,
   Copy,
-  Info,
   Lightning,
   PencilSimple,
   Plus,
   X,
   XCircle,
 } from '@phosphor-icons/react';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { SectionErrorBoundary } from '@/components/error-boundary';
 import {
@@ -27,11 +25,11 @@ import {
   OverviewClientsCard,
   OverviewSectionCard,
 } from '@/components/overview-clients-card';
-import { OverviewRegisterProjectDialog } from '@/components/overview-register-project-dialog';
+import { OverviewContextUsagePopover } from '@/components/overview-context-popover';
+import { ProjectTagChips } from '@/components/project-tag-chips';
 import { RouteTopology } from '@/components/route-topology';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { getPopoverMotionProps } from '@/components/ui/overlays';
 import { UpstreamIcon } from '@/components/upstream-icon';
 import { UpstreamFailureTooltipContent } from '@/components/upstream-status-badge';
 import { type NavTab, ZevanGlyph } from '@/components/zevan-glyph';
@@ -39,6 +37,7 @@ import {
   clearRejectedItem,
   type GatewayEvent,
   type OverviewResponse,
+  type ProjectScopeMode,
   recheckOfflineUpstreams,
   testUpstreamConnection,
   type UpstreamStatus,
@@ -60,18 +59,14 @@ import {
   nextAvailableRouteColor,
   resolveProjectTagStyle,
 } from '@/lib/palette';
+import { resolveUpstreamBoundProjects, resolveUpstreamScopeMode } from '@/lib/project-scope';
 import { useTheme } from '@/lib/theme';
 import { appToast, copyWithToast, notifyRecheckOfflineResult } from '@/lib/toast';
 import {
   countActiveOfflineRemoteUpstreams,
   filterActiveOverviewPending,
 } from '@/lib/upstream-alerts';
-import { groupUpstreamsByScope } from '@/lib/upstream-groups';
-import {
-  getHealthDotClass,
-  isTrueOfflineUpstream,
-  resolveUpstreamHealth,
-} from '@/lib/upstream-health';
+import { isTrueOfflineUpstream, resolveUpstreamHealth } from '@/lib/upstream-health';
 import { cn } from '@/lib/utils';
 
 const DISMISSED_PENDING_STORAGE_KEY = 'zevan_overview_dismissed_pending';
@@ -80,26 +75,22 @@ const MAX_DISMISSED_PENDING_KEYS = 200;
 const LazyUpstreamSheet = lazy(() =>
   import('@/components/upstream-sheet').then((m) => ({ default: m.UpstreamSheet })),
 );
+const LazyOverviewRegisterProjectDialog = lazy(() =>
+  import('@/components/overview-register-project-dialog').then((m) => ({
+    default: m.OverviewRegisterProjectDialog,
+  })),
+);
 
-function getReloadErrorKey(err: string): string {
-  return `reload:${err}`;
-}
-
-function getUnregisteredProjectKey(detail: string): string {
-  return `unregistered:${detail}`;
-}
-
-function getFailedInstanceKey(scope: string, name: string): string {
-  return `failed:${scope}:${name}`;
-}
+const getReloadErrorKey = (err: string) => `reload:${err}`;
+const getUnregisteredProjectKey = (detail: string) => `unregistered:${detail}`;
+const getFailedInstanceKey = (scope: string, name: string) => `failed:${scope}:${name}`;
 
 /** Read dismissed overview alerts set, returning empty set on storage errors */
 function readDismissedPendingKeys(): Set<string> {
   if (typeof window === 'undefined') return new Set();
   try {
     const raw = window.localStorage.getItem(DISMISSED_PENDING_STORAGE_KEY);
-    if (!raw) return new Set();
-    const parsed: unknown = JSON.parse(raw);
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
     if (!Array.isArray(parsed)) return new Set();
     return new Set(
       parsed.filter((item): item is string => typeof item === 'string' && item.length > 0),
@@ -137,9 +128,8 @@ export function OverviewPage({
   onNavigateTab,
   onOpenUpstream,
 }: OverviewPageProps) {
-  const reduce = useReducedMotion();
   const { resolved } = useTheme();
-  const { locale, t, plural } = useI18n();
+  const { t, plural } = useI18n();
   const formatToolCount = (count: number) =>
     plural(count, {
       one: t('overview.topology.toolsCountOne'),
@@ -150,14 +140,16 @@ export function OverviewPage({
       one: t('overview.topology.groupServicesCountOne'),
       other: t('overview.topology.groupServicesCountOther', { count }),
     });
+  const formatUnboundCount = (count: number) =>
+    plural(count, {
+      one: t('overview.summary.unboundCountOne'),
+      other: t('overview.summary.unboundCountOther'),
+    });
   const isDark = resolved === 'dark';
   const [recheckingOffline, setRecheckingOffline] = useState(false);
-  const [tokenPopoverOpen, setTokenPopoverOpen] = useState(false);
-  const [showZeroTokenRows, setShowZeroTokenRows] = useState(false);
   const [ignoringProjectId, setIgnoringProjectId] = useState<string | null>(null);
   const [addSheetOpen, setAddSheetOpen] = useState(false);
   const [addSheetMounted, setAddSheetMounted] = useState(false);
-  const tokenPopoverRef = useRef<HTMLDivElement | null>(null);
 
   const openAddSheet = () => {
     setAddSheetMounted(true);
@@ -179,54 +171,22 @@ export function OverviewPage({
     readDismissedPendingKeys(),
   );
 
-  // Close context usage popover on outside click or Escape
-  useEffect(() => {
-    if (!tokenPopoverOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (tokenPopoverRef.current && !tokenPopoverRef.current.contains(target)) {
-        setTokenPopoverOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setTokenPopoverOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [tokenPopoverOpen]);
-
-  // When a faulted upstream recovers and is not in standby transition
-  // remove its old key from the dismissed set
+  // Remove recovered upstream keys from dismissed set when not in standby transition
   useEffect(() => {
     if (!data) return;
     const activeFailedKeys = new Set(
       (data.pending.failedInstances || []).map((f) => getFailedInstanceKey(f.scope, f.name)),
     );
-    const transientRemoteStandbyKeys = new Set<string>();
-    for (const s of data.servers || []) {
-      if (
-        s.enabled &&
-        (s.transport === 'http' || s.transport === 'sse') &&
-        s.status === 'standby'
-      ) {
-        transientRemoteStandbyKeys.add(getFailedInstanceKey(s.scope, s.rawName));
-      }
-    }
-    for (const u of upstreams) {
-      if (
-        u.enabled &&
-        (u.transport === 'http' || u.transport === 'sse') &&
-        u.status === 'standby'
-      ) {
-        transientRemoteStandbyKeys.add(getFailedInstanceKey(u.scope, u.name));
-      }
-    }
+    const isRemoteStandby = (item: { enabled: boolean; transport: string; status: string }) =>
+      item.enabled &&
+      (item.transport === 'http' || item.transport === 'sse') &&
+      item.status === 'standby';
+    const transientRemoteStandbyKeys = new Set<string>([
+      ...(data.servers || [])
+        .filter(isRemoteStandby)
+        .map((s) => getFailedInstanceKey(s.scope, s.rawName)),
+      ...upstreams.filter(isRemoteStandby).map((u) => getFailedInstanceKey(u.scope, u.name)),
+    ]);
 
     setDismissedPendingKeys((prev) => {
       if (prev.size === 0) return prev;
@@ -234,11 +194,8 @@ export function OverviewPage({
       const next = new Set<string>();
       for (const key of prev) {
         if (key.startsWith('failed:')) {
-          if (activeFailedKeys.has(key) || transientRemoteStandbyKeys.has(key)) {
-            next.add(key);
-          } else {
-            mutated = true;
-          }
+          if (activeFailedKeys.has(key) || transientRemoteStandbyKeys.has(key)) next.add(key);
+          else mutated = true;
         } else if (!key.startsWith('unprobed:')) {
           next.add(key);
         } else {
@@ -252,8 +209,11 @@ export function OverviewPage({
   }, [data, upstreams]);
 
   const offlineRemoteCount = useMemo(() => {
-    const source = upstreams.length > 0 ? upstreams : (data?.servers ?? []);
-    return countActiveOfflineRemoteUpstreams(source, data?.activeProjectIds);
+    const activeSource =
+      upstreams.length > 0
+        ? upstreams.filter((u) => resolveUpstreamScopeMode(u) !== 'unassigned')
+        : (data?.servers ?? []).filter((s) => s.projectScope?.mode !== 'unassigned');
+    return countActiveOfflineRemoteUpstreams(activeSource, data?.activeProjectIds);
   }, [upstreams, data?.servers, data?.activeProjectIds]);
 
   const handleRecheckOffline = async () => {
@@ -280,7 +240,10 @@ export function OverviewPage({
     });
   };
 
-  const projectIds = useMemo(() => (data?.projects || []).map((p) => p.id), [data]);
+  const projectOptions = useMemo(
+    () => (data?.projects || []).map((p) => ({ id: p.id, name: p.name, color: p.color })),
+    [data?.projects],
+  );
   const projectMetaMap = useMemo(() => {
     const map = new Map<string, { name: string; color?: string | null }>();
     for (const p of data?.projects || []) {
@@ -289,14 +252,30 @@ export function OverviewPage({
     return map;
   }, [data?.projects]);
 
-  const groupedUpstreams = useMemo(
-    () => groupUpstreamsByScope(upstreams, 'all', projectMetaMap, projectIds, locale),
-    [upstreams, projectMetaMap, projectIds, locale],
-  );
+  const groupedUpstreams = useMemo(() => {
+    const buckets: Record<ProjectScopeMode, UpstreamSummary[]> = {
+      all: [],
+      selected: [],
+      unassigned: [],
+    };
+    for (const u of upstreams) buckets[resolveUpstreamScopeMode(u)].push(u);
+    const defs: Array<[ProjectScopeMode, string]> = [
+      ['all', t('common.global')],
+      ['selected', t('overview.tokens.tier1Project')],
+      ['unassigned', t('common.unbound')],
+    ];
+    const active = defs.filter(([key]) => buckets[key].length > 0);
+    return active.map(([key, label]) => ({
+      key,
+      label,
+      items: buckets[key],
+      showHeader: active.length > 1,
+    }));
+  }, [upstreams, t]);
 
   const activePending = useMemo(
-    () => filterActiveOverviewPending(data?.pending, data?.activeProjectIds),
-    [data?.pending, data?.activeProjectIds],
+    () => filterActiveOverviewPending(data?.pending, data?.activeProjectIds, upstreams),
+    [data?.pending, data?.activeProjectIds, upstreams],
   );
 
   // Filter muted alerts by stable key to surface only new faults
@@ -325,20 +304,23 @@ export function OverviewPage({
     visibleUnregisteredProjects.length +
     visibleFailedInstances.length;
 
-  // Memoize overview stats and scope-grouped context usage rankings
+  // Memoize overview stats and Global / Project context usage rankings (excluding unassigned)
   const overviewMetrics = useMemo(() => {
-    const enabledUpstreams = upstreams.filter((u) => u.enabled);
-    const totalExposedTools = enabledUpstreams.reduce((acc, u) => acc + u.exposedTools, 0);
-    const enabledGlobalUpstreams = enabledUpstreams.filter((u) => u.scope === 'global');
-    const enabledProjectUpstreams = enabledUpstreams.filter((u) => u.scope !== 'global');
+    const enabledGlobalUpstreams = upstreams.filter(
+      (u) => u.enabled && resolveUpstreamScopeMode(u) === 'all',
+    );
+    const enabledProjectUpstreams = upstreams.filter(
+      (u) => u.enabled && resolveUpstreamScopeMode(u) === 'selected',
+    );
+    const unboundUpstreams = upstreams.filter((u) => resolveUpstreamScopeMode(u) === 'unassigned');
+    const activeEnabledUpstreams = [...enabledGlobalUpstreams, ...enabledProjectUpstreams];
+    const totalExposedTools = activeEnabledUpstreams.reduce((acc, u) => acc + u.exposedTools, 0);
     const globalEnabledTokens =
       data?.tokenSummary?.globalEnabledTokens ??
       enabledGlobalUpstreams.reduce((acc, u) => acc + (u.estimatedTokens ?? 0), 0);
     const projectEnabledTokens =
       data?.tokenSummary?.projectEnabledTokens ??
       enabledProjectUpstreams.reduce((acc, u) => acc + (u.estimatedTokens ?? 0), 0);
-    const totalEnabledTokens =
-      data?.tokenSummary?.totalEnabledTokens ?? globalEnabledTokens + projectEnabledTokens;
 
     const enabledGlobalRanked = enabledGlobalUpstreams
       .filter((u) => (u.estimatedTokens ?? 0) > 0)
@@ -346,18 +328,21 @@ export function OverviewPage({
     const enabledProjectRanked = enabledProjectUpstreams
       .filter((u) => (u.estimatedTokens ?? 0) > 0)
       .sort((a, b) => (b.estimatedTokens ?? 0) - (a.estimatedTokens ?? 0));
-    const zeroTokenUpstreams = enabledUpstreams.filter((u) => (u.estimatedTokens ?? 0) <= 0);
+    const zeroTokenUpstreams = activeEnabledUpstreams.filter((u) => (u.estimatedTokens ?? 0) <= 0);
     const maxGlobalTokens = Math.max(1, enabledGlobalRanked[0]?.estimatedTokens ?? 0);
     const maxProjectTokens = Math.max(1, enabledProjectRanked[0]?.estimatedTokens ?? 0);
-    const offlineUpstreams = upstreams.filter((u) => isTrueOfflineUpstream(u));
+    const offlineUpstreams = upstreams.filter(
+      (u) => resolveUpstreamScopeMode(u) !== 'unassigned' && isTrueOfflineUpstream(u),
+    );
 
     return {
-      enabledUpstreams,
+      activeEnabledUpstreams,
       enabledGlobalUpstreams,
+      enabledProjectUpstreams,
+      unboundUpstreams,
       totalExposedTools,
       globalEnabledTokens,
       projectEnabledTokens,
-      totalEnabledTokens,
       enabledGlobalRanked,
       enabledProjectRanked,
       zeroTokenUpstreams,
@@ -441,36 +426,26 @@ export function OverviewPage({
             </div>
 
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-              {[
-                {
-                  step: '01',
-                  title: t('overview.page.step1Title'),
-                  desc: t('overview.page.step1Desc'),
-                },
-                {
-                  step: '02',
-                  title: t('overview.page.step2Title'),
-                  desc: t('overview.page.step2Desc'),
-                },
-                {
-                  step: '03',
-                  title: t('overview.page.step3Title'),
-                  desc: t('overview.page.step3Desc'),
-                },
-              ].map((item) => (
+              {(
+                [
+                  ['01', 'overview.page.step1Title', 'overview.page.step1Desc'],
+                  ['02', 'overview.page.step2Title', 'overview.page.step2Desc'],
+                  ['03', 'overview.page.step3Title', 'overview.page.step3Desc'],
+                ] as const
+              ).map(([step, titleKey, descKey]) => (
                 <div
-                  key={item.step}
+                  key={step}
                   className="rounded-[11px] border border-border bg-card px-3.5 py-3 text-left"
                 >
                   <div className="flex items-center gap-1.5">
                     <span className="inline-flex size-5 items-center justify-center rounded-[6px] bg-secondary text-[0.6875rem] font-semibold tabular-nums text-foreground">
-                      {item.step}
+                      {step}
                     </span>
                     <span className="text-[0.78125rem] font-semibold text-foreground">
-                      {item.title}
+                      {t(titleKey)}
                     </span>
                   </div>
-                  <p className="mt-1 text-[0.71875rem] leading-snug text-ink-2">{item.desc}</p>
+                  <p className="mt-1 text-[0.71875rem] leading-snug text-ink-2">{t(descKey)}</p>
                 </div>
               ))}
             </div>
@@ -484,8 +459,10 @@ export function OverviewPage({
   }
 
   const {
-    enabledUpstreams,
+    activeEnabledUpstreams,
     enabledGlobalUpstreams,
+    enabledProjectUpstreams,
+    unboundUpstreams,
     totalExposedTools,
     globalEnabledTokens,
     projectEnabledTokens,
@@ -497,13 +474,6 @@ export function OverviewPage({
     offlineUpstreams,
   } = overviewMetrics;
   const onlineClientCount = (data.activeClients || []).filter((c) => c.online).length;
-  const tokenSummaryTooltip =
-    projectEnabledTokens > 0
-      ? t('overview.page.tokenSummaryWithProjects', {
-          global: formatTokensK(globalEnabledTokens),
-          project: formatTokensK(projectEnabledTokens),
-        })
-      : t('overview.page.tokenSummaryGlobalOnly', { global: formatTokensK(globalEnabledTokens) });
 
   return (
     <div className="space-y-4">
@@ -511,270 +481,32 @@ export function OverviewPage({
         <div className="flex min-w-0 items-center gap-2.5">
           <h2 className="shrink-0 whitespace-nowrap text-[0.8125rem] font-semibold tabular-nums text-foreground">
             {t('overview.page.headerSummary', {
-              services: enabledUpstreams.length,
+              services: activeEnabledUpstreams.length,
               tools: formatToolCount(totalExposedTools),
             })}
           </h2>
 
-          <div ref={tokenPopoverRef} className="relative flex shrink-0 items-center">
-            <button
-              type="button"
-              aria-expanded={tokenPopoverOpen}
-              aria-haspopup="dialog"
-              onClick={() => setTokenPopoverOpen((v) => !v)}
-              title={tokenSummaryTooltip}
-              className="inline-flex h-7 items-center gap-1 rounded-[8px] border border-border bg-card px-2.5 text-[0.71875rem] font-medium whitespace-nowrap text-foreground transition-colors hover:bg-surface-hover/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer select-none"
-            >
-              <span className="font-mono tabular-nums">{formatTokensK(globalEnabledTokens)}</span>
-              <Info className="size-3 shrink-0 text-ink-3" />
-            </button>
+          <OverviewContextUsagePopover
+            globalEnabledTokens={globalEnabledTokens}
+            projectEnabledTokens={projectEnabledTokens}
+            enabledGlobalCount={enabledGlobalUpstreams.length}
+            enabledProjectCount={enabledProjectUpstreams.length}
+            enabledGlobalRanked={enabledGlobalRanked}
+            enabledProjectRanked={enabledProjectRanked}
+            unboundCount={unboundUpstreams.length}
+            zeroTokenUpstreams={zeroTokenUpstreams}
+            maxGlobalTokens={maxGlobalTokens}
+            maxProjectTokens={maxProjectTokens}
+            projectMetaMap={projectMetaMap}
+            formatUnboundCount={formatUnboundCount}
+            onOpenUpstream={onOpenUpstream}
+          />
 
-            <AnimatePresence>
-              {tokenPopoverOpen && (
-                <motion.div
-                  key="overview-token-popover"
-                  role="dialog"
-                  aria-label={t('overview.page.contextPopoverTitle')}
-                  {...getPopoverMotionProps(reduce)}
-                  className="absolute left-0 top-[calc(100%+6px)] z-40 w-[min(92vw,336px)] origin-top-left rounded-[10px] border border-border-strong bg-popover p-3.5 text-popover-foreground shadow-[0_12px_32px_-8px_rgba(15,23,42,0.22)] dark:shadow-[0_14px_36px_-8px_rgba(0,0,0,0.65)]"
-                >
-                  <div className="mb-2.5 flex items-center justify-between gap-2">
-                    <span className="text-[0.78125rem] font-semibold text-foreground">
-                      {t('overview.page.contextPopoverTitle')}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label={t('overview.page.contextPopoverCloseAria')}
-                      onClick={() => setTokenPopoverOpen(false)}
-                      className="relative inline-flex size-5 items-center justify-center rounded-[5px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-1.5"
-                    >
-                      <X className="size-3" />
-                    </button>
-                  </div>
-
-                  <div>
-                    <div className="mb-1.5 flex items-center justify-between gap-2 text-[0.6875rem]">
-                      <span className="font-medium text-ink-2">
-                        {t('overview.page.globalResidentHeader', {
-                          count: enabledGlobalUpstreams.length,
-                        })}
-                      </span>
-                      <span
-                        title={formatTokensTooltip(
-                          globalEnabledTokens,
-                          t('overview.page.globalResidentTooltipPrefix'),
-                        )}
-                        className="shrink-0 font-mono font-semibold tabular-nums text-foreground"
-                      >
-                        {formatTokensK(globalEnabledTokens)}
-                      </span>
-                    </div>
-
-                    {enabledGlobalRanked.length === 0 ? (
-                      <div className="py-2 text-center text-[0.71875rem] text-ink-3">
-                        {t('overview.page.noTokenUsage')}
-                      </div>
-                    ) : (
-                      <div className="max-h-[208px] space-y-1.5 overflow-y-auto pr-0.5">
-                        {enabledGlobalRanked.map((u) => {
-                          const tk = u.estimatedTokens ?? 0;
-                          const pct = Math.min(100, Math.round((tk / maxGlobalTokens) * 100));
-                          const isHigh = tk >= SERVICE_TOKEN_WARN_THRESHOLD;
-                          const health = resolveUpstreamHealth(u);
-                          return (
-                            <button
-                              key={`global/${u.name}`}
-                              type="button"
-                              onClick={() => {
-                                setTokenPopoverOpen(false);
-                                onOpenUpstream(u.scope, u.name);
-                              }}
-                              className="group flex w-full flex-col gap-1 rounded-[6px] px-1 py-0.5 text-left transition-colors hover:bg-surface-hover/70 cursor-pointer"
-                            >
-                              <div className="flex items-center justify-between gap-2 text-[0.75rem]">
-                                <span className="inline-flex min-w-0 items-center gap-1.5">
-                                  <span
-                                    className={cn(
-                                      'size-[6px] shrink-0 rounded-full',
-                                      getHealthDotClass(health),
-                                    )}
-                                  />
-                                  <span className="truncate font-medium text-foreground">
-                                    {u.title || u.name}
-                                  </span>
-                                </span>
-                                <span
-                                  title={formatTokensTooltip(tk)}
-                                  className={cn(
-                                    'shrink-0 font-mono text-[0.71875rem] tabular-nums',
-                                    isHigh
-                                      ? 'font-medium text-amber-700 dark:text-amber-300'
-                                      : 'text-ink-2',
-                                  )}
-                                >
-                                  {formatTokensK(tk)}
-                                </span>
-                              </div>
-                              <div className="h-[3px] w-full overflow-hidden rounded-[3px] bg-secondary">
-                                <div
-                                  className={cn(
-                                    'h-full rounded-[3px]',
-                                    isHigh ? 'bg-amber-500/85' : 'bg-foreground',
-                                  )}
-                                  style={{ width: `${Math.max(4, pct)}%` }}
-                                />
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-
-                  {enabledProjectRanked.length > 0 && (
-                    <div className="mt-2.5 border-t border-border pt-2.5">
-                      <div className="mb-1.5 flex items-center justify-between gap-2 text-[0.6875rem]">
-                        <span className="font-medium text-ink-3">
-                          {t('overview.page.projectOnDemandHeader')}
-                        </span>
-                        <span
-                          title={formatTokensTooltip(
-                            projectEnabledTokens,
-                            t('overview.page.projectOnDemandTooltipPrefix'),
-                          )}
-                          className="shrink-0 font-mono font-medium tabular-nums text-ink-2"
-                        >
-                          {formatTokensK(projectEnabledTokens)}
-                        </span>
-                      </div>
-                      <div className="max-h-[136px] space-y-1.5 overflow-y-auto pr-0.5">
-                        {enabledProjectRanked.map((u) => {
-                          const tk = u.estimatedTokens ?? 0;
-                          const pct = Math.min(100, Math.round((tk / maxProjectTokens) * 100));
-                          const health = resolveUpstreamHealth(u);
-                          const projMeta = projectMetaMap.get(u.scope);
-                          const projTagStyle = resolveProjectTagStyle(projMeta?.color, isDark);
-                          return (
-                            <button
-                              key={`${u.scope}/${u.name}`}
-                              type="button"
-                              onClick={() => {
-                                setTokenPopoverOpen(false);
-                                onOpenUpstream(u.scope, u.name);
-                              }}
-                              className="group flex w-full flex-col gap-1 rounded-[6px] px-1 py-0.5 text-left transition-colors hover:bg-surface-hover/70 cursor-pointer"
-                            >
-                              <div className="flex items-center justify-between gap-2 text-[0.75rem]">
-                                <span className="inline-flex min-w-0 items-center gap-1.5">
-                                  <span
-                                    className={cn(
-                                      'size-[6px] shrink-0 rounded-full',
-                                      getHealthDotClass(health),
-                                    )}
-                                  />
-                                  <span className="truncate font-normal text-ink-2 group-hover:text-foreground">
-                                    {u.title || u.name}
-                                  </span>
-                                  <span
-                                    className="inline-flex max-w-[84px] shrink-0 items-center gap-1 rounded-[4px] border px-1 py-0 text-[0.59375rem] font-medium"
-                                    style={{
-                                      backgroundColor: projTagStyle.backgroundColor,
-                                      borderColor: projTagStyle.borderColor,
-                                      color: projTagStyle.color,
-                                    }}
-                                  >
-                                    <span
-                                      className="size-[4px] shrink-0 rounded-full"
-                                      style={{ backgroundColor: projTagStyle.hex }}
-                                    />
-                                    <span className="truncate">{projMeta?.name || u.scope}</span>
-                                  </span>
-                                </span>
-                                <span
-                                  title={formatTokensTooltip(tk)}
-                                  className="shrink-0 font-mono text-[0.71875rem] tabular-nums text-ink-3"
-                                >
-                                  {formatTokensK(tk)}
-                                </span>
-                              </div>
-                              <div className="h-[3px] w-full overflow-hidden rounded-[3px] bg-secondary">
-                                <div
-                                  className="h-full rounded-[3px] bg-ink-3/40"
-                                  style={{ width: `${Math.max(4, pct)}%` }}
-                                />
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {zeroTokenUpstreams.length > 0 && (
-                    <div className="mt-2.5 border-t border-border pt-2">
-                      <button
-                        type="button"
-                        onClick={() => setShowZeroTokenRows((v) => !v)}
-                        className="inline-flex items-center gap-1 px-1 text-[0.6875rem] text-ink-3 transition-colors hover:text-foreground cursor-pointer"
-                      >
-                        <CaretRight
-                          weight="bold"
-                          className={cn(
-                            'size-2.5 transition-transform',
-                            showZeroTokenRows && 'rotate-90',
-                          )}
-                        />
-                        <span>
-                          {showZeroTokenRows
-                            ? t('overview.page.zeroTokensCollapse', {
-                                count: zeroTokenUpstreams.length,
-                              })
-                            : t('overview.page.zeroTokensExpand', {
-                                count: zeroTokenUpstreams.length,
-                              })}
-                        </span>
-                      </button>
-                      {showZeroTokenRows && (
-                        <div className="mt-1 max-h-[120px] space-y-1 overflow-y-auto pl-2">
-                          {zeroTokenUpstreams.map((u) => {
-                            const health = resolveUpstreamHealth(u);
-                            return (
-                              <button
-                                key={`zero-${u.scope}/${u.name}`}
-                                type="button"
-                                onClick={() => {
-                                  setTokenPopoverOpen(false);
-                                  onOpenUpstream(u.scope, u.name);
-                                }}
-                                className="flex w-full items-center justify-between gap-2 rounded-[5px] px-1.5 py-1 text-left text-[0.71875rem] text-ink-3 transition-colors hover:bg-surface-hover/70 hover:text-foreground cursor-pointer"
-                              >
-                                <span className="inline-flex min-w-0 items-center gap-1.5">
-                                  <span
-                                    className={cn(
-                                      'size-[6px] shrink-0 rounded-full',
-                                      getHealthDotClass(health),
-                                    )}
-                                  />
-                                  <span className="truncate">{u.title || u.name}</span>
-                                </span>
-                                <span className="shrink-0 font-mono text-[0.6875rem]">
-                                  {health === 'unprobed'
-                                    ? t('status.unprobed')
-                                    : health === 'offline'
-                                      ? t('status.offline')
-                                      : '~0k'}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
+          {unboundUpstreams.length > 0 && (
+            <span className="inline-flex shrink-0 items-center rounded-[6px] border border-dashed border-border-strong bg-card px-2 py-0.5 text-[0.6875rem] tabular-nums text-ink-3">
+              {formatUnboundCount(unboundUpstreams.length)}
+            </span>
+          )}
 
           {(onlineClientCount > 0 || data.onlineSessions > 0) && (
             <>
@@ -796,7 +528,7 @@ export function OverviewPage({
               type="button"
               onClick={() => {
                 const first = offlineUpstreams[0];
-                if (first) onOpenUpstream(first.scope, first.name);
+                if (first) onOpenUpstream('global', first.name);
               }}
               className="inline-flex max-w-[220px] shrink-0 items-center gap-1 text-[0.75rem] font-medium tabular-nums text-[#ea580c] transition-opacity hover:opacity-80 dark:text-orange-400 cursor-pointer"
             >
@@ -860,7 +592,7 @@ export function OverviewPage({
           right={
             <span className="text-[0.75rem] tabular-nums text-ink-3">
               {t('overview.page.enabledRatio', {
-                enabled: enabledUpstreams.length,
+                enabled: activeEnabledUpstreams.length,
                 total: upstreams.length,
               })}
             </span>
@@ -870,25 +602,13 @@ export function OverviewPage({
             {groupedUpstreams.map((group, groupIndex) => (
               <div
                 key={group.key}
-                data-scope-group={group.scope}
+                data-scope-group={group.key}
                 className={cn(groupIndex > 0 && 'border-t border-border/70')}
               >
                 {group.showHeader && (
                   <div className="flex items-center justify-between gap-2 px-4 pt-2 pb-1 select-none">
-                    <span
-                      className={cn(
-                        'inline-flex min-w-0 items-center gap-1.5 text-[0.6875rem] font-semibold',
-                        group.isProject ? 'text-ink-2' : 'text-ink-3',
-                      )}
-                    >
-                      {group.isProject && (
-                        <span
-                          aria-hidden="true"
-                          className="size-1.5 shrink-0 rounded-full"
-                          style={{ backgroundColor: group.colorHex }}
-                        />
-                      )}
-                      <span className="truncate">{group.label}</span>
+                    <span className="truncate text-[0.6875rem] font-semibold text-ink-3">
+                      {group.label}
                     </span>
                     <span className="shrink-0 text-[0.6875rem] tabular-nums text-ink-3">
                       {group.items.length}
@@ -897,19 +617,21 @@ export function OverviewPage({
                 )}
 
                 {group.items.map((u, itemIndex) => {
-                  const key = `${u.scope}/${u.name}`;
+                  const isUnbound = resolveUpstreamScopeMode(u) === 'unassigned';
+                  const boundPids = resolveUpstreamBoundProjects(u);
                   const endpoint = formatUpstreamEndpoint({
                     transport: u.transport,
                     command: u.definition.command,
                     args: u.definition.args,
                     url: u.definition.url,
                   });
-                  const failureItem = pending.failedInstances?.find(
-                    (f) => f.scope === u.scope && f.name === u.name,
-                  );
+                  const failureItem = pending.failedInstances?.find((f) => f.name === u.name);
                   const health = resolveUpstreamHealth(u);
-                  const effStatus: UpstreamStatus = u.enabled ? u.status : 'disabled';
-                  const statusMeta = getUpstreamStatusMeta(effStatus, u.transport, u.managed);
+                  const statusMeta = getUpstreamStatusMeta(
+                    u.enabled ? u.status : 'disabled',
+                    u.transport,
+                    u.managed,
+                  );
                   const isOffline = health === 'offline';
                   const srvTokens = u.estimatedTokens ?? 0;
                   const errorTip = failureItem ? (
@@ -919,85 +641,104 @@ export function OverviewPage({
                   );
 
                   return (
-                    <ContextMenu key={key}>
+                    <ContextMenu key={u.name}>
                       <ContextMenuTrigger>
                         <div
-                          onClick={() => onOpenUpstream(u.scope, u.name)}
+                          data-overview-service-row={u.name}
+                          onClick={() => onOpenUpstream('global', u.name)}
                           className={cn(
-                            'flex items-center justify-between gap-3 px-4 py-2 transition-colors hover:bg-card-subtle cursor-pointer',
+                            'px-4 py-2 transition-colors hover:bg-card-subtle cursor-pointer',
                             itemIndex > 0 && 'border-t border-border/50',
                             !u.enabled && 'opacity-50',
                           )}
                         >
-                          <div className="flex min-w-0 items-center gap-2.5">
-                            <UpstreamIcon
-                              icon={u.icon ?? u.definition.icon}
-                              size="xs"
-                              className="size-6 rounded-[6px]"
-                            />
-                            <div className="flex min-w-0 items-center gap-1.5">
-                              <span className="truncate text-[0.8125rem] font-normal leading-snug text-foreground">
-                                {u.title || u.name}
-                              </span>
-                              <span
-                                role="img"
-                                title={statusMeta.label}
-                                aria-label={statusMeta.label}
-                                className={cn(
-                                  'size-[6px] shrink-0 rounded-full',
-                                  statusMeta.dotClass,
-                                )}
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <UpstreamIcon
+                                icon={u.icon ?? u.definition.icon}
+                                size="xs"
+                                className="size-6 rounded-[6px]"
                               />
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                <span className="truncate text-[0.8125rem] font-normal leading-snug text-foreground">
+                                  {u.title || u.name}
+                                </span>
+                                {isUnbound ? (
+                                  <span className="inline-flex shrink-0 items-center rounded-[5px] border border-dashed border-border-strong bg-card-subtle/60 px-1.5 py-[1px] text-[0.65625rem] font-medium text-ink-3">
+                                    {t('common.unbound')}
+                                  </span>
+                                ) : (
+                                  <span
+                                    role="img"
+                                    title={statusMeta.label}
+                                    aria-label={statusMeta.label}
+                                    className={cn(
+                                      'size-[6px] shrink-0 rounded-full',
+                                      statusMeta.dotClass,
+                                    )}
+                                  />
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="flex shrink-0 items-center gap-2">
+                              {isUnbound ? (
+                                <span className="text-[0.71875rem] text-ink-3">
+                                  {t('overview.servers.standby')}
+                                </span>
+                              ) : health === 'disabled' ? (
+                                <span className="text-[0.71875rem] text-ink-3">
+                                  {t('status.disabled')}
+                                </span>
+                              ) : health === 'unprobed' ? (
+                                <span className="text-[0.71875rem] text-ink-3">
+                                  {t('status.unprobed')}
+                                </span>
+                              ) : isOffline ? (
+                                <Tooltip content={errorTip} side="top" sideOffset={6}>
+                                  <span
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="text-[0.71875rem] font-medium text-[#ea580c] dark:text-orange-400 cursor-help"
+                                  >
+                                    {t('status.offline')}
+                                  </span>
+                                </Tooltip>
+                              ) : (
+                                <span
+                                  title={formatTokensTooltip(srvTokens)}
+                                  className="text-[0.71875rem] tabular-nums text-ink-3"
+                                >
+                                  {formatToolCount(u.exposedTools)} ·{' '}
+                                  <span
+                                    className={cn(
+                                      'font-mono',
+                                      u.enabled &&
+                                        srvTokens >= SERVICE_TOKEN_WARN_THRESHOLD &&
+                                        'font-medium text-amber-700 dark:text-amber-300',
+                                    )}
+                                  >
+                                    {formatTokensK(srvTokens)}
+                                  </span>
+                                </span>
+                              )}
+                              <CaretRight className="size-3 text-ink-3/70" />
                             </div>
                           </div>
-
-                          <div className="flex shrink-0 items-center gap-2">
-                            {health === 'disabled' ? (
-                              <span className="text-[0.71875rem] text-ink-3">
-                                {t('status.disabled')}
-                              </span>
-                            ) : health === 'unprobed' ? (
-                              <span className="text-[0.71875rem] text-ink-3">
-                                {t('status.unprobed')}
-                              </span>
-                            ) : isOffline ? (
-                              <Tooltip content={errorTip} side="top" sideOffset={6}>
-                                <span
-                                  onClick={(e) => e.stopPropagation()}
-                                  className="text-[0.71875rem] font-medium text-[#ea580c] dark:text-orange-400 cursor-help"
-                                >
-                                  {t('status.offline')}
-                                </span>
-                              </Tooltip>
-                            ) : (
-                              <span
-                                title={formatTokensTooltip(srvTokens)}
-                                className="text-[0.71875rem] tabular-nums text-ink-3"
-                              >
-                                {formatToolCount(u.exposedTools)} ·{' '}
-                                <span
-                                  className={cn(
-                                    'font-mono',
-                                    u.enabled &&
-                                      srvTokens >= SERVICE_TOKEN_WARN_THRESHOLD &&
-                                      'font-medium text-amber-700 dark:text-amber-300',
-                                  )}
-                                >
-                                  {formatTokensK(srvTokens)}
-                                </span>
-                              </span>
-                            )}
-                            <CaretRight className="size-3 text-ink-3/70" />
-                          </div>
+                          {boundPids.length > 0 && (
+                            <ProjectTagChips
+                              projectIds={boundPids}
+                              projectMetaMap={projectMetaMap}
+                            />
+                          )}
                         </div>
                       </ContextMenuTrigger>
                       <ContextMenuContent>
                         <ContextMenuLabel>{u.title || u.name}</ContextMenuLabel>
-                        <ContextMenuItem onSelect={() => onOpenUpstream(u.scope, u.name)}>
+                        <ContextMenuItem onSelect={() => onOpenUpstream('global', u.name)}>
                           <PencilSimple className="size-3.5" />
                           {t('overview.page.menuViewDetails')}
                         </ContextMenuItem>
-                        <ContextMenuItem onSelect={() => void handleQuickProbe(u.scope, u.name)}>
+                        <ContextMenuItem onSelect={() => void handleQuickProbe('global', u.name)}>
                           <Lightning weight="regular" className="size-3.5" />
                           {t('overview.page.menuQuickProbe')}
                         </ContextMenuItem>
@@ -1034,7 +775,9 @@ export function OverviewPage({
               {data.projects.map((proj) => {
                 const trimmedNote = proj.note?.trim() || '';
                 const tagStyle = resolveProjectTagStyle(proj.color, isDark);
-                const projExclusive = upstreams.filter((u) => u.scope === proj.id);
+                const projExclusive = upstreams.filter((u) =>
+                  resolveUpstreamBoundProjects(u).includes(proj.id),
+                );
                 const allExclusiveDisabled =
                   projExclusive.length > 0 && projExclusive.every((u) => !u.enabled);
                 const projExclusiveTools = projExclusive.reduce(
@@ -1258,7 +1001,9 @@ export function OverviewPage({
 
         {visibleFailedInstances.map((f) => {
           const statusKey: UpstreamStatus = f.kind === 'exited' ? 'exited' : 'failed';
-          const matched = upstreams.find((u) => u.scope === f.scope && u.name === f.name);
+          const matched =
+            upstreams.find((u) => u.scope === f.scope && u.name === f.name) ??
+            upstreams.find((u) => u.name === f.name);
           const transport = f.transport ?? matched?.transport;
           const failMeta = getUpstreamStatusMeta(statusKey, transport, matched?.managed);
           const failInfo = formatConnectionError(f.message);
@@ -1284,7 +1029,7 @@ export function OverviewPage({
                 </Tooltip>
               </div>
               <div className="flex shrink-0 items-center gap-1">
-                <Button variant="ghost" size="xs" onClick={() => onOpenUpstream(f.scope, f.name)}>
+                <Button variant="ghost" size="xs" onClick={() => onOpenUpstream('global', f.name)}>
                   {t('overview.page.inspectDetailsBtn')} <ArrowRight className="size-3" />
                 </Button>
                 {renderDismissButton(getFailedInstanceKey(f.scope, f.name))}
@@ -1304,8 +1049,7 @@ export function OverviewPage({
           open={addSheetOpen}
           onOpenChange={setAddSheetOpen}
           detail={null}
-          defaultScope="global"
-          projects={projectIds}
+          projects={projectOptions}
           onSaved={onRefresh}
         />
       </Suspense>
@@ -1313,17 +1057,20 @@ export function OverviewPage({
   }
 
   function renderRegisterDialog() {
+    if (!regModalId) return null;
     return (
-      <OverviewRegisterProjectDialog
-        projectId={regModalId}
-        initialColor={regColor}
-        onClose={() => setRegModalId(null)}
-        onRegistered={(targetId) => {
-          setRegModalId(null);
-          onRefresh();
-          onNavigateTab('projects', targetId);
-        }}
-      />
+      <Suspense fallback={null}>
+        <LazyOverviewRegisterProjectDialog
+          projectId={regModalId}
+          initialColor={regColor}
+          onClose={() => setRegModalId(null)}
+          onRegistered={(targetId) => {
+            setRegModalId(null);
+            onRefresh();
+            onNavigateTab('projects', targetId);
+          }}
+        />
+      </Suspense>
     );
   }
 }

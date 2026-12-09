@@ -2,7 +2,6 @@
 
 use std::{fs, path::Path, sync::Arc, time::Duration};
 
-use indexmap::IndexMap;
 use reqwest::StatusCode;
 use rmcp::model::CallToolRequestParams;
 use serde_json::{Value, json};
@@ -14,7 +13,7 @@ use zevan_core::{
 
 use crate::harness::{
     self, TestGatewayHarness as GatewayHarness, connect_agent, start_counting_http_upstream,
-    start_mock_http_upstream,
+    start_mock_http_upstream, with_selected,
 };
 
 #[tokio::test]
@@ -411,28 +410,28 @@ async fn blocked_calls_builtin_meta_tools_and_client_visibility_priority_e2e() {
             ..Default::default()
         },
     );
+    let proj_root = temp_dir.path().join("proj-alpha");
+    fs::create_dir_all(&proj_root).unwrap();
+    global_manifest.upstreams.insert(
+        "proj-up".into(),
+        with_selected(
+            UpstreamDef {
+                transport: TransportKind::Http,
+                url: Some(format!("http://{up_addr}/mcp")),
+                share: Some(ShareScope::Project),
+                startup_timeout_sec: Some(15),
+                ..Default::default()
+            },
+            &["AlphaMix"],
+        ),
+    );
     fs::write(
         &paths.global_file,
         serde_json::to_vec_pretty(&global_manifest).unwrap(),
     )
     .unwrap();
-
-    let proj_root = temp_dir.path().join("proj-alpha");
-    fs::create_dir_all(&proj_root).unwrap();
-    let mut proj_ups = IndexMap::new();
-    proj_ups.insert(
-        "proj-up".into(),
-        UpstreamDef {
-            transport: TransportKind::Http,
-            url: Some(format!("http://{up_addr}/mcp")),
-            share: Some(ShareScope::Project),
-            startup_timeout_sec: Some(15),
-            ..Default::default()
-        },
-    );
     let proj_manifest = ProjectManifest {
         root: proj_root.to_string_lossy().replace('\\', "/"),
-        upstreams: proj_ups,
         ..Default::default()
     };
     fs::write(

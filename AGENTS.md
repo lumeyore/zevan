@@ -1,27 +1,20 @@
 # AGENTS.md
 
-Full contribution guidelines and development setup live in [`docs/CONTRIBUTING.md`](./docs/CONTRIBUTING.md), which takes precedence on conflict. Before finishing, run the checks in [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) relevant to your changes along with `node scripts/preflight-scan.mjs` and `node scripts/entropy-check.mjs`, keeping zero warnings and zero failures. Use `.agents/skills/zevan-code-review/` for pre-submit self-review and PR audits.
+`docs/CONTRIBUTING.md` is the contributor reference and takes precedence on conflict. Before building or modifying any UI, layout, styles, motion, or user-facing copy under `ui/`, read `DESIGN.md`. Before finishing, run the relevant checks in `.github/workflows/ci.yml`, `node scripts/preflight-scan.mjs`, and `node scripts/entropy-check.mjs` (pass `--require-dist` after building `ui/`), keeping zero warnings and zero failures. Use `.agents/skills/zevan-code-review/` for pre-submit self-review or PR audits.
 
-## Security and Protected Contracts
+## Protected Contracts (Require Confirmation)
 
-Before changing any semantics below, explain the impact and compatibility plan to the user and obtain confirmation; never alter a contract and adjust tests to pass without approval. Before opening a PR, discuss contract changes in an issue first as defined in `docs/CONTRIBUTING.md` under "Architecture and Security Boundaries".
+Never change these semantics or relax existing tests to pass without explaining impact and getting user confirmation (and opening an issue before a PR):
 
-- **Routing and meta-tools**: `/gateway` defaults to automatic routing, `/gateway?project=<id>` explicitly isolates a single project, and the built-in meta-tools `zevan__use_project` and `zevan__call_tool` remain compatible.
-- **Networking and tokens**: Listen only on `127.0.0.1` and preserve `host_and_origin_guard`. Entry tokens only access `/gateway`; admin tokens only access `/api/v1/*` via request headers and must never appear in URL query parameters, logs, or error responses.
-- **Redaction and protocol isolation**: Call payloads and default backup exports must be redacted. Display-only fields such as `note` and `color` must never enter any MCP protocol response.
-- **Local persistence and external compatibility**: Schema changes to `~/.zevan` configs and `zevan.db` must append a migration and increment the version; never edit released `MIGRATION_V*` statements or existing migration functions in place. Do not add downgrade branches; older binaries must open newer data read-only and refuse writes. Keep genuinely optional fields defaulted. Preserve external peer compatibility, including multiple MCP protocol versions, legacy HTTP+SSE upstreams, client config parsers, and Windows `.cmd` launching.
-- **Repository hygiene**: Source code, tests, and documentation must never contain personal identifiers, private network addresses, internal domains, or real credentials. Use temporary directories and clearly synthetic placeholders such as `demo` and `test-secret-*` in examples and tests.
+- **MCP routing & meta-tools**: `/gateway` auto-routes with `zevan__use_project`, `zevan__find_tools` (on-demand discovery), and `zevan__call_tool`; `/gateway?project=<id>` hard-isolates one project. Keep gateway meta-tool responses within the ~10 KB client-folding budget and preserve pagination guardrails.
+- **Network & auth**: bind only `127.0.0.1`, preserve `host_and_origin_guard`, and isolate entry tokens (`/gateway`) from header-only admin tokens (`/api/v1/*`).
+- **Redaction & display isolation**: redact call payloads and default backups; keep display-only fields (`note`, `color`, UI labels) out of all MCP responses.
+- **Persistence & external compat**: keep single-track `global.json` + `projectScope` service persistence, append-only schema migrations, no downgrades (read-only on newer versions), default genuinely optional fields, and preserve multi-version MCP, legacy HTTP+SSE, client config parsers, and Windows `.cmd` launching.
 
-## Coding and Testing Standards
+## Judgment & Working Constraints
 
-- **English comments**: Comments in source code, tests, scripts, and project configuration files must be written in concise English. Do not leave commented-out code.
-- **Layered dependencies**: Preserve one-way dependencies across crates (`zevan-desktop -> zevan-core -> zevan-import`) and frontend layers (`App -> pages -> components -> lib`). Keep `crates/zevan-import` strictly read-only, keep `store.rs` and `store/` isolated from other business modules, and keep sibling subsystems under `state/` isolated.
-- **Cohesive splitting**: When large changes touch existing oversized files, split incrementally along cohesive sub-responsibilities. Never create shallow pass-through wrapper files just to pass line limits in `scripts/entropy-check.mjs`.
-- **Reusable tests without weakening**: Add or update tests alongside behavior changes, reusing shared fixtures and table-driven cases instead of duplicating startup boilerplate. Never delete, skip, or relax existing business or security assertions to shorten files or make tests pass.
-
-## Working Constraints
-
-1. **Git operations belong to the user**: Never run `git commit`, `git merge`, `git push`, tagging, or PR creation unless explicitly instructed. Leave edits in the working tree and report the changed files and actual command outputs.
-2. **Isolate user data and running instances**: Point debugging and tests to a temporary directory outside the repository via `--data-dir` or `ZEVAN_HOME`; never read or write the user's `~/.zevan`. Never stop, kill, or restart a running `zevan-desktop` process. On Windows, if `target/` is locked by a running instance, use `--target-dir <temp-dir>` for builds and tests, then remove that temporary directory afterward.
-3. **Embedded frontend build boundary**: Backend-only changes do not require rebuilding the frontend. Before launching the embedded admin UI, desktop app, or packaging, run `pnpm --dir ui run build`, otherwise `/ui/` silently returns 404 because only `ui/dist/.gitkeep` is embedded.
-4. **Keep changes focused**: Modify only files relevant to the current task. Avoid drive-by refactoring, bulk formatting, or rewriting unrelated comments. Leave no drafts, scratch notes, or temporary scripts in the repository, and exclude unrelated brand icon diffs generated by frontend builds.
+- **No gaming gates**: split oversized files along cohesive responsibilities rather than creating shallow pass-through wrappers or stuffing unrelated helpers into existing files; never inflate `scripts/entropy-baseline.json` or delete, skip, or weaken assertions to pass checks.
+- **Git belongs to the user**: never run `git commit`, `merge`, `push`, tagging, or PR creation unless explicitly instructed; leave edits in the working tree and report changed files and actual command outputs.
+- **Isolate local state**: point debugging and tests to an external temp dir via `--data-dir` or `ZEVAN_HOME`—never touch `~/.zevan` or stop/kill/restart a running `zevan-desktop`. On Windows, if `target/` is locked, use `--target-dir <temp-dir>` and remove it afterward.
+- **Embedded UI build**: backend-only changes skip UI rebuilds, but run `pnpm --dir ui run build` before launching the embedded UI, desktop app, or packaging (otherwise `/ui/` returns 404).
+- **Stay focused**: edit only task-relevant files; avoid drive-by refactors and leave no scratch files or incidental brand-icon diffs in the repo.

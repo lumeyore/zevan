@@ -7,15 +7,14 @@ use ts_rs::TS;
 
 use crate::{
     client_setup::{ClientConfigSnapshot, ClientSetupStatus, ClientSnapshotListItem},
-    config::{AppConfig, UpstreamDef},
+    config::{AppConfig, ProjectScope, TransportKind, UpstreamDef},
     desktop::AutostartStatus,
     i18n::ResolvedLanguage,
     secret::SecretToken,
     state::ActiveSessionDto,
-    store::UsageGroupRow,
 };
 
-use super::RecentCallSummary;
+use super::{RecentCallSummary, UpstreamHealth, UpstreamStatus, UsageGroupRowDto};
 
 /// Summary item in the projects list.
 #[derive(Debug, Clone, Serialize)]
@@ -33,8 +32,41 @@ pub(crate) struct ProjectSummary {
     pub revision: String,
     pub upstream_count: usize,
     pub project_upstream_count: usize,
+    pub service_names: Vec<String>,
     pub online_sessions: usize,
     pub entry_url: String,
+}
+
+/// Summary of a unified MCP service bound to a project.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProjectServiceSummary {
+    pub name: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub icon: Option<String>,
+    pub transport: TransportKind,
+    pub enabled: bool,
+    pub project_scope: ProjectScope,
+    pub exposed_tools: usize,
+    pub total_tools: usize,
+    pub status: UpstreamStatus,
+    pub health: UpstreamHealth,
+}
+
+/// Response for atomically updating the non-global services bound to a project.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UpdateProjectServicesResponse {
+    pub ok: bool,
+    pub project_id: String,
+    pub global_revision: String,
+    pub service_names: Vec<String>,
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub transitioned_to_unassigned: Vec<String>,
 }
 
 /// Response for listing projects.
@@ -79,9 +111,10 @@ pub(crate) struct ProjectDetail {
     pub entry_url: String,
     pub root_exists: bool,
     pub manifest: ProjectManifestView,
+    pub services: Vec<ProjectServiceSummary>,
     pub online_sessions: Vec<ActiveSessionDto>,
     pub recent_call: Option<RecentCallSummary>,
-    pub call_stats_7d: Vec<UsageGroupRow>,
+    pub call_stats_7d: Vec<UsageGroupRowDto>,
     pub known_agents: Vec<String>,
 }
 

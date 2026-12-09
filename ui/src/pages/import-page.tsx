@@ -29,7 +29,6 @@ import { FieldError, Input, Label, Textarea } from '@/components/ui/input';
 import { UpstreamIcon } from '@/components/upstream-icon';
 import {
   applyImportCandidates,
-  type ImportCandidate,
   listProjects,
   listUpstreams,
   type ProjectSummary,
@@ -48,6 +47,7 @@ import {
   buildImportGroupClientMap,
   buildImportIdentityKey,
   buildImportNormalizeTooltip,
+  buildImportUpstreamDef,
   buildSideBySideConfigComparison,
   type ComparableImportConfigInput,
   canSelectImportRow,
@@ -57,6 +57,7 @@ import {
   findManagedUpstream,
   formatImportInlineWarning,
   formatImportSourceMtime,
+  formatImportUnhitTooltip,
   formatRedactedImportEndpoint,
   formatVariantClientsLabel,
   formatVariantPathSummary,
@@ -95,6 +96,7 @@ export {
   buildImportGroupClientMap,
   buildImportIdentityKey,
   buildImportNormalizeTooltip,
+  buildImportUpstreamDef,
   buildSideBySideConfigComparison,
   canSelectImportRow,
   detectDuplicateSelectedKeys,
@@ -273,22 +275,6 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
     [groups],
   );
 
-  const buildDefForCandidate = (c: ImportCandidate, row: EditableImportCardState): UpstreamDef => ({
-    title: c.title || undefined,
-    transport: c.transport,
-    command: c.command || undefined,
-    args: c.args || [],
-    env: c.env || {},
-    cwd: c.cwd || undefined,
-    url: c.url || undefined,
-    headers: c.headers || {},
-    share: row.share,
-    startupTimeoutSec: c.startupTimeoutSec || 3000,
-    enabled: c.enabled !== false,
-    tools: { allow: [], deny: [] },
-    agents: { only: [] },
-  });
-
   const handleTestCandidate = async (group: ImportCardGroup) => {
     const row = rows[group.id];
     if (!row) return;
@@ -320,11 +306,12 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
       prev[group.id] ? { ...prev, [group.id]: { ...prev[group.id], testState: 'loading' } } : prev,
     );
     try {
+      const targetScope = resolveTargetScopeValue(row.scope, projects);
       const res = await testUpstreamConnection({
-        scope: resolveTargetScopeValue(row.scope, projects),
+        scope: targetScope,
         name: row.name.trim(),
         projectRoot: c.projectRoot,
-        definition: buildDefForCandidate(c, row),
+        definition: buildImportUpstreamDef(c, row.share, targetScope),
       });
       if (
         !mountedRef.current ||
@@ -418,12 +405,13 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
       const variant = grp.variants[row?.chosenVariantIndex ?? 0] ?? grp.variants[0];
       const c = variant?.representative;
       if (!row || !c) continue;
+      const targetScope = resolveTargetScopeValue(row.scope, projects);
       items.push({
-        scope: resolveTargetScopeValue(row.scope, projects),
+        scope: targetScope,
         projectRoot: c.projectRoot,
         projectName: '',
         name: row.name.trim(),
-        definition: buildDefForCandidate(c, row),
+        definition: buildImportUpstreamDef(c, row.share, targetScope),
       });
     }
 
@@ -744,9 +732,7 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
                   <InfoTooltip
                     ariaLabel={t('import.filter.unhitTipAria')}
                     side="top"
-                    content={scanClientSummary.unhitClients
-                      .map((c) => c.client)
-                      .join(t('import.filter.listSep'))}
+                    content={formatImportUnhitTooltip(scanClientSummary.unhitClients, locale)}
                   />
                 </span>
               )}

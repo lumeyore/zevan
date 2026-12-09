@@ -65,17 +65,11 @@ describe('upstream-command shell tokenize & lossless roundtrip', () => {
   });
 
   it.each([
+    ['C:\\Tools\\Vendors\\DemoIDE\\demo-ide.exe', 'C:\\Tools\\Vendors\\DemoIDE\\demo-ide.exe'],
+    ['C:\\Workspaces\\demo-suite\\demo-project', 'C:\\Workspaces\\demo-suite\\demo-project'],
     [
-      'D:\\Environment\\SoftWare\\OpenIDEA\\openidea.exe',
-      'D:\\Environment\\SoftWare\\OpenIDEA\\openidea.exe',
-    ],
-    [
-      'D:\\Workspaces\\agent-learning\\agent-project',
-      'D:\\Workspaces\\agent-learning\\agent-project',
-    ],
-    [
-      'D:\\Environment\\SoftWare\\Vendors\\JetBrains\\OpenIDEA\\openidea.exe',
-      'D:\\Environment\\…\\OpenIDEA\\openidea.exe',
+      'C:\\Tools\\Environment\\Vendors\\StudioSuite\\DemoIDE\\demo-ide.exe',
+      'C:\\Tools\\…\\DemoIDE\\demo-ide.exe',
     ],
     ['/opt/workspace/company/services/mcp-servers/docs/dist/index.js', '/opt/…/dist/index.js'],
     [
@@ -108,8 +102,8 @@ describe('CommandLineInput chip truncation and click-to-multiline', () => {
   });
 
   it('avoids flex+truncate hard clip on cmd chip, aligns chip heights, and switches to multiline on cmd click', async () => {
-    const longCmd = 'D:\\Environment\\SoftWare\\Vendors\\JetBrains\\OpenIDEA\\openidea.exe';
-    const argPath = 'D:\\Workspaces\\agent-learning\\agent-project';
+    const longCmd = 'C:\\Tools\\Environment\\Vendors\\StudioSuite\\DemoIDE\\demo-ide.exe';
+    const argPath = 'C:\\Workspaces\\demo-suite\\demo-project';
     const dom = installMiniDom({ rafMode: 'noop', matchMediaDefault: true, canvasContext: false });
     cleanupDom = dom.cleanup;
     const host = dom.doc.createElement('div');
@@ -142,7 +136,7 @@ describe('CommandLineInput chip truncation and click-to-multiline', () => {
     expect(cmdChip?.className).toContain('max-w-full');
     expect(cmdChip?.className).toContain('min-h-[22px]');
     expect(cmdChip?.getAttribute('title')).toContain(longCmd);
-    expect(cmdChip?.textContent).toBe('D:\\Environment\\…\\OpenIDEA\\openidea.exe');
+    expect(cmdChip?.textContent).toBe('C:\\Tools\\…\\DemoIDE\\demo-ide.exe');
     expect(cmdChip?.findFirst((el) => el.className.includes('truncate'))).not.toBeNull();
 
     expect(argChips).toHaveLength(2);

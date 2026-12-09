@@ -171,6 +171,8 @@ export class MiniElement extends MiniNode {
   height = 0;
   scrollWidth = 300;
   clientWidth = 300;
+  clientTop = 0;
+  clientLeft = 0;
   scrollLeft = 0;
   offsetLeft = 0;
   offsetTop = 0;
@@ -341,7 +343,10 @@ export class MiniElement extends MiniNode {
       beginPath: noop,
       moveTo: noop,
       lineTo: noop,
+      bezierCurveTo: noop,
+      closePath: noop,
       arc: noop,
+      createLinearGradient: () => ({ addColorStop: noop }),
       setLineDash: noop,
       stroke: noop,
       fill: noop,

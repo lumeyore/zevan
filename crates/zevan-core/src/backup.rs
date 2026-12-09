@@ -1,6 +1,10 @@
 //! Configuration backup bundle export redaction, import preview, and pre-import snapshot restore.
 
-use std::{collections::HashSet, fs, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::Path,
+};
 
 use chrono::{Local, Utc};
 use indexmap::IndexMap;
@@ -10,8 +14,9 @@ use crate::{
     config::{
         AppConfig, CURRENT_GLOBAL_SCHEMA_VERSION, CURRENT_PROJECT_SCHEMA_VERSION, ConfigSnapshot,
         DataPaths, GlobalManifest, ManagedDockerConfig, ManagedUpstreamConfig, ProjectManifest,
-        SchemaMigrationFn, UpstreamDef, dedup_trimmed_strings, normalize_optional_text,
-        normalize_token_color, run_value_migrations, save_versioned_json, sha256_hex,
+        ProjectScopeMode, SchemaMigrationFn, UpstreamDef, dedup_trimmed_strings,
+        migrate_backup_v1_to_v2, normalize_optional_text, normalize_token_color,
+        run_value_migrations, sanitize_imported_project_scope, save_versioned_json, sha256_hex,
         validate_project_id, validate_project_manifest,
     },
     error::{ZevanError, ZevanResult},
@@ -20,8 +25,8 @@ use crate::{
 };
 
 /// Current backup bundle schema version.
-pub(crate) const BACKUP_SCHEMA_VERSION: u32 = 1;
-const BACKUP_MIGRATIONS: &[SchemaMigrationFn] = &[];
+pub(crate) const BACKUP_SCHEMA_VERSION: u32 = 2;
+const BACKUP_MIGRATIONS: &[SchemaMigrationFn] = &[migrate_backup_v1_to_v2];
 
 const _: () = assert!(
     BACKUP_SCHEMA_VERSION >= 1 && BACKUP_MIGRATIONS.len() == (BACKUP_SCHEMA_VERSION - 1) as usize
@@ -140,17 +145,13 @@ fn export_upstreams_map(
         .collect()
 }
 
-/// Builds a structured configuration export bundle.
+/// Builds a structured configuration export bundle preserving each service's `projectScope`.
 pub(crate) fn build_export_bundle(snap: &ConfigSnapshot, redact: bool) -> BackupBundle {
-    // Export global upstreams
     let global_upstreams = export_upstreams_map(&snap.global.data.upstreams, redact);
 
-    // Export project manifests
     let mut projects = IndexMap::new();
     for (pid, pdoc) in &snap.projects {
-        let mut manifest = pdoc.data.clone();
-        manifest.upstreams = export_upstreams_map(&pdoc.data.upstreams, redact);
-        projects.insert(pid.clone(), manifest);
+        projects.insert(pid.clone(), pdoc.data.clone());
     }
 
     BackupBundle {
@@ -202,13 +203,12 @@ pub(crate) fn parse_backup_action_payload(body: &[u8]) -> ZevanResult<BackupActi
 /// Validates upstream names for uniqueness after trimming and validates each upstream definition.
 fn validate_backup_upstreams(
     upstreams: &IndexMap<String, UpstreamDef>,
-    is_global: bool,
     scope_label: &str,
 ) -> ZevanResult<()> {
     let mut seen = HashSet::new();
     for (raw_name, def) in upstreams {
         let name = raw_name.trim();
-        def.validate(name, is_global)?;
+        def.validate(name)?;
         if !seen.insert(name) {
             return Err(ZevanError::Validation(format!(
                 "{scope_label} contains duplicate upstream name `{name}`"
@@ -250,7 +250,7 @@ pub(crate) fn validate_backup_bundle(bundle: &BackupBundle) -> ZevanResult<()> {
         CURRENT_GLOBAL_SCHEMA_VERSION,
         "global manifest",
     )?;
-    validate_backup_upstreams(&bundle.global.upstreams, true, "backup global services")?;
+    validate_backup_upstreams(&bundle.global.upstreams, "backup services")?;
 
     let mut seen_lower = HashSet::new();
     for (raw_pid, manifest) in &bundle.projects {
@@ -267,19 +267,7 @@ pub(crate) fn validate_backup_bundle(bundle: &BackupBundle) -> ZevanResult<()> {
                 "backup bundle contains case-conflicting project ID `{pid}`"
             )));
         }
-        if manifest.root.trim().is_empty() {
-            return Err(ZevanError::Validation(format!(
-                "project `{pid}` root cannot be empty"
-            )));
-        }
-        if let Some(ref raw_color) = manifest.color
-            && normalize_token_color(raw_color).is_none()
-        {
-            return Err(ZevanError::Validation(format!(
-                "project `{pid}` has invalid color `{raw_color}`; expected #RRGGBB"
-            )));
-        }
-        validate_backup_upstreams(&manifest.upstreams, false, &format!("project `{pid}`"))?;
+        validate_project_manifest(pid, manifest)?;
     }
 
     Ok(())
@@ -287,20 +275,12 @@ pub(crate) fn validate_backup_bundle(bundle: &BackupBundle) -> ZevanResult<()> {
 
 /// Counts redacted sensitive fields across the entire backup bundle.
 pub(crate) fn count_redacted_fields(bundle: &BackupBundle) -> usize {
-    // Sum counts across global and project upstreams
-    let global_count: usize = bundle
+    bundle
         .global
         .upstreams
         .values()
         .map(count_upstream_redacted_fields)
-        .sum();
-    let proj_count: usize = bundle
-        .projects
-        .values()
-        .flat_map(|p| p.upstreams.values())
-        .map(count_upstream_redacted_fields)
-        .sum();
-    global_count + proj_count
+        .sum()
 }
 
 /// Counts redacted fields in an upstream definition with exhaustive destructuring.
@@ -324,6 +304,7 @@ fn count_upstream_redacted_fields(def: &UpstreamDef) -> usize {
         sleep_policy: _,
         idle_sleep_sec: _,
         managed,
+        project_scope: _,
     } = def;
     let env_hits = env
         .values()
@@ -392,83 +373,88 @@ fn count_upstream_redacted_fields(def: &UpstreamDef) -> usize {
     env_hits + header_hits + arg_hits + url_hits + managed_hits
 }
 
+/// Builds a case-insensitive lookup of all valid project IDs after importing `bundle`.
+fn collect_known_project_ids(
+    snap: &ConfigSnapshot,
+    bundle: &BackupBundle,
+) -> HashMap<String, String> {
+    let mut known: HashMap<String, String> = snap
+        .projects
+        .keys()
+        .map(|pid| (pid.to_ascii_lowercase(), pid.clone()))
+        .collect();
+    for raw_pid in bundle.projects.keys() {
+        let pid = raw_pid.trim();
+        known
+            .entry(pid.to_ascii_lowercase())
+            .or_insert_with(|| pid.to_string());
+    }
+    known
+}
+
 /// Computes a read-only diff preview for importing a backup bundle.
 pub(crate) fn preview_backup(
     snap: &ConfigSnapshot,
     bundle: &BackupBundle,
     mode: BackupMode,
 ) -> ZevanResult<BackupPreviewResponse> {
-    // Validate incoming backup bundle
     validate_backup_bundle(bundle)?;
 
-    // Diff global upstreams
+    let known_projects = collect_known_project_ids(snap, bundle);
+    let mut warnings = Vec::new();
+
     let mut global_diff = DiffBucket::default();
-    for raw_name in bundle.global.upstreams.keys() {
+    for (raw_name, incoming_def) in &bundle.global.upstreams {
         let name = raw_name.trim().to_string();
-        if snap.global.data.upstreams.contains_key(&name) {
+        let will_import = if snap.global.data.upstreams.contains_key(&name) {
             match mode {
-                BackupMode::Merge => global_diff.skipped.push(name),
-                BackupMode::Overwrite => global_diff.overwritten.push(name),
+                BackupMode::Merge => {
+                    global_diff.skipped.push(name.clone());
+                    false
+                }
+                BackupMode::Overwrite => {
+                    global_diff.overwritten.push(name.clone());
+                    true
+                }
             }
         } else {
-            global_diff.added.push(name);
+            global_diff.added.push(name.clone());
+            true
+        };
+        if will_import {
+            let (_, scope_warn) = sanitize_imported_project_scope(
+                &name,
+                &incoming_def.project_scope,
+                &known_projects,
+            );
+            if let Some(warn) = scope_warn {
+                warnings.push(warn);
+            }
         }
     }
 
-    // Diff projects and project-scoped upstreams
     let mut proj_diff = DiffBucket::default();
-    let mut proj_up_diff = DiffBucket::default();
-    for (raw_pid, incoming_proj) in &bundle.projects {
+    let proj_up_diff = DiffBucket::default();
+    for raw_pid in bundle.projects.keys() {
         let pid = raw_pid.trim();
-        if let Some((local_pid, local_doc)) = snap.find_project_case_insensitive(pid) {
-            let local_proj = &local_doc.data;
+        if let Some((local_pid, _)) = snap.find_project_case_insensitive(pid) {
             match mode {
-                BackupMode::Merge => {
-                    proj_diff.skipped.push(local_pid.to_string());
-                    for raw_uname in incoming_proj.upstreams.keys() {
-                        let uname = raw_uname.trim();
-                        let scoped = format!("{local_pid}/{uname}");
-                        if local_proj.upstreams.contains_key(uname) {
-                            proj_up_diff.skipped.push(scoped);
-                        } else {
-                            proj_up_diff.added.push(scoped);
-                        }
-                    }
-                }
-                BackupMode::Overwrite => {
-                    proj_diff.overwritten.push(local_pid.to_string());
-                    for raw_uname in incoming_proj.upstreams.keys() {
-                        let uname = raw_uname.trim();
-                        let scoped = format!("{local_pid}/{uname}");
-                        if local_proj.upstreams.contains_key(uname) {
-                            proj_up_diff.overwritten.push(scoped);
-                        } else {
-                            proj_up_diff.added.push(scoped);
-                        }
-                    }
-                }
+                BackupMode::Merge => proj_diff.skipped.push(local_pid.to_string()),
+                BackupMode::Overwrite => proj_diff.overwritten.push(local_pid.to_string()),
             }
         } else {
             proj_diff.added.push(pid.to_string());
-            for raw_uname in incoming_proj.upstreams.keys() {
-                let uname = raw_uname.trim();
-                proj_up_diff.added.push(format!("{pid}/{uname}"));
-            }
         }
     }
 
-    // Aggregate redacted field counts and warnings
     let redacted_field_count = count_redacted_fields(bundle);
-    let mut warnings = Vec::new();
     if redacted_field_count > 0 {
         warnings.push(format!(
             "Contains {redacted_field_count} redacted placeholder(s) ({BACKUP_REDACTED_PLACEHOLDER}); fill in real secrets on each service after importing"
         ));
     }
     if mode == BackupMode::Overwrite
-        && (!global_diff.overwritten.is_empty()
-            || !proj_diff.overwritten.is_empty()
-            || !proj_up_diff.overwritten.is_empty())
+        && (!global_diff.overwritten.is_empty() || !proj_diff.overwritten.is_empty())
     {
         warnings.push(
             "Overwrite mode replaces local services and projects with matching names; unmentioned items remain unchanged"
@@ -580,6 +566,47 @@ pub(crate) fn precheck_manifest_revisions<'a>(
     Ok(())
 }
 
+/// Emits deduplicated auto-probe `(scope, name)` targets for an imported upstream definition.
+pub(crate) fn push_import_probe_targets(
+    targets: &mut Vec<(String, String)>,
+    name: &str,
+    def: &UpstreamDef,
+    known_projects: &HashMap<String, String>,
+) {
+    if def.project_scope.is_unassigned() {
+        return;
+    }
+    let mut push_unique = |scope: String| {
+        let pair = (scope, name.to_string());
+        if !targets.contains(&pair) {
+            targets.push(pair);
+        }
+    };
+    if !def.is_project_expanded() {
+        push_unique("global".to_string());
+        return;
+    }
+    match def.project_scope.mode {
+        ProjectScopeMode::Selected => {
+            for pid in &def.project_scope.projects {
+                push_unique(pid.clone());
+            }
+        }
+        ProjectScopeMode::All => {
+            let mut pids: Vec<&String> = known_projects.values().collect();
+            pids.sort();
+            if pids.is_empty() {
+                push_unique("global".to_string());
+            } else {
+                for pid in pids {
+                    push_unique(pid.clone());
+                }
+            }
+        }
+        ProjectScopeMode::Unassigned => {}
+    }
+}
+
 /// Executes a backup bundle import and persists updated manifests to disk.
 pub(crate) fn execute_backup_import(
     paths: &DataPaths,
@@ -587,42 +614,52 @@ pub(crate) fn execute_backup_import(
     bundle: &BackupBundle,
     mode: BackupMode,
 ) -> ZevanResult<BackupImportOutcome> {
-    // Validate backup bundle
     validate_backup_bundle(bundle)?;
 
-    // Merge global upstreams
+    let known_projects = collect_known_project_ids(snap, bundle);
     let mut next_global = snap.global.data.clone();
     let mut global_dirty = false;
     let mut global_diff = DiffBucket::default();
     let mut changed_upstreams: Vec<(String, String)> = Vec::new();
+    let mut touched_upstreams: HashSet<String> = HashSet::new();
 
     for (raw_name, incoming_def) in &bundle.global.upstreams {
         let name = raw_name.trim().to_string();
-        let clean_def = normalize_upstream(incoming_def.clone(), &snap.config.data);
+        let mut clean_def = normalize_upstream(incoming_def.clone(), &snap.config.data);
+        let (safe_scope, _) =
+            sanitize_imported_project_scope(&name, &clean_def.project_scope, &known_projects);
+        clean_def.project_scope = safe_scope;
+
         if next_global.upstreams.contains_key(&name) {
             match mode {
                 BackupMode::Merge => {
                     global_diff.skipped.push(name);
                 }
                 BackupMode::Overwrite => {
+                    push_import_probe_targets(
+                        &mut changed_upstreams,
+                        &name,
+                        &clean_def,
+                        &known_projects,
+                    );
                     next_global.upstreams.insert(name.clone(), clean_def);
                     global_dirty = true;
                     global_diff.overwritten.push(name.clone());
-                    changed_upstreams.push(("global".to_string(), name));
+                    touched_upstreams.insert(name);
                 }
             }
         } else {
+            push_import_probe_targets(&mut changed_upstreams, &name, &clean_def, &known_projects);
             next_global.upstreams.insert(name.clone(), clean_def);
             global_dirty = true;
             global_diff.added.push(name.clone());
-            changed_upstreams.push(("global".to_string(), name));
+            touched_upstreams.insert(name);
         }
     }
 
-    // Merge projects and project-scoped upstreams
     let mut pending_projects: IndexMap<String, ProjectManifest> = IndexMap::new();
     let mut proj_diff = DiffBucket::default();
-    let mut proj_up_diff = DiffBucket::default();
+    let proj_up_diff = DiffBucket::default();
 
     for (raw_pid, incoming_proj) in &bundle.projects {
         let pid = raw_pid.trim();
@@ -631,27 +668,7 @@ pub(crate) fn execute_backup_import(
             let mut merged_proj = local_doc.data.clone();
             match mode {
                 BackupMode::Merge => {
-                    proj_diff.skipped.push(local_pid.clone());
-                    let mut proj_touched = false;
-                    for (raw_uname, incoming_def) in &incoming_proj.upstreams {
-                        let uname = raw_uname.trim().to_string();
-                        let scoped = format!("{local_pid}/{uname}");
-                        if merged_proj.upstreams.contains_key(&uname) {
-                            proj_up_diff.skipped.push(scoped);
-                        } else {
-                            merged_proj.upstreams.insert(
-                                uname.clone(),
-                                normalize_upstream(incoming_def.clone(), &snap.config.data),
-                            );
-                            proj_up_diff.added.push(scoped);
-                            changed_upstreams.push((local_pid.clone(), uname));
-                            proj_touched = true;
-                        }
-                    }
-                    if proj_touched {
-                        validate_project_manifest(&local_pid, &merged_proj)?;
-                        pending_projects.insert(local_pid, merged_proj);
-                    }
+                    proj_diff.skipped.push(local_pid);
                 }
                 BackupMode::Overwrite => {
                     let old_root = local_doc.data.root.clone();
@@ -665,36 +682,17 @@ pub(crate) fn execute_backup_import(
                     merged_proj.disabled_tools =
                         dedup_trimmed_strings(&incoming_proj.disabled_tools);
                     proj_diff.overwritten.push(local_pid.clone());
-
-                    let mut touched_upstreams: HashSet<String> = HashSet::new();
-                    for (raw_uname, incoming_def) in &incoming_proj.upstreams {
-                        let uname = raw_uname.trim().to_string();
-                        let scoped = format!("{local_pid}/{uname}");
-                        if merged_proj.upstreams.contains_key(&uname) {
-                            proj_up_diff.overwritten.push(scoped);
-                        } else {
-                            proj_up_diff.added.push(scoped);
-                        }
-                        merged_proj.upstreams.insert(
-                            uname.clone(),
-                            normalize_upstream(incoming_def.clone(), &snap.config.data),
-                        );
-                        touched_upstreams.insert(uname.clone());
-                        changed_upstreams.push((local_pid.clone(), uname));
-                    }
-
-                    // Include untouched enabled remote upstreams for re-probe when overwrite changes the project root
                     if merged_proj.root != old_root {
-                        for (uname, def) in &merged_proj.upstreams {
-                            if touched_upstreams.contains(uname)
-                                || !def.enabled
-                                || !def.transport.is_remote()
+                        for (uname, def) in &next_global.upstreams {
+                            if !touched_upstreams.contains(uname)
+                                && def.enabled
+                                && def.transport.is_remote()
+                                && !def.is_managed()
+                                && def.is_project_expanded()
+                                && def.project_scope.applies_to_project(&local_pid)
+                                && def.catalog_fingerprint(Some(&old_root))
+                                    != def.catalog_fingerprint(Some(&merged_proj.root))
                             {
-                                continue;
-                            }
-                            let old_fp = def.catalog_fingerprint(Some(&old_root));
-                            let new_fp = def.catalog_fingerprint(Some(&merged_proj.root));
-                            if old_fp != new_fp {
                                 changed_upstreams.push((local_pid.clone(), uname.clone()));
                             }
                         }
@@ -705,16 +703,6 @@ pub(crate) fn execute_backup_import(
                 }
             }
         } else {
-            let mut new_ups = IndexMap::new();
-            for (raw_uname, incoming_def) in &incoming_proj.upstreams {
-                let uname = raw_uname.trim().to_string();
-                new_ups.insert(
-                    uname.clone(),
-                    normalize_upstream(incoming_def.clone(), &snap.config.data),
-                );
-                proj_up_diff.added.push(format!("{pid}/{uname}"));
-                changed_upstreams.push((pid.to_string(), uname));
-            }
             let new_manifest = ProjectManifest {
                 schema_version: CURRENT_PROJECT_SCHEMA_VERSION,
                 name: incoming_proj.name.trim().to_string(),
@@ -723,7 +711,6 @@ pub(crate) fn execute_backup_import(
                 note: normalize_optional_text(incoming_proj.note.as_deref()),
                 color: normalize_backup_project_color(incoming_proj.color.as_deref()),
                 disabled_tools: dedup_trimmed_strings(&incoming_proj.disabled_tools),
-                upstreams: new_ups,
             };
             validate_project_manifest(pid, &new_manifest)?;
             proj_diff.added.push(pid.to_string());
@@ -805,7 +792,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        config::{ShareScope, TransportKind, save_versioned_json},
+        config::{ProjectScope, ShareScope, TransportKind, save_versioned_json},
         redact::{redact_error_text, redact_url_with},
     };
 
@@ -880,7 +867,7 @@ mod tests {
 
         // Verify redacted export
         let redacted_bundle = build_export_bundle(&snap, true);
-        assert_eq!(redacted_bundle.schema_version, Some(1));
+        assert_eq!(redacted_bundle.schema_version, Some(BACKUP_SCHEMA_VERSION));
         assert!(redacted_bundle.redacted);
         let raw_json = serde_json::to_string(&redacted_bundle).unwrap();
         assert!(!raw_json.contains(&secret_admin));
@@ -944,7 +931,7 @@ mod tests {
         let snap = ConfigSnapshot::load_or_init(&paths).unwrap();
 
         let bad_ver = BackupBundle {
-            schema_version: Some(2),
+            schema_version: Some(BACKUP_SCHEMA_VERSION + 1),
             exported_at: String::new(),
             redacted: false,
             language: None,
@@ -963,6 +950,40 @@ mod tests {
             projects: IndexMap::new(),
         };
         assert!(preview_backup(&snap, &missing_ver, BackupMode::Merge).is_err());
+
+        // Invalid ProjectManifest fields are rejected via validate_project_manifest during preview
+        for invalid_manifest in [
+            ProjectManifest {
+                name: "Bad Color".into(),
+                root: "D:/Backup/bad-color".into(),
+                color: Some("not-a-hex".into()),
+                ..Default::default()
+            },
+            ProjectManifest {
+                name: "Empty Root".into(),
+                root: "   ".into(),
+                ..Default::default()
+            },
+        ] {
+            let mut projects = IndexMap::new();
+            projects.insert("demo".into(), invalid_manifest);
+            let bad_manifest_bundle = BackupBundle {
+                schema_version: Some(BACKUP_SCHEMA_VERSION),
+                exported_at: "2026-01-01T00:00:00Z".into(),
+                redacted: true,
+                language: None,
+                global: GlobalManifest::default(),
+                projects,
+            };
+            assert!(matches!(
+                validate_backup_bundle(&bad_manifest_bundle),
+                Err(ZevanError::Validation(_))
+            ));
+            assert!(matches!(
+                preview_backup(&snap, &bad_manifest_bundle, BackupMode::Merge),
+                Err(ZevanError::Validation(_))
+            ));
+        }
     }
 
     /// Verifies merge and overwrite preserve unmentioned local items and create a pre-import snapshot.
@@ -982,6 +1003,15 @@ mod tests {
             "keep-local-srv".into(),
             sample_http_upstream("http://127.0.0.1:18002/mcp", "local_k2", "Bearer keep"),
         );
+        let mut proj_shared =
+            sample_http_upstream("http://127.0.0.1:18011/mcp", "pk1", "Bearer p1");
+        proj_shared.project_scope = ProjectScope::selected(["demo"]);
+        local_global
+            .upstreams
+            .insert("proj-shared".into(), proj_shared);
+        let mut proj_keep = sample_http_upstream("http://127.0.0.1:18012/mcp", "pk2", "Bearer p2");
+        proj_keep.project_scope = ProjectScope::selected(["demo"]);
+        local_global.upstreams.insert("proj-keep".into(), proj_keep);
         save_versioned_json(
             &paths.global_file,
             &paths.backups_dir,
@@ -991,22 +1021,12 @@ mod tests {
         )
         .unwrap();
 
-        let mut demo_ups = IndexMap::new();
-        demo_ups.insert(
-            "proj-shared".into(),
-            sample_http_upstream("http://127.0.0.1:18011/mcp", "pk1", "Bearer p1"),
-        );
-        demo_ups.insert(
-            "proj-keep".into(),
-            sample_http_upstream("http://127.0.0.1:18012/mcp", "pk2", "Bearer p2"),
-        );
         let local_demo = ProjectManifest {
             name: "Local Demo".into(),
             root: "D:/Local/demo".into(),
-            description: Some("本机原说明".into()),
-            note: Some("本机原备注".into()),
+            description: Some("Local demo description".into()),
+            note: Some("Local demo note".into()),
             color: Some("#2ead94".into()),
-            upstreams: demo_ups,
             ..Default::default()
         };
         save_versioned_json(
@@ -1033,7 +1053,7 @@ mod tests {
 
         let snap1 = ConfigSnapshot::load_strict(&paths).unwrap();
 
-        // Build incoming backup bundle
+        // Build incoming single-track v2 backup bundle
         let mut bkp_global = GlobalManifest::default();
         bkp_global.upstreams.insert(
             "shared-srv".into(),
@@ -1043,27 +1063,29 @@ mod tests {
             "added-srv".into(),
             sample_http_upstream("http://127.0.0.1:19003/mcp", "<REDACTED>", "<REDACTED>"),
         );
+        let mut bkp_proj_shared =
+            sample_http_upstream("http://127.0.0.1:19911/mcp", "npk1", "Bearer np1");
+        bkp_proj_shared.project_scope = ProjectScope::selected(["demo"]);
+        bkp_global
+            .upstreams
+            .insert("proj-shared".into(), bkp_proj_shared);
+        let mut bkp_proj_added =
+            sample_http_upstream("http://127.0.0.1:19913/mcp", "npk3", "Bearer np3");
+        bkp_proj_added.project_scope = ProjectScope::selected(["demo"]);
+        bkp_global
+            .upstreams
+            .insert("proj-added".into(), bkp_proj_added);
 
-        let mut bkp_demo_ups = IndexMap::new();
-        bkp_demo_ups.insert(
-            "proj-shared".into(),
-            sample_http_upstream("http://127.0.0.1:19911/mcp", "npk1", "Bearer np1"),
-        );
-        bkp_demo_ups.insert(
-            "proj-added".into(),
-            sample_http_upstream("http://127.0.0.1:19913/mcp", "npk3", "Bearer np3"),
-        );
         let mut bkp_projects = IndexMap::new();
         bkp_projects.insert(
             "demo".into(),
             ProjectManifest {
                 name: "Backup Demo".into(),
                 root: "D:/Backup/demo".into(),
-                description: Some("备份新说明".into()),
-                note: Some("  备份新备注  ".into()),
+                description: Some("Backup demo description".into()),
+                note: Some("  Backup demo note  ".into()),
                 color: Some("  #C01B6E  ".into()),
                 disabled_tools: vec!["proj-shared::danger".into()],
-                upstreams: bkp_demo_ups,
                 ..ProjectManifest::default()
             },
         );
@@ -1072,14 +1094,14 @@ mod tests {
             ProjectManifest {
                 name: "Fresh Project".into(),
                 root: "D:/Backup/fresh".into(),
-                note: Some("新建项目备注".into()),
+                note: Some("Fresh project note".into()),
                 color: Some("#d36e09".into()),
                 ..Default::default()
             },
         );
 
         let bundle = BackupBundle {
-            schema_version: Some(1),
+            schema_version: Some(BACKUP_SCHEMA_VERSION),
             exported_at: "2026-11-29T12:00:00Z".into(),
             redacted: true,
             language: None,
@@ -1089,19 +1111,14 @@ mod tests {
 
         // Run incremental merge and verify
         let merge_preview = preview_backup(&snap1, &bundle, BackupMode::Merge).unwrap();
-        assert_eq!(merge_preview.global.added, vec!["added-srv"]);
-        assert_eq!(merge_preview.global.skipped, vec!["shared-srv"]);
+        assert_eq!(merge_preview.global.added, vec!["added-srv", "proj-added"]);
+        assert_eq!(
+            merge_preview.global.skipped,
+            vec!["shared-srv", "proj-shared"]
+        );
         assert!(merge_preview.global.overwritten.is_empty());
         assert_eq!(merge_preview.projects.added, vec!["fresh-proj"]);
         assert_eq!(merge_preview.projects.skipped, vec!["demo"]);
-        assert_eq!(
-            merge_preview.project_upstreams.added,
-            vec!["demo/proj-added"]
-        );
-        assert_eq!(
-            merge_preview.project_upstreams.skipped,
-            vec!["demo/proj-shared"]
-        );
         assert!(merge_preview.redacted_field_count >= 2);
 
         let merge_out = execute_backup_import(&paths, &snap1, &bundle, BackupMode::Merge).unwrap();
@@ -1119,34 +1136,26 @@ mod tests {
         assert_eq!(snap2.projects["demo"].data.name, "Local Demo");
         assert_eq!(
             snap2.projects["demo"].data.note.as_deref(),
-            Some("本机原备注")
+            Some("Local demo note")
         );
         assert_eq!(
             snap2.projects["demo"].data.color.as_deref(),
             Some("#2ead94")
         );
         assert_eq!(
-            snap2.projects["demo"].data.upstreams["proj-shared"]
-                .url
-                .as_deref(),
+            snap2.global.data.upstreams["proj-shared"].url.as_deref(),
             Some("http://127.0.0.1:18011/mcp")
         );
-        assert!(
-            snap2.projects["demo"]
-                .data
-                .upstreams
-                .contains_key("proj-added")
+        assert!(snap2.global.data.upstreams.contains_key("proj-added"));
+        assert_eq!(
+            snap2.global.data.upstreams["proj-added"].project_scope,
+            ProjectScope::selected(["demo"])
         );
-        assert!(
-            snap2.projects["demo"]
-                .data
-                .upstreams
-                .contains_key("proj-keep")
-        );
+        assert!(snap2.global.data.upstreams.contains_key("proj-keep"));
         assert!(snap2.projects.contains_key("fresh-proj"));
         assert_eq!(
             snap2.projects["fresh-proj"].data.note.as_deref(),
-            Some("新建项目备注")
+            Some("Fresh project note")
         );
         assert_eq!(
             snap2.projects["fresh-proj"].data.color.as_deref(),
@@ -1174,7 +1183,7 @@ mod tests {
         assert_eq!(snap3.projects["demo"].data.name, "Backup Demo");
         assert_eq!(
             snap3.projects["demo"].data.note.as_deref(),
-            Some("备份新备注")
+            Some("Backup demo note")
         );
         assert_eq!(
             snap3.projects["demo"].data.color.as_deref(),
@@ -1183,21 +1192,14 @@ mod tests {
         let exported = build_export_bundle(&snap3, true);
         assert_eq!(
             exported.projects["demo"].note.as_deref(),
-            Some("备份新备注")
+            Some("Backup demo note")
         );
         assert_eq!(exported.projects["demo"].color.as_deref(), Some("#c01b6e"));
         assert_eq!(
-            snap3.projects["demo"].data.upstreams["proj-shared"]
-                .url
-                .as_deref(),
+            snap3.global.data.upstreams["proj-shared"].url.as_deref(),
             Some("http://127.0.0.1:19911/mcp")
         );
-        assert!(
-            snap3.projects["demo"]
-                .data
-                .upstreams
-                .contains_key("proj-keep")
-        );
+        assert!(snap3.global.data.upstreams.contains_key("proj-keep"));
         assert!(snap3.projects.contains_key("untouched"));
     }
 
@@ -1381,25 +1383,41 @@ mod tests {
         let mut root_dep_up = UpstreamDef::test_http("http://127.0.0.1:18811/mcp");
         root_dep_up.share = Some(ShareScope::Project);
         root_dep_up.headers = root_dep_headers;
+        root_dep_up.project_scope = ProjectScope::selected(["alpha"]);
 
         let mut disabled_remote = UpstreamDef::test_http("http://127.0.0.1:18812/mcp");
         disabled_remote.share = Some(ShareScope::Project);
         disabled_remote.enabled = false;
+        disabled_remote.project_scope = ProjectScope::selected(["alpha"]);
         let local_stdio = UpstreamDef {
             command: Some("npx".into()),
             args: vec!["-y".into(), "demo-mcp".into()],
             share: Some(ShareScope::Session),
+            project_scope: ProjectScope::selected(["alpha"]),
             ..Default::default()
         };
-        let mut proj_ups = IndexMap::new();
-        proj_ups.insert("root-remote".into(), root_dep_up);
-        proj_ups.insert("disabled-remote".into(), disabled_remote);
-        proj_ups.insert("local-stdio".into(), local_stdio);
+        let mut global_manifest = GlobalManifest::default();
+        global_manifest
+            .upstreams
+            .insert("root-remote".into(), root_dep_up);
+        global_manifest
+            .upstreams
+            .insert("disabled-remote".into(), disabled_remote);
+        global_manifest
+            .upstreams
+            .insert("local-stdio".into(), local_stdio);
+        save_versioned_json(
+            &paths.global_file,
+            &paths.backups_dir,
+            "global",
+            None,
+            &global_manifest,
+        )
+        .unwrap();
 
         let local_proj = ProjectManifest {
             name: "Alpha".into(),
             root: "D:/OldRoot/alpha".into(),
-            upstreams: proj_ups,
             ..Default::default()
         };
         save_versioned_json(
@@ -1431,7 +1449,6 @@ mod tests {
             ProjectManifest {
                 name: "Alpha Overwritten".into(),
                 root: "D:/NewRoot/alpha".into(),
-                upstreams: IndexMap::new(),
                 ..Default::default()
             },
         );
@@ -1589,5 +1606,111 @@ mod tests {
                 "expected Validation error for `{bad_lang}`, got: {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn backup_import_emits_bound_project_probe_targets_and_rejects_newer_nested_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::from_root(dir.path().to_path_buf());
+        let snap = ConfigSnapshot::load_or_init(&paths).unwrap();
+
+        let mut exp_sel = sample_http_upstream("http://127.0.0.1:19501/mcp", "k1", "Bearer t1");
+        exp_sel
+            .headers
+            .insert("X-Root".into(), "${projectRoot}".into());
+        exp_sel.share = Some(ShareScope::Project);
+        exp_sel.project_scope = ProjectScope::selected(["alpha"]);
+
+        let mut exp_all = sample_http_upstream("http://127.0.0.1:19502/mcp", "k2", "Bearer t2");
+        exp_all
+            .headers
+            .insert("X-Root".into(), "${projectRoot}".into());
+        exp_all.share = Some(ShareScope::Project);
+        exp_all.project_scope = ProjectScope::all();
+
+        let mut plain_all = sample_http_upstream("http://127.0.0.1:19503/mcp", "k3", "Bearer t3");
+        plain_all.project_scope = ProjectScope::all();
+
+        let mut un_svc = sample_http_upstream("http://127.0.0.1:19504/mcp", "k4", "Bearer t4");
+        un_svc.project_scope = ProjectScope::unassigned();
+
+        let mut upstreams = IndexMap::new();
+        upstreams.insert("exp-sel".into(), exp_sel);
+        upstreams.insert("exp-all".into(), exp_all);
+        upstreams.insert("plain-all".into(), plain_all);
+        upstreams.insert("un-svc".into(), un_svc);
+
+        let mut projects = IndexMap::new();
+        projects.insert(
+            "alpha".into(),
+            ProjectManifest {
+                name: "Alpha".into(),
+                root: "D:/Work/alpha".into(),
+                ..Default::default()
+            },
+        );
+        projects.insert(
+            "beta".into(),
+            ProjectManifest {
+                name: "Beta".into(),
+                root: "D:/Work/beta".into(),
+                ..Default::default()
+            },
+        );
+
+        let bundle = BackupBundle {
+            schema_version: Some(BACKUP_SCHEMA_VERSION),
+            exported_at: "2026-12-01T00:00:00Z".into(),
+            redacted: false,
+            language: None,
+            global: GlobalManifest {
+                schema_version: CURRENT_GLOBAL_SCHEMA_VERSION,
+                upstreams,
+            },
+            projects,
+        };
+        let outcome = execute_backup_import(&paths, &snap, &bundle, BackupMode::Overwrite).unwrap();
+        assert!(
+            outcome
+                .changed_upstreams
+                .contains(&("alpha".into(), "exp-sel".into()))
+        );
+        assert!(
+            !outcome
+                .changed_upstreams
+                .contains(&("global".into(), "exp-sel".into()))
+        );
+        assert!(
+            outcome
+                .changed_upstreams
+                .contains(&("alpha".into(), "exp-all".into()))
+        );
+        assert!(
+            outcome
+                .changed_upstreams
+                .contains(&("beta".into(), "exp-all".into()))
+        );
+        assert!(
+            outcome
+                .changed_upstreams
+                .contains(&("global".into(), "plain-all".into()))
+        );
+        assert!(!outcome.changed_upstreams.iter().any(|(_, n)| n == "un-svc"));
+
+        // Nested global/project schemaVersion > 2 in a v1 backup must still be rejected.
+        let future_nested = serde_json::json!({
+            "mode": "merge",
+            "backup": {
+                "schemaVersion": 1,
+                "exportedAt": "2026-12-01T00:00:00Z",
+                "redacted": true,
+                "global": { "schemaVersion": 99, "upstreams": {} },
+                "projects": {}
+            }
+        });
+        let parsed =
+            parse_backup_action_payload(&serde_json::to_vec(&future_nested).unwrap()).unwrap();
+        let err = validate_backup_bundle(&parsed.backup).unwrap_err();
+        assert!(matches!(err, ZevanError::ConfigNewerVersion(_)));
     }
 }

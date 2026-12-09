@@ -95,10 +95,8 @@ export const esOverview: OverviewMessages = {
   'overview.page.headerSummary': '{services} servicios activos · {tools}',
   'overview.page.contextPopoverTitle': 'Uso de contexto',
   'overview.page.contextPopoverCloseAria': 'Cerrar uso de contexto',
-  'overview.page.globalResidentHeader': 'Residente global ({count})',
   'overview.page.globalResidentTooltipPrefix': 'Residente global aprox.',
   'overview.page.noTokenUsage': 'Sin uso',
-  'overview.page.projectOnDemandHeader': 'Proyecto bajo demanda',
   'overview.page.projectOnDemandTooltipPrefix': 'Proyecto bajo demanda aprox.',
   'overview.page.zeroTokensCollapse': 'Ocultar otros {count} elementos (~0k)',
   'overview.page.zeroTokensExpand': 'Otros {count} elementos (~0k)',
@@ -149,4 +147,13 @@ export const esOverview: OverviewMessages = {
   'overview.page.addingBtn': 'Añadiendo',
   'overview.page.addedBtn': 'Añadido',
   'overview.page.saveAndOpenProject': 'Guardar y abrir proyecto',
+
+  'overview.tokens.unboundExcluded': 'Sin vincular excluidos',
+  'overview.tokens.tier0Global': 'Global',
+  'overview.tokens.tier1Project': 'Proyecto bajo demanda',
+
+  'overview.summary.unboundCountOne': '{count} sin vincular',
+  'overview.summary.unboundCountOther': '{count} sin vincular',
+
+  'overview.servers.standby': 'En espera',
 };

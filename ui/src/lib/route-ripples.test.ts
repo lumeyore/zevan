@@ -53,6 +53,19 @@ function createRecordingCanvas2d() {
   let currentDash: number[] = [];
   let currentStartX = Number.NaN;
   let isArcPath = false;
+  const noop = () => {};
+  const record = (strokeStyle: string, kind: 'wire' | 'comet-or-ripple') =>
+    strokes.push({
+      strokeStyle,
+      lineWidth: ctx.lineWidth,
+      globalAlpha: ctx.globalAlpha,
+      lineCap: ctx.lineCap,
+      lineJoin: ctx.lineJoin,
+      dash: [...currentDash],
+      startX: currentStartX,
+      isArc: isArcPath && Number.isNaN(currentStartX),
+      kind,
+    });
   const ctx = {
     strokeStyle: '',
     fillStyle: '',
@@ -60,7 +73,7 @@ function createRecordingCanvas2d() {
     globalAlpha: 1,
     lineCap: 'butt',
     lineJoin: 'miter',
-    save: () => {},
+    save: noop,
     restore: () => {
       currentDash = [];
     },
@@ -71,53 +84,33 @@ function createRecordingCanvas2d() {
     moveTo: (x: number) => {
       if (Number.isNaN(currentStartX)) currentStartX = x;
     },
-    lineTo: () => {},
+    lineTo: noop,
+    bezierCurveTo: noop,
+    closePath: noop,
+    createLinearGradient: () => ({ addColorStop: noop }),
     arc: () => {
       isArcPath = true;
     },
     setLineDash: (pattern: number[]) => {
       currentDash = [...pattern];
     },
-    fill: () => {},
-    stroke: () => {
-      const isWire = !isArcPath && ctx.globalAlpha === 1 && ctx.lineWidth === 1.5;
-      strokes.push({
-        strokeStyle: ctx.strokeStyle,
-        lineWidth: ctx.lineWidth,
-        globalAlpha: ctx.globalAlpha,
-        lineCap: ctx.lineCap,
-        lineJoin: ctx.lineJoin,
-        dash: [...currentDash],
-        startX: currentStartX,
-        isArc: isArcPath,
-        kind: isWire ? 'wire' : 'comet-or-ripple',
-      });
-    },
+    fill: () => record(String(ctx.fillStyle), 'comet-or-ripple'),
+    stroke: () =>
+      record(
+        ctx.strokeStyle,
+        !isArcPath && ctx.globalAlpha === 1 && ctx.lineWidth === 1.5 ? 'wire' : 'comet-or-ripple',
+      ),
   };
   return { ctx: ctx as unknown as CanvasRenderingContext2D, strokes };
 }
 
 function makeFakeEl(text = '') {
-  return {
-    textContent: text,
-    title: '',
-    style: {
-      backgroundColor: '',
-      borderColor: '',
-      color: '',
-      boxShadow: '',
-      background: '',
-      opacity: '',
-      transform: '',
-    },
-  } as unknown as HTMLElement;
+  const style: Record<string, string> = {};
+  return { textContent: text, title: '', style } as unknown as HTMLElement;
 }
 
 function resetPorts(...ports: HTMLElement[]) {
-  for (const p of ports) {
-    p.style.borderColor = '';
-    p.style.background = '';
-  }
+  for (const p of ports) Object.assign(p.style, { borderColor: '', background: '' });
 }
 
 function makeFlightJob(overrides: Partial<FlightJobBase> = {}): FlightJobBase {

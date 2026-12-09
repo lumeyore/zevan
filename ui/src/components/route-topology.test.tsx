@@ -270,4 +270,114 @@ describe('RouteTopology cold-start and real-time flight DOM reconciliation regre
       root.unmount();
     });
   });
+
+  it('keeps Scheme A per-project grouping for shared services and opens unified global detail on click', () => {
+    const env = installMiniDom({ rafMode: 'manual' });
+    teardownDom = env.cleanup;
+    const container = env.doc.createElement('div');
+    env.doc.body.appendChild(container);
+    const opened: Array<[string, string]> = [];
+
+    const client = makeOverviewClient({
+      id: 'claude-code',
+      name: 'Claude Code',
+      scopes: [
+        { scope: 'global', label: '全局', projectId: null },
+        { scope: 'alpha', label: 'Alpha', projectId: 'alpha' },
+        { scope: 'beta', label: 'Beta', projectId: 'beta' },
+      ],
+      accessibleServerKeys: [
+        'global/cua-driver',
+        'alpha/browser-tools',
+        'alpha/db-mcp',
+        'beta/browser-tools',
+      ],
+    });
+    const sharedScope = { mode: 'selected' as const, projects: ['alpha', 'beta'] };
+    const servers: OverviewServerItem[] = [
+      makeOverviewServer({ scope: 'global', id: 'cua-driver' }),
+      makeOverviewServer({
+        scope: 'alpha',
+        id: 'browser-tools',
+        projectId: 'alpha',
+        projectName: 'Alpha',
+        projectScope: sharedScope,
+      }),
+      makeOverviewServer({
+        scope: 'alpha',
+        id: 'db-mcp',
+        projectId: 'alpha',
+        projectName: 'Alpha',
+        projectScope: { mode: 'selected', projects: ['alpha'] },
+      }),
+      makeOverviewServer({
+        scope: 'beta',
+        id: 'browser-tools',
+        projectId: 'beta',
+        projectName: 'Beta',
+        projectScope: sharedScope,
+      }),
+    ];
+
+    const root = createRoot(container as unknown as HTMLElement);
+    act(() => {
+      root.render(
+        <ThemeProvider>
+          <RouteTopology
+            clients={[client]}
+            servers={servers}
+            upstreams={[]}
+            projects={[
+              {
+                id: 'alpha',
+                name: 'Alpha',
+                root: 'D:/Workspaces/alpha',
+                rootExists: true,
+                upstreamCount: 2,
+                toolCount: 16,
+                toolsByAgent: {},
+                onlineSessions: 1,
+              },
+              {
+                id: 'beta',
+                name: 'Beta',
+                root: 'D:/Workspaces/beta',
+                rootExists: true,
+                upstreamCount: 1,
+                toolCount: 8,
+                toolsByAgent: {},
+                onlineSessions: 1,
+              },
+            ]}
+            entryTokens={[]}
+            recentCall={null}
+            onRefresh={() => {}}
+            onNavigateTab={() => {}}
+            onOpenUpstream={(scope, name) => opened.push([scope, name])}
+          />
+        </ThemeProvider>,
+      );
+    });
+
+    // Global pinned on top, multi-service project Alpha collapsed, single-service Beta shows shared browser-tools
+    expect(container.textContent).toContain('cua-driver');
+    expect(container.textContent).toContain('Alpha');
+    expect(container.textContent).toContain('browser-tools');
+    expect(container.textContent).not.toContain('按需发现');
+
+    const sharedCard = container.findFirst(
+      (el) =>
+        el.tagName === 'DIV' &&
+        el.textContent.includes('browser-tools') &&
+        el.className.includes('cursor-pointer'),
+    );
+    act(() => {
+      sharedCard?.click();
+    });
+    expect(opened).toEqual([['global', 'browser-tools']]);
+
+    act(() => {
+      root.unmount();
+    });
+  });
 });

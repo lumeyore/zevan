@@ -9,7 +9,7 @@ use zevan_core::{GatewayStartOptions, GlobalManifest, ShareScope, UpstreamDef};
 
 use crate::harness::{
     TestGatewayHarness, http_upstream, make_entry_token, parse_mcp_http_response, project_manifest,
-    test_call_record_base, wait_until,
+    test_call_record_base, wait_until, with_selected,
 };
 
 fn find_client<'a>(overview: &'a Value, field: &str, expected: &str) -> &'a Value {
@@ -313,7 +313,7 @@ async fn topology_online_state_and_subscription_lifecycle_verification() {
 #[tokio::test]
 async fn project_list_counts_gateway_stream_consistent_with_overview() {
     let temp_dir = tempfile::tempdir().unwrap();
-    let proj_manifest = project_manifest("Stream Demo", temp_dir.path(), IndexMap::new());
+    let proj_manifest = project_manifest("Stream Demo", temp_dir.path());
     let h = TestGatewayHarness::start_custom(
         temp_dir,
         zevan_core::AppConfig::generate_default(),
@@ -382,31 +382,32 @@ async fn overview_topology_scope_reachability_and_metadata() {
                 "glob-disabled".into(),
                 mk_http("Global Disabled", "http://127.0.0.1:19904/mcp", false),
             ),
+            (
+                "nova-only".into(),
+                with_selected(
+                    mk_http("NOVA Only", "http://127.0.0.1:19905/mcp", true),
+                    &["nova"],
+                ),
+            ),
+            (
+                "nova-shared".into(),
+                with_selected(
+                    mk_http("Shared NOVA", "http://127.0.0.1:19906/mcp", true),
+                    &["nova"],
+                ),
+            ),
+            (
+                "other-only".into(),
+                with_selected(
+                    mk_http("Other Only", "http://127.0.0.1:19907/mcp", true),
+                    &["other"],
+                ),
+            ),
         ]),
         ..GlobalManifest::default()
     };
-    let nova_manifest = project_manifest(
-        "NOVA",
-        temp_dir.path(),
-        IndexMap::from([
-            (
-                "nova-only".into(),
-                mk_http("NOVA Only", "http://127.0.0.1:19905/mcp", true),
-            ),
-            (
-                "shared-srv".into(),
-                mk_http("Shared NOVA", "http://127.0.0.1:19906/mcp", true),
-            ),
-        ]),
-    );
-    let other_manifest = project_manifest(
-        "Other Proj",
-        temp_dir.path(),
-        IndexMap::from([(
-            "other-only".into(),
-            mk_http("Other Only", "http://127.0.0.1:19907/mcp", true),
-        )]),
-    );
+    let nova_manifest = project_manifest("NOVA", temp_dir.path());
+    let other_manifest = project_manifest("Other Proj", temp_dir.path());
 
     let mut cfg = zevan_core::AppConfig::generate_default();
     cfg.entry_tokens.push(make_entry_token(
@@ -511,7 +512,7 @@ async fn overview_topology_scope_reachability_and_metadata() {
         .collect();
     for expected in [
         "global/shared-srv",
-        "nova/shared-srv",
+        "nova/nova-shared",
         "nova/nova-only",
         "other/other-only",
     ] {
@@ -553,7 +554,7 @@ async fn overview_topology_scope_reachability_and_metadata() {
     assert_eq!(nova_cli["scopes"][0]["projectId"], "nova");
     assert_eq!(
         str_list(&nova_cli["accessibleServerKeys"]),
-        vec!["nova/nova-only", "nova/shared-srv"]
+        vec!["nova/nova-only", "nova/nova-shared"]
     );
 
     let zcode_cli = find_client(&ov, "id", "zcode");
@@ -576,7 +577,7 @@ async fn overview_topology_scope_reachability_and_metadata() {
             "global/glob-excluded",
             "global/shared-srv",
             "nova/nova-only",
-            "nova/shared-srv",
+            "nova/nova-shared",
         ]
     );
     assert_eq!(zcode_cli["lastTool"], "latest_nova_tool");

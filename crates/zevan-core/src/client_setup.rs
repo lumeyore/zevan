@@ -204,13 +204,6 @@ fn collect_enabled_upstream_keys(snap: &ConfigSnapshot) -> HashSet<String> {
             push_up(name, def.title.as_deref());
         }
     }
-    for pdoc in snap.projects.values() {
-        for (name, def) in &pdoc.data.upstreams {
-            if def.enabled {
-                push_up(name, def.title.as_deref());
-            }
-        }
-    }
     keys
 }
 

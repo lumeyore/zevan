@@ -6,14 +6,17 @@ use std::{
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
 use axum::{
     Json, Router,
     extract::State as AxumState,
-    response::sse::{Event, Sse},
+    response::{
+        IntoResponse,
+        sse::{Event, Sse},
+    },
     routing::{get, post},
 };
 use rmcp::{
@@ -29,8 +32,9 @@ use rmcp::{
     },
 };
 use serde_json::{Value, json};
-use tokio::{net::TcpListener, sync::mpsc};
+use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
+use tokio_util::sync::CancellationToken;
 
 use super::bind_ephemeral_listener;
 
@@ -105,17 +109,20 @@ pub(crate) async fn start_mock_http_upstream() -> SocketAddr {
     addr
 }
 
-/// Mock Streamable HTTP upstream serving a caller-supplied tool list.
+/// Mock Streamable HTTP upstream serving a caller-supplied tool list with hit counting.
 #[derive(Clone)]
 struct DynamicMockHttpUpstream {
+    server_name: &'static str,
     tools: Vec<Tool>,
+    hits: Arc<AtomicUsize>,
 }
 
 impl ServerHandler for DynamicMockHttpUpstream {
     fn get_info(&self) -> ServerConfig {
+        self.hits.fetch_add(1, Ordering::SeqCst);
         let caps = ServerCapabilities::builder().enable_tools().build();
         ServerConfig::new(caps)
-            .with_server_info(Implementation::new("mock-dynamic-http", "1.0.0"))
+            .with_server_info(Implementation::new(self.server_name, "1.0.0"))
             .with_protocol_version(ProtocolVersion::V_2025_03_26)
     }
 
@@ -142,10 +149,13 @@ impl ServerHandler for DynamicMockHttpUpstream {
 pub(crate) async fn start_dynamic_http_upstream(tools: Vec<Tool>) -> SocketAddr {
     let (listener, addr) = bind_ephemeral_listener().await;
     let cfg = StreamableHttpServerConfig::default().disable_allowed_hosts();
+    let hits = Arc::new(AtomicUsize::new(0));
     let svc = StreamableHttpService::new(
         move || {
             Ok(DynamicMockHttpUpstream {
+                server_name: "mock-dynamic-http",
                 tools: tools.clone(),
+                hits: hits.clone(),
             })
         },
         Arc::new(LocalSessionManager::default()),
@@ -272,78 +282,115 @@ pub(crate) fn is_pid_alive(pid: u32) -> bool {
     }
 }
 
-/// Hit-counting mock Streamable HTTP upstream for probe and offline recheck tests.
-#[derive(Clone)]
-pub(crate) struct CountingHttpUpstream {
-    pub server_name: &'static str,
-    pub tool_name: &'static str,
+/// Gated mock Streamable HTTP server holding a single ephemeral listener for the test lifetime.
+/// Responds with `503 Service Unavailable` while offline and forwards to MCP when toggled online.
+pub(crate) struct GatedHttpUpstream {
+    pub addr: SocketAddr,
+    pub online: Arc<AtomicBool>,
     pub hits: Arc<AtomicUsize>,
+    shutdown: Option<CancellationToken>,
+    handle: Option<tokio::task::JoinHandle<()>>,
 }
 
-impl ServerHandler for CountingHttpUpstream {
-    fn get_info(&self) -> ServerConfig {
-        self.hits.fetch_add(1, Ordering::SeqCst);
-        let caps = ServerCapabilities::builder().enable_tools().build();
-        ServerConfig::new(caps)
-            .with_server_info(Implementation::new(self.server_name, "1.0.0"))
-            .with_protocol_version(ProtocolVersion::V_2025_03_26)
+impl GatedHttpUpstream {
+    /// Switches whether incoming `/mcp` requests succeed or immediately return `503`.
+    pub(crate) fn set_online(&self, online: bool) {
+        self.online.store(online, Ordering::SeqCst);
     }
 
-    async fn list_tools(
-        &self,
-        _req: Option<PaginatedRequestParams>,
-        _ctx: RequestContext<rmcp::RoleServer>,
-    ) -> Result<ListToolsResult, rmcp::ErrorData> {
-        let schema = Arc::new(serde_json::Map::from_iter([(
-            "type".to_string(),
-            json!("object"),
-        )]));
-        Ok(ListToolsResult::with_all_items(vec![Tool::new(
-            self.tool_name,
-            "Counting test tool",
-            schema,
-        )]))
-    }
-
-    async fn call_tool(
-        &self,
-        req: CallToolRequestParams,
-        _ctx: RequestContext<rmcp::RoleServer>,
-    ) -> Result<CallToolResponse, rmcp::ErrorData> {
-        Ok(CallToolResponse::Complete(CallToolResult::success(vec![
-            ContentBlock::text(format!("ok:{}", req.name)),
-        ])))
+    /// Gracefully shuts down the mock server and awaits its task.
+    pub(crate) async fn shutdown(mut self) {
+        if let Some(ct) = self.shutdown.take() {
+            ct.cancel();
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.await;
+        }
     }
 }
 
-/// Spawns a hit-counting mock HTTP upstream supporting graceful shutdown.
-pub(crate) async fn spawn_counting_http_server(
-    listener: TcpListener,
+impl Drop for GatedHttpUpstream {
+    fn drop(&mut self) {
+        if let Some(ct) = self.shutdown.take() {
+            ct.cancel();
+        }
+    }
+}
+
+/// Starts a gated mock HTTP upstream bound once on port 0 without bind-drop-rebind races.
+pub(crate) async fn start_gated_http_upstream(
     server_name: &'static str,
-    tool_name: &'static str,
-    hits: Arc<AtomicUsize>,
-    shutdown: tokio_util::sync::CancellationToken,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+    tools: Vec<Tool>,
+    initially_online: bool,
+) -> GatedHttpUpstream {
+    let (listener, addr) = bind_ephemeral_listener().await;
+    let online = Arc::new(AtomicBool::new(initially_online));
+    let hits = Arc::new(AtomicUsize::new(0));
+    let shutdown = CancellationToken::new();
+    let gate = online.clone();
+    let hits_bg = hits.clone();
+    let ct_bg = shutdown.clone();
+    let handle = tokio::spawn(async move {
         let cfg = StreamableHttpServerConfig::default().disable_allowed_hosts();
         let svc = StreamableHttpService::new(
             move || {
-                Ok(CountingHttpUpstream {
+                Ok(DynamicMockHttpUpstream {
                     server_name,
-                    tool_name,
-                    hits: hits.clone(),
+                    tools: tools.clone(),
+                    hits: hits_bg.clone(),
                 })
             },
             Arc::new(LocalSessionManager::default()),
             cfg,
         );
-        let app = Router::new().route_service("/mcp", svc);
+        let app = Router::new()
+            .route_service("/mcp", svc)
+            .layer(axum::middleware::from_fn(
+                move |req: axum::extract::Request, next: axum::middleware::Next| {
+                    let gate = gate.clone();
+                    async move {
+                        if !gate.load(Ordering::SeqCst) {
+                            return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+                        }
+                        next.run(req).await
+                    }
+                },
+            ));
         let _ = axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
-                shutdown.cancelled().await;
-            })
+            .with_graceful_shutdown(async move { ct_bg.cancelled().await })
             .await;
-    })
+    });
+    GatedHttpUpstream {
+        addr,
+        online,
+        hits,
+        shutdown: Some(shutdown),
+        handle: Some(handle),
+    }
+}
+
+/// Starts a mock HTTP server whose `/mcp` endpoint hangs until shutdown (for timeout cap tests).
+pub(crate) async fn start_hanging_http_upstream() -> (SocketAddr, CancellationToken) {
+    let (listener, addr) = bind_ephemeral_listener().await;
+    let shutdown = CancellationToken::new();
+    let ct_bg = shutdown.clone();
+    tokio::spawn(async move {
+        let ct_req = ct_bg.clone();
+        let app = Router::new().route(
+            "/mcp",
+            axum::routing::any(move || {
+                let ct_req = ct_req.clone();
+                async move {
+                    ct_req.cancelled().await;
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE
+                }
+            }),
+        );
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async move { ct_bg.cancelled().await })
+            .await;
+    });
+    (addr, shutdown)
 }
 
 /// Starts a cancellable hit-counting HTTP upstream and returns its addr, hit counter, cancel token, and handle.
@@ -353,41 +400,26 @@ pub(crate) async fn start_cancellable_counting_http(
 ) -> (
     SocketAddr,
     Arc<AtomicUsize>,
-    tokio_util::sync::CancellationToken,
+    CancellationToken,
     tokio::task::JoinHandle<()>,
 ) {
-    let (listener, addr) = bind_ephemeral_listener().await;
-    let hits = Arc::new(AtomicUsize::new(0));
-    let ct = tokio_util::sync::CancellationToken::new();
-    let handle =
-        spawn_counting_http_server(listener, server_name, tool_name, hits.clone(), ct.clone())
-            .await;
-    (addr, hits, ct, handle)
+    let mut srv = start_gated_http_upstream(
+        server_name,
+        vec![make_tool(tool_name, "Counting tool")],
+        true,
+    )
+    .await;
+    let handle = srv.handle.take().unwrap();
+    let ct = srv.shutdown.take().unwrap();
+    (srv.addr, srv.hits.clone(), ct, handle)
 }
 
 /// Starts a hit-counting mock HTTP upstream and returns its addr and hit counter.
 pub(crate) async fn start_counting_http_upstream(
     tool_name: &'static str,
 ) -> (SocketAddr, Arc<AtomicUsize>) {
-    let (listener, addr) = bind_ephemeral_listener().await;
-    let hits = Arc::new(AtomicUsize::new(0));
-    let hits_clone = hits.clone();
-    let cfg = StreamableHttpServerConfig::default().disable_allowed_hosts();
-    let svc = StreamableHttpService::new(
-        move || {
-            Ok(CountingHttpUpstream {
-                server_name: "backup-mock-http",
-                tool_name,
-                hits: hits_clone.clone(),
-            })
-        },
-        Arc::new(LocalSessionManager::default()),
-        cfg,
-    );
-    let app = Router::new().route_service("/mcp", svc);
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let (addr, hits, _ct, _handle) =
+        start_cancellable_counting_http("backup-mock-http", tool_name).await;
     (addr, hits)
 }
 
@@ -461,7 +493,8 @@ const server = http.createServer((req, res) => {{
   }}
   res.writeHead(404); res.end();
 }});
-server.listen(port, '127.0.0.1');
+const startDelayMs = Number(process.env.TEST_START_DELAY_MS || '0');
+if (startDelayMs > 0) {{ setTimeout(() => server.listen(port, '127.0.0.1'), startDelayMs); }} else {{ server.listen(port, '127.0.0.1'); }}
 "#
     );
     fs::write(path, script).unwrap();

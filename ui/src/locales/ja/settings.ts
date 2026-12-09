@@ -8,7 +8,6 @@ export const jaSettings: SettingsMessages = {
   'settings.language.label': '言語',
   'settings.language.groupTitle': '言語',
   'settings.language.ariaLabel': '表示言語を選択',
-  'settings.language.savedToast': '表示言語を {label} に変更しました',
   'settings.language.saveFailedToast': '表示言語の保存に失敗しました',
 
   'settings.language.name.en': '英語',
@@ -182,7 +181,7 @@ export const jaSettings: SettingsMessages = {
     '）が含まれます。取り込み後に各サービスで鍵を再入力してください',
   'settings.backup.groupGlobal': 'グローバルサービス',
   'settings.backup.groupProjects': 'プロジェクト設定',
-  'settings.backup.groupProjectUpstreams': 'プロジェクト専用サービス',
+  'settings.backup.groupProjectUpstreams': 'プロジェクト関連サービス',
   'settings.backup.importing': 'インポート中…',
   'settings.backup.confirmImport': 'インポートを実行',
 
@@ -244,4 +243,9 @@ export const jaSettings: SettingsMessages = {
   'settings.save.savingBtn': '保存中',
   'settings.save.savedBtn': '保存済み',
   'settings.save.saveErrorBtn': '保存失敗',
+
+  'settings.basic.onDemandToolDiscovery': 'ツールのオンデマンド検出',
+  'settings.basic.onDemandToolDiscoveryTooltipAria': 'ツールのオンデマンド検出について',
+  'settings.basic.onDemandToolDiscoveryTooltip':
+    '有効にすると、表示可能なツールが 10 件を超える場合に zevan__find_tools と zevan__call_tool へ自動集約し、オンデマンドで検出します。すべてのツールを直接公開するには、ゲートウェイ URL に ?tools=all を追加してください。',
 };

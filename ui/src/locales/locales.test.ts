@@ -363,8 +363,12 @@ describe('8-locale dictionary completeness and quality gates', () => {
   });
 
   it('renders 0, 1, and 2 counts accurately across all French *One/*Other plural pairs', () => {
+    const nonPluralOneKeys = new Set<MessageKey>([
+      'import.apply.selectAtLeastOne',
+      'upstreams.projectScope.selectAtLeastOne',
+    ]);
     const pluralPairs = enKeys
-      .filter((key) => key.endsWith('One') && key !== 'import.apply.selectAtLeastOne')
+      .filter((key) => key.endsWith('One') && !nonPluralOneKeys.has(key))
       .map((oneKey) => {
         const base = oneKey.slice(0, -3);
         const otherKey = (
@@ -390,6 +394,7 @@ describe('8-locale dictionary completeness and quality gates', () => {
           transport: 'HTTP',
           label: 'env',
           project: 'demo',
+          projects: 'alpha, beta',
           status: 'Actif',
           name: 'srv',
         };

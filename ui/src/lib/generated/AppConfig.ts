@@ -17,6 +17,14 @@ closeToTray: boolean, autoCheckUpdates: boolean,
  */
 freezeSessionTools: boolean, 
 /**
+ * Enable gateway on-demand tool discovery across all clients when tool count exceeds threshold.
+ */
+onDemandToolDiscovery: boolean, 
+/**
+ * Effective tool count threshold above which on-demand discovery activates.
+ */
+onDemandToolThreshold: number, 
+/**
  * Preferred UI language (`"system"` or one of the 8 supported BCP-47 tags)
  */
 language: UiLanguage, 

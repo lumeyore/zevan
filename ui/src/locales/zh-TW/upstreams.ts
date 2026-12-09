@@ -46,6 +46,8 @@ export const zhTWUpstreams: UpstreamsMessages = {
   'upstreams.runtime.idleSecs': '約 {secs}s 後休眠',
   'upstreams.runtime.sessionTail': '工作階段 ···{tail}',
   'upstreams.runtime.sharedInstance': '共用執行個體',
+  'upstreams.runtime.unboundHint': '未關聯 · 不自動啟動，支援手動測試連線',
+  'upstreams.runtime.sharedAcrossProjects': '單執行個體共用執行 · 供 {count} 個專案複用',
   'upstreams.runtime.globalSharedInstance': '全域共用執行個體',
   'upstreams.runtime.projectSharedInstance': '專案共用執行個體',
   'upstreams.runtime.clientSessionInstance': '用戶端工作階段執行個體',
@@ -329,4 +331,33 @@ export const zhTWUpstreams: UpstreamsMessages = {
   'upstreams.page.confirmDisableDesc':
     '停用將中止目前執行執行個體並從接入用戶端的工具清單中移除該服務。',
   'upstreams.page.disablingBtn': '停用中…',
+
+  'upstreams.projectScope.label': '生效範圍',
+  'upstreams.projectScope.tooltip':
+    '未關聯僅存庫備用、零上下文佔用；全域在所有自動路由工作階段生效；指定專案支援單選或多專案共用，互不衝突。',
+  'upstreams.projectScope.selectedProjects': '指定專案',
+  'upstreams.projectScope.selectAtLeastOne': '至少選 1 項，或切換為「未關聯」',
+  'upstreams.projectScope.noProjectsHint': '尚無專案，可先儲存為「未關聯」，建立專案後再關聯。',
+  'upstreams.projectScope.searchPlaceholder': '搜尋專案…',
+  'upstreams.projectScope.noMatchingProjects': '無符合的專案',
+  'upstreams.projectScope.selectedCountOne': '已選 {count} 專案',
+  'upstreams.projectScope.selectedCountOther': '已選 {count} 專案',
+  'upstreams.projectScope.globalHint': '自動路由常駐',
+  'upstreams.projectScope.unboundHint': '存庫備用 · ~0k',
+  'upstreams.projectScope.savedGlobal': '已將「{name}」設為全域生效',
+  'upstreams.projectScope.savedUnbound': '已將「{name}」移至「未關聯」備用',
+  'upstreams.projectScope.savedProjects': '已更新「{name}」生效專案',
+
+  'upstreams.sidebar.groupSelected': '指定專案',
+  'upstreams.sidebar.groupUnbound': '未關聯',
+  'upstreams.sidebar.unboundChip': '未關聯 ({count})',
+  'upstreams.sidebar.collapseGroup': '收合分組',
+  'upstreams.sidebar.expandGroup': '展開分組',
+  'upstreams.sidebar.emptyGroup': '尚無服務',
+  'upstreams.sidebar.footerUnbound': '未關聯 {count}',
+
+  'upstreams.deleteConfirm.boundProjectsOne':
+    '該服務目前已關聯 {count} 個專案（{projects}），刪除後將從該專案中移除。',
+  'upstreams.deleteConfirm.boundProjectsOther':
+    '該服務目前已關聯 {count} 個專案（{projects}），刪除後將從這些專案中移除。',
 };

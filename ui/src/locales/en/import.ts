@@ -28,9 +28,10 @@ export const enImport = {
 
   'import.filter.clientTabsAria': 'Filter by source client',
   'import.filter.allCount': 'All ({count})',
-  'import.filter.unhitOne': '{count} more client not detected',
-  'import.filter.unhitOther': '{count} more clients not detected',
-  'import.filter.unhitTipAria': 'Undetected clients list',
+  'import.filter.unhitOne': '{count} other client with nothing to import',
+  'import.filter.unhitOther': '{count} other clients with nothing to import',
+  'import.filter.unhitTipAria': 'Clients with nothing to import',
+  'import.filter.unhitTip': 'No external MCP configured, or only connected to Zevan: {clients}',
   'import.filter.listSep': ', ',
   'import.filter.mergedDupsOne': '· Merged {count} duplicate',
   'import.filter.mergedDupsOther': '· Merged {count} duplicates',

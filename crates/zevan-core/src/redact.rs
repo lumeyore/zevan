@@ -146,6 +146,7 @@ pub(crate) fn redact_upstream_def(def: &UpstreamDef, mode: UpstreamRedactMode) -
         sleep_policy,
         idle_sleep_sec,
         managed,
+        project_scope,
     } = def;
     UpstreamDef {
         title: title.clone(),
@@ -168,6 +169,7 @@ pub(crate) fn redact_upstream_def(def: &UpstreamDef, mode: UpstreamRedactMode) -
         sleep_policy: *sleep_policy,
         idle_sleep_sec: *idle_sleep_sec,
         managed: managed.as_ref().map(|m| redact_managed_config(m, mode)),
+        project_scope: project_scope.clone(),
     }
 }
 

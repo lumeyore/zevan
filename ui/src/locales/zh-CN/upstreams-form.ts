@@ -264,9 +264,6 @@ export const zhCNUpstreamsForm: UpstreamsFormMessages = {
   'upstreamsForm.sheet.tabForm': '表单配置',
   'upstreamsForm.sheet.tabJson': 'JSON 配置',
   'upstreamsForm.sheet.smartPaste': '智能粘贴',
-  'upstreamsForm.sheet.scopeLabel': '作用域',
-  'upstreamsForm.sheet.scopeTip':
-    '全局始终可见；项目级通过默认 /gateway 按目录自动挂载或经独立入口暴露',
   'upstreamsForm.sheet.serviceNameLabel': '服务名称',
   'upstreamsForm.sheet.serviceNameTipJson':
     '工具名前缀（名称__工具名），限小写字母、数字和连字符（1–16 字符）；留空时优先读取 JSON 中的服务名称',

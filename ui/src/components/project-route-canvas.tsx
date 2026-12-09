@@ -20,6 +20,7 @@ import { formatDuration, formatDurationExactMs } from '@/lib/format';
 import { useI18n } from '@/lib/i18n';
 import { translate } from '@/lib/locale-store';
 import { resolveProjectColorHex, resolveTokenColorHex } from '@/lib/palette';
+import { measureProjectCanvasLayout, type ProjectLayoutCache } from '@/lib/project-canvas-layout';
 import {
   formatProjectCanvasServerStatus,
   type ProjectCanvasServerItem,
@@ -36,18 +37,20 @@ import {
   HUB_RIPPLE_WINDOW_SEC,
   IDLE_DASHED_WIRE_WIDTH,
   type Point,
-  renderTopologyFlights,
+  paintTopologyFlights,
+  prepareTopologyFlights,
   resolveTopologyWireStyle,
   stripClientScope,
   strokeTopologyWire,
   type TopologyWireStyle,
+  wireEdgeKey,
 } from '@/lib/route-ripples';
 import { useTheme } from '@/lib/theme';
 import { appToast } from '@/lib/toast';
 import {
+  type CanvasDevicePixelSize,
   createStyledDomTracker,
-  measureProjectCanvasLayout,
-  type ProjectLayoutCache,
+  observeTopologyCanvasViewport,
   pruneExpiredFlightJobs,
   resetStyledDomNodes,
 } from '@/lib/topology-layout';
@@ -129,7 +132,7 @@ export function ProjectRouteCanvas({
   const jobsRef = useRef<ProjectFlightJob[]>([]);
   const bindWaveStartRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
-  const resizeRafRef = useRef<number | null>(null);
+  const devicePixelSizeRef = useRef<CanvasDevicePixelSize | null>(null);
   const prevHasBoundRef = useRef<boolean>(false);
   const prevProjectIdRef = useRef<string>(projectId);
   const layoutCacheRef = useRef<ProjectLayoutCache | null>(null);
@@ -238,6 +241,7 @@ export function ProjectRouteCanvas({
       leftEmpty: leftEmptyRef.current,
       clientCards: clientCardRefs.current,
       serverCards: serverCardRefs.current,
+      devicePixelSize: devicePixelSizeRef.current,
     });
     layoutCacheRef.current = cache;
     return cache;
@@ -267,7 +271,7 @@ export function ProjectRouteCanvas({
         return false;
       }
 
-      ctx.setTransform(layout.dpr, 0, 0, layout.dpr, 0, 0);
+      ctx.setTransform(layout.scaleX, 0, 0, layout.scaleY, 0, 0);
       ctx.clearRect(0, 0, layout.width, layout.height);
 
       const dark = snap.isDark;
@@ -300,93 +304,7 @@ export function ProjectRouteCanvas({
         prevStyled.ports.add(port);
       };
 
-      const deferredHighlightWires: Array<{ pts: Point[]; style: TopologyWireStyle }> = [];
-
-      const drawWireLayered = (
-        pts: Point[] | null,
-        style: TopologyWireStyle,
-        isHighlight: boolean,
-      ) => {
-        if (!pts || pts.length < 2) return;
-        if (isHighlight) {
-          deferredHighlightWires.push({ pts, style });
-        } else {
-          strokeTopologyWire(ctx, pts, style);
-        }
-      };
-
-      if (snap.boundClients.length === 0) {
-        strokeTopologyWire(ctx, layout.emptyInCurve, {
-          color: wirePalette.idle,
-          width: IDLE_DASHED_WIRE_WIDTH,
-          dashed: true,
-        });
-      } else {
-        for (const cli of snap.boundClients) {
-          const inPts = layout.clientInCurves.get(cli.id) ?? null;
-          const cliHex = resolveTokenColorHex(cli.color, cli.name);
-          const highlighted = hoveredClient
-            ? hoveredClient.id === cli.id
-            : hoveredServer
-              ? hoveredServer.enabled
-              : false;
-          const style = resolveTopologyWireStyle({
-            hasHover,
-            highlighted,
-            available: true,
-            dashed: false,
-            useIdleColor: true,
-            accentColor: cliHex,
-            palette: wirePalette,
-          });
-          drawWireLayered(inPts, style, hasHover && highlighted);
-          if (hasHover && highlighted) {
-            highlightPort(clientPortRefs.current.get(cli.id), style.color);
-          }
-        }
-      }
-
-      for (const srv of snap.projectServers) {
-        const outPts = layout.serverOutCurves.get(srv.rawName) ?? null;
-        const highlighted = hoveredClient
-          ? srv.enabled
-          : hoveredServer
-            ? hoveredServer.rawName === srv.rawName
-            : false;
-        const available = srv.enabled;
-        const style = resolveTopologyWireStyle({
-          hasHover,
-          highlighted,
-          available,
-          dashed: !available,
-          accentColor: pHex,
-          palette: wirePalette,
-        });
-        drawWireLayered(outPts, style, hasHover && highlighted && available);
-        if (hasHover && highlighted && available) {
-          highlightPort(serverPortRefs.current.get(srv.rawName), style.color);
-        }
-      }
-
-      for (const item of deferredHighlightWires) {
-        strokeTopologyWire(ctx, item.pts, item.style);
-      }
-
-      if (bindWaveStartRef.current !== null) {
-        const bindSec = (now - bindWaveStartRef.current) / 1000;
-        if (bindSec <= HUB_RIPPLE_WINDOW_SEC) {
-          drawHubRipples(ctx, hub, bindSec, pHex, hubCircle, snap.reducedMotion);
-          prevStyled.hub = true;
-        } else {
-          bindWaveStartRef.current = null;
-        }
-      }
-
-      if (jobsRef.current.length > 0) {
-        prevStyled.hub = true;
-      }
-
-      renderTopologyFlights({
+      const preparedFlights = prepareTopologyFlights({
         ctx,
         now,
         jobs: jobsRef.current,
@@ -510,6 +428,96 @@ export function ProjectRouteCanvas({
           };
         },
       });
+
+      const deferredHighlightWires: Array<{ pts: Point[]; style: TopologyWireStyle }> = [];
+
+      const drawWireLayered = (
+        pts: Point[] | null,
+        style: TopologyWireStyle,
+        isHighlight: boolean,
+      ) => {
+        if (!pts || pts.length < 2) return;
+        const edgeKey = wireEdgeKey(pts);
+        if (edgeKey && preparedFlights.activeEdgeKeys.has(edgeKey)) return;
+        if (isHighlight) {
+          deferredHighlightWires.push({ pts, style });
+        } else {
+          strokeTopologyWire(ctx, pts, style);
+        }
+      };
+
+      if (snap.boundClients.length === 0) {
+        drawWireLayered(
+          layout.emptyInCurve,
+          { color: wirePalette.idle, alpha: 1, width: IDLE_DASHED_WIRE_WIDTH, dashed: true },
+          false,
+        );
+      } else {
+        for (const cli of snap.boundClients) {
+          const inPts = layout.clientInCurves.get(cli.id) ?? null;
+          const cliHex = resolveTokenColorHex(cli.color, cli.name);
+          const highlighted = hoveredClient
+            ? hoveredClient.id === cli.id
+            : hoveredServer
+              ? hoveredServer.enabled
+              : false;
+          const style = resolveTopologyWireStyle({
+            hasHover,
+            highlighted,
+            available: true,
+            dashed: false,
+            useIdleColor: true,
+            accentColor: cliHex,
+            palette: wirePalette,
+          });
+          drawWireLayered(inPts, style, hasHover && highlighted);
+          if (hasHover && highlighted) {
+            highlightPort(clientPortRefs.current.get(cli.id), style.color);
+          }
+        }
+      }
+
+      for (const srv of snap.projectServers) {
+        const outPts = layout.serverOutCurves.get(srv.rawName) ?? null;
+        const highlighted = hoveredClient
+          ? srv.enabled
+          : hoveredServer
+            ? hoveredServer.rawName === srv.rawName
+            : false;
+        const available = srv.enabled;
+        const style = resolveTopologyWireStyle({
+          hasHover,
+          highlighted,
+          available,
+          dashed: !available,
+          accentColor: pHex,
+          palette: wirePalette,
+        });
+        drawWireLayered(outPts, style, hasHover && highlighted && available);
+        if (hasHover && highlighted && available) {
+          highlightPort(serverPortRefs.current.get(srv.rawName), style.color);
+        }
+      }
+
+      for (const item of deferredHighlightWires) {
+        strokeTopologyWire(ctx, item.pts, item.style);
+      }
+
+      if (bindWaveStartRef.current !== null) {
+        const bindSec = (now - bindWaveStartRef.current) / 1000;
+        if (bindSec <= HUB_RIPPLE_WINDOW_SEC) {
+          drawHubRipples(ctx, hub, bindSec, pHex, hubCircle, snap.reducedMotion);
+          prevStyled.hub = true;
+        } else {
+          bindWaveStartRef.current = null;
+        }
+      }
+
+      if (preparedFlights.hasActiveFlights) {
+        prevStyled.hub = true;
+      }
+
+      paintTopologyFlights(preparedFlights);
       return true;
     },
     [measureLayout],
@@ -658,7 +666,7 @@ export function ProjectRouteCanvas({
       }
       if (ev.type === 'call_finished') {
         const evPid = extractClientScopeProject(ev.clientId);
-        if (evPid !== curPid) return;
+        if (evPid !== curPid && !jobsRef.current.some((item) => item.id === ev.callId)) return;
         pushFlight({
           callId: ev.callId,
           clientId: ev.clientId,
@@ -725,10 +733,6 @@ export function ProjectRouteCanvas({
         window.cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
       }
-      if (resizeRafRef.current !== null) {
-        window.cancelAnimationFrame(resizeRafRef.current);
-        resizeRafRef.current = null;
-      }
       layoutCacheRef.current = null;
       jobsRef.current = [];
       bindWaveStartRef.current = null;
@@ -737,24 +741,20 @@ export function ProjectRouteCanvas({
     if (jobsRef.current.length > 0 || bindWaveStartRef.current !== null) {
       ensureAnimationLoop();
     }
-    const vp = vpRef.current;
-    let ro: ResizeObserver | null = null;
-    if (vp && typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(() => {
-        if (resizeRafRef.current !== null) return;
-        resizeRafRef.current = window.requestAnimationFrame(() => {
-          resizeRafRef.current = null;
-          measureLayout();
-          const painted = drawFrame(performance.now());
-          if (painted && (jobsRef.current.length > 0 || bindWaveStartRef.current !== null)) {
-            ensureAnimationLoop();
-          }
-        });
-      });
-      ro.observe(vp);
-    }
-    const handleVisibility = () => {
-      if (document.hidden) {
+    const redraw = () => {
+      measureLayout();
+      const painted = drawFrame(performance.now());
+      if (painted && (jobsRef.current.length > 0 || bindWaveStartRef.current !== null)) {
+        ensureAnimationLoop();
+      }
+    };
+    return observeTopologyCanvasViewport({
+      canvas: canvasRef.current,
+      onDevicePixelSize: (size) => {
+        devicePixelSizeRef.current = size;
+      },
+      onRedraw: redraw,
+      onHidden: () => {
         pruneExpiredFlightJobs(
           jobsRef.current,
           performance.now(),
@@ -764,27 +764,14 @@ export function ProjectRouteCanvas({
           window.cancelAnimationFrame(rafRef.current);
           rafRef.current = null;
         }
-        return;
-      }
-      measureLayout();
-      const painted = drawFrame(performance.now());
-      if (painted && (jobsRef.current.length > 0 || bindWaveStartRef.current !== null)) {
-        ensureAnimationLoop();
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () => {
-      document.removeEventListener('visibilitychange', handleVisibility);
-      ro?.disconnect();
-      if (resizeRafRef.current !== null) {
-        window.cancelAnimationFrame(resizeRafRef.current);
-        resizeRafRef.current = null;
-      }
-      if (rafRef.current !== null) {
-        window.cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
-    };
+      },
+      onCleanup: () => {
+        if (rafRef.current !== null) {
+          window.cancelAnimationFrame(rafRef.current);
+          rafRef.current = null;
+        }
+      },
+    });
   }, [measureLayout, drawFrame, ensureAnimationLoop, hasServers]);
 
   const handlePreviewOrReplay = () => {

@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ApiError,
@@ -8,6 +11,8 @@ import {
   subscribeGatewayEvents,
 } from './api';
 import { fetchDesktopAdminToken } from './tauri';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
 describe('T-08 structured errors and SSE resync_required', () => {
   beforeEach(() => {
@@ -148,5 +153,54 @@ describe('T-08 structured errors and SSE resync_required', () => {
     expect(t2).toBe('zv_adm_single_flight_123');
     expect(t3).toBe('zv_adm_single_flight_123');
     expect(invokeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps Rust GatewayEvent::event_name() in exact parity with generated GatewayEvent union', () => {
+    const rustDto = fs.readFileSync(
+      path.join(REPO_ROOT, 'crates', 'zevan-core', 'src', 'api', 'dto', 'mod.rs'),
+      'utf8',
+    );
+    const tsEvent = fs.readFileSync(
+      path.join(REPO_ROOT, 'ui', 'src', 'lib', 'generated', 'GatewayEvent.ts'),
+      'utf8',
+    );
+
+    const fnMatch = rustDto.match(
+      /pub fn event_name\(&self\)\s*->\s*&'static str\s*\{([\s\S]*?)\n\s*\}/,
+    );
+    expect(fnMatch).not.toBeNull();
+    const rustNames = Array.from(
+      (fnMatch?.[1] ?? '').matchAll(/=>\s*"([a-z0-9_]+)"/g),
+      (m) => m[1],
+    ).sort();
+    const tsNames = Array.from(tsEvent.matchAll(/"type":\s*"([a-z0-9_]+)"/g), (m) => m[1]).sort();
+
+    expect(rustNames.length).toBeGreaterThanOrEqual(11);
+    expect(tsNames).toEqual(rustNames);
+  });
+
+  it('declares all exported API verb methods with standard function declarations', async () => {
+    const apiSrc = fs.readFileSync(path.join(REPO_ROOT, 'ui', 'src', 'lib', 'api.ts'), 'utf8');
+    const verbPrefixRe =
+      /^(?:fetch|create|update|delete|list|clear|sync|import|export|preview|start|stop|restart|probe|test)(?:[A-Z]|$)/;
+    const fnDecls = new Set(
+      Array.from(
+        apiSrc.matchAll(/^\s*export\s+(?:async\s+)?function\s+([A-Za-z_$]\w*)\b/gm),
+        (m) => m[1],
+      ),
+    );
+    const badConstDecls = Array.from(
+      apiSrc.matchAll(/^\s*export\s+(?:const|let|var)\s+([A-Za-z_$]\w*)\b/gm),
+      (m) => m[1],
+    ).filter((name) => verbPrefixRe.test(name));
+    expect(badConstDecls).toEqual([]);
+
+    const apiModule = await import('./api');
+    const exportedVerbMethods = Object.entries(apiModule)
+      .filter(([name, value]) => typeof value === 'function' && verbPrefixRe.test(name))
+      .map(([name]) => name)
+      .sort();
+    expect(exportedVerbMethods.length).toBeGreaterThanOrEqual(20);
+    expect(exportedVerbMethods.filter((name) => !fnDecls.has(name))).toEqual([]);
   });
 });

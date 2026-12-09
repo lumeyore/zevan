@@ -12,12 +12,11 @@ use serde::Deserialize;
 
 use crate::{
     config::{
-        AppConfig, OverrideScopeType, ToolOverrideRecord, canonical_service_id, catalog_scope_key,
-        matches_service_id,
+        AppConfig, OverrideScopeType, ToolOverrideRecord, canonical_service_id, matches_service_id,
     },
-    error::{ZevanError, ZevanResult},
+    error::ZevanResult,
     naming::format_exposed_tool_name,
-    state::{GatewayEvent, GatewayState},
+    state::{GatewayEvent, GatewayState, load_catalog_by_keys},
     store::CachedCatalog,
     tool_overrides::{
         ResolvedToolOverride, delete_tool_override_records, estimate_text_tokens,
@@ -33,6 +32,7 @@ use super::{
         ToolOverrideUpstreamView, ToolOverridesDetailResponse, UpsertToolOverrideResponse,
     },
     save_and_reload_config,
+    upstreams_lifecycle::load_scoped_upstream,
 };
 
 /// Context query parameters for inspecting a single tool override.
@@ -89,7 +89,7 @@ pub(super) struct DeleteToolOverrideQuery {
     scope_id: Option<String>,
 }
 
-/// Verifies the service exists and loads its cached tool catalog.
+/// Verifies the service exists and loads its cached tool catalog across effective scopes.
 async fn load_upstream_catalog(
     state: &GatewayState,
     scope: &str,
@@ -99,16 +99,16 @@ async fn load_upstream_catalog(
     Option<Arc<CachedCatalog>>,
 )> {
     let snap = state.current_snapshot();
-    let Some((def, project_root)) = snap.find_upstream(scope, name) else {
-        return Err(ZevanError::NotFound(format!(
-            "upstream `{name}` not found in scope `{scope}`"
-        )));
-    };
-    let catalog_scope = catalog_scope_key(scope).to_string();
-    let fp = def.catalog_fingerprint(project_root);
+    let loaded = load_scoped_upstream(&snap, scope, name)?;
+    let lookup_keys = snap.effective_catalog_lookup_keys(
+        &loaded.runtime_scope,
+        name,
+        &loaded.def,
+        loaded.project_root.as_deref(),
+    );
     let upstream_name = name.to_string();
     let catalog = super::run_store_read(&state.store, move |store| {
-        store.get_catalog_cached(&upstream_name, &catalog_scope, &fp)
+        load_catalog_by_keys(store, &upstream_name, &lookup_keys)
     })
     .await?;
     Ok((snap, catalog))

@@ -8,7 +8,6 @@ export const frSettings: SettingsMessages = {
   'settings.language.label': 'Langue',
   'settings.language.groupTitle': 'Langue',
   'settings.language.ariaLabel': 'Sélectionner la langue de l’interface',
-  'settings.language.savedToast': 'Langue définie sur {label}',
   'settings.language.saveFailedToast': 'Échec de l’enregistrement de la langue',
 
   'settings.language.name.en': 'Anglais',
@@ -188,7 +187,7 @@ export const frSettings: SettingsMessages = {
     ') ; renseignez les secrets dans chaque service après import',
   'settings.backup.groupGlobal': 'Services globaux',
   'settings.backup.groupProjects': 'Projets',
-  'settings.backup.groupProjectUpstreams': 'Services dédiés aux projets',
+  'settings.backup.groupProjectUpstreams': 'Services associés aux projets',
   'settings.backup.importing': 'Import…',
   'settings.backup.confirmImport': 'Confirmer l’import',
 
@@ -249,4 +248,10 @@ export const frSettings: SettingsMessages = {
   'settings.save.savingBtn': 'Enregistrement',
   'settings.save.savedBtn': 'Enregistré',
   'settings.save.saveErrorBtn': 'Échec',
+
+  'settings.basic.onDemandToolDiscovery': 'Découverte d’outils à la demande',
+  'settings.basic.onDemandToolDiscoveryTooltipAria':
+    'À propos de la découverte d’outils à la demande',
+  'settings.basic.onDemandToolDiscoveryTooltip':
+    'Lorsque activé, les clients disposant de plus de 10 outils visibles les regroupent automatiquement dans zevan__find_tools et zevan__call_tool pour une découverte à la demande. Ajoutez ?tools=all à une URL de passerelle pour exposer directement tous les outils.',
 };

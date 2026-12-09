@@ -8,7 +8,6 @@ export const zhCnSettings: SettingsMessages = {
   'settings.language.label': '语言',
   'settings.language.groupTitle': '语言',
   'settings.language.ariaLabel': '选择界面语言',
-  'settings.language.savedToast': '界面语言已切换为 {label}',
   'settings.language.saveFailedToast': '保存界面语言失败',
 
   'settings.language.name.en': '英语',
@@ -171,7 +170,7 @@ export const zhCnSettings: SettingsMessages = {
   'settings.backup.redactedNoticeSuffix': '），导入后请到对应服务补填密钥',
   'settings.backup.groupGlobal': '全局服务',
   'settings.backup.groupProjects': '项目配置',
-  'settings.backup.groupProjectUpstreams': '项目专属服务',
+  'settings.backup.groupProjectUpstreams': '项目关联服务',
   'settings.backup.importing': '导入中…',
   'settings.backup.confirmImport': '确认导入',
 
@@ -231,4 +230,9 @@ export const zhCnSettings: SettingsMessages = {
   'settings.save.savingBtn': '保存中',
   'settings.save.savedBtn': '已保存',
   'settings.save.saveErrorBtn': '保存失败',
+
+  'settings.basic.onDemandToolDiscovery': '工具按需发现',
+  'settings.basic.onDemandToolDiscoveryTooltipAria': '工具按需发现说明',
+  'settings.basic.onDemandToolDiscoveryTooltip':
+    '开启后，可见工具数超过 10 个时自动折叠为 zevan__find_tools 与 zevan__call_tool 按需发现；如需全量暴露，可在网关地址后加 ?tools=all。',
 };

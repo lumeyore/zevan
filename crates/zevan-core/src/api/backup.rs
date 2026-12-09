@@ -15,16 +15,16 @@ use serde::Deserialize;
 use zevan_import::{ScanRequest, scan_configs};
 
 use crate::{
-    backup::precheck_manifest_revisions,
+    backup::{precheck_manifest_revisions, push_import_probe_targets},
     config::{
-        ProjectManifest, UpstreamDef, normalize_optional_text, save_versioned_json,
+        ProjectManifest, ProjectScope, UpstreamDef, normalize_optional_text, save_versioned_json,
         validate_project_id, validate_project_manifest,
     },
     error::{ZevanError, ZevanResult},
     state::GatewayState,
 };
 
-use super::dto;
+use super::{dto, upstreams_lifecycle::normalize_and_validate_project_scope_with};
 
 #[derive(Deserialize)]
 pub(super) struct BackupExportQuery {
@@ -179,104 +179,112 @@ pub(super) async fn import_apply(
         .map(|(k, v)| (k.clone(), v.data.clone()))
         .collect();
     let mut dirty_projects = HashSet::new();
+    let mut referenced_projects = HashSet::new();
     let mut added_projects = HashSet::new();
     let mut batch_new_project_cases: HashMap<String, String> = HashMap::new();
-    let mut seen_targets: HashSet<(String, String)> = HashSet::new();
+    let mut seen_targets: HashSet<String> = HashSet::new();
     let mut duplicate_targets: Vec<String> = Vec::new();
     let mut created = 0usize;
     let mut updated = 0usize;
 
-    let mut probe_targets: Vec<(String, String)> = Vec::new();
+    let mut known_projects: HashMap<String, String> = snap
+        .projects
+        .keys()
+        .map(|k| (k.to_ascii_lowercase(), k.clone()))
+        .collect();
+    let mut item_project_targets: Vec<Option<String>> = Vec::with_capacity(payload.items.len());
     for item in &payload.items {
         let scope = item.scope.trim();
+        if scope.eq_ignore_ascii_case("global") {
+            item_project_targets.push(None);
+            continue;
+        }
+        validate_project_id(scope)?;
+        let target_pid = if let Some((existing_pid, _)) = snap.find_project_case_insensitive(scope)
+        {
+            existing_pid.to_string()
+        } else {
+            let lower = scope.to_ascii_lowercase();
+            if let Some(prev) = batch_new_project_cases.get(&lower)
+                && prev != scope
+            {
+                return Err(ZevanError::Validation(format!(
+                    "import batch contains case-conflicting project IDs `{scope}` and `{prev}`"
+                )));
+            }
+            batch_new_project_cases
+                .entry(lower.clone())
+                .or_insert_with(|| scope.to_string());
+            known_projects
+                .entry(lower)
+                .or_insert_with(|| scope.to_string());
+            added_projects.insert(scope.to_string());
+            scope.to_string()
+        };
+        referenced_projects.insert(target_pid.clone());
+        if !project_manifests.contains_key(&target_pid) {
+            let root = item
+                .project_root
+                .as_deref()
+                .map(|s| s.trim().replace('\\', "/"))
+                .unwrap_or_else(|| ".".to_string());
+            let display = item
+                .project_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| target_pid.clone());
+            project_manifests.insert(
+                target_pid.clone(),
+                ProjectManifest {
+                    name: display,
+                    root,
+                    ..ProjectManifest::default()
+                },
+            );
+            dirty_projects.insert(target_pid.clone());
+        }
+        item_project_targets.push(Some(target_pid));
+    }
+
+    let mut probe_targets: Vec<(String, String)> = Vec::new();
+    for (item, target_pid) in payload.items.iter().zip(item_project_targets) {
         let name = item.name.trim();
         let mut def = item.definition.clone();
         def.description = normalize_optional_text(def.description.as_deref());
         def.icon = normalize_optional_text(def.icon.as_deref());
         def.normalize_visibility_rules(&snap.config.data);
-        let is_global = scope.eq_ignore_ascii_case("global");
-        let resolved_scope = if is_global {
-            def.validate(name, true)?;
-            let dup_key = ("global".to_string(), name.to_ascii_lowercase());
-            if !seen_targets.insert(dup_key) {
-                let label = format!("global/{name}");
-                if !duplicate_targets.contains(&label) {
-                    duplicate_targets.push(label);
-                }
-                continue;
-            }
-            if global_manifest.upstreams.contains_key(name) {
-                updated += 1;
-            } else {
-                created += 1;
-            }
-            global_manifest.upstreams.insert(name.to_string(), def);
-            global_dirty = true;
-            "global".to_string()
+        let dup_scope = if let Some(pid) = target_pid {
+            def.project_scope = ProjectScope::selected(vec![pid.clone()]);
+            def.validate(name)?;
+            pid
         } else {
-            validate_project_id(scope)?;
-            def.validate(name, false)?;
-            let target_pid = if let Some((existing_pid, _)) =
-                snap.find_project_case_insensitive(scope)
-            {
-                existing_pid.to_string()
-            } else {
-                let lower = scope.to_ascii_lowercase();
-                if let Some(prev) = batch_new_project_cases.get(&lower)
-                    && prev != scope
-                {
-                    return Err(ZevanError::Validation(format!(
-                        "import batch contains case-conflicting project IDs `{scope}` and `{prev}`"
-                    )));
-                }
-                batch_new_project_cases
-                    .entry(lower)
-                    .or_insert_with(|| scope.to_string());
-                added_projects.insert(scope.to_string());
-                scope.to_string()
-            };
-            let dup_key = (target_pid.to_ascii_lowercase(), name.to_ascii_lowercase());
-            if !seen_targets.insert(dup_key) {
-                let label = format!("{target_pid}/{name}");
-                if !duplicate_targets.contains(&label) {
-                    duplicate_targets.push(label);
-                }
-                continue;
-            }
-            let proj = project_manifests
-                .entry(target_pid.clone())
-                .or_insert_with(|| {
-                    let root = item
-                        .project_root
-                        .as_deref()
-                        .map(|s| s.trim().replace('\\', "/"))
-                        .unwrap_or_else(|| ".".to_string());
-                    let display = item
-                        .project_name
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(String::from)
-                        .unwrap_or_else(|| target_pid.clone());
-                    ProjectManifest {
-                        name: display,
-                        root,
-                        ..ProjectManifest::default()
-                    }
-                });
-            if proj.upstreams.contains_key(name) {
-                updated += 1;
-            } else {
-                created += 1;
-            }
-            proj.upstreams.insert(name.to_string(), def);
-            dirty_projects.insert(target_pid.clone());
-            target_pid
+            normalize_and_validate_project_scope_with(name, &mut def, |pid| {
+                known_projects
+                    .get(&pid.to_ascii_lowercase())
+                    .map(String::as_str)
+            })?;
+            def.validate(name)?;
+            "global".to_string()
         };
-        let target_pair = (resolved_scope, name.to_string());
-        if !probe_targets.contains(&target_pair) {
-            probe_targets.push(target_pair);
+
+        let dup_key = name.to_ascii_lowercase();
+        if !seen_targets.insert(dup_key) {
+            let dup_label = format!("{dup_scope}/{name}");
+            if !duplicate_targets.contains(&dup_label) {
+                duplicate_targets.push(dup_label);
+            }
+            continue;
         }
+        if global_manifest.upstreams.contains_key(name) {
+            updated += 1;
+        } else {
+            created += 1;
+        }
+        push_import_probe_targets(&mut probe_targets, name, &def, &known_projects);
+        global_manifest.upstreams.insert(name.to_string(), def);
+        global_dirty = true;
     }
 
     if !duplicate_targets.is_empty() {
@@ -299,7 +307,7 @@ pub(super) async fn import_apply(
         &state.paths,
         &snap,
         global_dirty,
-        dirty_projects.iter().map(String::as_str),
+        referenced_projects.iter().map(String::as_str),
     )?;
 
     if global_dirty {
@@ -500,9 +508,21 @@ mod tests {
         let snap = state.current_snapshot();
         assert!(snap.projects.contains_key("Alpha"));
         assert!(!snap.projects.contains_key("alpha"));
-        assert!(snap.projects["Alpha"].data.upstreams.contains_key("a-srv"));
+        assert!(
+            snap.global
+                .data
+                .upstreams
+                .get("a-srv")
+                .is_some_and(|def| def.project_scope.contains_project("Alpha"))
+        );
         assert!(snap.projects.contains_key("fresh"));
-        assert!(snap.projects["fresh"].data.upstreams.contains_key("f-srv"));
+        assert!(
+            snap.global
+                .data
+                .upstreams
+                .get("f-srv")
+                .is_some_and(|def| def.project_scope.contains_project("fresh"))
+        );
 
         let rejected = state
             .store
@@ -942,6 +962,112 @@ mod tests {
         assert!(
             !disk_global.upstreams.contains_key("never-written"),
             "revision conflict must abort before writing global.json"
+        );
+
+        state.shutdown_ct.cancel();
+    }
+
+    #[tokio::test]
+    async fn import_apply_validates_global_project_scope_against_known_and_batch_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::from_root(dir.path().to_path_buf());
+        let state = GatewayState::initialize_with_executable(paths.clone(), None).unwrap();
+        let app = admin_api_routes().with_state(state.clone());
+
+        let existing = ProjectManifest {
+            name: "Alpha".into(),
+            root: "D:/Work/alpha".into(),
+            ..Default::default()
+        };
+        save_versioned_json(
+            &paths.project_file("alpha"),
+            &paths.backups_dir,
+            "projects_alpha",
+            None,
+            &existing,
+        )
+        .unwrap();
+        state.reload_from_disk().await.unwrap();
+
+        // Unknown project in global item's projectScope must be rejected atomically.
+        let bad_scope = json!({
+            "items": [{
+                "scope": "global",
+                "name": "bad-scope-svc",
+                "definition": {
+                    "transport": "http",
+                    "url": "http://127.0.0.1:19840/mcp",
+                    "enabled": false,
+                    "projectScope": { "mode": "selected", "projects": ["ghost"] }
+                }
+            }]
+        });
+        let resp_bad = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/import/apply")
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&bad_scope).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_bad.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            !state
+                .current_snapshot()
+                .global
+                .data
+                .upstreams
+                .contains_key("bad-scope-svc")
+        );
+
+        // Global item referencing existing project case-insensitively + batch-created project succeeds.
+        let ok_batch = json!({
+            "items": [
+                {
+                    "scope": "global",
+                    "name": "multi-scope-svc",
+                    "definition": {
+                        "transport": "http",
+                        "url": "http://127.0.0.1:19841/mcp",
+                        "enabled": false,
+                        "projectScope": { "mode": "selected", "projects": ["ALPHA", "beta"] }
+                    }
+                },
+                {
+                    "scope": "Beta",
+                    "projectRoot": "D:/Work/beta",
+                    "name": "beta-svc",
+                    "definition": {
+                        "transport": "http",
+                        "url": "http://127.0.0.1:19842/mcp",
+                        "enabled": false
+                    }
+                }
+            ]
+        });
+        let resp_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/import/apply")
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&ok_batch).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_ok.status(), StatusCode::OK);
+        let snap_after = state.current_snapshot();
+        assert_eq!(
+            snap_after.global.data.upstreams["multi-scope-svc"]
+                .project_scope
+                .projects,
+            vec!["alpha".to_string(), "Beta".to_string()]
         );
 
         state.shutdown_ct.cancel();

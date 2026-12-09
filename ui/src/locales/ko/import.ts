@@ -30,9 +30,10 @@ export const koImport: ImportMessages = {
 
   'import.filter.clientTabsAria': '출처 클라이언트로 필터링',
   'import.filter.allCount': '전체 ({count})',
-  'import.filter.unhitOne': '외 {count}개 클라이언트 미감지',
-  'import.filter.unhitOther': '외 {count}개 클라이언트 미감지',
-  'import.filter.unhitTipAria': '미감지 클라이언트 목록',
+  'import.filter.unhitOne': '외 {count}개 클라이언트 가져올 항목 없음',
+  'import.filter.unhitOther': '외 {count}개 클라이언트 가져올 항목 없음',
+  'import.filter.unhitTipAria': '가져올 항목이 없는 클라이언트 목록',
+  'import.filter.unhitTip': '외부 MCP가 설정되지 않았거나 Zevan에만 연결됨: {clients}',
   'import.filter.listSep': ', ',
   'import.filter.mergedDupsOne': '· 중복 {count}건 병합됨',
   'import.filter.mergedDupsOther': '· 중복 {count}건 병합됨',

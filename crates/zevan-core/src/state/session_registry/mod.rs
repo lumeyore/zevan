@@ -20,8 +20,8 @@ use serde::Serialize;
 
 use crate::{
     api::dto::GatewayEvent,
-    config::ConfigSnapshot,
-    naming::{SessionView, build_session_view_for_context},
+    config::{ConfigSnapshot, ToolsModeOverride},
+    naming::{SessionView, build_session_view_with_options},
     store::ZevanStore,
     upstream::InstanceInfoDto,
 };
@@ -104,12 +104,14 @@ pub(crate) fn notify_tool_list_changed(peers: Vec<Peer<RoleServer>>, sinks: Vec<
 }
 
 /// Shared client routing context for sessions and gateway streams.
+#[derive(Clone)]
 pub(crate) struct SessionContext {
     pub project: Option<String>,
     pub auto_mode: bool,
     pub agent: String,
     pub token_name: Option<String>,
     pub client_kind: Option<String>,
+    pub tools_override: ToolsModeOverride,
 }
 
 impl SessionContext {
@@ -127,7 +129,13 @@ impl SessionContext {
             agent,
             token_name,
             client_kind,
+            tools_override: ToolsModeOverride::Auto,
         }
+    }
+
+    pub(crate) fn with_tools_override(mut self, tools_override: ToolsModeOverride) -> Self {
+        self.tools_override = tools_override;
+        self
     }
 }
 
@@ -189,7 +197,7 @@ impl SessionRegistry {
         &self,
         snap: &ConfigSnapshot,
         store: &ZevanStore,
-        ctx: SessionContext,
+        mut ctx: SessionContext,
         session_id: Option<&str>,
     ) -> HttpRequestTrackOutcome {
         if let Some(ref pid) = ctx.project
@@ -218,34 +226,32 @@ impl SessionRegistry {
             return HttpRequestTrackOutcome::default();
         }
         let probe_project = ctx.project.clone();
-        let (vp, va, vt, vk, vauto) = (
-            ctx.project.clone(),
-            ctx.agent.clone(),
-            ctx.token_name.clone(),
-            ctx.client_kind.clone(),
-            ctx.auto_mode,
-        );
+        if ctx.auto_mode
+            && ctx.project.is_none()
+            && let Some((_, Some(active_proj), _, _)) =
+                self.find_active_auto_session(&canonical_name)
+        {
+            ctx.project = Some(active_proj);
+        }
+        let view_ctx = ctx.clone();
         let outcome = self.touch_or_register_inline_session_with_store(
             store,
-            SessionRegistration {
-                id: String::new(),
-                ctx,
-                client_name: String::new(),
-                client_version: String::new(),
-            },
+            SessionRegistration::new(String::new(), ctx, String::new(), String::new()),
             || {
                 let visibility_agent = snap.config.data.resolve_client_visibility_id(
-                    vk.as_deref(),
+                    view_ctx.client_kind.as_deref(),
                     None,
-                    vt.as_deref(),
-                    Some(va.as_str()),
+                    view_ctx.token_name.as_deref(),
+                    Some(view_ctx.agent.as_str()),
                 );
-                Arc::new(build_session_view_for_context(
+                Arc::new(build_session_view_with_options(
                     snap,
                     store,
-                    vp.as_deref(),
+                    view_ctx.project.as_deref(),
                     &visibility_agent,
-                    vauto,
+                    view_ctx.auto_mode,
+                    view_ctx.tools_override,
+                    None,
                 ))
             },
         );
@@ -386,6 +392,7 @@ impl SessionRegistry {
             agent,
             token_name,
             client_kind,
+            tools_override: _,
         } = ctx;
         let now_ts = Utc::now().timestamp();
         let canonical_name = canonical_client_identity(token_name.as_deref(), &agent).to_string();
@@ -485,45 +492,40 @@ impl SessionRegistry {
         }
     }
 
-    /// Computes global and per-project online connection counts.
     pub(crate) fn count_online_summary(&self) -> (usize, HashMap<String, usize>) {
         let (mut total, mut by_project, covered) = self.count_sessions_online_summary();
         self.accumulate_uncovered_streams(&covered, &mut total, &mut by_project);
         (total, by_project)
     }
 
-    /// Lists active sessions and uncovered standalone gateway streams for a project.
     pub(crate) fn list_project_online_sessions(
         &self,
         project_id: &str,
         instances: &[InstanceInfoDto],
     ) -> Vec<ActiveSessionDto> {
-        let (mut active_sessions, covered) =
+        let (mut active, covered) =
             self.collect_project_sessions_with_covered(project_id, instances);
-        self.append_uncovered_project_streams(project_id, &covered, &mut active_sessions);
-        active_sessions.sort_by_key(|a| std::cmp::Reverse(a.started_at));
-        active_sessions
+        self.append_uncovered_project_streams(project_id, &covered, &mut active);
+        active.sort_by_key(|a| std::cmp::Reverse(a.started_at));
+        active
     }
 
-    /// Collects the set of currently active project IDs.
     pub(crate) fn active_project_ids(&self, session_idle_minutes: u64) -> HashSet<String> {
         let mut active = self.active_session_project_ids(session_idle_minutes);
         self.collect_stream_project_ids(&mut active);
         active
     }
 
-    /// Scans for expired sessions and collects an online connection snapshot for maintenance.
     pub(crate) fn collect_maintenance_snapshot(
         &self,
         session_idle_minutes: u64,
     ) -> (Vec<(String, &'static str)>, usize, HashMap<String, usize>) {
-        let (expired, mut total_online, mut by_project) =
+        let (expired, mut total, mut by_proj) =
             self.scan_sessions_for_maintenance(session_idle_minutes);
-        self.accumulate_all_streams(&mut total_online, &mut by_project);
-        (expired, total_online, by_project)
+        self.accumulate_all_streams(&mut total, &mut by_proj);
+        (expired, total, by_proj)
     }
 
-    /// Switches the active project binding for an auto-routing session and its streams.
     pub(crate) fn set_auto_session_project(
         &self,
         params: AutoProjectSwitchParams<'_>,
@@ -531,17 +533,14 @@ impl SessionRegistry {
         view::set_auto_session_project(self, params)
     }
 
-    /// Migrates project IDs across sessions, streams, and recent activity when a project is renamed.
     pub(crate) fn migrate_renamed_project(&self, old_id: &str, new_id: &str) {
         view::migrate_renamed_project(self, old_id, new_id);
     }
 
-    /// Counts active sessions currently holding pending tool updates under freeze mode.
     pub(crate) fn count_frozen_pending_sessions(&self) -> usize {
         reconcile::count_frozen_pending_sessions(self)
     }
 
-    /// Runs three-phase recomputation of all active session views and returns notify handles and events.
     pub(crate) async fn recompute_views(
         &self,
         snap_fn: impl Fn() -> Arc<ConfigSnapshot>,

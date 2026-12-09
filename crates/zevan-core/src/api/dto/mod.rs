@@ -1,6 +1,7 @@
 //! Shared, overview, and call audit response DTOs plus TypeScript contract exports.
 
 mod config;
+mod store;
 mod upstreams;
 
 use indexmap::IndexMap;
@@ -9,16 +10,15 @@ use serde::Serialize;
 use ts_rs::TS;
 
 use crate::{
-    config::{SleepPolicy, TransportKind},
+    config::{ProjectScope, SleepPolicy, TransportKind},
     i18n::{ResolvedLanguage, UiLanguage},
     managed::{LifecycleState, ServiceLifecycleSnapshot},
     state::ActiveSessionDto,
-    store::{
-        CallDetailRecord, CallRecord, CallStatusCounts, CountPair, RejectedSummary, SessionRecord,
-    },
+    store::{CallDetailRecord, CallRecord},
 };
 
 pub(super) use config::*;
+pub(super) use store::*;
 pub(super) use upstreams::*;
 
 /// Generic success response.
@@ -209,6 +209,7 @@ pub(super) struct OverviewServerItem {
     pub enabled: bool,
     pub managed: bool,
     pub sleep_policy: SleepPolicy,
+    pub project_scope: ProjectScope,
     pub tool_count: usize,
     pub estimated_tokens: usize,
     pub last_tool: Option<String>,
@@ -287,7 +288,7 @@ pub(super) struct FailedInstanceItem {
 pub(super) struct OverviewPending {
     pub unprobed_upstreams: Vec<UnprobedUpstreamItem>,
     pub failed_instances: Vec<FailedInstanceItem>,
-    pub unregistered_projects: Vec<RejectedSummary>,
+    pub unregistered_projects: Vec<RejectedSummaryDto>,
     pub unmapped_client_infos: Vec<String>,
     pub reload_errors: Vec<String>,
     pub compatibility_notices: Vec<String>,
@@ -316,8 +317,8 @@ pub(super) struct OverviewResponse {
     pub projects: Vec<ProjectOverviewItem>,
     pub online_sessions: usize,
     pub running_instances: usize,
-    pub calls_today: CountPair,
-    pub calls_last_7_days: CountPair,
+    pub calls_today: CountPairDto,
+    pub calls_last_7_days: CountPairDto,
     pub pending: OverviewPending,
 }
 
@@ -348,7 +349,7 @@ pub(super) struct RuntimeMemoryResponse {
 #[serde(rename_all = "camelCase")]
 pub(super) struct SessionsListResponse {
     pub online: Vec<ActiveSessionDto>,
-    pub recent: Vec<SessionRecord>,
+    pub recent: Vec<SessionRecordDto>,
 }
 
 /// Response for manually syncing tool lists of frozen sessions.
@@ -464,7 +465,7 @@ pub(super) struct CallListResponse {
     pub page: usize,
     pub page_size: usize,
     pub total_pages: usize,
-    pub status_counts: CallStatusCounts,
+    pub status_counts: CallStatusCountsDto,
 }
 
 /// Response for clearing call audit logs.
@@ -677,13 +678,14 @@ mod tests {
             calls::ClearRejectedPayload,
             clients::ApplyClientPayload,
             overrides::{PreviewToolOverridePayload, UpsertToolOverridePayload},
-            projects::{CreateProjectPayload, UpdateProjectPayload},
+            projects::{CreateProjectPayload, UpdateProjectPayload, UpdateProjectServicesPayload},
             settings::{RotateTokenPayload, UpdateAutostartPayload, UpdateSettingsPayload},
             tokens::{CreateEntryTokenPayload, UpdateEntryTokenPayload},
             upstreams::{
                 CallUpstreamToolAdminPayload, ManagedPreflightPayload, RecheckOfflineParams,
-                TestUpstreamPayload, UpsertUpstreamPayload,
+                UpsertUpstreamPayload,
             },
+            upstreams_lifecycle::TestUpstreamPayload,
         },
         backup::{BackupActionPayload, BackupBundle, BackupImportResponse, BackupPreviewResponse},
         client_setup::SnapshotContentView,
@@ -796,6 +798,7 @@ mod tests {
         ProjectsListResponse::export_all(&cfg).unwrap();
         ProjectMutationResponse::export_all(&cfg).unwrap();
         ProjectDetail::export_all(&cfg).unwrap();
+        UpdateProjectServicesResponse::export_all(&cfg).unwrap();
         ViewPreview::export_all(&cfg).unwrap();
         TokensResponse::export_all(&cfg).unwrap();
         CreateEntryTokenResponse::export_all(&cfg).unwrap();
@@ -828,6 +831,7 @@ mod tests {
         UpsertToolOverridePayload::export_all(&cfg).unwrap();
         CreateProjectPayload::export_all(&cfg).unwrap();
         UpdateProjectPayload::export_all(&cfg).unwrap();
+        UpdateProjectServicesPayload::export_all(&cfg).unwrap();
         UpdateAutostartPayload::export_all(&cfg).unwrap();
         UpdateSettingsPayload::export_all(&cfg).unwrap();
         RotateTokenPayload::export_all(&cfg).unwrap();
@@ -865,5 +869,114 @@ mod tests {
         assert!(!UpstreamStatus::Standby.is_offline());
         assert!(!UpstreamStatus::Unprobed.is_offline());
         assert!(!UpstreamStatus::Disabled.is_offline());
+    }
+
+    #[test]
+    fn gateway_event_names_match_serialized_type_tags() {
+        let samples = [
+            GatewayEvent::SessionConnected {
+                session_id: "s1".into(),
+                client_id: "c1".into(),
+                client_name: "demo".into(),
+                token_id: None,
+                project_id: None,
+                ts: 1,
+            },
+            GatewayEvent::SessionDisconnected {
+                session_id: "s1".into(),
+                client_id: "c1".into(),
+                client_name: "demo".into(),
+                token_id: None,
+                project_id: None,
+                reason: "closed".into(),
+                ts: 2,
+            },
+            GatewayEvent::CallStarted {
+                call_id: "call-1".into(),
+                client_id: "c1".into(),
+                client_name: "demo".into(),
+                token_id: None,
+                server_id: "global:demo".into(),
+                tool_name: "ping".into(),
+                project_id: None,
+                ts: 3,
+            },
+            GatewayEvent::CallFinished {
+                call_id: "call-1".into(),
+                client_id: "c1".into(),
+                client_name: "demo".into(),
+                server_id: "global:demo".into(),
+                tool_name: "ping".into(),
+                ok: true,
+                duration_ms: 5,
+                ts: 4,
+            },
+            GatewayEvent::CallBlocked {
+                client_id: "c1".into(),
+                client_name: "demo".into(),
+                token_id: None,
+                server_id: None,
+                tool_name: "ping".into(),
+                reason: "denied".into(),
+                ts: 5,
+            },
+            GatewayEvent::UpstreamStatusChanged {
+                scope: "global".into(),
+                name: "demo".into(),
+                status: UpstreamStatus::Ready,
+                ts: 6,
+            },
+            GatewayEvent::UpstreamWaking {
+                scope: "global".into(),
+                name: "demo".into(),
+                ts: 7,
+            },
+            GatewayEvent::ToolOverridesChanged {
+                service_id: "global:demo".into(),
+                original_tool_name: "ping".into(),
+                ts: 8,
+            },
+            GatewayEvent::SessionsSyncChanged {
+                frozen_pending_sessions: 1,
+                ts: 9,
+            },
+            GatewayEvent::LocaleChanged {
+                language: UiLanguage::En,
+                resolved_language: ResolvedLanguage::En,
+                ts: 10,
+            },
+            GatewayEvent::ResyncRequired { skipped: 3 },
+        ];
+
+        let mut names = BTreeSet::new();
+        for ev in &samples {
+            // Exhaustive match forces adding any new GatewayEvent variant to this contract test.
+            let variant_idx = match ev {
+                GatewayEvent::SessionConnected { .. } => 0,
+                GatewayEvent::SessionDisconnected { .. } => 1,
+                GatewayEvent::CallStarted { .. } => 2,
+                GatewayEvent::CallFinished { .. } => 3,
+                GatewayEvent::CallBlocked { .. } => 4,
+                GatewayEvent::UpstreamStatusChanged { .. } => 5,
+                GatewayEvent::UpstreamWaking { .. } => 6,
+                GatewayEvent::ToolOverridesChanged { .. } => 7,
+                GatewayEvent::SessionsSyncChanged { .. } => 8,
+                GatewayEvent::LocaleChanged { .. } => 9,
+                GatewayEvent::ResyncRequired { .. } => 10,
+            };
+            let json = serde_json::to_value(ev).expect("serialize GatewayEvent");
+            let tag = json.get("type").and_then(serde_json::Value::as_str);
+            assert_eq!(
+                tag,
+                Some(ev.event_name()),
+                "variant #{variant_idx} SSE event_name must match serde type tag"
+            );
+            assert!(
+                names.insert(ev.event_name()),
+                "duplicate GatewayEvent::event_name: {}",
+                ev.event_name()
+            );
+        }
+        assert_eq!(names.len(), samples.len());
     }
 }

@@ -250,6 +250,34 @@ describe('ProjectToolsTab override, playground and schema parity', () => {
         },
         disabledTools: [],
       },
+      services: [
+        {
+          name: 'docs',
+          title: 'Docs MCP',
+          description: null,
+          icon: null,
+          transport: 'stdio',
+          enabled: true,
+          projectScope: { mode: 'selected', projects: ['alpha'] },
+          exposedTools: 1,
+          totalTools: 1,
+          status: 'ready',
+          health: 'ready',
+        },
+        {
+          name: 'legacy',
+          title: 'Legacy',
+          description: null,
+          icon: null,
+          transport: 'http',
+          enabled: false,
+          projectScope: { mode: 'selected', projects: ['alpha'] },
+          exposedTools: 0,
+          totalTools: 1,
+          status: 'disabled',
+          health: 'disabled',
+        },
+      ],
       onlineSessions: [],
       recentCall: null,
       callStats7d: [],
@@ -333,77 +361,80 @@ describe('ProjectToolsTab override, playground and schema parity', () => {
     dom.doc.body.appendChild(host);
     const root = createRoot(host as unknown as Element);
 
-    await act(async () => {
-      root.render(
-        createElement(
-          Provider,
-          { delay: 0 },
-          createElement(ProjectDetailSection, {
-            projectId: 'alpha',
-            onBack: () => {},
-            onRenamed: () => {},
-            refreshTrigger: 0,
-            onSubscribeGatewayEvent: () => () => {},
-          }),
-        ),
+    try {
+      await act(async () => {
+        root.render(
+          createElement(
+            Provider,
+            { delay: 0 },
+            createElement(ProjectDetailSection, {
+              projectId: 'alpha',
+              onBack: () => {},
+              onRenamed: () => {},
+              refreshTrigger: 0,
+              onSubscribeGatewayEvent: () => () => {},
+            }),
+          ),
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const toolsTab = host.findFirst(
+        (el) => el.getAttribute('role') === 'tab' && el.textContent.includes('暴露工具'),
       );
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+      await act(async () => {
+        toolsTab?.click();
+        await Promise.resolve();
+      });
 
-    const toolsTab = host.findFirst(
-      (el) => el.getAttribute('role') === 'tab' && el.textContent.includes('暴露工具'),
-    );
-    await act(async () => {
-      toolsTab?.click();
-      await Promise.resolve();
-    });
+      // Test button stays disabled for disabled services
+      const testButtons = host.findAll(
+        (el) => el.tagName === 'BUTTON' && el.textContent.trim() === '测试',
+      );
+      expect(testButtons).toHaveLength(2);
+      expect(testButtons[0].disabled).toBe(false);
+      expect(testButtons[1].disabled).toBe(true);
 
-    // Test button stays disabled for disabled services
-    const testButtons = host.findAll(
-      (el) => el.tagName === 'BUTTON' && el.textContent.trim() === '测试',
-    );
-    expect(testButtons).toHaveLength(2);
-    expect(testButtons[0].disabled).toBe(false);
-    expect(testButtons[1].disabled).toBe(true);
+      // Clicking customize opens ToolOverrideDialog and fetches matching scope/upstream overrides
+      const overrideBtn = host.findFirst(
+        (el) => el.tagName === 'BUTTON' && el.textContent.trim() === '自定义',
+      );
+      await act(async () => {
+        overrideBtn?.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(fetchOverridesSpy).toHaveBeenCalledWith('alpha', 'docs', 'write_page');
+      expect(host.textContent).toContain('自定义工具');
+      expect(host.textContent).toContain('docs__write_page');
 
-    // Clicking customize opens ToolOverrideDialog and fetches matching scope/upstream overrides
-    const overrideBtn = host.findFirst(
-      (el) => el.tagName === 'BUTTON' && el.textContent.trim() === '自定义',
-    );
-    await act(async () => {
-      overrideBtn?.click();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(fetchOverridesSpy).toHaveBeenCalledWith('alpha', 'docs', 'write_page');
-    expect(host.textContent).toContain('自定义工具');
-    expect(host.textContent).toContain('docs__write_page');
+      // Clicking test opens non-blocking ToolPlaygroundCard bottom-right with required args prefilled
+      await act(async () => {
+        testButtons[0].click();
+        await Promise.resolve();
+      });
+      expect(host.textContent).toContain('单工具试运行');
+      const playgroundInput = host.findFirst(
+        (el) => el.tagName === 'TEXTAREA' && el.getAttribute('aria-label') === '试运行入参 JSON',
+      );
+      expect(playgroundInput?.value).toContain('"path"');
 
-    // Clicking test opens non-blocking ToolPlaygroundCard bottom-right with required args prefilled
-    await act(async () => {
-      testButtons[0].click();
-      await Promise.resolve();
-    });
-    expect(host.textContent).toContain('单工具试运行');
-    const playgroundInput = host.findFirst(
-      (el) => el.tagName === 'TEXTAREA' && el.getAttribute('aria-label') === '试运行入参 JSON',
-    );
-    expect(playgroundInput?.value).toContain('"path"');
-
-    // Leaving exposed tools tab clears playground and override dialog state automatically
-    const servicesTab = host.findFirst(
-      (el) => el.getAttribute('role') === 'tab' && el.textContent.includes('专属服务'),
-    );
-    await act(async () => {
-      servicesTab?.click();
-      await Promise.resolve();
-    });
-    expect(host.textContent).not.toContain('单工具试运行');
-
-    await act(async () => {
-      root.unmount();
-    });
+      // Leaving exposed tools tab clears playground and override dialog state automatically
+      const servicesTab = host.findFirst(
+        (el) => el.getAttribute('role') === 'tab' && el.textContent.includes('项目服务'),
+      );
+      expect(servicesTab).not.toBeNull();
+      await act(async () => {
+        servicesTab?.click();
+        await Promise.resolve();
+      });
+      expect(host.textContent).not.toContain('单工具试运行');
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+    }
   });
 
   it('re-translates exclusiveSummary and isolated access snippet immediately on locale switch', async () => {
@@ -423,6 +454,21 @@ describe('ProjectToolsTab override, playground and schema parity', () => {
         },
         disabledTools: [],
       },
+      services: [
+        {
+          name: 'docs',
+          title: null,
+          description: null,
+          icon: null,
+          transport: 'http',
+          enabled: true,
+          projectScope: { mode: 'selected', projects: ['alpha'] },
+          exposedTools: 2,
+          totalTools: 2,
+          status: 'ready',
+          health: 'ready',
+        },
+      ],
       onlineSessions: [],
       recentCall: null,
       callStats7d: [],

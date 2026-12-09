@@ -4,6 +4,7 @@ export const zhTwCommon: CommonMessages = {
   'app.windowTitle': 'Zevan · 本機 MCP 閘道',
 
   'common.global': '全域',
+  'common.unbound': '未關聯',
   'common.close': '關閉',
   'common.closeDialog': '關閉對話框',
   'common.cancel': '取消',
@@ -31,7 +32,7 @@ export const zhTwCommon: CommonMessages = {
   'nav.projectsWithId': '專案管理 · {projectId}',
   'nav.projectsTooltipAria': '專案管理用途說明',
   'nav.projectsTooltip':
-    '依目錄隔離專案專屬 MCP；預設 /gateway 自動路由，?project=<id> 強制隔離載入。',
+    '依目錄管理專案關聯的 MCP 服務；預設 /gateway 自動路由，?project=<id> 強制隔離載入。',
   'nav.upstreamAlertTip': '{count} 項離線或異常',
   'nav.quickJump': '快速跳轉 ({shortcut})',
   'nav.quickJumpAria': '快速跳轉',
@@ -78,8 +79,6 @@ export const zhTwCommon: CommonMessages = {
   'shell.dirtyNav.confirm': '捨棄並離開',
   'shell.dirtyNav.cancel': '留在目前頁面',
 
-  'palette.placeholder': '搜尋頁面、MCP 服務、專案或快速操作…',
-  'palette.empty': '找不到相符的命令或資源',
   'palette.group.nav': '檢視導覽',
   'palette.group.projects': '專案直達',
   'palette.group.upstreams': 'MCP 服務',
@@ -87,8 +86,8 @@ export const zhTwCommon: CommonMessages = {
   'palette.group.theme': '外觀主題',
   'palette.group.language': '介面語言',
   'palette.navPrefix': '前往：{title}',
-  'palette.projectExclusiveOne': '{count} 個專屬服務',
-  'palette.projectExclusiveOther': '{count} 個專屬服務',
+  'palette.projectExclusiveOne': '{count} 項服務',
+  'palette.projectExclusiveOther': '{count} 項服務',
   'palette.upstreamToolsOne': '{count} 個工具 · {tokens}',
   'palette.upstreamToolsOther': '{count} 個工具 · {tokens}',
   'palette.action.recheckOffline': '重新檢查離線服務',

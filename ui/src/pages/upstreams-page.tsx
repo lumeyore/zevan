@@ -1,38 +1,33 @@
-import { CheckCircle, Lightning, PencilSimple, Plus, WarningCircle } from '@phosphor-icons/react';
+import { Plus } from '@phosphor-icons/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ConfirmDialog } from '@/components/confirm-dialog';
-import { DesktopSwitch } from '@/components/desktop-switch';
-import { InfoTooltip } from '@/components/info-tooltip';
-import { type ButtonState, StatefulButton } from '@/components/motion/button/stateful';
+import type { ButtonState } from '@/components/motion/button/stateful';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/motion/tabs';
 import { ServiceLogsPanel } from '@/components/service-logs-panel';
 import { ToolOverrideDialog } from '@/components/tool-override-dialog';
 import { ToolPlaygroundCard } from '@/components/tool-playground-dialog';
 import { Button } from '@/components/ui/button';
+import { UpstreamDetailHeader } from '@/components/upstream-detail-header';
+import { IconPickerDialog, resolveUpstreamIconMeta } from '@/components/upstream-icon';
 import {
-  IconPickerDialog,
-  resolveUpstreamIconMeta,
-  UpstreamIconButton,
-} from '@/components/upstream-icon';
-import {
+  UpstreamConnectionBanner,
   UpstreamEndpointRuntimeBar,
   UpstreamInstancesList,
 } from '@/components/upstream-runtime-panel';
 import { type UpstreamSavedContext, UpstreamSheet } from '@/components/upstream-sheet';
 import { UpstreamSidebarList } from '@/components/upstream-sidebar-list';
-import { UpstreamStatusBadge } from '@/components/upstream-status-badge';
 import {
   resolveToolAnnotationBadges,
   type ToolAnnotationBadge,
   UpstreamToolsPanel,
 } from '@/components/upstream-tools-panel';
-import { UpstreamVisibilityPopover } from '@/components/upstream-visibility-editor';
 import {
   cleanOrphanedOverrides,
   fetchUpstreamDetail,
   listProjects,
   listServiceOverrides,
   listUpstreams,
+  type ProjectScope,
   type ProjectSummary,
   recheckOfflineUpstreams,
   restartUpstream,
@@ -52,31 +47,30 @@ import { isFreezeSessionToolsEnabled } from '@/lib/cache-protection';
 import {
   formatConnectionError,
   formatDuration,
-  formatDurationExactMs,
-  formatTime,
-  formatTokensK,
-  formatTokensTooltip,
   formatUpstreamEndpoint,
   getErrorMessage,
-  SERVICE_TOKEN_WARN_THRESHOLD,
 } from '@/lib/format';
 import { useI18n } from '@/lib/i18n';
 import { translate } from '@/lib/locale-store';
 import { readPageCache, writePageCache } from '@/lib/page-cache';
-import { resolveProjectTagStyle } from '@/lib/palette';
 import { useTheme } from '@/lib/theme';
 import { appToast, notifyRecheckOfflineResult, useCopyFeedback } from '@/lib/toast';
-import {
-  groupUpstreamsByScope,
-  type UpstreamScopeGroup,
-  type UpstreamScopeGroupMeta,
-} from '@/lib/upstream-groups';
+import { areToolMapsEqual, buildCheckedMapFromDetail, buildToolFilterRules } from '@/lib/tool-trim';
 import {
   aggregateRecheckOfflineResults,
-  resolveRuntimeStatusLabel,
+  filterUpstreamsList,
+  groupUpstreamsByScope,
+  matchesProjectScopeFilter,
+  resolveBlockingSidebarFilters,
   summarizeScopedOfflineUpstreams,
-  summarizeUpstreamHealthCounts,
-} from '@/lib/upstream-health';
+  summarizeSidebarScopeCounts,
+  toggleProjectFilterChip,
+  UNBOUND_FILTER_CHIP,
+  type UpstreamScopeGroup,
+  type UpstreamScopeGroupMeta,
+  type UpstreamSidebarTab,
+} from '@/lib/upstream-groups';
+import { resolveRuntimeStatusLabel, summarizeUpstreamHealthCounts } from '@/lib/upstream-health';
 import { cn } from '@/lib/utils';
 
 const TOOL_SAVE_DEBOUNCE_MS = 300;
@@ -106,61 +100,6 @@ interface LatestUpstreamMeta {
   revision: string;
   definition: UpstreamDef;
   serverCheckedMap: Record<string, boolean>;
-}
-
-/**
- * Match tool name `*` wildcard patterns aligned with `naming::wildcard_match`
- */
-function wildcardMatch(pattern: string, text: string): boolean {
-  if (pattern === '*') return true;
-  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
-  return new RegExp(`^${escaped}$`).test(text);
-}
-
-/**
- * Build backend `tools.allow` and `tools.deny` filter rules from tool enablement map
- * - All enabled: emit empty `allow` and `deny` to preserve default allow-all
- * - All disabled: set `deny` to `['*']` instead of falling back to expose-all
- * - Partial enablement: populate `allow` and strip matching entries from `deny`
- */
-function buildToolFilterRules(
-  allToolNames: string[],
-  checkedMap: Record<string, boolean>,
-  existingDeny: string[] = [],
-): { allow: string[]; deny: string[] } {
-  const allowedList = allToolNames.filter((toolName) => Boolean(checkedMap[toolName]));
-  if (allToolNames.length === 0) {
-    return { allow: [], deny: existingDeny };
-  }
-  if (allowedList.length === 0) {
-    return { allow: [], deny: ['*'] };
-  }
-  if (allowedList.length === allToolNames.length) {
-    return { allow: [], deny: [] };
-  }
-  const filteredDeny = existingDeny.filter(
-    (pat) => !allowedList.some((toolName) => wildcardMatch(pat, toolName)),
-  );
-  return { allow: allowedList, deny: filteredDeny };
-}
-
-function areToolMapsEqual(
-  allToolNames: string[],
-  a: Record<string, boolean>,
-  b: Record<string, boolean>,
-): boolean {
-  for (const name of allToolNames) {
-    if (Boolean(a[name]) !== Boolean(b[name])) return false;
-  }
-  return true;
-}
-
-function buildCheckedMapFromDetail(detail: UpstreamDetail): Record<string, boolean> {
-  const map: Record<string, boolean> = {};
-  for (const t of detail.tools || []) {
-    map[t.originalName] = t.allowed;
-  }
-  return map;
 }
 
 interface UpstreamDetailCache {
@@ -231,11 +170,13 @@ export function UpstreamsPage({
   const [projectItems, setProjectItems] = useState<
     Array<Pick<ProjectSummary, 'id' | 'name' | 'color'>>
   >(() => sharedProjects ?? cachedList?.projects ?? []);
-  const [scopeFilter, setScopeFilter] = useState<string>('all');
+  const [scopeTab, setScopeTab] = useState<UpstreamSidebarTab>('all');
+  const [selectedProjectChips, setSelectedProjectChips] = useState<string[]>([]);
   const [managedFilter, setManagedFilter] = useState<'all' | 'managed' | 'unmanaged'>('all');
   const [query, setQuery] = useState('');
 
   const [selectedKey, setSelectedKey] = useState<string | null>(() => initialKey);
+  const [selectedRowKey, setSelectedRowKey] = useState<string | null>(null);
   const [selectedDetail, setSelectedDetail] = useState<UpstreamDetail | null>(
     () => initialDetailEntry?.detail ?? null,
   );
@@ -281,6 +222,7 @@ export function UpstreamsPage({
   const selectedKeyRef = useRef<string | null>(initialKey);
   const recheckingOfflineRef = useRef(false);
   const togglingEnabledRef = useRef(false);
+  const savingProjectScopeRef = useRef(false);
   const savingVisibilityRef = useRef(false);
   const savingIconRef = useRef(false);
   const lifecycleBusyKeysRef = useRef<Set<string>>(new Set());
@@ -305,6 +247,16 @@ export function UpstreamsPage({
   onChangedRef.current = onChanged;
   const onClearFocusRef = useRef(onClearFocus);
   onClearFocusRef.current = onClearFocus;
+  const sidebarFiltersRef = useRef({
+    scopeTab,
+    selectedProjectChips,
+    managedFilter,
+    query,
+    projectMetaMap: new Map<string, UpstreamScopeGroupMeta>() as ReadonlyMap<
+      string,
+      UpstreamScopeGroupMeta
+    >,
+  });
 
   const clearAutoProbeTimers = useCallback(() => {
     for (const timer of autoProbeTimersRef.current) {
@@ -607,10 +559,25 @@ export function UpstreamsPage({
       if (!list) return;
       if (focusUpstream) {
         void flushPendingToolSave();
-        const k = `${focusUpstream.scope}/${focusUpstream.name}`;
+        const matched =
+          list.find((u) => u.scope === focusUpstream.scope && u.name === focusUpstream.name) ??
+          list.find((u) => u.name === focusUpstream.name);
+        const targetScope = matched?.scope ?? 'global';
+        const targetName = matched?.name ?? focusUpstream.name;
+        const k = `${targetScope}/${targetName}`;
+        if (matched) {
+          const reset = resolveBlockingSidebarFilters(matched, sidebarFiltersRef.current);
+          if (reset.resetScope) {
+            setScopeTab('all');
+            setSelectedProjectChips([]);
+          }
+          if (reset.resetManaged) setManagedFilter('all');
+          if (reset.resetQuery) setQuery('');
+        }
+        setSelectedRowKey(null);
         selectKey(k);
         setToolSyncState('idle');
-        void loadDetail(focusUpstream.scope, focusUpstream.name);
+        void loadDetail(targetScope, targetName);
         onClearFocusRef.current?.();
         return;
       }
@@ -641,50 +608,52 @@ export function UpstreamsPage({
     }
     return map;
   }, [projectItems]);
+  sidebarFiltersRef.current = {
+    scopeTab,
+    selectedProjectChips,
+    managedFilter,
+    query,
+    projectMetaMap,
+  };
 
-  const scopes = useMemo(() => {
-    const set = new Set<string>(['global']);
-    for (const p of projects) set.add(p);
-    for (const u of items) set.add(u.scope);
-    return Array.from(set);
-  }, [projects, items]);
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return items.filter((u) => {
-      if (scopeFilter === 'global' && u.scope !== 'global') return false;
-      if (scopeFilter === 'project' && u.scope === 'global') return false;
-      if (
-        scopeFilter !== 'all' &&
-        scopeFilter !== 'global' &&
-        scopeFilter !== 'project' &&
-        u.scope !== scopeFilter
-      ) {
-        return false;
-      }
-      const isManaged = Boolean(u.managed || u.definition.managed?.enabled);
-      if (managedFilter === 'managed' && !isManaged) return false;
-      if (managedFilter === 'unmanaged' && isManaged) return false;
-      if (!q) return true;
-      const endpoint = formatUpstreamEndpoint({
-        transport: u.transport,
-        command: u.definition.command,
-        args: u.definition.args,
-        url: u.definition.url,
-      });
-      return (
-        u.name.toLowerCase().includes(q) ||
-        (u.title || '').toLowerCase().includes(q) ||
-        (u.definition.description || u.description || '').toLowerCase().includes(q) ||
-        u.scope.toLowerCase().includes(q) ||
-        endpoint.toLowerCase().includes(q)
-      );
+  // Drop deleted project IDs from selected chip filters while keeping the unbound sentinel chip
+  useEffect(() => {
+    setSelectedProjectChips((prev) => {
+      if (prev.length === 0) return prev;
+      const validIds = new Set(projects);
+      const next = prev.filter((chip) => chip === UNBOUND_FILTER_CHIP || validIds.has(chip));
+      return next.length === prev.length ? prev : next;
     });
-  }, [items, scopeFilter, managedFilter, query]);
+  }, [projects]);
+
+  const filtered = useMemo(
+    () =>
+      filterUpstreamsList(items, {
+        scopeTab,
+        selectedProjectChips,
+        managedFilter,
+        query,
+        projectMetaMap,
+      }),
+    [items, scopeTab, selectedProjectChips, managedFilter, query, projectMetaMap],
+  );
 
   const groupedFiltered = useMemo(
-    () => groupUpstreamsByScope(filtered, scopeFilter, projectMetaMap, projects, locale),
-    [filtered, scopeFilter, projectMetaMap, projects, locale],
+    () =>
+      groupUpstreamsByScope(filtered, scopeTab, projectMetaMap, projects, locale, {
+        selectedProjectChips,
+        includeEmptyGroups: !query.trim() && managedFilter === 'all',
+      }),
+    [
+      filtered,
+      scopeTab,
+      projectMetaMap,
+      projects,
+      locale,
+      selectedProjectChips,
+      query,
+      managedFilter,
+    ],
   );
 
   const activeSummary = useMemo(() => {
@@ -718,20 +687,41 @@ export function UpstreamsPage({
   ]);
 
   const offlineScopeSummary = useMemo(
-    () => summarizeScopedOfflineUpstreams(items, scopeFilter),
-    [items, scopeFilter],
+    () => summarizeScopedOfflineUpstreams(items, scopeTab, selectedProjectChips),
+    [items, scopeTab, selectedProjectChips],
   );
   const healthSummary = useMemo(() => summarizeUpstreamHealthCounts(items), [items]);
 
   const handleRecheckOffline = async () => {
     const targetScopes = offlineScopeSummary.recheckScopes;
-    if (recheckingOfflineRef.current || recheckingOffline || targetScopes.length === 0) return;
+    const dedupedTargets = offlineScopeSummary.dedupedTargets;
+    if (
+      recheckingOfflineRef.current ||
+      recheckingOffline ||
+      (targetScopes.length === 0 && !dedupedTargets?.length)
+    ) {
+      return;
+    }
     recheckingOfflineRef.current = true;
     setRecheckingOffline(true);
     try {
       await flushPendingToolSave();
       if (!mountedRef.current) return;
-      const results = await Promise.all(targetScopes.map((sc) => recheckOfflineUpstreams(sc)));
+      const results = dedupedTargets?.length
+        ? await Promise.all(
+            dedupedTargets.map(async (target) => {
+              const res = await testUpstreamConnection({
+                scope: target.scope,
+                name: target.name,
+              });
+              return {
+                checked: 1,
+                recovered: res.ok ? 1 : 0,
+                stillFailed: res.ok ? 0 : 1,
+              };
+            }),
+          )
+        : await Promise.all(targetScopes.map((sc) => recheckOfflineUpstreams(sc)));
       if (!mountedRef.current) return;
       await refreshAfterMutation(selectedDetail?.scope, selectedDetail?.name);
       notifyRecheckOfflineResult(aggregateRecheckOfflineResults(results));
@@ -745,8 +735,9 @@ export function UpstreamsPage({
     }
   };
 
-  const handleSelectItem = (u: UpstreamSummary) => {
+  const handleSelectItem = (u: UpstreamSummary, groupKey: string) => {
     const k = `${u.scope}/${u.name}`;
+    setSelectedRowKey(`${groupKey}/${u.name}`);
     if (k !== selectedKey) {
       // Flush pending tool enablement edits for the previous upstream before switching
       void flushPendingToolSave();
@@ -899,6 +890,56 @@ export function UpstreamsPage({
       if (mountedRef.current) {
         setTogglingEnabled(false);
       }
+    }
+  };
+
+  // Reset active scope filter when a newly saved projectScope no longer matches it
+  const reconcileScopeFilterForSaved = (nextScope?: ProjectScope) => {
+    const { scopeTab: curTab, selectedProjectChips: curChips } = sidebarFiltersRef.current;
+    if (nextScope && !matchesProjectScopeFilter(nextScope, curTab, curChips)) {
+      setScopeTab('all');
+      setSelectedProjectChips([]);
+    }
+    setSelectedRowKey(null);
+  };
+
+  // Save project scope rules for the selected service
+  const handleSaveProjectScope = async (nextScope: ProjectScope): Promise<boolean> => {
+    if (!selectedDetail || savingProjectScopeRef.current) return false;
+    const snapshotDetail = selectedDetail;
+    const targetScope = snapshotDetail.scope;
+    const targetName = snapshotDetail.name;
+    const targetDisplayName = snapshotDetail.definition.title || targetName;
+    const key = `${targetScope}/${targetName}`;
+    savingProjectScopeRef.current = true;
+    try {
+      await flushPendingToolSave();
+      if (!mountedRef.current || selectedKeyRef.current !== key) return false;
+      const { res } = await commitUpstreamDefUpdate(snapshotDetail, (base) => ({
+        ...base,
+        projectScope: nextScope,
+      }));
+      if (!mountedRef.current) return false;
+      reconcileScopeFilterForSaved(nextScope);
+      const toastKey =
+        nextScope.mode === 'all'
+          ? 'upstreams.projectScope.savedGlobal'
+          : nextScope.mode === 'unassigned'
+            ? 'upstreams.projectScope.savedUnbound'
+            : 'upstreams.projectScope.savedProjects';
+      appToast.toolMutationSuccess(t(toastKey, { name: targetDisplayName }));
+      await refreshAfterMutation(targetScope, targetName);
+      if (res?.autoProbing) {
+        scheduleAutoProbeSync(targetScope, targetName);
+      }
+      return true;
+    } catch (err: unknown) {
+      if (mountedRef.current) {
+        appToast.error(t('upstreamsForm.actions.saveFailedToast'), getErrorMessage(err));
+      }
+      return false;
+    } finally {
+      savingProjectScopeRef.current = false;
     }
   };
 
@@ -1241,24 +1282,17 @@ export function UpstreamsPage({
     ? (lifecycleBusyMap[`${selectedDetail.scope}::${selectedDetail.name}`] ?? null)
     : null;
 
-  const managedUpstreamCount = useMemo(
-    () => items.filter((u) => Boolean(u.managed || u.definition.managed?.enabled)).length,
-    [items],
-  );
-
+  const scopeCounts = useMemo(() => summarizeSidebarScopeCounts(items), [items]);
   const maskedEndpoint = selectedDetail
     ? formatUpstreamEndpoint(selectedDetail.redactedDefinition)
     : '';
   const plainEndpoint = selectedDetail ? formatUpstreamEndpoint(selectedDetail.definition) : '';
-  const isProjectScopeActive =
-    scopeFilter === 'project' || (scopeFilter !== 'all' && scopeFilter !== 'global');
-  const projectUpstreamCount = useMemo(
-    () => items.filter((u) => u.scope !== 'global').length,
-    [items],
-  );
-  const globalUpstreamCount = items.length - projectUpstreamCount;
-
-  const projectScopes = useMemo(() => scopes.filter((sc) => sc !== 'global'), [scopes]);
+  const defaultDrawerProjectId =
+    scopeTab === 'project' &&
+    selectedProjectChips.length === 1 &&
+    selectedProjectChips[0] !== UNBOUND_FILTER_CHIP
+      ? selectedProjectChips[0]
+      : undefined;
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
@@ -1298,21 +1332,40 @@ export function UpstreamsPage({
             filtered={filtered}
             groupedFiltered={groupedFiltered}
             activeSummary={activeSummary}
-            projectScopes={projectScopes}
-            projectMetaMap={projectMetaMap}
-            scopeFilter={scopeFilter}
-            isProjectScopeActive={isProjectScopeActive}
+            selectedRowKey={selectedRowKey}
+            projects={projectItems}
+            scopeTab={scopeTab}
+            selectedProjectChips={selectedProjectChips}
             managedFilter={managedFilter}
-            managedUpstreamCount={managedUpstreamCount}
-            globalUpstreamCount={globalUpstreamCount}
-            projectUpstreamCount={projectUpstreamCount}
+            managedUpstreamCount={scopeCounts.managedCount}
+            globalUpstreamCount={scopeCounts.globalCount}
+            projectUpstreamCount={scopeCounts.projectCount}
+            unboundUpstreamCount={scopeCounts.unboundCount}
             query={query}
             offlineScopeSummary={offlineScopeSummary}
             recheckingOffline={recheckingOffline}
             healthSummary={healthSummary}
-            onScopeFilterChange={setScopeFilter}
+            onScopeTabChange={(next) => {
+              setScopeTab(next);
+              setSelectedRowKey(null);
+            }}
+            onToggleProjectChip={(chip) => {
+              setSelectedProjectChips((prev) => toggleProjectFilterChip(prev, chip));
+              setSelectedRowKey(null);
+            }}
+            onClearProjectChips={() => {
+              setSelectedProjectChips([]);
+              setSelectedRowKey(null);
+            }}
             onManagedFilterChange={setManagedFilter}
             onQueryChange={setQuery}
+            onResetFilters={() => {
+              setScopeTab('all');
+              setSelectedProjectChips([]);
+              setManagedFilter('all');
+              setQuery('');
+              setSelectedRowKey(null);
+            }}
             onAddService={() => {
               setEditingDetail(null);
               setSheetOpen(true);
@@ -1336,236 +1389,49 @@ export function UpstreamsPage({
                 </div>
               ) : selectedDetail ? (
                 <div className="@container flex min-w-0 flex-col gap-4">
-                  <div className="min-w-0 space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex min-w-0 items-center gap-3">
-                        <UpstreamIconButton
-                          icon={selectedDetail.definition.icon}
-                          size="lg"
-                          disabled={savingIcon}
-                          ariaLabel={t('upstreams.page.changeIconAria', {
-                            name: selectedDetail.name,
-                          })}
-                          onClick={() => setIconPickerOpen(true)}
-                        />
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h2 className="truncate text-[0.9375rem] font-semibold text-foreground">
-                              {selectedDetail.definition.title || selectedDetail.name}
-                            </h2>
-                            <UpstreamStatusBadge
-                              status={selectedDetail.status}
-                              transport={selectedDetail.definition.transport}
-                              managed={Boolean(selectedDetail.definition.managed?.enabled)}
-                              failure={selectedDetail.failure}
-                              side="bottom"
-                            />
-                          </div>
-                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                            <span className="inline-flex h-6 items-center rounded-[6px] border border-border bg-card px-2 font-mono text-[0.6875rem] font-medium text-ink-2">
-                              {selectedDetail.definition.transport.toUpperCase()}
-                            </span>
-                            {selectedDetail.scope === 'global' ? (
-                              <span className="inline-flex h-6 items-center rounded-[6px] border border-border bg-card px-2 text-[0.6875rem] font-medium text-ink-2">
-                                {t('common.global')}
-                              </span>
-                            ) : (
-                              (() => {
-                                const tagStyle = resolveProjectTagStyle(
-                                  projectMetaMap.get(selectedDetail.scope)?.color,
-                                  isDark,
-                                );
-                                const projLabel =
-                                  projectMetaMap.get(selectedDetail.scope)?.name ||
-                                  selectedDetail.scope;
-                                return (
-                                  <span
-                                    className="inline-flex h-6 items-center gap-1.5 rounded-[6px] border px-2 text-[0.6875rem] font-medium"
-                                    style={{
-                                      backgroundColor: tagStyle.backgroundColor,
-                                      borderColor: tagStyle.borderColor,
-                                      color: tagStyle.color,
-                                    }}
-                                  >
-                                    <span
-                                      className="size-1.5 shrink-0 rounded-full"
-                                      style={{ backgroundColor: tagStyle.hex }}
-                                    />
-                                    <span>{projLabel}</span>
-                                  </span>
-                                );
-                              })()
-                            )}
-                            <UpstreamVisibilityPopover
-                              upstreamKey={`${selectedDetail.scope}/${selectedDetail.name}`}
-                              agents={selectedDetail.definition.agents}
-                              isDark={isDark}
-                              onSave={handleSaveVisibility}
-                            />
-                            <span className="inline-flex h-6 items-center gap-1 rounded-[6px] border border-border bg-card px-2 font-mono text-[0.6875rem] font-medium tabular-nums text-ink-2">
-                              <span
-                                className={cn(
-                                  selectedDetail.definition.enabled !== false &&
-                                    liveServiceTokens >= SERVICE_TOKEN_WARN_THRESHOLD &&
-                                    'text-amber-700 dark:text-amber-300',
-                                )}
-                              >
-                                {formatTokensK(liveServiceTokens)}
-                              </span>
-                              <InfoTooltip
-                                ariaLabel={t('upstreams.page.contextTooltipAria')}
-                                side="bottom"
-                                content={formatTokensTooltip(
-                                  liveServiceTokens,
-                                  t('upstreams.page.contextTooltipPrefix'),
-                                )}
-                              />
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <StatefulButton
-                          variant="outline"
-                          size="sm"
-                          state={testBtnState}
-                          loadingText={t('upstreams.page.testingBtn')}
-                          successText={t('upstreams.page.connectedBtn')}
-                          errorText={t('upstreams.page.failedBtn')}
-                          icon={<Lightning weight="regular" className="size-3.5" />}
-                          onClick={() => void handleTest(selectedDetail.scope, selectedDetail.name)}
-                        >
-                          {t('upstreams.tools.testConnection')}
-                        </StatefulButton>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={async () => {
-                            const snapshotDetail = selectedDetail;
-                            const key = `${snapshotDetail.scope}/${snapshotDetail.name}`;
-                            await flushPendingToolSave();
-                            if (!mountedRef.current || selectedKeyRef.current !== key) return;
-                            const latestMeta = latestMetaByKeyRef.current.get(key);
-                            setEditingDetail(
-                              latestMeta
-                                ? {
-                                    ...snapshotDetail,
-                                    revision: latestMeta.revision,
-                                    definition: latestMeta.definition,
-                                  }
-                                : snapshotDetail,
-                            );
-                            setSheetOpen(true);
-                          }}
-                        >
-                          <PencilSimple className="size-3.5" />
-                          {t('upstreams.page.editConfig')}
-                        </Button>
-                        <DesktopSwitch
-                          checked={selectedDetail.definition.enabled !== false}
-                          disabled={togglingEnabled}
-                          onCheckedChange={(checked) => {
-                            const isCurrentlyRunning =
-                              selectedDetail.instances.length > 0 ||
-                              selectedDetail.status === 'running' ||
-                              selectedDetail.status === 'starting';
-                            if (!checked && isCurrentlyRunning) {
-                              setConfirmDisableRunning(true);
-                              return;
+                  <UpstreamDetailHeader
+                    detail={selectedDetail}
+                    projectItems={projectItems}
+                    isDark={isDark}
+                    liveServiceTokens={liveServiceTokens}
+                    savingIcon={savingIcon}
+                    testBtnState={testBtnState}
+                    togglingEnabled={togglingEnabled}
+                    onOpenIconPicker={() => setIconPickerOpen(true)}
+                    onSaveProjectScope={handleSaveProjectScope}
+                    onSaveVisibility={handleSaveVisibility}
+                    onTest={() => void handleTest(selectedDetail.scope, selectedDetail.name)}
+                    onEdit={async () => {
+                      const snapshotDetail = selectedDetail;
+                      const key = `${snapshotDetail.scope}/${snapshotDetail.name}`;
+                      await flushPendingToolSave();
+                      if (!mountedRef.current || selectedKeyRef.current !== key) return;
+                      const latestMeta = latestMetaByKeyRef.current.get(key);
+                      setEditingDetail(
+                        latestMeta
+                          ? {
+                              ...snapshotDetail,
+                              revision: latestMeta.revision,
+                              definition: latestMeta.definition,
                             }
-                            void handleToggleEnabled(checked);
-                          }}
-                          ariaLabel={t('upstreams.page.toggleEnabledAria')}
-                        />
-                      </div>
-                    </div>
-
-                    {selectedDetail.definition.description?.trim() && (
-                      <p className="text-[0.75rem] leading-relaxed text-ink-2 break-words [overflow-wrap:anywhere]">
-                        {selectedDetail.definition.description.trim()}
-                      </p>
-                    )}
-                  </div>
-
-                  {(() => {
-                    const currentKey = `${selectedDetail.scope}/${selectedDetail.name}`;
-                    const activeOutcome =
-                      testOutcome?.key === currentKey ? testOutcome.result : null;
-
-                    if (activeOutcome?.ok) {
-                      return (
-                        <div className="min-w-0 max-w-full overflow-hidden rounded-[9px] border border-emerald-500/25 bg-emerald-500/8 px-3 py-2 text-[0.75rem] text-emerald-800 dark:text-emerald-200">
-                          <div className="flex min-w-0 items-start gap-2">
-                            <CheckCircle
-                              weight="fill"
-                              className="mt-0.5 size-4 shrink-0 text-emerald-500"
-                            />
-                            <div className="min-w-0 flex-1 font-medium break-words [overflow-wrap:anywhere]">
-                              {t('upstreams.page.bannerConnected')}
-                              <span
-                                title={formatDurationExactMs(activeOutcome.durationMs)}
-                                className="tabular-nums"
-                              >
-                                {formatDuration(activeOutcome.durationMs)}
-                              </span>
-                              {plural(
-                                activeOutcome.tools.length,
-                                {
-                                  one: t('upstreams.page.bannerToolsOne'),
-                                  other: t('upstreams.page.bannerToolsOther'),
-                                },
-                                { count: activeOutcome.tools.length },
-                              )}
-                            </div>
-                          </div>
-                        </div>
+                          : snapshotDetail,
                       );
-                    }
+                      setSheetOpen(true);
+                    }}
+                    onToggleEnabled={(checked) => {
+                      const isCurrentlyRunning =
+                        selectedDetail.instances.length > 0 ||
+                        selectedDetail.status === 'running' ||
+                        selectedDetail.status === 'starting';
+                      if (!checked && isCurrentlyRunning) {
+                        setConfirmDisableRunning(true);
+                        return;
+                      }
+                      void handleToggleEnabled(checked);
+                    }}
+                  />
 
-                    const rawError =
-                      activeOutcome && !activeOutcome.ok
-                        ? activeOutcome.error || selectedDetail.failure?.message
-                        : selectedDetail.failure?.message;
-                    if (!rawError && !(activeOutcome && !activeOutcome.ok)) {
-                      return null;
-                    }
-
-                    const failInfo = formatConnectionError(rawError);
-                    const metaParts: string[] = [];
-                    if (selectedDetail.failure?.ts) {
-                      metaParts.push(formatTime(selectedDetail.failure.ts));
-                    }
-                    if (activeOutcome && !activeOutcome.ok) {
-                      metaParts.push(formatDuration(activeOutcome.durationMs));
-                    }
-
-                    return (
-                      <div className="min-w-0 max-w-full overflow-hidden rounded-[9px] border border-red-500/25 bg-red-500/8 px-3 py-2 text-[0.75rem] text-red-700 dark:text-red-300">
-                        <div className="flex min-w-0 items-start gap-2">
-                          <WarningCircle weight="fill" className="mt-0.5 size-4 shrink-0" />
-                          <div className="min-w-0 flex-1">
-                            <div
-                              title={
-                                activeOutcome && !activeOutcome.ok
-                                  ? formatDurationExactMs(activeOutcome.durationMs)
-                                  : undefined
-                              }
-                              className="font-medium tabular-nums break-words [overflow-wrap:anywhere]"
-                            >
-                              {failInfo.summary}
-                              {metaParts.length > 0 ? ` · ${metaParts.join(' · ')}` : ''}
-                            </div>
-                            {failInfo.detail && (
-                              <div className="mt-1 max-h-24 overflow-y-auto overflow-x-hidden pb-2 font-mono text-[0.6875rem] leading-relaxed break-all [overflow-wrap:anywhere] whitespace-pre-wrap opacity-90">
-                                {failInfo.detail}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })()}
+                  <UpstreamConnectionBanner detail={selectedDetail} testOutcome={testOutcome} />
 
                   <UpstreamEndpointRuntimeBar
                     detail={selectedDetail}
@@ -1708,28 +1574,13 @@ export function UpstreamsPage({
         open={sheetOpen}
         onOpenChange={setSheetOpen}
         detail={editingDetail}
-        defaultScope={
-          scopeFilter === 'all' || scopeFilter === 'global'
-            ? 'global'
-            : scopeFilter === 'project'
-              ? projects[0] || 'global'
-              : scopeFilter
-        }
-        projects={projects}
+        defaultProjectId={defaultDrawerProjectId}
+        projects={projectItems}
         onSaved={(saved: UpstreamSavedContext | undefined) => {
-          const targetScope = saved?.scope ?? editingDetail?.scope;
+          const targetScope = saved?.scope ?? editingDetail?.scope ?? 'global';
           const targetName = saved?.name ?? editingDetail?.name;
           if (targetScope && targetName) {
-            if (
-              (scopeFilter === 'global' && targetScope !== 'global') ||
-              (scopeFilter === 'project' && targetScope === 'global') ||
-              (scopeFilter !== 'all' &&
-                scopeFilter !== 'global' &&
-                scopeFilter !== 'project' &&
-                scopeFilter !== targetScope)
-            ) {
-              setScopeFilter('all');
-            }
+            reconcileScopeFilterForSaved(saved?.projectScope);
             const nextKey = `${targetScope}/${targetName}`;
             setSelectedKey(nextKey);
             selectedKeyRef.current = nextKey;
@@ -1744,7 +1595,8 @@ export function UpstreamsPage({
               if (!list) return;
               const matched =
                 targetScope && targetName
-                  ? list.find((u) => u.scope === targetScope && u.name === targetName)
+                  ? (list.find((u) => u.scope === targetScope && u.name === targetName) ??
+                    list.find((u) => u.name === targetName))
                   : list[0];
               if (matched) {
                 const nextKey = `${matched.scope}/${matched.name}`;

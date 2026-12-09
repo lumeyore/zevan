@@ -12,10 +12,13 @@ use std::{
 use chrono::Utc;
 use rmcp::{Peer, RoleServer, service::SubscriptionSink};
 
-use crate::{api::dto::GatewayEvent, naming::SessionView, upstream::InstanceInfoDto};
+use crate::{
+    api::dto::GatewayEvent, config::ToolsModeOverride, naming::SessionView,
+    upstream::InstanceInfoDto,
+};
 
 use super::{
-    ActiveSessionDto, SessionContext, SessionRegistration, SessionRegistry, build_client_id,
+    ActiveSessionDto, SessionRegistration, SessionRegistry, build_client_id,
     build_inline_session_id, canonical_client_identity, view::make_inline_session,
 };
 
@@ -51,6 +54,7 @@ pub(crate) struct ActiveSession {
     pub id: String,
     pub project: Option<String>,
     pub auto_mode: bool,
+    pub tools_override: ToolsModeOverride,
     pub agent: String,
     pub token_name: Option<String>,
     pub client_kind: Option<String>,
@@ -75,42 +79,35 @@ impl ActiveSession {
     /// Updates the session's last-active timestamp and monotonic offset.
     pub(crate) fn touch_at(&self, now_ts: i64, now_inst: Instant) {
         self.last_active_ts.store(now_ts, Ordering::Relaxed);
-        let offset_ms = now_inst
+        let offset = now_inst
             .saturating_duration_since(self.started_instant)
-            .as_millis()
-            .min(u64::MAX as u128) as u64;
+            .as_millis();
         self.last_active_offset_ms
-            .store(offset_ms, Ordering::Relaxed);
+            .store(offset.min(u64::MAX as u128) as u64, Ordering::Relaxed);
     }
 
-    /// Refreshes the session's last-active timestamp using the current clock.
     pub(crate) fn touch(&self) {
         self.touch_at(Utc::now().timestamp(), Instant::now());
     }
 
-    /// Returns the last-active Unix timestamp in seconds.
     pub(crate) fn last_active_ts(&self) -> i64 {
         self.last_active_ts.load(Ordering::Relaxed)
     }
 
-    /// Computes elapsed idle duration since the last activity.
     pub(crate) fn idle_elapsed(&self) -> Duration {
-        let now_offset = Instant::now().saturating_duration_since(self.started_instant);
-        let last_offset = Duration::from_millis(self.last_active_offset_ms.load(Ordering::Relaxed));
-        now_offset.saturating_sub(last_offset)
+        let now_off = Instant::now().saturating_duration_since(self.started_instant);
+        let last_off = Duration::from_millis(self.last_active_offset_ms.load(Ordering::Relaxed));
+        now_off.saturating_sub(last_off)
     }
 
-    /// Returns the canonical client display name.
     pub(crate) fn canonical_name(&self) -> &str {
         canonical_client_identity(self.token_name.as_deref(), &self.agent)
     }
 
-    /// Builds the project-scoped stable client identifier.
     pub(crate) fn client_id(&self) -> String {
         build_client_id(self.canonical_name(), self.project.as_deref())
     }
 
-    /// Builds the base client identifier without a project suffix.
     pub(crate) fn base_client_id(&self) -> String {
         build_client_id(self.canonical_name(), None)
     }
@@ -162,10 +159,8 @@ fn fill_client_meta(
     client_name: &str,
     client_version: &str,
 ) {
-    if sess.client_kind.is_none()
-        && let Some(kind) = client_kind
-    {
-        sess.client_kind = Some(kind.to_string());
+    if sess.client_kind.is_none() {
+        sess.client_kind = client_kind.map(String::from);
     }
     if sess.client_name.is_empty() && !client_name.is_empty() {
         sess.client_name = client_name.to_string();
@@ -255,7 +250,7 @@ impl SessionRegistry {
     pub(crate) fn find_active_auto_session(
         &self,
         canonical_name: &str,
-    ) -> Option<(String, Option<String>, Arc<SessionView>)> {
+    ) -> Option<(String, Option<String>, ToolsModeOverride, Arc<SessionView>)> {
         let base_client_id = build_client_id(canonical_name, None);
         let sessions = self.sessions.read();
         sessions
@@ -271,7 +266,12 @@ impl SessionRegistry {
             })
             .map(|s| {
                 s.touch();
-                (s.id.clone(), s.project.clone(), s.view.clone())
+                (
+                    s.id.clone(),
+                    s.project.clone(),
+                    s.tools_override,
+                    s.view.clone(),
+                )
             })
     }
 
@@ -288,6 +288,7 @@ impl SessionRegistry {
             id: reg.id,
             project: reg.ctx.project,
             auto_mode: reg.ctx.auto_mode,
+            tools_override: reg.ctx.tools_override,
             agent: reg.ctx.agent,
             token_name: reg.ctx.token_name,
             client_kind: reg.ctx.client_kind,
@@ -376,63 +377,56 @@ impl SessionRegistry {
             client_version,
             ..
         } = reg;
-        let SessionContext {
-            project,
-            auto_mode,
-            agent,
-            token_name,
-            client_kind,
-        } = ctx;
         let now_ts = Utc::now().timestamp();
         let now_inst = Instant::now();
-        let canonical_name = canonical_client_identity(token_name.as_deref(), &agent).to_string();
+        let canonical_name =
+            canonical_client_identity(ctx.token_name.as_deref(), &ctx.agent).to_string();
         let base_client_id = build_client_id(&canonical_name, None);
-        let client_id = build_client_id(&canonical_name, project.as_deref());
-        let inline_id = if auto_mode {
-            build_inline_session_id(&base_client_id)
+        let client_id = build_client_id(&canonical_name, ctx.project.as_deref());
+        let inline_id = build_inline_session_id(if ctx.auto_mode {
+            &base_client_id
         } else {
-            build_inline_session_id(&client_id)
-        };
+            &client_id
+        });
 
         self.record_recent_activity(
             &client_id,
-            project.as_deref(),
-            &agent,
-            token_name.as_deref(),
-            client_kind.as_deref(),
+            ctx.project.as_deref(),
+            &ctx.agent,
+            ctx.token_name.as_deref(),
+            ctx.client_kind.as_deref(),
             now_ts,
         );
 
         let touch_persistent_locked =
-            |sessions: &mut HashMap<String, ActiveSession>| -> Option<Arc<SessionView>> {
+            |sessions: &mut HashMap<String, ActiveSession>| -> Option<Option<Arc<SessionView>>> {
+                let mut found = false;
                 let mut matched_view = None;
                 for sess in sessions.values_mut() {
-                    let matched = if auto_mode {
-                        !sess.is_inline_stateless
-                            && sess.auto_mode
-                            && sess.base_client_id() == base_client_id
-                    } else {
-                        !sess.is_inline_stateless
-                            && !sess.auto_mode
-                            && sess.client_id() == client_id
-                    };
+                    let matched = !sess.is_inline_stateless
+                        && sess.auto_mode == ctx.auto_mode
+                        && if ctx.auto_mode {
+                            sess.base_client_id() == base_client_id
+                        } else {
+                            sess.client_id() == client_id
+                        };
                     if matched {
+                        found = true;
                         sess.touch_at(now_ts, now_inst);
                         fill_client_meta(sess, None, &client_name, &client_version);
-                        if matched_view.is_none() {
+                        if matched_view.is_none() && sess.tools_override == ctx.tools_override {
                             matched_view = Some(sess.view.clone());
                         }
                     }
                 }
-                matched_view
+                found.then_some(matched_view)
             };
 
-        if self.touch_gateway_streams_for_mode(&base_client_id, &client_id, auto_mode, now_ts) {
-            let mut sessions = self.sessions.write();
-            let cached_view = touch_persistent_locked(&mut sessions);
+        if self.touch_gateway_streams_for_mode(&base_client_id, &client_id, ctx.auto_mode, now_ts) {
+            let view = touch_persistent_locked(&mut self.sessions.write()).flatten();
             return InlineTouchOutcome {
-                view: cached_view,
-                ..InlineTouchOutcome::default()
+                view,
+                ..Default::default()
             };
         }
 
@@ -442,21 +436,26 @@ impl SessionRegistry {
             existing.touch_at(now_ts, now_inst);
             fill_client_meta(
                 existing,
-                client_kind.as_deref(),
+                ctx.client_kind.as_deref(),
                 &client_name,
                 &client_version,
             );
-            let keep_view = (existing.project == project && existing.auto_mode == auto_mode)
-                || (auto_mode
-                    && existing.auto_mode
-                    && existing.project.is_some()
-                    && project.is_none());
+            let preserve_auto = ctx.auto_mode
+                && existing.auto_mode
+                && existing.project.is_some()
+                && ctx.project.is_none();
+            let keep_view = existing.tools_override == ctx.tools_override
+                && ((existing.project == ctx.project && existing.auto_mode == ctx.auto_mode)
+                    || preserve_auto);
             if keep_view {
                 return Some(existing.view.clone());
             }
             if let Some(view) = new_view {
-                existing.project = project.clone();
-                existing.auto_mode = auto_mode;
+                if !preserve_auto {
+                    existing.project = ctx.project.clone();
+                }
+                existing.auto_mode = ctx.auto_mode;
+                existing.tools_override = ctx.tools_override;
                 existing.view = view.clone();
                 existing.view_epoch = self.next_view_epoch();
                 existing.has_pending_tool_update = false;
@@ -467,44 +466,41 @@ impl SessionRegistry {
 
         {
             let mut sessions = self.sessions.write();
-            if let Some(cached_view) = touch_persistent_locked(&mut sessions).or_else(|| {
-                sessions
-                    .get_mut(&inline_id)
-                    .and_then(|existing| touch_existing(existing, None))
-            }) {
+            if let Some(view) = touch_persistent_locked(&mut sessions) {
                 return InlineTouchOutcome {
-                    view: Some(cached_view),
-                    ..InlineTouchOutcome::default()
+                    view,
+                    ..Default::default()
+                };
+            }
+            if let Some(view) = sessions
+                .get_mut(&inline_id)
+                .and_then(|e| touch_existing(e, None))
+            {
+                return InlineTouchOutcome {
+                    view: Some(view),
+                    ..Default::default()
                 };
             }
         }
 
         let view = build_view();
-
+        let (token_name, project) = (ctx.token_name.clone(), ctx.project.clone());
         let (created, resolved_view) = {
             let mut sessions = self.sessions.write();
-            if let Some(existing_view) = touch_persistent_locked(&mut sessions).or_else(|| {
-                sessions
-                    .get_mut(&inline_id)
-                    .and_then(|existing| touch_existing(existing, Some(view.clone())))
-            }) {
+            if let Some(maybe_view) = touch_persistent_locked(&mut sessions) {
+                (false, maybe_view.unwrap_or(view))
+            } else if let Some(existing_view) = sessions
+                .get_mut(&inline_id)
+                .and_then(|e| touch_existing(e, Some(view.clone())))
+            {
                 (false, existing_view)
             } else {
+                let reg =
+                    SessionRegistration::new(inline_id.clone(), ctx, client_name, client_version);
                 sessions.insert(
                     inline_id.clone(),
                     make_inline_session(
-                        SessionRegistration {
-                            id: inline_id.clone(),
-                            ctx: SessionContext {
-                                project: project.clone(),
-                                auto_mode,
-                                agent,
-                                token_name: token_name.clone(),
-                                client_kind,
-                            },
-                            client_name,
-                            client_version,
-                        },
+                        reg,
                         now_ts,
                         now_inst,
                         view.clone(),
@@ -518,7 +514,7 @@ impl SessionRegistry {
         if !created {
             return InlineTouchOutcome {
                 view: Some(resolved_view),
-                ..InlineTouchOutcome::default()
+                ..Default::default()
             };
         }
         InlineTouchOutcome {

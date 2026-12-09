@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use indexmap::IndexMap;
 
 use crate::{
-    config::{ConfigSnapshot, UpstreamDef},
+    config::{ConfigSnapshot, ProjectScopeMode, UpstreamDef},
     state::{AdminStaticAgg, GatewayState},
     store::CallRecord,
 };
@@ -58,6 +58,7 @@ pub(super) fn collect_overview_servers(
 ) -> Vec<OverviewServerItem> {
     let mut servers_map: IndexMap<String, OverviewServerItem> = IndexMap::new();
     let mut append_server = |scope: &str,
+                             runtime_scope: &str,
                              project_name: Option<&str>,
                              project_color: Option<&str>,
                              uname: &str,
@@ -65,17 +66,25 @@ pub(super) fn collect_overview_servers(
         let srv_agg = static_agg
             .services
             .get(&(scope.to_string(), uname.to_string()))
+            .or_else(|| {
+                static_agg
+                    .services
+                    .get(&("global".to_string(), uname.to_string()))
+            })
             .copied()
             .unwrap_or_default();
         let (lifecycle, status_enum) = state.upstream_pool.lifecycle_snapshot_and_status(
-            scope,
+            runtime_scope,
             uname,
             def,
             srv_agg.has_catalog,
             Some(memory_map),
         );
         let tool_count = srv_agg.token_totals.enabled_tool_count;
-        let last_rec = latest_call_by_upstream.get(&(scope, uname)).copied();
+        let last_rec = latest_call_by_upstream
+            .get(&(scope, uname))
+            .or_else(|| latest_call_by_upstream.get(&("global", uname)))
+            .copied();
         let scoped_id = format!("{scope}/{uname}");
         let project_id = (scope != "global").then(|| scope.to_string());
         let entry = OverviewServerItem {
@@ -92,6 +101,7 @@ pub(super) fn collect_overview_servers(
             enabled: def.enabled,
             managed: def.is_managed(),
             sleep_policy: def.sleep_policy,
+            project_scope: def.project_scope.clone(),
             tool_count,
             estimated_tokens: srv_agg.token_totals.estimated_tokens,
             last_tool: last_rec.map(|r| r.tool.clone()),
@@ -103,18 +113,44 @@ pub(super) fn collect_overview_servers(
         servers_map.insert(scoped_id, entry);
     };
     for (uname, def) in &snap.global.data.upstreams {
-        append_server("global", None, None, uname, def);
+        if def.project_scope.mode == ProjectScopeMode::All {
+            append_server("global", "global", None, None, uname, def);
+        }
     }
     for (pid, pdoc) in &snap.projects {
-        for (uname, def) in &pdoc.data.upstreams {
-            append_server(
-                pid,
-                Some(pdoc.data.display_name(pid)),
-                pdoc.data.color.as_deref(),
-                uname,
-                def,
-            );
+        for (uname, def) in &snap.global.data.upstreams {
+            if def.project_scope.contains_project(pid) {
+                let (rt_scope, _) =
+                    def.effective_runtime_scope(Some((pid.as_str(), pdoc.data.root.as_str())));
+                append_server(
+                    pid,
+                    rt_scope,
+                    Some(pdoc.data.display_name(pid)),
+                    pdoc.data.color.as_deref(),
+                    uname,
+                    def,
+                );
+            }
         }
     }
     servers_map.into_values().collect()
+}
+
+/// Computes deduplicated enabled token totals across global (`All`) and project (`Selected`) servers.
+pub(super) fn compute_overview_token_summary(servers: &[OverviewServerItem]) -> (u64, u64) {
+    let mut selected_max_tokens: HashMap<&str, u64> = HashMap::new();
+    let mut global_enabled_tokens = 0u64;
+    for srv in servers {
+        if !srv.enabled || srv.project_scope.is_unassigned() {
+            continue;
+        }
+        let tok = srv.estimated_tokens as u64;
+        if srv.project_scope.is_all() {
+            global_enabled_tokens += tok;
+        } else {
+            let entry = selected_max_tokens.entry(&srv.raw_name).or_insert(0);
+            *entry = (*entry).max(tok);
+        }
+    }
+    (global_enabled_tokens, selected_max_tokens.values().sum())
 }

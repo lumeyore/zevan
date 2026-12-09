@@ -86,6 +86,8 @@ pub(super) async fn update_settings(
     let has_tool_overrides = raw_obj.is_some_and(|m| m.contains_key("toolOverrides"));
     let has_call_idle_timeout = raw_obj.is_some_and(|m| m.contains_key("callIdleTimeoutSec"));
     let has_freeze_session_tools = raw_obj.is_some_and(|m| m.contains_key("freezeSessionTools"));
+    let has_on_demand_discovery = raw_obj.is_some_and(|m| m.contains_key("onDemandToolDiscovery"));
+    let has_on_demand_threshold = raw_obj.is_some_and(|m| m.contains_key("onDemandToolThreshold"));
     let explicit_language = match raw_obj.and_then(|m| m.get("language")) {
         Some(raw_lang) => Some(serde_json::from_value::<UiLanguage>(raw_lang.clone())?),
         None => None,
@@ -104,6 +106,12 @@ pub(super) async fn update_settings(
     }
     if !has_freeze_session_tools {
         next_cfg.freeze_session_tools = prev.freeze_session_tools;
+    }
+    if !has_on_demand_discovery {
+        next_cfg.on_demand_tool_discovery = prev.on_demand_tool_discovery;
+    }
+    if !has_on_demand_threshold {
+        next_cfg.on_demand_tool_threshold = prev.on_demand_tool_threshold;
     }
     next_cfg.language = explicit_language.unwrap_or(prev.language);
 

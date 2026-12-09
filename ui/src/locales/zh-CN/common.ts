@@ -4,6 +4,7 @@ export const zhCnCommon: CommonMessages = {
   'app.windowTitle': 'Zevan · 本机 MCP 网关',
 
   'common.global': '全局',
+  'common.unbound': '未关联',
   'common.close': '关闭',
   'common.closeDialog': '关闭弹窗',
   'common.cancel': '取消',
@@ -31,7 +32,7 @@ export const zhCnCommon: CommonMessages = {
   'nav.projectsWithId': '项目管理 · {projectId}',
   'nav.projectsTooltipAria': '项目管理用途说明',
   'nav.projectsTooltip':
-    '按目录隔离项目专属 MCP；默认 /gateway 自动切换，?project=<id> 强隔离加载。',
+    '按目录管理项目关联的 MCP 服务；默认 /gateway 自动切换，?project=<id> 强隔离加载。',
   'nav.upstreamAlertTip': '{count} 项离线或异常',
   'nav.quickJump': '快速跳转 ({shortcut})',
   'nav.quickJumpAria': '快速跳转',
@@ -78,8 +79,6 @@ export const zhCnCommon: CommonMessages = {
   'shell.dirtyNav.confirm': '放弃并离开',
   'shell.dirtyNav.cancel': '留在当前页',
 
-  'palette.placeholder': '搜索页面、MCP 服务、项目或快捷操作…',
-  'palette.empty': '未找到匹配的命令或资源',
   'palette.group.nav': '视图导航',
   'palette.group.projects': '项目直达',
   'palette.group.upstreams': 'MCP 服务',
@@ -87,8 +86,8 @@ export const zhCnCommon: CommonMessages = {
   'palette.group.theme': '外观主题',
   'palette.group.language': '界面语言',
   'palette.navPrefix': '前往：{title}',
-  'palette.projectExclusiveOne': '{count} 专属服务',
-  'palette.projectExclusiveOther': '{count} 专属服务',
+  'palette.projectExclusiveOne': '{count} 项服务',
+  'palette.projectExclusiveOther': '{count} 项服务',
   'palette.upstreamToolsOne': '{count} 工具 · {tokens}',
   'palette.upstreamToolsOther': '{count} 工具 · {tokens}',
   'palette.action.recheckOffline': '重检离线服务',

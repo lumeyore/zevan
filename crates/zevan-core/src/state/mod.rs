@@ -1,5 +1,6 @@
 //! Global shared gateway state facade orchestrating config, session, and probe subsystems.
 
+mod background;
 mod config_coord;
 mod probe_scheduler;
 mod reconcile_debounce;
@@ -28,7 +29,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     api::dto::UpstreamStatus,
-    config::{ConfigSnapshot, DataPaths},
+    config::{ConfigSnapshot, DataPaths, ToolsModeOverride},
     error::ZevanResult,
     managed::{DEFAULT_SERVICE_LOG_CAPACITY, ManagedRuntimeManager, ServiceLogStore},
     naming::SessionView,
@@ -38,7 +39,10 @@ use crate::{
 };
 
 pub use crate::api::dto::GatewayEvent;
-pub(crate) use config_coord::AdminStaticAgg;
+pub(crate) use config_coord::{
+    AdminStaticAgg, load_catalog_by_keys, resolve_effective_lifecycle_and_status,
+};
+pub(crate) use probe_scheduler::OnDemandProbeRequest;
 pub use probe_scheduler::{
     DEFAULT_OFFLINE_RECHECK_INTERVALS_SEC, OfflineRecheckBackoff, RecheckOfflineStats,
 };
@@ -128,6 +132,7 @@ impl GatewayState {
             estimate_tool_schema_tokens,
         )?);
         let _ = store.close_dangling_sessions();
+        crate::config::backfill_migrated_catalogs(&store, &initial_snapshot);
 
         let shutdown_ct = CancellationToken::new();
         let (changed_tx, changed_rx) = mpsc::unbounded_channel::<UpstreamChangedEvent>();
@@ -259,14 +264,7 @@ impl GatewayState {
         enabled: bool,
         catalog_fp: &str,
     ) {
-        let status = self.config.compute_upstream_status(
-            &self.store,
-            &self.upstream_pool,
-            scope,
-            name,
-            enabled,
-            catalog_fp,
-        );
+        let status = self.probe_compute_status(scope, name, enabled, catalog_fp);
         self.emit_event(GatewayEvent::upstream_status(scope, name, status));
     }
 
@@ -314,6 +312,7 @@ impl GatewayState {
             self.emit_event(GatewayEvent::locale_changed(fresh_arc.config.data.language));
         }
         self.upstream_pool.reconcile_with_config(&valid_fps);
+        self.probes.reconcile_with_config(&valid_fps);
         self.upstream_pool.retain_configured_resources(&fresh_arc);
         self.store
             .retain_catalog_cache(|u, s, fp| fresh_arc.is_catalog_entry_valid(u, s, fp));
@@ -330,12 +329,9 @@ impl GatewayState {
         }
     }
 
-    /// Asynchronously starts all enabled managed services configured with `always_on` policy.
+    /// Asynchronously starts all enabled managed services configured with `always_on` policy and probes missing catalogs.
     pub fn spawn_always_on_managed_services(self: &Arc<Self>) {
-        let snap = self.current_snapshot();
-        self.upstream_pool
-            .managed_runtime()
-            .spawn_always_on_services(&snap);
+        probe_scheduler::spawn_always_on_managed_with_probe(self);
     }
 
     /// Schedules a debounced session view reconciliation, running inline when debounce delay is zero.
@@ -406,7 +402,7 @@ impl GatewayState {
     pub fn find_active_auto_session(
         &self,
         canonical_name: &str,
-    ) -> Option<(String, Option<String>, Arc<SessionView>)> {
+    ) -> Option<(String, Option<String>, ToolsModeOverride, Arc<SessionView>)> {
         self.sessions.find_active_auto_session(canonical_name)
     }
 
@@ -614,9 +610,9 @@ impl GatewayState {
                 }
             }
         });
-        config_coord::spawn_store_flush_tasks(self.store.clone(), shutdown_ct.clone());
+        background::spawn_store_flush_tasks(self.store.clone(), shutdown_ct.clone());
         let st_watch = self.clone();
-        config_coord::spawn_config_watcher(self.paths.root.clone(), shutdown_ct, move || {
+        background::spawn_config_watcher(self.paths.root.clone(), shutdown_ct, move || {
             let st = st_watch.clone();
             async move {
                 let _ = st.reload_from_disk_if_changed().await;
@@ -644,16 +640,24 @@ impl GatewayState {
         self.probes.cancel_upstream_probes(scope, name);
     }
 
+    pub(crate) fn replace_session_view(&self, id: &str, view: Arc<SessionView>) {
+        self.sessions.replace_session_view(id, view);
+    }
+
+    pub fn set_on_demand_probe_timing(&self, wait_budget: Duration, failure_cooldown: Duration) {
+        self.probes
+            .set_on_demand_timing(wait_budget, failure_cooldown);
+    }
+
+    pub(crate) async fn ensure_scope_upstreams_probed(
+        self: &Arc<Self>,
+        req: OnDemandProbeRequest<'_>,
+    ) -> bool {
+        probe_scheduler::ensure_scope_upstreams_probed(self, req).await
+    }
+
     pub fn reset_offline_recheck_backoff(&self, scope: &str, name: &str) {
-        let snap = self.current_snapshot();
-        let fp = snap
-            .find_upstream(scope, name)
-            .and_then(|(d, r)| {
-                probe_scheduler::resolve_eligible_offline_target(self, scope, name, d, r)
-            })
-            .map(|t| t.catalog_fp);
-        self.probes.reset_key(scope, name, fp);
-        self.probes.notify_offline_recheck();
+        probe_scheduler::reset_offline_recheck_backoff(self, scope, name);
     }
 
     pub fn spawn_offline_http_recheck(
@@ -680,7 +684,6 @@ impl GatewayState {
             .sessions
             .collect_maintenance_snapshot(snap.config.data.session_idle_minutes);
         self.sessions.prune_recent_activity();
-
         for (sid, reason) in expired_sessions {
             self.finalize_session(&sid, reason);
             let rmcp_sid: SessionId = sid.into();
@@ -768,6 +771,8 @@ mod tests {
     fn empty_session_view() -> SessionView {
         SessionView {
             tools: Vec::new(),
+            searchable_tools: None,
+            on_demand: false,
             mapping: IndexMap::new(),
             instructions: None,
             auto_project_index: None,
@@ -881,6 +886,7 @@ mod tests {
             token_name: Some("Qoder"),
             client_kind: Some("qoder"),
             target_project: Some("nova".into()),
+            tools_override: crate::config::ToolsModeOverride::Auto,
             new_view: Arc::new(empty_session_view()),
         });
         let switch_ev = rx.try_recv().expect("project activation session_connected");
@@ -917,6 +923,7 @@ mod tests {
             token_name: Some("Qoder"),
             client_kind: Some("qoder"),
             target_project: Some("nova".into()),
+            tools_override: crate::config::ToolsModeOverride::Auto,
             new_view: Arc::new(empty_session_view()),
         });
         assert_eq!(state.list_active_sessions().len(), 1);
@@ -1142,6 +1149,11 @@ mod tests {
         global_manifest
             .upstreams
             .insert("glob-disabled".into(), mock_http_upstream(dis_addr, false));
+        let mut idle_up = mock_http_upstream(idle_addr, true);
+        idle_up.project_scope = crate::config::ProjectScope::selected(["proj-idle"]);
+        global_manifest
+            .upstreams
+            .insert("idle-http".into(), idle_up);
         std::fs::write(
             &paths.global_file,
             serde_json::to_vec_pretty(&global_manifest).expect("ser global"),
@@ -1150,12 +1162,9 @@ mod tests {
 
         let idle_root = dir.join("proj-idle");
         std::fs::create_dir_all(&idle_root).expect("create idle root");
-        let mut proj_upstreams = IndexMap::new();
-        proj_upstreams.insert("idle-http".into(), mock_http_upstream(idle_addr, true));
         let proj_manifest = crate::config::ProjectManifest {
             name: "Idle".into(),
             root: idle_root.to_string_lossy().replace('\\', "/"),
-            upstreams: proj_upstreams,
             ..Default::default()
         };
         std::fs::write(
@@ -1201,21 +1210,16 @@ mod tests {
         global_manifest
             .upstreams
             .insert("glob-http".into(), mock_http_upstream(glob_addr, true));
-        std::fs::write(
-            &paths.global_file,
-            serde_json::to_vec_pretty(&global_manifest).expect("ser global"),
-        )
-        .expect("write global");
 
         for (pid, addr) in [("proj-active", act_addr), ("proj-idle", idle_addr)] {
             let root = dir.join(pid);
             std::fs::create_dir_all(&root).expect("create root");
-            let mut ups = IndexMap::new();
-            ups.insert(format!("{pid}-http"), mock_http_upstream(addr, true));
+            let mut up = mock_http_upstream(addr, true);
+            up.project_scope = crate::config::ProjectScope::selected([pid]);
+            global_manifest.upstreams.insert(format!("{pid}-http"), up);
             let manifest = crate::config::ProjectManifest {
                 name: pid.into(),
                 root: root.to_string_lossy().replace('\\', "/"),
-                upstreams: ups,
                 ..Default::default()
             };
             std::fs::write(
@@ -1224,6 +1228,11 @@ mod tests {
             )
             .expect("write project");
         }
+        std::fs::write(
+            &paths.global_file,
+            serde_json::to_vec_pretty(&global_manifest).expect("ser global"),
+        )
+        .expect("write global");
 
         let state = GatewayState::initialize(paths).expect("init state");
         state.register_session(
@@ -1300,29 +1309,42 @@ mod tests {
         std::fs::create_dir_all(&proj_root).expect("create proj root");
         let proj_root_str = proj_root.to_string_lossy().replace('\\', "/");
 
-        let rdy_def = mock_http_upstream(rdy_addr, true);
-        let mut ups = IndexMap::new();
-        ups.insert("remote-offline".into(), mock_http_upstream(off_addr, true));
-        ups.insert("remote-ready".into(), rdy_def.clone());
-        ups.insert(
-            "remote-disabled".into(),
-            mock_http_upstream(dis_addr, false),
-        );
-        ups.insert(
+        let mut rdy_def = mock_http_upstream(rdy_addr, true);
+        rdy_def.project_scope = crate::config::ProjectScope::selected(["proj-demo"]);
+        let mut off_def = mock_http_upstream(off_addr, true);
+        off_def.project_scope = crate::config::ProjectScope::selected(["proj-demo"]);
+        let mut dis_def = mock_http_upstream(dis_addr, false);
+        dis_def.project_scope = crate::config::ProjectScope::selected(["proj-demo"]);
+        let mut global_manifest = crate::config::GlobalManifest::default();
+        global_manifest
+            .upstreams
+            .insert("remote-offline".into(), off_def);
+        global_manifest
+            .upstreams
+            .insert("remote-ready".into(), rdy_def.clone());
+        global_manifest
+            .upstreams
+            .insert("remote-disabled".into(), dis_def);
+        global_manifest.upstreams.insert(
             "lazy-stdio".into(),
             UpstreamDef {
                 command: Some("node".into()),
                 args: vec![stdio_script.to_string_lossy().to_string()],
                 cwd: Some("${projectRoot}".into()),
                 share: Some(crate::config::ShareScope::Session),
+                project_scope: crate::config::ProjectScope::selected(["proj-demo"]),
                 startup_timeout_sec: Some(5),
                 ..Default::default()
             },
         );
+        std::fs::write(
+            &paths.global_file,
+            serde_json::to_vec_pretty(&global_manifest).expect("ser global"),
+        )
+        .expect("write global");
         let manifest = crate::config::ProjectManifest {
             name: "Demo".into(),
             root: proj_root_str.clone(),
-            upstreams: ups,
             ..Default::default()
         };
         std::fs::write(
@@ -1333,13 +1355,13 @@ mod tests {
 
         let state = GatewayState::initialize(paths).expect("init state");
         // Seed a ready remote upstream liveness entry
-        let rdy_fp = rdy_def.catalog_fingerprint(Some(&proj_root_str));
+        let rdy_fp = rdy_def.catalog_fingerprint(None);
         state
             .store
             .upsert_catalog(&CatalogEntry {
                 fingerprint: rdy_fp.clone(),
                 upstream: "remote-ready".into(),
-                project: "proj-demo".into(),
+                project: String::new(),
                 fetched_at: Utc::now().timestamp(),
                 server_info: None,
                 instructions: None,
@@ -1348,7 +1370,7 @@ mod tests {
             .expect("seed catalog");
         let probe_seq = state.upstream_pool.current_liveness_seq();
         state.upstream_pool.apply_startup_probe_outcome(
-            "proj-demo",
+            "global",
             "remote-ready",
             &rdy_fp,
             probe_seq,
@@ -1374,9 +1396,9 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
-        let off_fp = mock_http_upstream(off_addr, true).catalog_fingerprint(Some(&proj_root_str));
+        let off_fp = mock_http_upstream(off_addr, true).catalog_fingerprint(None);
         let ready_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-        while state.compute_upstream_status("proj-demo", "remote-offline", true, &off_fp)
+        while state.compute_upstream_status("global", "remote-offline", true, &off_fp)
             != UpstreamStatus::Ready
         {
             assert!(
@@ -1421,11 +1443,6 @@ mod tests {
         global_manifest
             .upstreams
             .insert("glob-http".into(), mock_http_upstream(glob_addr, true));
-        std::fs::write(
-            &paths.global_file,
-            serde_json::to_vec_pretty(&global_manifest).expect("ser global"),
-        )
-        .expect("write global");
 
         for (pid, up_name, addr) in [
             ("proj-explicit", "exp-http", exp_addr),
@@ -1434,12 +1451,12 @@ mod tests {
         ] {
             let root = dir.join(pid);
             std::fs::create_dir_all(&root).expect("create root");
-            let mut ups = IndexMap::new();
-            ups.insert(up_name.into(), mock_http_upstream(addr, true));
+            let mut up = mock_http_upstream(addr, true);
+            up.project_scope = crate::config::ProjectScope::selected([pid]);
+            global_manifest.upstreams.insert(up_name.into(), up);
             let manifest = crate::config::ProjectManifest {
                 name: pid.into(),
                 root: root.to_string_lossy().replace('\\', "/"),
-                upstreams: ups,
                 ..Default::default()
             };
             std::fs::write(
@@ -1448,6 +1465,11 @@ mod tests {
             )
             .expect("write project");
         }
+        std::fs::write(
+            &paths.global_file,
+            serde_json::to_vec_pretty(&global_manifest).expect("ser global"),
+        )
+        .expect("write global");
 
         let state = GatewayState::initialize(paths).expect("init state");
         state.register_session(
@@ -1471,6 +1493,7 @@ mod tests {
             token_name: Some("Cursor"),
             client_kind: Some("cursor"),
             target_project: Some("proj-auto".into()),
+            tools_override: crate::config::ToolsModeOverride::Auto,
             new_view: Arc::new(empty_session_view()),
         });
 
@@ -1560,15 +1583,18 @@ mod tests {
         let paths = DataPaths::from_root(dir.to_path_buf());
         let _ = ConfigSnapshot::load_or_init(&paths).unwrap();
 
+        let mut global_manifest = crate::config::GlobalManifest::default();
         for pid in ["proj-a", "proj-b"] {
-            let mut ups = indexmap::IndexMap::new();
             for idx in 0..4usize {
-                ups.insert(format!("up-{idx}"), mock_http_upstream(addr, true));
+                let mut up = mock_http_upstream(addr, true);
+                up.project_scope = crate::config::ProjectScope::selected([pid]);
+                global_manifest
+                    .upstreams
+                    .insert(format!("{pid}-up-{idx}"), up);
             }
             let manifest = crate::config::ProjectManifest {
                 name: pid.into(),
                 root: dir.join(pid).to_string_lossy().into_owned(),
-                upstreams: ups,
                 ..Default::default()
             };
             crate::config::save_versioned_json(
@@ -1580,6 +1606,14 @@ mod tests {
             )
             .unwrap();
         }
+        crate::config::save_versioned_json(
+            &paths.global_file,
+            &paths.backups_dir,
+            "global",
+            None,
+            &global_manifest,
+        )
+        .unwrap();
 
         let state = GatewayState::initialize(paths).expect("init state");
         let spawned_a = state.spawn_project_http_probes_if_needed("proj-a");
@@ -1643,6 +1677,15 @@ mod tests {
         };
         let g_fp = g_def.catalog_fingerprint(None);
         global.upstreams.insert("glob-svc".into(), g_def);
+        let proj_root = dir.join("alpha").to_string_lossy().replace('\\', "/");
+        let p_def = UpstreamDef {
+            command: Some("node".into()),
+            args: vec!["-v".into()],
+            project_scope: crate::config::ProjectScope::selected(["alpha"]),
+            ..Default::default()
+        };
+        let p_fp = p_def.catalog_fingerprint(None);
+        global.upstreams.insert("proj-svc".into(), p_def);
         crate::config::save_versioned_json(
             &paths.global_file,
             &paths.backups_dir,
@@ -1652,19 +1695,9 @@ mod tests {
         )
         .unwrap();
 
-        let proj_root = dir.join("alpha").to_string_lossy().replace('\\', "/");
-        let p_def = UpstreamDef {
-            command: Some("node".into()),
-            args: vec!["-v".into()],
-            ..Default::default()
-        };
-        let p_fp = p_def.catalog_fingerprint(Some(&proj_root));
-        let mut p_ups = IndexMap::new();
-        p_ups.insert("proj-svc".into(), p_def);
         let proj_manifest = crate::config::ProjectManifest {
             name: "Alpha".into(),
             root: proj_root,
-            upstreams: p_ups,
             ..Default::default()
         };
         crate::config::save_versioned_json(
@@ -1699,7 +1732,7 @@ mod tests {
             .upsert_catalog(&CatalogEntry {
                 fingerprint: p_fp,
                 upstream: "proj-svc".into(),
-                project: "alpha".into(),
+                project: String::new(),
                 fetched_at: 100,
                 server_info: None,
                 instructions: None,
@@ -1761,6 +1794,7 @@ mod tests {
             token_name: Some("default"),
             client_kind: Some("claude-code"),
             target_project: Some("alpha".into()),
+            tools_override: crate::config::ToolsModeOverride::Auto,
             new_view: alpha_view,
         });
         assert!(
@@ -1907,13 +1941,27 @@ mod tests {
             }
         });
 
-        let mut pdoc = crate::config::ProjectManifest {
+        let mut slow_up = mock_http_upstream(slow_addr, true);
+        slow_up.share = Some(crate::config::ShareScope::Project);
+        slow_up
+            .headers
+            .insert("X-Project".into(), "${project}".into());
+        slow_up.project_scope = crate::config::ProjectScope::selected(["alpha"]);
+        let mut global = crate::config::GlobalManifest::default();
+        global.upstreams.insert("slow-http".into(), slow_up);
+        crate::config::save_versioned_json(
+            &paths.global_file,
+            &paths.backups_dir,
+            "global",
+            None,
+            &global,
+        )
+        .unwrap();
+        let pdoc = crate::config::ProjectManifest {
             name: "alpha".into(),
             root: dir.to_string_lossy().into_owned(),
             ..Default::default()
         };
-        pdoc.upstreams
-            .insert("slow-http".into(), mock_http_upstream(slow_addr, true));
         crate::config::save_versioned_json(
             &paths.project_file("alpha"),
             &paths.backups_dir,
@@ -2242,5 +2290,56 @@ mod tests {
             state.current_snapshot().config.data.language,
             crate::i18n::UiLanguage::De
         );
+    }
+
+    #[tokio::test]
+    async fn on_demand_probe_failure_wakes_offline_recheck_notifier() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let mut global = crate::config::GlobalManifest::default();
+        global.upstreams.insert(
+            "dead-remote".into(),
+            crate::config::UpstreamDef::test_http(&format!("http://127.0.0.1:{dead_port}/mcp")),
+        );
+        std::fs::write(
+            &paths.config_file,
+            serde_json::to_vec_pretty(&crate::config::AppConfig::generate_default()).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            &paths.global_file,
+            serde_json::to_vec_pretty(&global).unwrap(),
+        )
+        .unwrap();
+
+        let state = GatewayState::initialize(paths).unwrap();
+        // Drain any pre-existing notification permit before running the on-demand probe.
+        let _ = tokio::time::timeout(
+            Duration::from_millis(20),
+            state.probes.wait_offline_recheck_notify(),
+        )
+        .await;
+
+        let populated = state
+            .ensure_scope_upstreams_probed(OnDemandProbeRequest {
+                project_id: None,
+                auto_mode: true,
+                visibility_agent: None,
+                upstream_filter: Some("dead-remote"),
+            })
+            .await;
+        assert!(!populated);
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            state.probes.wait_offline_recheck_notify(),
+        )
+        .await
+        .expect("on-demand probe failure must wake offline recheck notifier");
     }
 }

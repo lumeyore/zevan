@@ -1,5 +1,6 @@
 import { Info } from '@phosphor-icons/react';
 import type React from 'react';
+import { useState } from 'react';
 import { Tooltip } from '@/components/motion/tooltip';
 import { cn } from '@/lib/utils';
 
@@ -12,7 +13,7 @@ export interface InfoTooltipProps {
   side?: 'top' | 'right' | 'bottom' | 'left';
   // Offset between tooltip and trigger
   sideOffset?: number;
-  // Stop click and key event propagation
+  // Stop click and activation key event propagation
   stopPropagation?: boolean;
   // Disable window drag region flag
   noDrag?: boolean;
@@ -20,7 +21,7 @@ export interface InfoTooltipProps {
   className?: string;
 }
 
-/** Render unified circular info tooltip trigger icon */
+/** Render unified circular info tooltip trigger icon with hover and click-to-pin support */
 export function InfoTooltip({
   content,
   ariaLabel,
@@ -30,16 +31,34 @@ export function InfoTooltip({
   noDrag = false,
   className,
 }: InfoTooltipProps) {
+  const [open, setOpen] = useState(false);
+
   return (
-    <Tooltip content={content} side={side} sideOffset={sideOffset}>
+    <Tooltip
+      content={content}
+      side={side}
+      sideOffset={sideOffset}
+      toggleOnClick
+      onOpenChange={setOpen}
+    >
       <button
         type="button"
         aria-label={ariaLabel}
+        aria-expanded={open}
         data-tauri-no-drag={noDrag ? '' : undefined}
         onClick={stopPropagation ? (e) => e.stopPropagation() : undefined}
-        onKeyDown={stopPropagation ? (e) => e.stopPropagation() : undefined}
+        onKeyDown={
+          stopPropagation
+            ? (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.stopPropagation();
+                }
+              }
+            : undefined
+        }
         className={cn(
-          "relative inline-flex size-4 shrink-0 items-center justify-center rounded-[6px] text-ink-3 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-help after:content-[''] after:absolute after:-inset-2",
+          "relative inline-flex size-4 shrink-0 items-center justify-center rounded-[6px] text-ink-3 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-2",
+          open && 'text-foreground',
           className,
         )}
       >

@@ -213,11 +213,18 @@ export function resolveCallUpstreamTarget(
       disabledReason: translateForLocale('calls.target.upstreamDeleted', { name: cleanUp }, locale),
     };
   }
+  const resolvedScope =
+    preferredScope !== 'global' &&
+    matched.scope === 'global' &&
+    matched.projectScope?.mode === 'selected' &&
+    matched.projectScope.projects.includes(preferredScope)
+      ? preferredScope
+      : matched.scope;
   if (!matched.enabled) {
     return {
       canReplay: false,
       canOpenUpstream: true,
-      scope: matched.scope,
+      scope: resolvedScope,
       disabledReason: translateForLocale(
         'calls.target.upstreamDisabled',
         { name: cleanUp },
@@ -225,7 +232,7 @@ export function resolveCallUpstreamTarget(
       ),
     };
   }
-  return { canReplay: true, canOpenUpstream: true, scope: matched.scope };
+  return { canReplay: true, canOpenUpstream: true, scope: resolvedScope };
 }
 
 /** Generate up to 7 pagination slots with ellipsis collapsing for large page counts */

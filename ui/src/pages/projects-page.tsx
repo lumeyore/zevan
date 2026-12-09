@@ -33,6 +33,7 @@ import {
   type ProjectDetailTab,
   type ProjectExclusiveServiceSnapshot,
   type ProjectExclusiveServicesSummary,
+  summarizeProjectDeleteImpact,
   summarizeProjectExclusiveServices,
 } from '@/lib/project-helpers';
 import { useTheme } from '@/lib/theme';
@@ -120,12 +121,17 @@ export function ProjectsPage({
   const upstreamsByProject = useMemo(() => {
     const map = new Map<string, UpstreamSummary[]>();
     for (const u of upstreams) {
-      if (u.scope === 'global') continue;
-      const list = map.get(u.scope);
-      if (list) {
-        list.push(u);
-      } else {
-        map.set(u.scope, [u]);
+      if (u.projectScope) {
+        if (u.projectScope.mode !== 'selected') continue;
+        for (const pid of u.projectScope.projects) {
+          const list = map.get(pid);
+          if (list) list.push(u);
+          else map.set(pid, [u]);
+        }
+      } else if (u.scope !== 'global') {
+        const list = map.get(u.scope);
+        if (list) list.push(u);
+        else map.set(u.scope, [u]);
       }
     }
     return map;
@@ -155,6 +161,12 @@ export function ProjectsPage({
   const quickSnippetHasEnabledUpstreams = quickSnippetProject
     ? (upstreamsByProject.get(quickSnippetProject.id) || []).some((u) => u.enabled)
     : true;
+  const deletingImpact = deletingSummary
+    ? summarizeProjectDeleteImpact(
+        upstreamsByProject.get(deletingSummary.id) || [],
+        deletingSummary.id,
+      )
+    : { bound: 0, willUnbind: 0 };
 
   return (
     <div className="min-w-0">
@@ -425,7 +437,32 @@ export function ProjectsPage({
           if (!o && !deletingListProject) setDeletingSummary(null);
         }}
         title={t('projects.delete.title', { id: deletingSummary?.id || '' })}
-        description={t('projects.delete.desc')}
+        description={
+          deletingImpact.bound > 0 ? (
+            <>
+              <span>{t('projects.delete.desc')}</span>
+              <span className="mt-1.5 block text-ink-2">
+                {deletingImpact.bound === 1
+                  ? t('projects.deleteConfirm.preserveServicesOne', {
+                      count: deletingImpact.bound,
+                    })
+                  : t('projects.deleteConfirm.preserveServicesOther', {
+                      count: deletingImpact.bound,
+                    })}
+              </span>
+              {deletingImpact.willUnbind > 0 && (
+                <span className="mt-1 block text-ink-2">
+                  {plural(deletingImpact.willUnbind, {
+                    one: t('projects.deleteConfirm.willUnbindServicesOne'),
+                    other: t('projects.deleteConfirm.willUnbindServicesOther'),
+                  })}
+                </span>
+              )}
+            </>
+          ) : (
+            t('projects.delete.desc')
+          )
+        }
         confirmText={t('projects.delete.confirm')}
         busyText={t('projects.delete.busy')}
         busy={deletingListProject}

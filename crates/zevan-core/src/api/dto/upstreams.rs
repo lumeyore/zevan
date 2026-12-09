@@ -6,17 +6,16 @@ use ts_rs::TS;
 
 use crate::{
     config::{
-        AgentVisibilityRules, OverrideScopeType, ShareScope, SleepPolicy, ToolOverrideRecord,
-        TransportKind, UpstreamDef,
+        AgentVisibilityRules, OverrideScopeType, ProjectScope, ShareScope, SleepPolicy,
+        ToolOverrideRecord, TransportKind, UpstreamDef,
     },
     managed::{ServiceLifecycleSnapshot, ServiceLogEntry},
     naming::ToolAnnotationsView,
-    store::UsageGroupRow,
     tool_overrides::{OverrideSource, ResolvedToolOverride},
     upstream::{InstanceInfoDto, UpstreamRuntimeStatus},
 };
 
-use super::{CallRecordDto, UpstreamHealth, UpstreamStatus};
+use super::{CallRecordDto, UpstreamHealth, UpstreamStatus, UsageGroupRowDto};
 
 /// Summary item in the upstream services list.
 #[derive(Debug, Clone, Serialize)]
@@ -49,6 +48,7 @@ pub(crate) struct UpstreamSummary {
     #[cfg_attr(test, ts(type = "number"))]
     pub failed_7d: i64,
     pub agents: AgentVisibilityRules,
+    pub project_scope: ProjectScope,
     pub definition: UpstreamDef,
 }
 
@@ -98,7 +98,7 @@ pub(crate) struct UpstreamWhereUsed {
     pub scope: String,
     pub configured_projects: Vec<String>,
     pub visible_agents: Vec<String>,
-    pub actual_calls_7d: Vec<UsageGroupRow>,
+    pub actual_calls_7d: Vec<UsageGroupRowDto>,
 }
 
 /// Response for fetching a single upstream's details.
@@ -117,6 +117,7 @@ pub(crate) struct UpstreamDetail {
     pub estimated_tokens: usize,
     pub original_estimated_tokens: usize,
     pub failure: Option<UpstreamRuntimeStatus>,
+    pub project_scope: ProjectScope,
     pub definition: UpstreamDef,
     pub redacted_definition: UpstreamDef,
     #[cfg_attr(test, ts(type = "number | null"))]

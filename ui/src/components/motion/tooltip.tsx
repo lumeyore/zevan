@@ -135,6 +135,8 @@ export interface TooltipRootProps {
   asLabel?: boolean;
   /** Follow real pointer coordinates; keyboard focus still uses the anchor. */
   followCursor?: boolean;
+  /** Pin the tooltip open when clicked with a mouse, toggling off on repeat click or outside dismiss. */
+  toggleOnClick?: boolean;
   /** Existing anchor for controlled integrations such as chart cells. */
   anchorRef?: RefObject<TooltipAnchor | null>;
   /** Id of the tooltip surface, for anchors that reference it themselves. */
@@ -151,6 +153,7 @@ function TooltipRoot({
   disabled = false,
   asLabel = false,
   followCursor = false,
+  toggleOnClick = false,
   anchorRef,
   id,
   initialEmpty = false,
@@ -188,6 +191,7 @@ function TooltipRoot({
     closeDelay,
     disabled,
     empty,
+    toggleOnClick,
     onOpenChange,
     controlled: false,
   });
@@ -199,6 +203,7 @@ function TooltipRoot({
       closeDelay,
       disabled,
       empty,
+      toggleOnClick,
       onOpenChange,
       controlled: controlledOpen !== undefined,
     };
@@ -207,6 +212,7 @@ function TooltipRoot({
   const openTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const grace = useRef<(() => void) | null>(null);
+  const pinned = useRef(false);
   const self = useRef<{ close: () => void }>({ close: () => {} });
 
   const clearTimers = useCallback(() => {
@@ -247,6 +253,7 @@ function TooltipRoot({
     (now: boolean) => {
       clearTimers();
       stopGrace();
+      pinned.current = false;
       if (latest.current.open) lastClosedAt = Date.now();
       if (current === self.current) current = null;
       if (latest.current.open) setInstant(now);
@@ -323,7 +330,7 @@ function TooltipRoot({
     const onLeave = (event: PointerEvent) => {
       if (!hover.leave(event)) return;
       suppressed = false;
-      if (keyboardFocus) return;
+      if (keyboardFocus || pinned.current) return;
       if (openTimer.current) {
         clearTimers();
         return;
@@ -334,7 +341,7 @@ function TooltipRoot({
     };
     const onDown = (event: PointerEvent) => {
       tap.start(event, latest.current.open);
-      if (event.pointerType === 'mouse') {
+      if (event.pointerType === 'mouse' && !latest.current.toggleOnClick) {
         suppressed = true;
         close();
       }
@@ -344,6 +351,19 @@ function TooltipRoot({
     // carries no pointerType; the pointerdown before it says whether it was a
     // tap, and keyboard activation has none at all.
     const onClick = () => {
+      if (latest.current.toggleOnClick) {
+        tap.drop();
+        if (pinned.current) {
+          pinned.current = false;
+          suppressed = true;
+          close();
+        } else {
+          pinned.current = true;
+          suppressed = false;
+          openNow(latest.current.open);
+        }
+        return;
+      }
       const gesture = tap.take();
       if (!gesture || gesture.pointerType === 'mouse') return;
       if (gesture.state) close();
@@ -357,8 +377,10 @@ function TooltipRoot({
     };
     const onFocusOut = (event: FocusEvent) => {
       if (trigger.contains(event.relatedTarget as Node | null)) return;
+      if (pinned.current && !focusFromKeyboard()) return;
       const fromKeyboard = keyboardFocus;
       keyboardFocus = false;
+      pinned.current = false;
       finish(fromKeyboard);
     };
 
@@ -445,6 +467,7 @@ function TooltipRoot({
 
   const onContentLeave = useCallback(
     (event: ReactPointerEvent) => {
+      if (pinned.current) return;
       const floating = floatingRef.current;
       if (!floating) return;
       if (anchorRef) {

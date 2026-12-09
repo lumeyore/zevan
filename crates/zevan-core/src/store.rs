@@ -22,12 +22,14 @@ use crate::error::{ZevanError, ZevanResult};
 
 mod calls;
 mod catalog_canon;
+mod catalog_migration;
 use calls::{
     CallAuditQueue, CompiledCallWhere, collect_normalized_terms, map_call_record_row,
     query_status_counts, resolve_total_from_status_counts,
 };
 pub(crate) use calls::{CallFilter, CallPage, CallStatusCounts, OwnedCallRecord};
 pub(crate) use catalog_canon::{canonicalize_tool_in_place, canonicalize_tools};
+pub(crate) use catalog_migration::{CatalogMigrationSpec, LegacyCatalogSource};
 
 const MAX_ERROR_BYTES: usize = 1024;
 pub(crate) const MAX_CALL_PAYLOAD_BYTES: usize = 32 * 1024;
@@ -479,7 +481,6 @@ pub struct NewCallRecord<'a> {
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionRecord {
     pub id: String,
@@ -493,7 +494,6 @@ pub struct SessionRecord {
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RejectedSummary {
     pub kind: String,
@@ -503,7 +503,6 @@ pub struct RejectedSummary {
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CountPair {
     pub total: i64,
@@ -511,7 +510,6 @@ pub struct CountPair {
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct UsageGroupRow {
     pub project: String,
@@ -1477,45 +1475,6 @@ impl ZevanStore {
         let conn = lock.lock();
         let deleted = conn.execute("DELETE FROM calls", [])?;
         Ok(deleted as u64 + dropped)
-    }
-
-    /// Migrates a renamed project ID atomically in a transaction and clears rejection records for the new ID.
-    pub fn rename_project(&self, old_id: &str, new_id: &str) -> ZevanResult<()> {
-        if old_id == new_id {
-            return Ok(());
-        }
-        self.flush_pending_calls_if_any();
-        self.rejected_aggregator
-            .clear("unregistered_project", Some(new_id));
-        let Some(ref lock) = self.write_conn else {
-            return Err(self.read_only_err());
-        };
-        let mut conn = lock.lock();
-        let tx = conn.transaction()?;
-        // Clear any residual catalog rows belonging to the target project ID first
-        tx.execute("DELETE FROM catalog WHERE project = ?1", params![new_id])?;
-        tx.execute(
-            "UPDATE catalog SET project = ?2 WHERE project = ?1",
-            params![old_id, new_id],
-        )?;
-        tx.execute(
-            "UPDATE calls SET project = ?2 WHERE project = ?1",
-            params![old_id, new_id],
-        )?;
-        tx.execute(
-            "UPDATE sessions SET project = ?2 WHERE project = ?1",
-            params![old_id, new_id],
-        )?;
-        tx.execute(
-            "DELETE FROM rejected WHERE kind = 'unregistered_project' AND detail = ?1",
-            params![new_id],
-        )?;
-        tx.commit()?;
-        // Invalidate cached catalog entries affected by the project rename and bump catalog_rev
-        let mut cache = self.catalog_cache.write();
-        cache.retain(|(_, scope, _), _| scope != old_id && scope != new_id);
-        self.catalog_rev.fetch_add(1, Ordering::AcqRel);
-        Ok(())
     }
 }
 

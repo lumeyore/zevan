@@ -8,18 +8,24 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::Utc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     api::dto::UpstreamStatus,
-    config::{ConfigSnapshot, UpstreamDef, catalog_scope_key},
-    error::{ZevanError, ZevanResult},
-    store::{CatalogEntry, ZevanStore},
+    config::{ConfigSnapshot, UpstreamDef},
+    error::ZevanResult,
+    store::ZevanStore,
     upstream::{ProbeExecution, ProbeOptions, SharedUpstreamPool},
 };
 
-use super::{OfflineRecheckBackoff, ProbeScheduler, RecheckOfflineStats, ScopedUpstreamKey};
+use super::{
+    OfflineRecheckBackoff, ProbeScheduler, RecheckOfflineStats, ScopedUpstreamKey,
+    on_demand::persist_probe_catalog,
+    targets::{
+        build_remote_probe_target, collect_eligible_offline_targets, collect_startup_targets,
+        is_externally_probable_upstream, resolve_eligible_offline_target,
+    },
+};
 
 /// Immutable snapshot of a remote upstream probe target.
 #[derive(Debug, Clone)]
@@ -68,11 +74,6 @@ pub(crate) trait ProbeHost: Send + Sync + 'static {
     fn probe_schedule_reconcile<'a>(&'a self) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 }
 
-/// Returns whether an upstream definition is eligible for external automated probing.
-fn is_externally_probable_upstream(def: &UpstreamDef) -> bool {
-    def.enabled && def.transport.is_remote() && !def.is_managed()
-}
-
 /// RAII guard that releases an auto-probe token on drop.
 struct AutoProbeTokenGuard<H: ProbeHost> {
     host: Arc<H>,
@@ -87,95 +88,6 @@ impl<H: ProbeHost> Drop for AutoProbeTokenGuard<H> {
             .scheduler
             .release_auto_probe_token(&self.key, self.token_id);
     }
-}
-
-/// Constructs a single remote probe target snapshot.
-pub(crate) fn build_remote_probe_target(
-    scope: &str,
-    name: &str,
-    def: &UpstreamDef,
-    project_root: Option<&str>,
-    prev_status: Option<UpstreamStatus>,
-) -> RemoteProbeTarget {
-    RemoteProbeTarget {
-        scope: scope.to_string(),
-        name: name.to_string(),
-        def: def.clone(),
-        project_id: (scope != "global").then(|| scope.to_string()),
-        project_root: project_root.map(String::from),
-        catalog_fp: def.catalog_fingerprint(project_root),
-        prev_status,
-    }
-}
-
-/// Collects all enabled unmanaged global remote upstreams for startup probing.
-fn collect_startup_targets(snap: &ConfigSnapshot) -> Vec<RemoteProbeTarget> {
-    snap.global
-        .data
-        .upstreams
-        .iter()
-        .filter(|(_, def)| is_externally_probable_upstream(def))
-        .map(|(name, def)| build_remote_probe_target("global", name, def, None, None))
-        .collect()
-}
-
-/// Resolves whether a single upstream is an eligible unmanaged remote offline target.
-pub(crate) fn resolve_eligible_offline_target<H: ProbeHost>(
-    host: &H,
-    scope: &str,
-    name: &str,
-    def: &UpstreamDef,
-    project_root: Option<&str>,
-) -> Option<RemoteProbeTarget> {
-    if !is_externally_probable_upstream(def) {
-        return None;
-    }
-    let catalog_fp = def.catalog_fingerprint(project_root);
-    let status = host.probe_compute_status(scope, name, def.enabled, &catalog_fp);
-    use UpstreamStatus as S;
-    matches!(status, S::Failed | S::Exited | S::Standby | S::Unprobed)
-        .then(|| build_remote_probe_target(scope, name, def, project_root, Some(status)))
-}
-
-/// Collects eligible offline remote probe targets filtered by scope and active projects.
-fn collect_eligible_offline_targets<H: ProbeHost>(
-    host: &H,
-    snap: &ConfigSnapshot,
-    scope_filter: Option<&str>,
-    active_projects: Option<&HashSet<String>>,
-) -> ZevanResult<Vec<RemoteProbeTarget>> {
-    let mut out = Vec::new();
-    let mut push_map =
-        |scope: &str, root: Option<&str>, upstreams: &indexmap::IndexMap<String, UpstreamDef>| {
-            for (name, def) in upstreams {
-                if let Some(t) = resolve_eligible_offline_target(host, scope, name, def, root) {
-                    out.push(t);
-                }
-            }
-        };
-    match scope_filter {
-        None => {
-            push_map("global", None, &snap.global.data.upstreams);
-            for (pid, pdoc) in &snap.projects {
-                if let Some(active) = active_projects
-                    && !active.iter().any(|ap| ap.eq_ignore_ascii_case(pid))
-                {
-                    continue;
-                }
-                push_map(pid, Some(&pdoc.data.root), &pdoc.data.upstreams);
-            }
-        }
-        Some(raw_scope) if raw_scope.eq_ignore_ascii_case("global") => {
-            push_map("global", None, &snap.global.data.upstreams);
-        }
-        Some(raw_scope) => {
-            let (canonical_pid, pdoc) = snap
-                .find_project_case_insensitive(raw_scope)
-                .ok_or_else(|| ZevanError::NotFound(format!("project `{raw_scope}` not found")))?;
-            push_map(canonical_pid, Some(&pdoc.data.root), &pdoc.data.upstreams);
-        }
-    }
-    Ok(out)
 }
 
 /// Executes a remote probe, verifies fingerprint and causal sequence, and applies pool/catalog updates.
@@ -230,34 +142,21 @@ pub(crate) async fn execute_remote_probe_and_apply<H: ProbeHost>(
         return RemoteProbeOutcome::Superseded(result.ok);
     }
 
-    if result.ok {
-        let entry = CatalogEntry {
-            fingerprint: target.catalog_fp.clone(),
-            upstream: target.name.clone(),
-            project: catalog_scope_key(&target.scope).to_string(),
-            fetched_at: Utc::now().timestamp(),
-            server_info: result.server_info,
-            instructions: result.instructions,
-            tools: result.tools,
-        };
-        let store = Arc::clone(host.probe_env().store);
-        if let Ok(Err(err)) =
-            tokio::task::spawn_blocking(move || store.upsert_catalog(&entry)).await
-        {
-            tracing::warn!(
-                "failed to write upstream catalog cache: {}/{} err={err}",
-                target.scope,
-                target.name
-            );
-        }
+    let ok = result.ok;
+    if ok {
+        persist_probe_catalog(
+            host.probe_env().store,
+            &target.scope,
+            &target.name,
+            &target.catalog_fp,
+            result,
+        )
+        .await;
     }
 
     let next_status =
         host.probe_compute_status(&target.scope, &target.name, true, &target.catalog_fp);
-    RemoteProbeOutcome::Applied {
-        ok: result.ok,
-        next_status,
-    }
+    RemoteProbeOutcome::Applied { ok, next_status }
 }
 
 /// Spawns lightweight startup probes for enabled unmanaged global remote upstreams.
@@ -328,14 +227,15 @@ pub(crate) fn spawn_project_http_probes_if_needed<H: ProbeHost>(
     let timeout_cap = sched.probe_timeout_cap();
 
     let mut launch_list = Vec::new();
-    for (name, def) in &pdoc.data.upstreams {
-        let Some(target) = resolve_eligible_offline_target(
-            host.as_ref(),
-            canonical_pid,
-            name,
-            def,
-            Some(&pdoc.data.root),
-        ) else {
+    for (name, def) in &snap.global.data.upstreams {
+        if !def.project_scope.contains_project(canonical_pid) {
+            continue;
+        }
+        let (probe_scope, probe_root) =
+            def.effective_runtime_scope(Some((canonical_pid, &pdoc.data.root)));
+        let Some(target) =
+            resolve_eligible_offline_target(host.as_ref(), probe_scope, name, def, probe_root)
+        else {
             continue;
         };
         let key = (target.scope.clone(), target.name.clone());
@@ -407,7 +307,7 @@ pub(crate) fn spawn_upstream_auto_probe<H: ProbeHost>(
     let snap = host.probe_current_snapshot();
     let eligible = snap
         .find_upstream(&scope, &name)
-        .is_some_and(|(d, _)| d.enabled && d.transport.is_remote() && !d.is_managed());
+        .is_some_and(|(d, _)| is_externally_probable_upstream(d));
     if !eligible {
         sched.cancel_upstream_probes(&scope, &name);
         return false;
@@ -552,15 +452,29 @@ async fn run_single_background_recheck<H: ProbeHost>(
         return;
     }
     let (scope, name) = (&key.0, &key.1);
-    let is_active = scope == "global"
-        || host
-            .probe_active_project_ids()
-            .iter()
-            .any(|pid| pid.eq_ignore_ascii_case(scope));
+    let active_projects = host.probe_active_project_ids();
     let snap_before = host.probe_current_snapshot();
-    let Some(target) = is_active
-        .then(|| snap_before.find_upstream(scope, name))
-        .flatten()
+    let Some(target) = snap_before
+        .find_upstream(scope, name)
+        .filter(|(d, _)| {
+            if d.project_scope.is_all() {
+                scope == "global"
+            } else if d.project_scope.is_selected() {
+                if scope == "global" {
+                    d.project_scope
+                        .projects
+                        .iter()
+                        .any(|p| active_projects.iter().any(|ap| ap.eq_ignore_ascii_case(p)))
+                } else {
+                    d.project_scope.contains_project(scope)
+                        && active_projects
+                            .iter()
+                            .any(|ap| ap.eq_ignore_ascii_case(scope))
+                }
+            } else {
+                false
+            }
+        })
         .and_then(|(d, root)| resolve_eligible_offline_target(host.as_ref(), scope, name, d, root))
     else {
         sched.mark_recovered(&key);

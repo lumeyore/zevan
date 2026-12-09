@@ -29,6 +29,11 @@ export function makeUpstreamSummary(overrides: Partial<UpstreamSummary> = {}): U
   const scope = overrides.scope ?? 'global';
   const name = overrides.name ?? 'demo';
   const transport = overrides.transport ?? 'stdio';
+  const projectScope =
+    overrides.projectScope ??
+    (scope !== 'global'
+      ? { mode: 'selected' as const, projects: [scope] }
+      : { mode: 'all' as const, projects: [] });
   return {
     serviceId: `${scope}/${name}`,
     scope,
@@ -53,6 +58,7 @@ export function makeUpstreamSummary(overrides: Partial<UpstreamSummary> = {}): U
     calls7d: 0,
     failed7d: 0,
     agents: {},
+    projectScope,
     definition:
       transport === 'stdio'
         ? { transport: 'stdio', command: 'npx', enabled: overrides.enabled ?? true }
@@ -76,6 +82,7 @@ export function makeProjectSummary(overrides: Partial<ProjectSummary> = {}): Pro
     entryUrl: `http://127.0.0.1:18765/gateway?project=${id}`,
     upstreamCount: 0,
     projectUpstreamCount: 0,
+    serviceNames: [],
     onlineSessions: 0,
     ...overrides,
   };
@@ -106,11 +113,16 @@ export function makeOverviewServer(
   const status = overrides.status ?? 'ready';
   const scope = overrides.scope ?? 'global';
   const id = overrides.id ?? 'cua-driver';
+  const projectScope =
+    overrides.projectScope ??
+    (scope !== 'global'
+      ? { mode: 'selected' as const, projects: [scope] }
+      : { mode: 'all' as const, projects: [] });
   return {
     id,
     scopedId: `${scope}/${id}`,
     scope,
-    projectId: null,
+    projectId: scope === 'global' ? null : scope,
     projectName: null,
     projectColor: null,
     name: id,
@@ -120,6 +132,7 @@ export function makeOverviewServer(
     enabled: true,
     managed: false,
     sleepPolicy: 'on_demand',
+    projectScope,
     toolCount: 42,
     estimatedTokens: 0,
     lastTool: null,

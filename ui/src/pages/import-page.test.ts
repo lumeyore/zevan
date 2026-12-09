@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { ImportCandidate, UpstreamSummary } from '@/lib/api';
 import { validateProjectId } from '@/lib/format';
+import { buildImportUpstreamDef } from '@/lib/import-helpers';
 import { zhCNImport } from '@/locales/zh-CN/import';
 import {
   buildImportCardGroups,
@@ -22,6 +23,8 @@ import {
   shortenImportPath,
   toRedactedComparableConfig,
 } from '@/pages/import-page';
+
+import { makeUpstreamSummary } from '@/test-utils/fixtures';
 
 function makeCandidate(overrides: Partial<ImportCandidate>): ImportCandidate {
   const base: ImportCandidate = {
@@ -54,42 +57,16 @@ function makeCandidate(overrides: Partial<ImportCandidate>): ImportCandidate {
 }
 
 function makeExistingUpstream(overrides: Partial<UpstreamSummary>): UpstreamSummary {
-  return {
-    serviceId: 'global/openviking',
+  return makeUpstreamSummary({
+    serviceId: 'global/svc-search',
     scope: 'global',
-    name: 'openviking',
+    name: 'svc-search',
     title: null,
-    description: null,
-    icon: null,
     transport: 'http',
-    share: 'global',
-    enabled: true,
-    managed: false,
-    sleepPolicy: 'on_demand',
-    idleSleepSec: 600,
     status: 'ready',
     health: 'ready',
-    lifecycle: {
-      state: 'stopped',
-      managed: false,
-      sleepPolicy: 'on_demand',
-      idleSleepSec: 600,
-      pid: null,
-      containerName: null,
-      memoryBytes: null,
-      lastActiveAt: null,
-      startedAt: null,
-      restartCount: 0,
-      lastError: null,
-    },
     exposedTools: 6,
     totalTools: 6,
-    estimatedTokens: 0,
-    originalEstimatedTokens: 0,
-    runningInstances: 0,
-    calls7d: 0,
-    failed7d: 0,
-    agents: {},
     definition: {
       transport: 'http',
       url: 'https://ov.example.com/mcp',
@@ -99,7 +76,7 @@ function makeExistingUpstream(overrides: Partial<UpstreamSummary>): UpstreamSumm
       },
     },
     ...overrides,
-  };
+  });
 }
 
 describe('import-page deduplication, mtime preselection, diff redaction and collision guard', () => {
@@ -184,7 +161,7 @@ describe('import-page deduplication, mtime preselection, diff redaction and coll
     const existing = [existingItem];
     const scannedManaged = makeCandidate({
       suggestedScope: 'Global',
-      suggestedName: 'openviking',
+      suggestedName: 'svc-search',
       transport: 'http',
       command: undefined,
       args: [],
@@ -207,8 +184,8 @@ describe('import-page deduplication, mtime preselection, diff redaction and coll
     });
 
     const groups = buildImportCardGroups([scannedManaged], existing);
-    expect(groups[0]?.initialManagedUpstream?.name).toBe('openviking');
-    expect(findManagedUpstream('global', 'OpenViking', existing)?.name).toBe('openviking');
+    expect(groups[0]?.initialManagedUpstream?.name).toBe('svc-search');
+    expect(findManagedUpstream('global', 'Svc-Search', existing)?.name).toBe('svc-search');
 
     const comparison = buildSideBySideConfigComparison([
       existingItem.definition,
@@ -331,6 +308,26 @@ describe('import-page deduplication, mtime preselection, diff redaction and coll
     expect(dupes.has(g0.id)).toBe(true);
     expect(dupes.has(g1.id)).toBe(true);
     expect(dupes.has(g2.id)).toBe(false);
+
+    // Cross-scope duplicate names also collide under single-track global.json
+    const crossScopeDupes = detectDuplicateSelectedKeys(
+      groups,
+      { ...rows, [g1.id]: { ...rows[g1.id], scope: 'global' } },
+      [{ id: 'acme-api' }],
+    );
+    expect(crossScopeDupes.has(g0.id)).toBe(true);
+    expect(crossScopeDupes.has(g1.id)).toBe(true);
+
+    // buildImportUpstreamDef emits unified projectScope for global and project targets
+    const cand = makeCandidate({});
+    expect(buildImportUpstreamDef(cand, 'session', 'global').projectScope).toEqual({
+      mode: 'all',
+      projects: [],
+    });
+    expect(buildImportUpstreamDef(cand, 'session', 'acme-api').projectScope).toEqual({
+      mode: 'selected',
+      projects: ['acme-api'],
+    });
   });
 
   it('extracts client display names and shortens home directory paths cleanly', () => {
@@ -485,8 +482,12 @@ describe('import-page deduplication, mtime preselection, diff redaction and coll
 
   it('prevents ghost selection when editing scope/name into an existing managed upstream', () => {
     const existing = [
-      makeExistingUpstream({ scope: 'global', name: 'openviking' }),
-      makeExistingUpstream({ scope: 'acme-api', name: 'postgres-dev' }),
+      makeExistingUpstream({ scope: 'global', name: 'svc-search' }),
+      makeExistingUpstream({
+        scope: 'global',
+        name: 'postgres-dev',
+        projectScope: { mode: 'selected', projects: ['acme-api'] },
+      }),
     ];
     const projects = [{ id: 'acme-api' }];
     const baseRow: EditableImportCardState = {
@@ -507,7 +508,7 @@ describe('import-page deduplication, mtime preselection, diff redaction and coll
     // Renaming to collide with a managed service (case-insensitively) clears selected immediately
     const collidedByName = patchImportRowTarget(
       baseRow,
-      { name: 'OpenViking' },
+      { name: 'Svc-Search' },
       existing,
       projects,
     );
@@ -527,7 +528,7 @@ describe('import-page deduplication, mtime preselection, diff redaction and coll
     // Renaming back to a non-conflicting name re-enables selection without restoring a ghost check
     const renamedBack = patchImportRowTarget(
       collidedByName,
-      { name: 'openviking-v2' },
+      { name: 'svc-search-v2' },
       existing,
       projects,
     );
@@ -538,7 +539,7 @@ describe('import-page deduplication, mtime preselection, diff redaction and coll
     const ghostRow: EditableImportCardState = { ...collidedByName, selected: true };
     expect(isImportRowEffectivelySelected(ghostRow, existing, projects)).toBe(false);
     const groups = buildImportCardGroups([
-      makeCandidate({ suggestedScope: 'global', suggestedName: 'openviking', fingerprint: 'fp1' }),
+      makeCandidate({ suggestedScope: 'global', suggestedName: 'svc-search', fingerprint: 'fp1' }),
       makeCandidate({ suggestedScope: 'global', suggestedName: 'other', fingerprint: 'fp2' }),
     ]);
     const dupes = detectDuplicateSelectedKeys(

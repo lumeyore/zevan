@@ -1,21 +1,37 @@
-import { act, createElement } from 'react';
+import { act, type ComponentType, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { resolveInstanceDisplay, UpstreamInstancesList } from '@/components/upstream-runtime-panel';
-import type { InstanceInfo, UpstreamSummary } from '@/lib/api';
-import { groupUpstreamsByScope as sharedGroupUpstreamsByScope } from '@/lib/upstream-groups';
+import { TooltipProvider } from '@/components/motion/tooltip';
+import {
+  areProjectScopesEqual,
+  ProjectScopePopover,
+  validateProjectScope,
+} from '@/components/project-scope-popover';
+import {
+  resolveInstanceDisplay,
+  UpstreamEndpointRuntimeBar,
+  UpstreamInstancesList,
+} from '@/components/upstream-runtime-panel';
+import { UpstreamSidebarList } from '@/components/upstream-sidebar-list';
+import type { InstanceInfo, ProjectScope, UpstreamDetail, UpstreamSummary } from '@/lib/api';
+import {
+  groupUpstreamsByScope as sharedGroupUpstreamsByScope,
+  UNBOUND_FILTER_CHIP,
+} from '@/lib/upstream-groups';
 import {
   groupUpstreamsByScope,
   resolveRuntimeStatusLabel,
   resolveToolAnnotationBadges,
   type UpstreamScopeGroupMeta,
 } from '@/pages/upstreams-page';
+import { makeLifecycle } from '@/test-utils/fixtures';
 import { installMiniDom } from '@/test-utils/mini-dom';
 
-function mkUpstream(scope: string, name: string): UpstreamSummary {
+function mkUpstream(name: string, projectScope: ProjectScope): UpstreamSummary {
   return {
-    serviceId: `${scope}/${name}`,
-    scope,
+    serviceId: `global/${name}`,
+    scope: 'global',
     name,
     title: null,
     description: null,
@@ -49,7 +65,8 @@ function mkUpstream(scope: string, name: string): UpstreamSummary {
     calls7d: 0,
     failed7d: 0,
     agents: {},
-    definition: { transport: 'stdio', command: 'npx' },
+    projectScope,
+    definition: { transport: 'stdio', command: 'npx', projectScope },
   };
 }
 
@@ -94,22 +111,25 @@ describe('upstreams-page tool annotation badges', () => {
   });
 });
 
-describe('upstreams-page scoped list grouping', () => {
+describe('upstreams-page single-track grouping, Scheme B sidebar, and ProjectScopePopover', () => {
   const sampleItems: UpstreamSummary[] = [
-    mkUpstream('sds', 'dbx'),
-    mkUpstream('global', 'openviking'),
-    mkUpstream('alpha', 'figma'),
-    mkUpstream('global', 'cua-driver'),
-    mkUpstream('sds', 'lanhu'),
+    mkUpstream('svc-query', { mode: 'selected', projects: ['beta'] }),
+    mkUpstream('svc-search', { mode: 'all', projects: [] }),
+    mkUpstream('figma', { mode: 'selected', projects: ['alpha', 'beta'] }),
+    mkUpstream('cua-driver', { mode: 'all', projects: [] }),
+    mkUpstream('scratch', { mode: 'unassigned', projects: [] }),
   ];
 
   const projectMeta = new Map<string, UpstreamScopeGroupMeta>([
-    ['sds', { name: 'SDS', color: 'emerald' }],
-    ['alpha', { name: 'Alpha Studio', color: 'indigo' }],
+    ['beta', { name: 'Beta', color: '#2CAF42' }],
+    ['alpha', { name: 'Alpha Studio', color: '#3226B5' }],
   ]);
 
-  it('groups global first followed by ordered project groups in all view', () => {
-    const groups = groupUpstreamsByScope(sampleItems, 'all', projectMeta, ['alpha', 'sds']);
+  it('groups All tab into Global, Selected projects, and Unbound and matches shared export', () => {
+    const groups = groupUpstreamsByScope(sampleItems, 'all', projectMeta, ['alpha', 'beta']);
+    expect(groups).toEqual(
+      sharedGroupUpstreamsByScope(sampleItems, 'all', projectMeta, ['alpha', 'beta']),
+    );
     expect(
       groups.map((g) => ({
         key: g.key,
@@ -119,64 +139,281 @@ describe('upstreams-page scoped list grouping', () => {
       })),
     ).toEqual([
       { key: 'global', label: '全局', showHeader: true, count: 2 },
-      { key: 'alpha', label: 'Alpha Studio', showHeader: true, count: 1 },
-      { key: 'sds', label: 'SDS', showHeader: true, count: 2 },
+      { key: 'selected', label: '指定项目', showHeader: true, count: 2 },
+      { key: 'unassigned', label: '未关联', showHeader: true, count: 1 },
     ]);
-    expect(groups[0]?.isProject).toBe(false);
-    expect(groups[0]?.colorHex).toBeUndefined();
-    expect(groups[1]?.isProject).toBe(true);
-    expect(groups[1]?.colorHex).toMatch(/^#/);
   });
 
-  it('groups by project name with headers in project view', () => {
-    const projectItemsOnly = sampleItems.filter((item) => item.scope !== 'global');
-    const groups = groupUpstreamsByScope(projectItemsOnly, 'project', projectMeta, [
-      'sds',
-      'alpha',
+  it('groups Project tab by project order plus Unbound and omits header in Global tab', () => {
+    const groups = groupUpstreamsByScope(sampleItems, 'project', projectMeta, ['beta', 'alpha']);
+    expect(groups.map((g) => ({ key: g.key, label: g.label, count: g.items.length }))).toEqual([
+      { key: 'beta', label: 'Beta', count: 2 },
+      { key: 'alpha', label: 'Alpha Studio', count: 1 },
+      { key: UNBOUND_FILTER_CHIP, label: '未关联', count: 1 },
     ]);
-    expect(groups.map((g) => g.label)).toEqual(['SDS', 'Alpha Studio']);
-    expect(groups.every((g) => g.showHeader && g.isProject && Boolean(g.colorHex))).toBe(true);
-  });
 
-  it('omits redundant group header in global view and single-project filter view', () => {
-    const globalOnly = sampleItems.filter((item) => item.scope === 'global');
-    const globalGroups = groupUpstreamsByScope(globalOnly, 'global', projectMeta, ['sds']);
+    const globalGroups = groupUpstreamsByScope(sampleItems, 'global', projectMeta, ['beta']);
     expect(globalGroups).toHaveLength(1);
-    expect(globalGroups[0]).toMatchObject({
-      key: 'global',
-      showHeader: false,
-      isProject: false,
-    });
+    expect(globalGroups[0]).toMatchObject({ key: 'global', showHeader: false, isProject: false });
     expect(globalGroups[0]?.items).toHaveLength(2);
-
-    const sdsOnly = sampleItems.filter((item) => item.scope === 'sds');
-    const singleProjectGroups = groupUpstreamsByScope(sdsOnly, 'sds', projectMeta, ['sds']);
-    expect(singleProjectGroups).toHaveLength(1);
-    expect(singleProjectGroups[0]).toMatchObject({
-      key: 'sds',
-      label: 'SDS',
-      showHeader: false,
-      isProject: true,
-    });
-
-    expect(groupUpstreamsByScope([], 'all', projectMeta, ['sds'])).toEqual([]);
+    expect(groupUpstreamsByScope([], 'all', projectMeta, ['beta'])).toEqual([]);
   });
 
-  it('appends unregistered fallback scopes after ordered projects and matches shared export', () => {
-    const withUnregistered = [...sampleItems, mkUpstream('orphan-scope', 'local-tool')];
-    const groups = groupUpstreamsByScope(withUnregistered, 'all', projectMeta, ['sds', 'alpha']);
-    expect(groups).toEqual(
-      sharedGroupUpstreamsByScope(withUnregistered, 'all', projectMeta, ['sds', 'alpha']),
+  it('renders Scheme B chips without dots or rounded-full and collapsible group headers without route dots', () => {
+    const groups = groupUpstreamsByScope(sampleItems, 'project', projectMeta, ['alpha', 'beta']);
+    const html = renderToStaticMarkup(
+      createElement(UpstreamSidebarList, {
+        items: sampleItems,
+        filtered: sampleItems.filter((i) => i.projectScope.mode !== 'all'),
+        groupedFiltered: groups,
+        activeSummary: sampleItems[2],
+        selectedRowKey: 'beta/figma',
+        projects: [
+          { id: 'alpha', name: 'Alpha Studio', color: '#3226B5' },
+          { id: 'beta', name: 'Beta', color: '#2CAF42' },
+        ],
+        scopeTab: 'project',
+        selectedProjectChips: ['beta'],
+        managedFilter: 'all',
+        managedUpstreamCount: 0,
+        globalUpstreamCount: 2,
+        projectUpstreamCount: 3,
+        unboundUpstreamCount: 1,
+        query: '',
+        offlineScopeSummary: { offlineCount: 0, recheckableRemoteCount: 0, recheckScopes: [] },
+        recheckingOffline: false,
+        healthSummary: { running: 0, ready: 5, unprobed: 0, offline: 0, disabled: 0 },
+        onScopeTabChange: () => {},
+        onToggleProjectChip: () => {},
+        onClearProjectChips: () => {},
+        onManagedFilterChange: () => {},
+        onQueryChange: () => {},
+        onResetFilters: () => {},
+        onAddService: () => {},
+        onRecheckOffline: () => {},
+        onSelectItem: () => {},
+        onEditItem: () => {},
+        onTestItem: () => {},
+      }),
     );
-    expect(groups.map((g) => ({ scope: g.scope, label: g.label, isProject: g.isProject }))).toEqual(
-      [
-        { scope: 'global', label: '全局', isProject: false },
-        { scope: 'sds', label: 'SDS', isProject: true },
-        { scope: 'alpha', label: 'Alpha Studio', isProject: true },
-        { scope: 'orphan-scope', label: 'orphan-scope', isProject: true },
-      ],
+    expect(html).toContain('data-testid="project-filter-chip-bar"');
+    expect(html).toContain('data-project-chip="all"');
+    expect(html).toContain('data-project-chip="beta"');
+    expect(html).toContain(`data-project-chip="${UNBOUND_FILTER_CHIP}"`);
+    expect(html).toContain('未关联 (1)');
+    expect(html).toContain('未关联 1');
+    expect(html).toContain('border-[#27272A]');
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).toContain('data-row-key="beta/figma"');
+    expect(html).toContain('data-row-key="alpha/figma"');
+  });
+
+  it('validates ProjectScopePopover state and renders trigger variants cleanly', () => {
+    const Provider = TooltipProvider as ComponentType<{ delay?: number; children?: ReactNode }>;
+    expect(validateProjectScope({ mode: 'selected', projects: [] })).toContain('至少');
+    expect(validateProjectScope({ mode: 'selected', projects: ['beta'] })).toBeNull();
+    expect(
+      areProjectScopesEqual(
+        { mode: 'selected', projects: ['beta', 'alpha'] },
+        { mode: 'selected', projects: ['alpha', 'beta'] },
+      ),
+    ).toBe(true);
+
+    const html = renderToStaticMarkup(
+      createElement(
+        Provider,
+        { delay: 0 },
+        createElement(ProjectScopePopover, {
+          upstreamKey: 'global/figma',
+          projectScope: { mode: 'selected', projects: ['alpha', 'beta', 'gamma'] },
+          projects: [
+            { id: 'alpha', name: 'Alpha Studio', color: '#3226B5' },
+            { id: 'beta', name: 'Beta', color: '#2CAF42' },
+            { id: 'gamma', name: 'Gamma', color: '#16A8C5' },
+          ],
+          onSave: async () => true,
+        }),
+      ),
     );
-    expect(groups[3]?.colorHex).toMatch(/^#/);
+    expect(html).toContain('data-project-scope-trigger="selected"');
+    expect(html).toContain('Alpha Studio');
+    expect(html).toContain('Beta');
+    expect(html).toContain('+1');
+
+    const unboundHtml = renderToStaticMarkup(
+      createElement(
+        Provider,
+        { delay: 0 },
+        createElement(ProjectScopePopover, {
+          upstreamKey: 'global/scratch',
+          projectScope: { mode: 'unassigned', projects: [] },
+          projects: [],
+          onSave: async () => true,
+        }),
+      ),
+    );
+    expect(unboundHtml).toContain('data-project-scope-trigger="unassigned"');
+    expect(unboundHtml).toContain('border-dashed');
+    expect(unboundHtml).toContain('未关联');
+  });
+
+  it('keeps ProjectScopePopover footer symmetric with UpstreamVisibilityPopover without repeating selectedCount', async () => {
+    const Provider = TooltipProvider as ComponentType<{ delay?: number; children?: ReactNode }>;
+    const env = installMiniDom({ rafMode: 'noop', matchMediaDefault: true, canvasContext: false });
+    try {
+      const container = env.doc.createElement('div');
+      env.doc.body.appendChild(container);
+      const root = createRoot(container as unknown as HTMLElement);
+      await act(async () => {
+        root.render(
+          createElement(
+            Provider,
+            { delay: 0 },
+            createElement(ProjectScopePopover, {
+              upstreamKey: 'global/figma',
+              projectScope: { mode: 'selected', projects: ['alpha'] },
+              projects: [
+                { id: 'alpha', name: 'Alpha Studio', color: '#3226B5' },
+                { id: 'beta', name: 'Beta', color: '#2CAF42' },
+              ],
+              onSave: async () => true,
+            }),
+          ),
+        );
+        await Promise.resolve();
+      });
+
+      const trigger = container.findFirst(
+        (el) => el.getAttribute('data-project-scope-trigger') === 'selected',
+      );
+      await act(async () => {
+        trigger?.click();
+        await Promise.resolve();
+      });
+
+      const dialog = env.doc.body.findFirst((el) => el.getAttribute('role') === 'dialog');
+      expect(dialog).not.toBeNull();
+      const unchangedText = dialog?.textContent ?? '';
+      expect(unchangedText).toContain('未修改规则');
+      expect(unchangedText.match(/已选 1 项目/g)).toHaveLength(1);
+
+      const betaChip = dialog?.findFirst(
+        (el) => el.getAttribute('data-project-scope-id') === 'beta',
+      );
+      await act(async () => {
+        betaChip?.click();
+        await Promise.resolve();
+      });
+      const dirtyText = dialog?.textContent ?? '';
+      expect(dirtyText).toContain('保存后立即对新请求生效');
+      expect(dirtyText.match(/已选 2 项目/g)).toHaveLength(1);
+
+      await act(async () => {
+        root.unmount();
+      });
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it('renders Compose summary plus unbound and multi-project runtime hints in UpstreamEndpointRuntimeBar', () => {
+    const Provider = TooltipProvider as ComponentType<{ delay?: number; children?: ReactNode }>;
+    const makeDetail = (projectScope: ProjectScope, compose = false): UpstreamDetail => ({
+      serviceId: 'global/demo-svc',
+      scope: 'global',
+      name: 'demo-svc',
+      icon: null,
+      revision: 'rev-1',
+      status: 'running',
+      health: 'ready',
+      lifecycle: makeLifecycle(
+        compose
+          ? {
+              managed: true,
+              composeProject: 'demo-stack',
+              composeContainerCount: 3,
+              memoryBytes: 128 * 1024 * 1024,
+            }
+          : { managed: false },
+      ),
+      estimatedTokens: 0,
+      originalEstimatedTokens: 0,
+      failure: null,
+      projectScope,
+      definition: compose
+        ? {
+            transport: 'http',
+            enabled: true,
+            url: 'http://127.0.0.1:18080/mcp',
+            projectScope,
+            managed: {
+              enabled: true,
+              runtime: 'docker',
+              docker: {
+                mode: 'compose',
+                composeFiles: ['D:/Services/demo/compose.yml'],
+                composeProject: 'demo-stack',
+              },
+            },
+          }
+        : { transport: 'stdio', enabled: true, command: 'npx', projectScope },
+      redactedDefinition: { transport: 'stdio', enabled: true, command: 'npx', projectScope },
+      catalogFetchedAt: null,
+      instructions: null,
+      instances: [],
+      tools: [],
+      whereUsed: {
+        scope: 'global',
+        configuredProjects: projectScope.projects,
+        visibleAgents: [],
+        actualCalls7d: [],
+      },
+      recentErrors: [],
+    });
+
+    const sharedHtml = renderToStaticMarkup(
+      createElement(
+        Provider,
+        { delay: 0 },
+        createElement(UpstreamEndpointRuntimeBar, {
+          detail: makeDetail({ mode: 'selected', projects: ['alpha', 'beta'] }, true),
+          maskedEndpoint: 'http://127.0.0.1:18080/mcp',
+          plainEndpoint: 'http://127.0.0.1:18080/mcp',
+          endpointRevealed: false,
+          endpointCopied: false,
+          currentLifecycleBusy: null,
+          onToggleReveal: () => {},
+          onCopyEndpoint: () => {},
+          onLifecycleAction: () => {},
+        }),
+      ),
+    );
+    expect(sharedHtml).toContain('shrink-0 whitespace-nowrap');
+    expect(sharedHtml).toContain('实例策略');
+    expect(sharedHtml).toContain('Docker Compose');
+    expect(sharedHtml).toContain('Compose · demo-stack (3 容器)');
+    expect(sharedHtml).toContain('data-testid="runtime-scope-hint"');
+    expect(sharedHtml).toContain('2');
+
+    const unboundHtml = renderToStaticMarkup(
+      createElement(
+        Provider,
+        { delay: 0 },
+        createElement(UpstreamEndpointRuntimeBar, {
+          detail: makeDetail({ mode: 'unassigned', projects: [] }),
+          maskedEndpoint: 'npx -y @example/mcp-demo',
+          plainEndpoint: 'npx -y @example/mcp-demo',
+          endpointRevealed: false,
+          endpointCopied: false,
+          currentLifecycleBusy: null,
+          onToggleReveal: () => {},
+          onCopyEndpoint: () => {},
+          onLifecycleAction: () => {},
+        }),
+      ),
+    );
+    expect(unboundHtml).toContain('data-testid="runtime-scope-hint"');
+    expect(unboundHtml).toContain('未关联');
   });
 });
 

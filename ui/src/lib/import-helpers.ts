@@ -5,6 +5,7 @@ import type {
   ScanResult,
   ShareScope,
   TransportKind,
+  UpstreamDef,
   UpstreamSummary,
 } from '@/lib/api';
 import { validateProjectId } from '@/lib/format';
@@ -299,7 +300,7 @@ export function formatImportSourceMtime(
   return new Date(tsMs).toLocaleDateString(resolvedLocale, { month: '2-digit', day: '2-digit' });
 }
 
-/** Find an existing managed service matching the given scope and name */
+/** Find an existing managed service colliding by globally unique name in single-track global.json */
 export function findManagedUpstream(
   scope: string,
   name: string,
@@ -309,13 +310,7 @@ export function findManagedUpstream(
   const scopeKey = normalizeImportScopeKey(scope, projects);
   const nameKey = name.trim().toLowerCase();
   if (!scopeKey || !nameKey) return null;
-  return (
-    existingUpstreams.find(
-      (u) =>
-        normalizeImportScopeKey(u.scope, projects) === scopeKey &&
-        u.name.trim().toLowerCase() === nameKey,
-    ) ?? null
-  );
+  return existingUpstreams.find((u) => u.name.trim().toLowerCase() === nameKey) ?? null;
 }
 
 /** Group scan candidates by scope, name, and content fingerprint, preselecting the newest variant */
@@ -466,7 +461,7 @@ export function patchImportRowTarget(
     : { ...next, selected: false };
 }
 
-/** Detect group IDs with duplicate names among currently selected rows */
+/** Detect group IDs with duplicate globally unique service names among currently selected rows */
 export function detectDuplicateSelectedKeys(
   groups: readonly ImportCardGroup[],
   rows: Record<string, EditableImportCardState>,
@@ -480,7 +475,7 @@ export function detectDuplicateSelectedKeys(
     const scopeTrim = row.scope.trim();
     const nameTrim = row.name.trim();
     if (!scopeTrim || !nameTrim) continue;
-    const identity = buildImportIdentityKey(scopeTrim, nameTrim, projects);
+    const identity = nameTrim.toLowerCase();
     const list = byIdentity.get(identity);
     if (list) list.push(group.id);
     else byIdentity.set(identity, [group.id]);
@@ -658,6 +653,17 @@ export function summarizeImportScanClients(
   return { hitClients, unhitClients };
 }
 
+/** Format tooltip text explaining why scanned clients have no importable MCP entries. */
+export function formatImportUnhitTooltip(
+  unhitClients: readonly Pick<ImportClientFilterSummary['unhitClients'][number], 'client'>[],
+  locale?: ResolvedLanguage,
+): string {
+  const clients = unhitClients
+    .map((item) => item.client)
+    .join(translateForLocale('import.filter.listSep', undefined, locale));
+  return translateForLocale('import.filter.unhitTip', { clients }, locale);
+}
+
 /** Check whether a candidate group is safe for bulk selection. */
 export function isSafeImportGroup(opts: {
   isConflict: boolean;
@@ -669,6 +675,33 @@ export function isSafeImportGroup(opts: {
   if (opts.isConflict) return false;
   if (opts.hasPathRisk) return false;
   return !opts.warnings?.some((w) => w.trim().length > 0);
+}
+
+/** Build an UpstreamDef for testing or applying an import candidate under single-track scope */
+export function buildImportUpstreamDef(
+  c: ImportCandidate,
+  share: ShareScope,
+  targetScope: string,
+): UpstreamDef {
+  const isGlobal = !targetScope || targetScope.toLowerCase() === 'global';
+  return {
+    title: c.title || undefined,
+    transport: c.transport,
+    command: c.command || undefined,
+    args: c.args || [],
+    env: c.env || {},
+    cwd: c.cwd || undefined,
+    url: c.url || undefined,
+    headers: c.headers || {},
+    share,
+    startupTimeoutSec: c.startupTimeoutSec || 3000,
+    enabled: c.enabled !== false,
+    tools: { allow: [], deny: [] },
+    agents: { only: [] },
+    projectScope: isGlobal
+      ? { mode: 'all', projects: [] }
+      : { mode: 'selected', projects: [targetScope] },
+  };
 }
 
 /** Extract single-line inline warning reason for a candidate. */

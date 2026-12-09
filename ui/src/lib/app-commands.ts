@@ -29,6 +29,7 @@ import {
   type ResolvedLanguage,
   type UiLanguage,
 } from '@/lib/locale-core';
+import { resolveUpstreamProjectScope } from '@/lib/project-scope';
 import type { ThemeMode } from '@/lib/theme';
 import { copyWithToast } from '@/lib/toast';
 import { resolveUpstreamHealth } from '@/lib/upstream-health';
@@ -267,9 +268,15 @@ export function buildAppCommandItems(params: BuildAppCommandItemsParams): Comman
       one: t('palette.projectExclusiveOne'),
       other: t('palette.projectExclusiveOther', { count: exclusiveCount }),
     });
+    const trimmedName = p.name.trim();
+    const trimmedId = p.id.trim();
+    const label =
+      trimmedName && trimmedName !== trimmedId
+        ? `${trimmedName} (${trimmedId})`
+        : trimmedName || trimmedId;
     items.push({
       id: `proj-${p.id}`,
-      label: `${p.name} (${p.id})`,
+      label,
       group: projectsGroup,
       icon: FolderSimple,
       badge: createElement(
@@ -280,6 +287,11 @@ export function buildAppCommandItems(params: BuildAppCommandItemsParams): Comman
       keywords: [p.id, p.name, p.root, p.note || ''],
       onSelect: () => onNavigateTab('projects', p.id),
     });
+  }
+
+  const projectNameMap = new Map<string, string>();
+  for (const p of overview?.projects || []) {
+    projectNameMap.set(p.id, p.name);
   }
 
   const upstreamsGroup = t('palette.group.upstreams');
@@ -302,7 +314,22 @@ export function buildAppCommandItems(params: BuildAppCommandItemsParams): Comman
               },
               { tokens: tokensText },
             );
-    const scopeLabel = u.scope === 'global' ? t('common.global') : u.scope;
+    const ps = resolveUpstreamProjectScope(u);
+    const scopeLabel =
+      ps.mode === 'all'
+        ? t('common.global')
+        : ps.mode === 'unassigned'
+          ? t('common.unbound')
+          : ps.projects.length === 1
+            ? ps.projects[0]
+            : plural(ps.projects.length, {
+                one: t('upstreams.projectScope.selectedCountOne'),
+                other: t('upstreams.projectScope.selectedCountOther'),
+              });
+    const boundProjectKeywords = ps.projects.flatMap((pid) => {
+      const name = projectNameMap.get(pid);
+      return name && name !== pid ? [pid, name] : [pid];
+    });
     items.push({
       id: `up-${u.scope}-${u.name}`,
       label: u.title || u.name,
@@ -316,6 +343,7 @@ export function buildAppCommandItems(params: BuildAppCommandItemsParams): Comman
       keywords: [
         u.name,
         u.scope,
+        ...boundProjectKeywords,
         u.title || '',
         u.definition.description || u.description || '',
         u.transport,

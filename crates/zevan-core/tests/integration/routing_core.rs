@@ -9,7 +9,6 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
-use indexmap::IndexMap;
 use rmcp::{
     model::CallToolRequestParams,
     transport::streamable_http_server::{
@@ -24,7 +23,7 @@ use zevan_core::{
 use crate::harness::{
     MockHttpUpstream, TestGatewayHarness, bind_ephemeral_listener, call_tool_text, connect_agent,
     http_upstream, list_tool_names, project_manifest, sse_upstream, start_mock_http_upstream,
-    start_mock_legacy_sse_upstream, stdio_upstream, write_stdio_mcp_script,
+    start_mock_legacy_sse_upstream, stdio_upstream, with_selected, write_stdio_mcp_script,
 };
 
 #[tokio::test]
@@ -61,13 +60,17 @@ async fn core_gateway_end_to_end_verification() {
     fs::create_dir_all(&demo_root).unwrap();
     let mut stdio_def = stdio_upstream(&stdio_script, ShareScope::Session);
     stdio_def.cwd = Some("${projectRoot}".into());
-    let mut demo_upstreams = IndexMap::new();
-    demo_upstreams.insert(
+    global_manifest.upstreams.insert(
         "ij-sse".into(),
-        sse_upstream(format!("http://{sse_up_addr}/sse"), ShareScope::Project),
+        with_selected(
+            sse_upstream(format!("http://{sse_up_addr}/sse"), ShareScope::Project),
+            &["demo"],
+        ),
     );
-    demo_upstreams.insert("echo-cli".into(), stdio_def);
-    let demo_manifest = project_manifest("Demo App", &demo_root, demo_upstreams);
+    global_manifest
+        .upstreams
+        .insert("echo-cli".into(), with_selected(stdio_def, &["demo"]));
+    let demo_manifest = project_manifest("Demo App", &demo_root);
 
     let h = TestGatewayHarness::start_custom(
         temp_dir,
@@ -391,16 +394,17 @@ async fn project_disabled_tools_isolation_verification() {
     glob_def.title = Some("Global HTTP".into());
     global.upstreams.insert("glob-http".into(), glob_def);
 
+    let mut pdef = http_upstream(format!("http://{http_up_addr}/mcp"), ShareScope::Project);
+    pdef.title = Some("Project HTTP".into());
+    global
+        .upstreams
+        .insert("proj-http".into(), with_selected(pdef, &["alpha", "beta"]));
+
     let mut projects = Vec::new();
     for (pid, pname) in [("alpha", "Alpha"), ("beta", "Beta")] {
         let root = temp_dir.path().join(pid);
         fs::create_dir_all(&root).unwrap();
-        let mut pdef = http_upstream(format!("http://{http_up_addr}/mcp"), ShareScope::Project);
-        pdef.title = Some("Project HTTP".into());
-        projects.push((
-            pid,
-            project_manifest(pname, &root, IndexMap::from([("proj-http".into(), pdef)])),
-        ));
+        projects.push((pid, project_manifest(pname, &root)));
     }
 
     let h = TestGatewayHarness::start_custom(

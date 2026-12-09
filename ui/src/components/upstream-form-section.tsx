@@ -8,6 +8,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/motion/select';
+import { ProjectScopeEditor, type ProjectScopeOption } from '@/components/project-scope-popover';
 import { FieldError, Input, Textarea } from '@/components/ui/input';
 import { CommandLineInput } from '@/components/upstream-command-input';
 import { KeyValueRowsField } from '@/components/upstream-kv-field';
@@ -28,9 +29,11 @@ import { cn } from '@/lib/utils';
 export function UpstreamFormSection({
   ctrl,
   isDark,
+  projects,
 }: {
   ctrl: UpstreamSheetController;
   isDark: boolean;
+  projects: ReadonlyArray<ProjectScopeOption>;
 }) {
   const { t, plural } = useI18n();
   const { form, errors, isEdit } = ctrl;
@@ -194,6 +197,39 @@ export function UpstreamFormSection({
           <UpstreamManagedSection ctrl={ctrl} />
         </>
       )}
+
+      {/* Project scope */}
+      <div
+        data-testid="form-project-scope-section"
+        className="min-w-0 space-y-2 border-t border-border/80 pt-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <FieldLabel
+            label={t('upstreams.projectScope.label')}
+            tip={t('upstreams.projectScope.tooltip')}
+          />
+          {form.projectScopeMode === 'selected' && (
+            <span
+              data-testid="form-project-scope-count"
+              className="rounded-[5px] bg-secondary px-1.5 py-[1px] text-[0.65625rem] font-medium tabular-nums text-ink-2"
+            >
+              {plural(form.selectedProjects.length, {
+                one: t('upstreams.projectScope.selectedCountOne'),
+                other: t('upstreams.projectScope.selectedCountOther'),
+              })}
+            </span>
+          )}
+        </div>
+
+        <ProjectScopeEditor
+          mode={form.projectScopeMode}
+          selectedProjects={form.selectedProjects}
+          projects={projects}
+          error={ctrl.projectScopeError || errors.projectScope}
+          onModeChange={ctrl.handleProjectScopeModeChange}
+          onToggleProject={ctrl.handleToggleProjectScopeId}
+        />
+      </div>
 
       {/* Client visibility */}
       <div className="min-w-0 space-y-2 border-t border-border/80 pt-3">

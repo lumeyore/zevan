@@ -1,4 +1,5 @@
 import { type ClipboardEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { validateProjectScope } from '@/components/project-scope-popover';
 import { normalizeUpstreamIconValue } from '@/components/upstream-icon';
 import { JSON_EXAMPLE_TEMPLATES } from '@/components/upstream-json-panel';
 import { kvMapToRows } from '@/components/upstream-kv-field';
@@ -27,6 +28,7 @@ import {
 import {
   type DockerManagedMode,
   fetchTokens,
+  type ProjectScopeMode,
   type TokensResponse,
   type TransportKind,
   type UpstreamDef,
@@ -52,7 +54,7 @@ export interface UseUpstreamSheetControllerOptions {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   detail: UpstreamDetail | null;
-  defaultScope: string;
+  defaultProjectId?: string;
   onSaved: (saved?: UpstreamSavedContext) => void;
 }
 
@@ -80,17 +82,20 @@ export function useUpstreamSheetController({
   open,
   onOpenChange,
   detail,
-  defaultScope,
+  defaultProjectId,
   onSaved,
 }: UseUpstreamSheetControllerOptions) {
   const { locale } = useI18n();
   const isEdit = Boolean(detail?.revision);
+  const resolvedDefaultProjectId = defaultProjectId?.trim() || undefined;
 
   const [mode, setMode] = useState<ConfigMode>('form');
-  const [scope, setScope] = useState(defaultScope);
+  const scope = 'global';
   const [name, setName] = useState('');
   const [namePinnedByUser, setNamePinnedByUser] = useState(false);
-  const [form, setForm] = useState<UpstreamSheetFormState>(createDefaultUpstreamFormState);
+  const [form, setForm] = useState<UpstreamSheetFormState>(() =>
+    createDefaultUpstreamFormState(resolvedDefaultProjectId),
+  );
   const [errors, setErrors] = useState<UpstreamSheetErrors>(EMPTY_SHEET_ERRORS);
 
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
@@ -156,28 +161,24 @@ export function useUpstreamSheetController({
     if (detail) {
       const initForm = formStateFromDetail(detail);
       const initJson = serializeUpstreamToJson(detail.name, detail.definition);
-      setScope(detail.scope);
       setName(detail.name);
       setForm(initForm);
       setAliasExpanded(Boolean(detail.definition.title?.trim()));
       setJsonText(initJson);
       setInitialJsonSnapshot(initJson);
       setInitialSnapshot(
-        buildSheetDirtySnapshot({ scope: detail.scope, name: detail.name, form: initForm, detail }),
+        buildSheetDirtySnapshot({ scope: 'global', name: detail.name, form: initForm, detail }),
       );
     } else {
-      const initForm = createDefaultUpstreamFormState();
-      setScope(defaultScope);
+      const initForm = createDefaultUpstreamFormState(resolvedDefaultProjectId);
       setName('');
       setForm(initForm);
       setAliasExpanded(false);
       setJsonText('');
       setInitialJsonSnapshot('');
-      setInitialSnapshot(
-        buildSheetDirtySnapshot({ scope: defaultScope, name: '', form: initForm }),
-      );
+      setInitialSnapshot(buildSheetDirtySnapshot({ scope: 'global', name: '', form: initForm }));
     }
-  }, [open, detail, defaultScope]);
+  }, [open, detail, resolvedDefaultProjectId]);
 
   const isDockerExternalEnv =
     form.managedRuntime === 'docker' &&
@@ -214,7 +215,7 @@ export function useUpstreamSheetController({
 
   const currentSnapshot = useMemo(
     () => buildSheetDirtySnapshot({ scope, name, form, detail }),
-    [scope, name, form, detail],
+    [name, form, detail],
   );
   const isDirty = useMemo(() => {
     if (!open || !initialSnapshot) return false;
@@ -250,9 +251,13 @@ export function useUpstreamSheetController({
         setIgnoredKeyNotice(null);
       }
 
-      const nextForm = formStateFromDraft(item.draft, detail);
-      setForm(nextForm);
-      if (nextForm.title.trim()) {
+      setForm((prev) =>
+        formStateFromDraft(item.draft, detail, {
+          mode: prev.projectScopeMode,
+          projects: prev.selectedProjects,
+        }),
+      );
+      if (item.draft.title.trim()) {
         setAliasExpanded(true);
       }
       patchErrors({
@@ -428,8 +433,16 @@ export function useUpstreamSheetController({
         : errors.url
       : null;
   const effectiveJsonError = jsonBlockingError || errors.jsonEmpty;
+  const projectScopeError = useMemo(
+    () =>
+      validateProjectScope(
+        { mode: form.projectScopeMode, projects: form.selectedProjects },
+        locale,
+      ),
+    [form.projectScopeMode, form.selectedProjects, locale],
+  );
 
-  const resolveSubmissionPayload = () => {
+  const resolveSubmissionPayload = (options?: { skipProjectScope?: boolean }) => {
     const validation = validateSheetSubmission({
       mode,
       isEdit,
@@ -441,6 +454,7 @@ export function useUpstreamSheetController({
       jsonBlockingError,
       activeKvError,
       idleSleepError,
+      skipProjectScope: options?.skipProjectScope,
     });
     if (Object.keys(validation.errorPatch).length > 0) {
       patchErrors(validation.errorPatch);
@@ -528,6 +542,23 @@ export function useUpstreamSheetController({
     patchForm({ managedStartTimeoutSec: next });
   };
 
+  const handleProjectScopeModeChange = (nextMode: ProjectScopeMode) => {
+    patchForm({ projectScopeMode: nextMode });
+    patchErrors({ projectScope: null });
+  };
+
+  const handleToggleProjectScopeId = (projectId: string) => {
+    const clean = projectId.trim();
+    if (!clean) return;
+    setForm((prev) => ({
+      ...prev,
+      selectedProjects: prev.selectedProjects.includes(clean)
+        ? prev.selectedProjects.filter((item) => item !== clean)
+        : [...prev.selectedProjects, clean],
+    }));
+    patchErrors({ projectScope: null });
+  };
+
   const handleSwitchAgentMode = (nextMode: AgentVisibilityMode) => {
     patchForm({ agentMode: nextMode });
     patchErrors({ agent: null });
@@ -587,7 +618,11 @@ export function useUpstreamSheetController({
     setIgnoredKeyNotice(null);
     patchErrors({ jsonEmpty: null });
     if (!isEdit) {
-      setForm(createDefaultUpstreamFormState());
+      setForm((prev) => ({
+        ...createDefaultUpstreamFormState(resolvedDefaultProjectId),
+        projectScopeMode: prev.projectScopeMode,
+        selectedProjects: prev.selectedProjects,
+      }));
       setAliasExpanded(false);
       if (!namePinnedByUser) setName('');
     }
@@ -602,7 +637,6 @@ export function useUpstreamSheetController({
     isEdit,
     mode,
     scope,
-    setScope,
     name,
     form,
     errors,
@@ -632,10 +666,12 @@ export function useUpstreamSheetController({
     effectiveNameError,
     effectiveUrlError,
     effectiveJsonError,
+    projectScopeError,
     redactPreviewHasError,
     redactedPreview,
     actions,
     isSubmitDisabledByJson: mode === 'json' && !isJsonLockedOriginal && Boolean(jsonBlockingError),
+    isSubmitDisabledByProjectScope: Boolean(projectScopeError),
     resetKey: `${sessionSeq}:${detail?.serviceId ?? 'new'}`,
     patchForm,
     patchErrors,
@@ -650,6 +686,8 @@ export function useUpstreamSheetController({
     handleChangeTransport,
     handleSwitchDockerMode,
     handleManagedStartTimeoutChange,
+    handleProjectScopeModeChange,
+    handleToggleProjectScopeId,
     handleSwitchAgentMode,
     handleToggleAgent,
     handleSelectIcon,

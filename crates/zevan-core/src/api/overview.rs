@@ -10,7 +10,7 @@ use chrono::{Local, TimeZone, Utc};
 use indexmap::IndexMap;
 
 use crate::{
-    config::{AppConfig, ConfigSnapshot, UpstreamDef, stable_color_for_key, token_suffix},
+    config::{AppConfig, ConfigSnapshot, stable_color_for_key, token_suffix},
     error::ZevanResult,
     naming::{is_visible_to_agent, resolve_effective_upstreams},
     state::{
@@ -26,7 +26,9 @@ use super::{
         OverviewTokenSummary, UnprobedUpstreamItem,
     },
     find_entry_token,
-    overview_items::{collect_overview_projects, collect_overview_servers},
+    overview_items::{
+        collect_overview_projects, collect_overview_servers, compute_overview_token_summary,
+    },
 };
 
 /// Normalizes a non-empty project identifier.
@@ -563,8 +565,14 @@ pub(super) async fn get_overview(
     let (online_connection_count, online_by_project) = state.count_online_summary();
     let running_instances = state.upstream_pool.count_running_instances();
 
-    // Compute global upstream and tool metrics
-    let global_upstream_count = snap.global.data.upstreams.len();
+    // Compute global resident upstream and tool metrics
+    let global_upstream_count = snap
+        .global
+        .data
+        .upstreams
+        .values()
+        .filter(|def| def.project_scope.is_all())
+        .count();
     let global_default_tool_count = static_agg.global_default_tool_count;
     let global_tools_by_agent = &static_agg.global_tools_by_agent;
 
@@ -611,33 +619,25 @@ pub(super) async fn get_overview(
     let project_items =
         collect_overview_projects(&snap, &static_agg, &online_by_project, &root_exists_map);
 
-    // Collect pending attention items
+    // Collect pending attention items (excluding unassigned services)
     let mut unprobed = Vec::new();
-    let mut check_unprobed = |scope: &str, name: &str, def: &UpstreamDef| {
-        if !def.enabled {
-            return;
+    for (name, def) in &snap.global.data.upstreams {
+        if !def.enabled || def.project_scope.is_unassigned() {
+            continue;
         }
-        let has_failure = state
-            .upstream_pool
-            .get_failure_status(scope, name)
-            .is_some();
+        let has_failure = snap
+            .effective_catalog_scopes("global", def, None)
+            .into_iter()
+            .any(|(cand, _)| state.upstream_pool.get_failure_status(cand, name).is_some());
         let has_catalog = static_agg
             .services
-            .get(&(scope.to_string(), name.to_string()))
+            .get(&("global".to_string(), name.clone()))
             .is_some_and(|s| s.has_catalog);
         if !has_failure && !has_catalog {
             unprobed.push(UnprobedUpstreamItem {
-                scope: scope.to_string(),
-                name: name.to_string(),
+                scope: "global".to_string(),
+                name: name.clone(),
             });
-        }
-    };
-    for (name, def) in &snap.global.data.upstreams {
-        check_unprobed("global", name, def);
-    }
-    for (pid, pdoc) in &snap.projects {
-        for (name, def) in &pdoc.data.upstreams {
-            check_unprobed(pid, name, def);
         }
     }
 
@@ -648,7 +648,7 @@ pub(super) async fn get_overview(
         .filter_map(|(scope, name, st)| {
             let (def, _) = snap
                 .find_upstream(&scope, &name)
-                .filter(|(d, _)| d.enabled)?;
+                .filter(|(d, _)| d.enabled && !d.project_scope.is_unassigned())?;
             Some(FailedInstanceItem {
                 scope,
                 name,
@@ -724,17 +724,8 @@ pub(super) async fn get_overview(
         &memory_map,
     );
     super::append_offline_server_failures(&servers_list, &mut failed_upstreams);
-    let (global_enabled_tokens, project_enabled_tokens) = servers_list
-        .iter()
-        .filter(|srv| srv.enabled)
-        .fold((0u64, 0u64), |(g, p), srv| {
-            let tok = srv.estimated_tokens as u64;
-            if srv.scope == "global" {
-                (g + tok, p)
-            } else {
-                (g, p + tok)
-            }
-        });
+    let (global_enabled_tokens, project_enabled_tokens) =
+        compute_overview_token_summary(&servers_list);
     let base_url = state.effective_mcp_base_url(&snap);
 
     let recent_call = super::find_latest_business_call(&recent_calls)
@@ -768,12 +759,12 @@ pub(super) async fn get_overview(
         projects: project_items,
         online_sessions: online_connection_count,
         running_instances,
-        calls_today: today_stats,
-        calls_last_7_days: week_stats,
+        calls_today: today_stats.into(),
+        calls_last_7_days: week_stats.into(),
         pending: OverviewPending {
             unprobed_upstreams: unprobed,
             failed_instances: failed_upstreams,
-            unregistered_projects,
+            unregistered_projects: unregistered_projects.into_iter().map(Into::into).collect(),
             unmapped_client_infos: unmapped_clients,
             reload_errors: snap.reload_errors.clone(),
             compatibility_notices,
@@ -811,17 +802,19 @@ mod tests {
             "memory-mcp".into(),
             UpstreamDef::test_http("http://127.0.0.1:19101/mcp"),
         );
-
-        let mut nova_ups = IndexMap::new();
-        nova_ups.insert(
+        global_ups.insert(
             "design".into(),
-            UpstreamDef::test_http("http://127.0.0.1:19102/mcp"),
+            UpstreamDef {
+                project_scope: crate::config::ProjectScope::selected(["nova"]),
+                ..UpstreamDef::test_http("http://127.0.0.1:19102/mcp")
+            },
         );
-
-        let mut alpha_ups = IndexMap::new();
-        alpha_ups.insert(
+        global_ups.insert(
             "alpha-mcp".into(),
-            UpstreamDef::test_http("http://127.0.0.1:19103/mcp"),
+            UpstreamDef {
+                project_scope: crate::config::ProjectScope::selected(["alpha"]),
+                ..UpstreamDef::test_http("http://127.0.0.1:19103/mcp")
+            },
         );
 
         let mut projects = IndexMap::new();
@@ -831,7 +824,6 @@ mod tests {
                 data: ProjectManifest {
                     name: "NOVA".into(),
                     root: "D:/Projects/nova".into(),
-                    upstreams: nova_ups,
                     ..Default::default()
                 },
                 revision: "r-nova".into(),
@@ -843,7 +835,6 @@ mod tests {
                 data: ProjectManifest {
                     name: "Alpha".into(),
                     root: "D:/Projects/alpha".into(),
-                    upstreams: alpha_ups,
                     ..Default::default()
                 },
                 revision: "r-alpha".into(),
@@ -1065,14 +1056,14 @@ mod tests {
     #[test]
     fn resolve_call_upstream_scope_isolates_same_name_upstreams_across_scopes() {
         let mut global_upstreams = IndexMap::new();
-        global_upstreams.insert("shared-db".into(), UpstreamDef::default());
+        global_upstreams.insert(
+            "shared-db".into(),
+            UpstreamDef {
+                project_scope: crate::config::ProjectScope::selected(["alpha", "beta"]),
+                ..Default::default()
+            },
+        );
         global_upstreams.insert("global-only".into(), UpstreamDef::default());
-
-        let mut alpha_upstreams = IndexMap::new();
-        alpha_upstreams.insert("shared-db".into(), UpstreamDef::default());
-
-        let mut beta_upstreams = IndexMap::new();
-        beta_upstreams.insert("shared-db".into(), UpstreamDef::default());
 
         let mut projects = IndexMap::new();
         projects.insert(
@@ -1081,7 +1072,6 @@ mod tests {
                 data: ProjectManifest {
                     name: "Alpha".into(),
                     root: "/srv/alpha".into(),
-                    upstreams: alpha_upstreams,
                     ..Default::default()
                 },
                 revision: "rev-a".into(),
@@ -1093,7 +1083,6 @@ mod tests {
                 data: ProjectManifest {
                     name: "Beta".into(),
                     root: "/srv/beta".into(),
-                    upstreams: beta_upstreams,
                     ..Default::default()
                 },
                 revision: "rev-b".into(),

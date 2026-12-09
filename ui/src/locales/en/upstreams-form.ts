@@ -288,9 +288,6 @@ export const enUpstreamsForm = {
   'upstreamsForm.sheet.tabForm': 'Form',
   'upstreamsForm.sheet.tabJson': 'JSON',
   'upstreamsForm.sheet.smartPaste': 'Smart Paste',
-  'upstreamsForm.sheet.scopeLabel': 'Scope',
-  'upstreamsForm.sheet.scopeTip':
-    'Global is always visible; project-scoped services mount automatically by directory via /gateway or dedicated URLs',
   'upstreamsForm.sheet.serviceNameLabel': 'Service Name',
   'upstreamsForm.sheet.serviceNameTipJson':
     'Tool prefix (name__tool), 1–16 lowercase letters, digits, or hyphens; if blank, uses name from JSON',

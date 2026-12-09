@@ -12,7 +12,7 @@ import {
   type ProjectCanvasServerItem,
   ProjectRouteCanvas,
 } from '@/components/project-route-canvas';
-import type { ProjectDetail, ProjectSummary, UpstreamDetail, ViewPreview } from '@/lib/api';
+import type { ProjectDetail, ProjectSummary, ViewPreview } from '@/lib/api';
 import * as api from '@/lib/api';
 import { clearPageCache } from '@/lib/page-cache';
 import {
@@ -23,7 +23,6 @@ import {
 } from '@/pages/projects-page';
 import {
   makeEmptyOverview,
-  makeLifecycle,
   makeOverviewClient,
   makeProjectSummary,
   makeUpstreamSummary,
@@ -197,8 +196,8 @@ describe('AddProjectDialog & ProjectIsolatedAccessDialog', () => {
           hasEnabledUpstreams: hasEnabled,
         }),
       );
-      if (expectWarn) expect(html).toContain('暂无已启用的专属服务');
-      else expect(html).not.toContain('暂无已启用的专属服务');
+      if (expectWarn) expect(html).toContain('暂无已启用的项目服务');
+      else expect(html).not.toContain('暂无已启用的项目服务');
     },
   );
 });
@@ -258,7 +257,7 @@ describe('ProjectRouteCanvas v3 stage behaviors', () => {
   it('renders clean empty state when project has no exclusive services', () => {
     const html = renderCanvas({ projectServers: [], onAddUpstream: () => {} });
     expect(html).toContain('data-testid="project-route-empty"');
-    expect(html).toContain('添加专属服务');
+    expect(html).toContain('添加项目服务');
     expect(html).not.toContain('<canvas');
     expect(html).not.toContain('路由预览');
     expect(html).not.toContain('模拟路由');
@@ -369,15 +368,21 @@ describe('ProjectsPage interactive v3 flows', () => {
     vi.spyOn(api, 'listUpstreams').mockResolvedValue({
       globalRevision: 'rev-g1',
       items: [
-        makeUpstreamSummary({ scope: 'alpha', name: 'docs', title: 'Docs' }),
         makeUpstreamSummary({
-          scope: 'alpha',
+          scope: 'global',
+          name: 'docs',
+          title: 'Docs',
+          projectScope: { mode: 'selected', projects: ['alpha'] },
+        }),
+        makeUpstreamSummary({
+          scope: 'global',
           name: 'legacy',
           title: 'Legacy',
           transport: 'http',
           enabled: false,
           status: 'disabled',
           health: 'disabled',
+          projectScope: { mode: 'selected', projects: ['alpha'] },
         }),
       ],
     });
@@ -397,7 +402,7 @@ describe('ProjectsPage interactive v3 flows', () => {
       '1 活跃会话',
       '待连接',
       '已停用',
-      '未配置服务 · 点击进入添加项目专属 MCP',
+      '未配置服务 · 点击进入关联或新建服务',
     ]) {
       expect(text).toContain(expected);
     }
@@ -417,13 +422,42 @@ describe('ProjectsPage interactive v3 flows', () => {
     await unmount();
   });
 
-  it('supports 3-tab detail switching, inline upstream switch, batch test and openUpstream navigation', async () => {
+  it('supports unified Project Services tab, shared indicator, picker association, remove, delete impact, and tab switching', async () => {
     const docsDef = {
       transport: 'stdio' as const,
       command: 'npx',
       args: ['-y', 'demo-docs'],
       enabled: true,
+      projectScope: { mode: 'selected' as const, projects: ['alpha', 'beta'] },
     };
+    const legacyDef = {
+      transport: 'http' as const,
+      url: 'http://127.0.0.1:9000/mcp',
+      enabled: false,
+      projectScope: { mode: 'selected' as const, projects: ['alpha'] },
+    };
+    const allUpstreams = [
+      makeUpstreamSummary({ name: 'global-only', title: 'Global Only' }),
+      makeUpstreamSummary({
+        name: 'docs',
+        title: 'Docs',
+        projectScope: { mode: 'selected', projects: ['alpha', 'beta'] },
+      }),
+      makeUpstreamSummary({
+        name: 'legacy',
+        title: 'Legacy',
+        transport: 'http',
+        enabled: false,
+        status: 'disabled',
+        health: 'disabled',
+        projectScope: { mode: 'selected', projects: ['alpha'] },
+      }),
+      makeUpstreamSummary({
+        name: 'spare-mcp',
+        title: 'Spare MCP',
+        projectScope: { mode: 'unassigned', projects: [] },
+      }),
+    ];
     const projectDetail: ProjectDetail = {
       id: 'alpha',
       revision: 'rev-p1',
@@ -435,12 +469,10 @@ describe('ProjectsPage interactive v3 flows', () => {
         description: null,
         note: 'Core workspace',
         color: '#2CAF42',
-        upstreams: {
-          docs: docsDef,
-          legacy: { transport: 'http', url: 'http://127.0.0.1:9000/mcp', enabled: false },
-        },
+        upstreams: { docs: docsDef, legacy: legacyDef },
         disabledTools: [],
       },
+      services: allUpstreams.filter((u) => u.projectScope.projects.includes('alpha')),
       onlineSessions: [],
       recentCall: null,
       callStats7d: [],
@@ -454,83 +486,42 @@ describe('ProjectsPage interactive v3 flows', () => {
       instructions: null,
       tools: [],
     };
-    const docsSummary = makeUpstreamSummary({ scope: 'alpha', name: 'docs', title: 'Docs' });
-    const docsDetail: UpstreamDetail = {
-      serviceId: 'alpha/docs',
-      scope: 'alpha',
-      name: 'docs',
-      icon: null,
-      revision: 'rev-u1',
-      status: 'unprobed',
-      health: 'unprobed',
-      lifecycle: makeLifecycle(),
-      estimatedTokens: 0,
-      originalEstimatedTokens: 0,
-      failure: null,
-      definition: docsDef,
-      redactedDefinition: docsDef,
-      catalogFetchedAt: null,
-      instructions: null,
-      instances: [],
-      tools: [],
-      whereUsed: {
-        scope: 'alpha',
-        configuredProjects: ['alpha'],
-        visibleAgents: [],
-        actualCalls7d: [],
-      },
-      recentErrors: [],
-    };
 
     const calls: Array<{ endpoint: string; method?: string; body?: string }> = [];
-    vi.spyOn(api, 'fetchProjectDetail').mockImplementation(async (id) => {
-      calls.push({ endpoint: `/projects/${id}` });
-      return projectDetail;
+    vi.spyOn(api, 'fetchProjectDetail').mockResolvedValue(projectDetail);
+    vi.spyOn(api, 'previewProjectTools').mockResolvedValue(preview);
+    vi.spyOn(api, 'listUpstreams').mockResolvedValue({
+      globalRevision: 'rev-g1',
+      items: allUpstreams,
     });
-    vi.spyOn(api, 'previewProjectTools').mockImplementation(async (id, agent) => {
-      calls.push({ endpoint: `/projects/${id}/preview?agent=${agent ?? ''}` });
-      return preview;
+    vi.spyOn(api, 'listProjects').mockResolvedValue({
+      items: [
+        makeProjectSummary({ id: 'alpha', name: 'Alpha Studio', color: '#2CAF42' }),
+        makeProjectSummary({ id: 'beta', name: 'Beta App', color: '#3B82F6' }),
+      ],
     });
-    vi.spyOn(api, 'listUpstreams').mockImplementation(async () => {
-      calls.push({ endpoint: '/upstreams' });
-      return { globalRevision: 'rev-g1', items: [docsSummary] };
+    vi.spyOn(api, 'fetchTokens').mockResolvedValue({
+      revision: 'rev-t1',
+      listen: '127.0.0.1:18765',
+      mcpBaseUrl: 'http://127.0.0.1:18765/gateway',
+      adminToken: 'zv_adm_test',
+      entryTokens: [],
     });
-    vi.spyOn(api, 'fetchTokens').mockImplementation(async () => {
-      calls.push({ endpoint: '/tokens' });
-      return {
-        revision: 'rev-t1',
-        listen: '127.0.0.1:18765',
-        mcpBaseUrl: 'http://127.0.0.1:18765/gateway',
-        adminToken: 'zv_adm_test',
-        entryTokens: [],
-      };
-    });
-    vi.spyOn(api, 'fetchOverview').mockImplementation(async () => {
-      calls.push({ endpoint: '/overview' });
-      return makeEmptyOverview();
-    });
-    vi.spyOn(api, 'fetchUpstreamDetail').mockImplementation(async (scope, name) => {
-      calls.push({ endpoint: `/upstreams/${scope}/${name}` });
-      return docsDetail;
-    });
-    vi.spyOn(api, 'updateUpstream').mockImplementation(async (scope, name, payload) => {
+    vi.spyOn(api, 'fetchOverview').mockResolvedValue(makeEmptyOverview());
+    vi.spyOn(api, 'updateProjectServices').mockImplementation(async (pid, payload) => {
       calls.push({
-        endpoint: `/upstreams/${scope}/${name}`,
+        endpoint: `/projects/${pid}/services`,
         method: 'PUT',
         body: JSON.stringify(payload),
       });
-      return { ok: true, revision: 'rev-u2', autoProbing: false };
-    });
-    vi.spyOn(api, 'testUpstreamConnection').mockImplementation(async (payload) => {
-      calls.push({ endpoint: '/upstreams/test', method: 'POST', body: JSON.stringify(payload) });
       return {
         ok: true,
-        durationMs: 42,
-        tools: [],
-        serverInfo: null,
-        instructions: null,
-        error: null,
-        stderrTail: [],
+        projectId: pid,
+        globalRevision: 'rev-g2',
+        serviceNames: payload.serviceNames,
+        added: [],
+        removed: ['docs'],
+        transitionedToUnassigned: [],
       };
     });
 
@@ -547,70 +538,58 @@ describe('ProjectsPage interactive v3 flows', () => {
     for (const expected of [
       'Alpha Studio',
       'D:/Workspaces/alpha',
-      '专属服务 (2)',
+      '项目服务 (2)',
+      '共用 2 项目',
+      '关联已有服务',
+      '新建服务',
       '实时路由',
       '暴露工具 · 待连接',
       '1 项待连接 · 1 项已停用',
     ]) {
       expect(host.textContent).toContain(expected);
     }
-    expect(host.textContent).not.toContain('#2CAF42');
-    expect(host.textContent).not.toContain('目录不存在');
+    expect(host.textContent).not.toContain('专属服务 (2)');
 
-    const manageBtn = host.findFirst(
-      (el) => el.tagName === 'BUTTON' && el.textContent.trim() === '管理',
+    const clickAct = (label: string, includes = false) =>
+      act(async () => {
+        host
+          .findFirst(
+            (el) =>
+              el.tagName === 'BUTTON' &&
+              (includes ? el.textContent.includes(label) : el.textContent.trim() === label),
+          )
+          ?.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    await clickAct('管理');
+    expect(onOpenUpstream).toHaveBeenCalledWith('global', 'docs');
+    await clickAct('移出项目');
+    await clickAct('确认移出');
+    const putSvc = calls.find(
+      (c) => c.endpoint === '/projects/alpha/services' && c.method === 'PUT',
     );
-    expect(manageBtn).not.toBeNull();
-    await act(async () => {
-      manageBtn?.click();
-    });
-    expect(onOpenUpstream).toHaveBeenCalledWith('alpha', 'docs');
+    expect(JSON.parse(putSvc?.body || '{}').serviceNames).toEqual(['legacy']);
+    await clickAct('关联已有服务', true);
+    const pickerDialog = host.findFirst((el) => el.getAttribute('data-testid') === 'mock-dialog');
+    expect(pickerDialog?.textContent).toContain('Spare MCP');
+    expect(pickerDialog?.textContent).toContain('未关联');
+    expect(pickerDialog?.textContent).not.toContain('Global Only');
+    await clickAct('删除');
+    expect(host.textContent).toContain('关联的 2 个 MCP 服务本体均会保留');
+    expect(host.textContent).toContain('仅关联本项目的 1 个服务将自动转入「未关联」备用');
 
-    const batchBtn = host.findFirst(
-      (el) => el.tagName === 'BUTTON' && el.textContent.includes('测试待连接 (1)'),
-    );
-    expect(batchBtn).not.toBeNull();
-    await act(async () => {
-      batchBtn?.click();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(calls.some((c) => c.endpoint === '/upstreams/test' && c.method === 'POST')).toBe(true);
-
-    const switchBtn = host.findFirst(
-      (el) =>
-        el.tagName === 'BUTTON' &&
-        el.getAttribute('role') === 'switch' &&
-        el.getAttribute('aria-label')?.includes('docs') === true,
-    );
-    expect(switchBtn).not.toBeNull();
-    await act(async () => {
-      switchBtn?.click();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    const putCall = calls.find((c) => c.endpoint === '/upstreams/alpha/docs' && c.method === 'PUT');
-    expect(JSON.parse(putCall?.body || '{}').definition.enabled).toBe(false);
-
-    // Switch tabs to verify Live Route and Exposed Tools and confirm no duplicate mt-4 spacing in content area
-    expect(host.findFirst((el) => el.getAttribute('role') === 'tabpanel')?.className).toContain(
-      'mt-0',
-    );
     for (const [tabLabel, expectedText] of [
       ['实时路由', '等待会话命中此项目'],
       ['暴露工具', '项服务待连接，连接后可查看暴露工具'],
     ] as const) {
-      const tabBtn = host.findFirst(
-        (el) => el.getAttribute('role') === 'tab' && el.textContent.includes(tabLabel),
-      );
       await act(async () => {
-        tabBtn?.click();
+        host
+          .findFirst((el) => el.getAttribute('role') === 'tab' && el.textContent.includes(tabLabel))
+          ?.click();
         await Promise.resolve();
       });
       expect(host.textContent).toContain(expectedText);
-      expect(host.findFirst((el) => el.getAttribute('role') === 'tabpanel')?.className).toContain(
-        'mt-0',
-      );
     }
 
     await unmount();

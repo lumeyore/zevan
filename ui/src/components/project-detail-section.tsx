@@ -8,12 +8,12 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/motion/ta
 import { ProjectEditDialog } from '@/components/project-form-dialogs';
 import { ProjectIsolatedAccessDialog } from '@/components/project-isolated-access-dialog';
 import { ProjectRouteCanvas } from '@/components/project-route-canvas';
+import { ProjectServicesPickerDialog } from '@/components/project-services-picker-dialog';
 import { ProjectServicesTab } from '@/components/project-services-tab';
 import { ProjectToolsTab } from '@/components/project-tools-tab';
 import { ToolOverrideDialog } from '@/components/tool-override-dialog';
 import { ToolPlaygroundCard } from '@/components/tool-playground-dialog';
 import { Button } from '@/components/ui/button';
-import { IconPickerDialog } from '@/components/upstream-icon';
 import { type UpstreamSavedContext, UpstreamSheet } from '@/components/upstream-sheet';
 import { useProjectDetailController } from '@/components/use-project-detail-controller';
 import { deleteProject, type GatewayEvent } from '@/lib/api';
@@ -24,6 +24,7 @@ import {
   formatProjectToolsTabLabel,
   isProjectToolEnabled,
   type ProjectDetailTab,
+  summarizeProjectDeleteImpact,
 } from '@/lib/project-helpers';
 import { useTheme } from '@/lib/theme';
 import { appToast } from '@/lib/toast';
@@ -49,7 +50,7 @@ export function ProjectDetailSection({
   onOpenUpstream,
   onChanged,
 }: ProjectDetailSectionProps) {
-  const { t } = useI18n();
+  const { t, plural } = useI18n();
   const reduce = useReducedMotion();
   const { resolved } = useTheme();
   const isDark = resolved === 'dark';
@@ -92,11 +93,16 @@ export function ProjectDetailSection({
   }
 
   const { detail } = ctrl;
-  const projectUpstreamEntries = Object.entries(detail.manifest.upstreams || {});
+  const boundServices = ctrl.boundServices;
   const projectTagStyle = resolveProjectTagStyle(detail.manifest.color, isDark);
   const displayProjectName = detail.manifest.name.trim() || detail.id;
   const trimmedNote = detail.manifest.note?.trim() || '';
   const hasEnabledUpstreams = ctrl.exclusiveSummary.enabledCount > 0;
+  const deleteImpact = summarizeProjectDeleteImpact(boundServices, detail.id);
+  const sheetProjects =
+    ctrl.allProjects.length > 0
+      ? ctrl.allProjects.map((p) => ({ id: p.id, name: p.name, color: p.color }))
+      : [{ id: detail.id, name: detail.manifest.name, color: detail.manifest.color }];
   const toolsTabLabel = formatProjectToolsTabLabel({
     totalTools: ctrl.preview?.tools.length ?? 0,
     enabledTools: ctrl.totalEnabledTools,
@@ -228,7 +234,7 @@ export function ProjectDetailSection({
 
             <TabsList className="mt-3 w-full gap-4 border-b-0">
               <TabsTrigger value="services" className="min-h-0 py-2 text-[0.78125rem] tabular-nums">
-                {t('projects.detail.tabServices', { count: projectUpstreamEntries.length })}
+                {`${t('projects.servicesTab.title')} (${boundServices.length})`}
               </TabsTrigger>
               <TabsTrigger value="route" className="min-h-0 py-2 text-[0.78125rem]">
                 <span className="inline-flex items-center gap-1.5">
@@ -251,26 +257,24 @@ export function ProjectDetailSection({
           <TabsContent value="services" className="mt-0 px-6 py-5">
             <ProjectServicesTab
               projectId={projectId}
-              entries={projectUpstreamEntries}
+              projectName={displayProjectName}
+              services={boundServices}
+              manifestUpstreams={detail.manifest.upstreams || {}}
+              allProjects={ctrl.allProjects}
               exclusiveSummary={ctrl.exclusiveSummary}
               upstreamStatusMap={ctrl.upstreamStatusMap}
               overviewSnapshot={ctrl.overviewSnapshot}
               upstreamFailures={ctrl.upstreamFailures}
-              testStates={ctrl.testStates}
-              togglingUpstreams={ctrl.togglingUpstreams}
+              removingServices={ctrl.removingServices}
               batchTestingUnprobed={ctrl.batchTestingUnprobed}
               offlineProjectRemoteCount={ctrl.offlineProjectRemoteCount}
               recheckingOffline={ctrl.recheckingOffline}
+              onOpenAssociateExisting={() => ctrl.setPickerOpen(true)}
               onOpenAddUpstream={ctrl.openAddUpstreamSheet}
               onBatchTestUnprobed={(names) => void ctrl.handleBatchTestUnprobed(names)}
               onRecheckOffline={() => void ctrl.handleRecheckProjectOffline()}
-              onPickIcon={ctrl.setIconPickerTarget}
-              onTestUpstream={(uname, displayName) =>
-                void ctrl.handleTestProjectUpstream(uname, displayName)
-              }
-              onEditUpstream={(uname) => void ctrl.handleOpenEditUpstream(uname)}
-              onToggleUpstream={(uname, displayName, checked) =>
-                void ctrl.handleToggleProjectUpstreamEnabled(uname, displayName, checked)
+              onRemoveFromProject={(uname, displayName) =>
+                ctrl.handleRemoveServiceFromProject(uname, displayName)
               }
               onOpenUpstream={onOpenUpstream}
             />
@@ -293,7 +297,7 @@ export function ProjectDetailSection({
                 otherUpstreamsCount={ctrl.otherUpstreamsCount}
                 latestProjectCall={ctrl.effectiveLatestProjectCall}
                 onSubscribeGatewayEvent={onSubscribeGatewayEvent}
-                onOpenUpstream={(uname) => onOpenUpstream?.(projectId, uname)}
+                onOpenUpstream={(uname) => onOpenUpstream?.('global', uname)}
                 onAddUpstream={ctrl.openAddUpstreamSheet}
               />
             </SectionErrorBoundary>
@@ -352,7 +356,7 @@ export function ProjectDetailSection({
               totalEnabledPreviewTokens={ctrl.totalEnabledPreviewTokens}
               knownProjectUpstreams={ctrl.knownProjectUpstreams}
               exclusiveSummary={ctrl.exclusiveSummary}
-              projectUpstreamCount={projectUpstreamEntries.length}
+              projectUpstreamCount={boundServices.length}
               hasEnabledUpstreams={hasEnabledUpstreams}
               batchTestingUnprobed={ctrl.batchTestingUnprobed}
               reduceMotion={Boolean(reduce)}
@@ -456,7 +460,30 @@ export function ProjectDetailSection({
         open={ctrl.deleteOpen}
         onOpenChange={ctrl.setDeleteOpen}
         title={t('projects.delete.title', { id: detail.id })}
-        description={t('projects.delete.desc')}
+        description={
+          deleteImpact.bound > 0 ? (
+            <>
+              <span>{t('projects.delete.desc')}</span>
+              <span className="mt-1.5 block text-ink-2">
+                {deleteImpact.bound === 1
+                  ? t('projects.deleteConfirm.preserveServicesOne', { count: deleteImpact.bound })
+                  : t('projects.deleteConfirm.preserveServicesOther', {
+                      count: deleteImpact.bound,
+                    })}
+              </span>
+              {deleteImpact.willUnbind > 0 && (
+                <span className="mt-1 block text-ink-2">
+                  {plural(deleteImpact.willUnbind, {
+                    one: t('projects.deleteConfirm.willUnbindServicesOne'),
+                    other: t('projects.deleteConfirm.willUnbindServicesOther'),
+                  })}
+                </span>
+              )}
+            </>
+          ) : (
+            t('projects.delete.desc')
+          )
+        }
         confirmText={t('projects.delete.confirm')}
         busyText={t('projects.delete.busy')}
         busy={ctrl.deletingProject}
@@ -477,25 +504,29 @@ export function ProjectDetailSection({
         }}
       />
 
-      <IconPickerDialog
-        open={ctrl.iconPickerTarget !== null}
-        onOpenChange={(open) => {
-          if (!open && !ctrl.savingUpstreamIcon) {
-            ctrl.setIconPickerTarget(null);
-          }
+      {/* Associate existing non-global MCP services dialog */}
+      <ProjectServicesPickerDialog
+        open={ctrl.pickerOpen}
+        onOpenChange={ctrl.setPickerOpen}
+        projectId={detail.id}
+        projectName={displayProjectName}
+        allUpstreams={ctrl.allUpstreams}
+        allProjects={ctrl.allProjects}
+        currentlyBoundNames={ctrl.boundServiceNames}
+        globalServiceCount={ctrl.allUpstreams.filter((u) => u.projectScope.mode === 'all').length}
+        globalRevision={ctrl.globalRevision}
+        onSaved={() => {
+          void ctrl.loadDetail();
+          onChanged?.();
         }}
-        serviceName={ctrl.iconPickerTarget?.name}
-        value={ctrl.iconPickerTarget?.icon}
-        saving={ctrl.savingUpstreamIcon}
-        onSave={ctrl.handleSaveProjectUpstreamIcon}
       />
 
       <UpstreamSheet
         open={ctrl.sheetOpen}
         onOpenChange={ctrl.setSheetOpen}
-        detail={ctrl.editingUpstream}
-        defaultScope={projectId}
-        projects={[projectId]}
+        detail={null}
+        defaultProjectId={projectId}
+        projects={sheetProjects}
         onSaved={(saved: UpstreamSavedContext | undefined) => {
           void ctrl.loadDetail();
           onChanged?.();

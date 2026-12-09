@@ -63,6 +63,7 @@ import {
 } from '@/lib/keyboard-guards';
 import { isResolvedLanguage, isUiLanguage } from '@/lib/locale-core';
 import { getLocalIntentEpoch, hasPendingLocalLanguageWrite, translate } from '@/lib/locale-store';
+import { countProjectBoundServices } from '@/lib/project-scope';
 import {
   checkAppUpdate,
   getCachedAppUpdateCheck,
@@ -74,8 +75,7 @@ import {
 } from '@/lib/tauri';
 import { type ThemeMode, useTheme } from '@/lib/theme';
 import { appToast, notifyRecheckOfflineResult, ToastHost, useCopyFeedback } from '@/lib/toast';
-import { countActiveOverviewPending } from '@/lib/upstream-alerts';
-import { isTrueOfflineUpstream } from '@/lib/upstream-health';
+import { countActiveOfflineUpstreams, countActiveOverviewPending } from '@/lib/upstream-alerts';
 import { cn } from '@/lib/utils';
 import {
   callsEntry,
@@ -429,24 +429,23 @@ function AppShell() {
     overview?.mcpBaseUrl ||
     (overview?.listen ? `http://${overview.listen}/gateway` : DEFAULT_GATEWAY_URL);
 
-  const pendingTotal = countActiveOverviewPending(overview?.pending, overview?.activeProjectIds);
-
-  // Light up the 6px MCP services dot only when an enabled service is genuinely offline
+  const pendingTotal = countActiveOverviewPending(
+    overview?.pending,
+    overview?.activeProjectIds,
+    upstreamsIndex,
+  );
+  // Light up the 6px MCP services dot only when an active (non-unassigned) enabled service is offline
   const upstreamAlertCount = useMemo(
-    () => upstreamsIndex.filter((u) => isTrueOfflineUpstream(u)).length,
+    () => countActiveOfflineUpstreams(upstreamsIndex),
     [upstreamsIndex],
   );
   const hasUpstreamAlert = upstreamAlertCount > 0;
 
-  // Count project-scoped services for sidebar project shortcuts
-  const projectExclusiveCounts = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const u of upstreamsIndex) {
-      if (u.scope === 'global') continue;
-      map.set(u.scope, (map.get(u.scope) ?? 0) + 1);
-    }
-    return map;
-  }, [upstreamsIndex]);
+  // Count project-bound services for command palette project badges
+  const projectExclusiveCounts = useMemo(
+    () => countProjectBoundServices(upstreamsIndex),
+    [upstreamsIndex],
+  );
 
   const themeModeLabel =
     mode === 'light' ? t('theme.light') : mode === 'dark' ? t('theme.dark') : t('theme.system');

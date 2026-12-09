@@ -2,25 +2,20 @@
 
 use std::{fs, sync::Arc, time::Duration};
 
-use axum::Router;
 use indexmap::IndexMap;
-use rmcp::{
-    model::{Implementation, Tool},
-    transport::streamable_http_server::{
-        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
-    },
-};
+use rmcp::model::{Implementation, Tool};
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
 use zevan_core::{
     AppConfig, CatalogEntry, DataPaths, GatewayStartOptions, GlobalManifest, ShareScope,
-    ToolFilterRules, ZevanStore, start_gateway, start_gateway_with_options,
+    SleepPolicy, ToolFilterRules, ZevanStore, start_gateway, start_gateway_with_options,
 };
 
 use crate::harness::{
-    MockHttpUpstream, connect_agent, find_upstream_status, http_upstream, make_entry_token,
-    path_posix, project_manifest, reserve_free_addr, sse_upstream, start_mock_http_upstream,
-    start_mock_legacy_sse_upstream, stdio_upstream, wait_until, write_stdio_sentinel_script,
+    TestGatewayHarness, connect_agent, find_upstream_status, http_upstream, list_tool_names,
+    make_entry_token, make_tool, managed_node_http_upstream, path_posix, project_manifest,
+    reserve_free_port, sse_upstream, start_gated_http_upstream, start_mock_http_upstream,
+    start_mock_legacy_sse_upstream, stdio_upstream, wait_until, with_selected,
+    write_managed_http_node_script, write_stdio_sentinel_script,
 };
 
 #[tokio::test]
@@ -32,7 +27,16 @@ async fn startup_http_probe_liveness_and_standby_catalog_protection() {
 
     let live_http_addr = start_mock_http_upstream().await;
     let live_sse_addr = start_mock_legacy_sse_upstream().await;
-    let dead_http_addr = reserve_free_addr().await;
+    let dead_http_srv = start_gated_http_upstream(
+        "mock-http",
+        vec![
+            make_tool("ping_global", "Global ping tool"),
+            make_tool("hidden_secret", "Should be filtered by deny rule"),
+        ],
+        false,
+    )
+    .await;
+    let dead_http_addr = dead_http_srv.addr;
 
     let data_dir = temp_dir.path().join("data");
     let paths = DataPaths::from_root(data_dir.clone());
@@ -63,11 +67,24 @@ async fn startup_http_probe_liveness_and_standby_catalog_protection() {
     disabled_http_def.title = Some("Disabled HTTP".into());
     disabled_http_def.enabled = false;
 
+    let proj_root = temp_dir.path().join("probe-proj");
+    fs::create_dir_all(&proj_root).unwrap();
+    let proj_root_str = path_posix(&proj_root);
+    let mut live_sse_def = sse_upstream(format!("http://{live_sse_addr}/sse"), ShareScope::Project);
+    live_sse_def.title = Some("Project SSE".into());
+    live_sse_def = with_selected(live_sse_def, &["proj-probe"]);
+    let mut lazy_stdio_def = stdio_upstream(&stdio_script, ShareScope::Session);
+    lazy_stdio_def.title = Some("Lazy STDIO".into());
+    lazy_stdio_def.cwd = Some("${projectRoot}".into());
+    lazy_stdio_def = with_selected(lazy_stdio_def, &["proj-probe"]);
+
     let global_manifest = GlobalManifest {
         upstreams: IndexMap::from([
             ("live-http".into(), live_http_def.clone()),
             ("dead-http".into(), dead_http_def.clone()),
             ("disabled-http".into(), disabled_http_def),
+            ("live-sse".into(), live_sse_def.clone()),
+            ("lazy-stdio".into(), lazy_stdio_def.clone()),
         ]),
         ..GlobalManifest::default()
     };
@@ -77,22 +94,7 @@ async fn startup_http_probe_liveness_and_standby_catalog_protection() {
     )
     .unwrap();
 
-    let proj_root = temp_dir.path().join("probe-proj");
-    fs::create_dir_all(&proj_root).unwrap();
-    let proj_root_str = path_posix(&proj_root);
-    let mut live_sse_def = sse_upstream(format!("http://{live_sse_addr}/sse"), ShareScope::Project);
-    live_sse_def.title = Some("Project SSE".into());
-    let mut lazy_stdio_def = stdio_upstream(&stdio_script, ShareScope::Session);
-    lazy_stdio_def.title = Some("Lazy STDIO".into());
-    lazy_stdio_def.cwd = Some("${projectRoot}".into());
-    let proj_manifest = project_manifest(
-        "Probe Project",
-        &proj_root,
-        IndexMap::from([
-            ("live-sse".into(), live_sse_def.clone()),
-            ("lazy-stdio".into(), lazy_stdio_def.clone()),
-        ]),
-    );
+    let proj_manifest = project_manifest("Probe Project", &proj_root);
     fs::write(
         paths.project_file("proj-probe"),
         serde_json::to_vec_pretty(&proj_manifest).unwrap(),
@@ -128,9 +130,9 @@ async fn startup_http_probe_liveness_and_standby_catalog_protection() {
                 cached_http_tools,
             ),
             (
-                live_sse_def.catalog_fingerprint(Some(&proj_root_str)),
+                live_sse_def.catalog_fingerprint(None),
                 "live-sse",
-                "proj-probe",
+                "",
                 "mock-sse",
                 None,
                 vec![Tool::new("open_file", "Open file", schema.clone())],
@@ -204,8 +206,8 @@ async fn startup_http_probe_liveness_and_standby_catalog_protection() {
         ("global", "live-http", "standby"),
         ("global", "dead-http", "standby"),
         ("global", "disabled-http", "disabled"),
-        ("proj-probe", "live-sse", "standby"),
-        ("proj-probe", "lazy-stdio", "standby"),
+        ("global", "live-sse", "standby"),
+        ("global", "lazy-stdio", "standby"),
     ] {
         assert_eq!(find_upstream_status(&cold_list, scope, name), expected);
     }
@@ -228,7 +230,7 @@ async fn startup_http_probe_liveness_and_standby_catalog_protection() {
     )
     .await;
     assert_eq!(
-        find_upstream_status(&probed_list, "proj-probe", "live-sse"),
+        find_upstream_status(&probed_list, "global", "live-sse"),
         "standby"
     );
 
@@ -246,7 +248,7 @@ async fn startup_http_probe_liveness_and_standby_catalog_protection() {
         "on-demand project probe for live-sse",
         || async {
             let list = get_json(&base, "/upstreams").await;
-            (find_upstream_status(&list, "proj-probe", "live-sse") == "ready").then_some(list)
+            (find_upstream_status(&list, "global", "live-sse") == "ready").then_some(list)
         },
     )
     .await;
@@ -257,7 +259,7 @@ async fn startup_http_probe_liveness_and_standby_catalog_protection() {
     let _ = proj_client.cancel().await;
 
     assert_eq!(
-        find_upstream_status(&probed_list, "proj-probe", "lazy-stdio"),
+        find_upstream_status(&probed_list, "global", "lazy-stdio"),
         "standby"
     );
     assert_eq!(
@@ -361,20 +363,8 @@ async fn startup_http_probe_liveness_and_standby_catalog_protection() {
     )
     .await;
 
-    // Starting the unreachable port and manually testing restores ready while keeping denylist filters
-    let recovered_listener = TcpListener::bind(dead_http_addr).await.unwrap();
-    let recovered_svc = StreamableHttpService::new(
-        || Ok(MockHttpUpstream),
-        Arc::new(LocalSessionManager::default()),
-        StreamableHttpServerConfig::default().disable_allowed_hosts(),
-    );
-    let recovered_handle = tokio::spawn(async move {
-        let _ = axum::serve(
-            recovered_listener,
-            Router::new().route_service("/mcp", recovered_svc),
-        )
-        .await;
-    });
+    // Bringing the gated mock online and manually testing restores ready while keeping denylist filters
+    dead_http_srv.set_online(true);
 
     let retest_resp: Value = http_client
         .post(format!("{base}/api/v1/upstreams/test"))
@@ -400,6 +390,96 @@ async fn startup_http_probe_liveness_and_standby_catalog_protection() {
         false
     );
 
-    recovered_handle.abort();
+    dead_http_srv.shutdown().await;
     gw.shutdown().await;
+}
+
+#[tokio::test]
+async fn on_demand_managed_wake_respects_wait_budget_without_drop_cancelling_startup() {
+    let script_dir = tempfile::tempdir().unwrap();
+    let managed_script = script_dir.path().join("delayed_managed.mjs");
+    write_managed_http_node_script(&managed_script);
+    let delayed_def = |port: u16| {
+        let mut def =
+            managed_node_http_upstream(port, &managed_script, SleepPolicy::OnDemand, false);
+        def.managed
+            .as_mut()
+            .unwrap()
+            .env
+            .insert("TEST_START_DELAY_MS".into(), "900".into());
+        def
+    };
+    let (slow_port, cancel_port) = (reserve_free_port().await, reserve_free_port().await);
+    let slow_def = delayed_def(slow_port);
+    let slow_fp = slow_def.catalog_fingerprint(None);
+    let cancel_def = delayed_def(cancel_port);
+    let cancel_fp = cancel_def.catalog_fingerprint(None);
+
+    let mut global = GlobalManifest::default();
+    global.upstreams.insert("slow-mng".into(), slow_def);
+    global.upstreams.insert("cancel-mng".into(), cancel_def);
+
+    let h = TestGatewayHarness::start_custom(
+        tempfile::tempdir().unwrap(),
+        AppConfig::generate_default(),
+        global,
+        vec![],
+        GatewayStartOptions {
+            startup_probe: false,
+            offline_recheck: false,
+            reconcile_debounce: Some(Duration::ZERO),
+            ..Default::default()
+        },
+    )
+    .await;
+    h.gw.state
+        .set_on_demand_probe_timing(Duration::from_millis(250), Duration::from_secs(30));
+
+    let mut cli = connect_agent(&h.gateway_url(None), &h.entry_token, "codex")
+        .await
+        .unwrap();
+    assert!(
+        !list_tool_names(cli.peer())
+            .await
+            .contains(&"slow-mng__managed_echo".to_string())
+    );
+    // Cancel cancel-mng's probe token mid-startup; ensure_running finishes cleanly without writing catalog.
+    h.gw.state.cancel_upstream_probes("global", "cancel-mng");
+
+    wait_until(
+        Duration::from_secs(10),
+        Duration::from_millis(100),
+        "slow-mng completes startup and catalog while cancel-mng transitions cleanly to Running",
+        || async {
+            let mgr = h.gw.state.upstream_pool.managed_runtime();
+            let has_slow_cat =
+                h.gw.state
+                    .store
+                    .get_catalog_cached("slow-mng", "", &slow_fp)
+                    .ok()
+                    .flatten()
+                    .is_some();
+            (has_slow_cat
+                && mgr.is_running("global", "slow-mng")
+                && mgr.is_running("global", "cancel-mng"))
+            .then_some(())
+        },
+    )
+    .await;
+    assert!(
+        h.gw.state
+            .store
+            .get_catalog_cached("cancel-mng", "", &cancel_fp)
+            .unwrap()
+            .is_none(),
+        "cancelled managed probe must obey probe_ct after ensure_running resolves"
+    );
+    assert!(
+        list_tool_names(cli.peer())
+            .await
+            .contains(&"slow-mng__managed_echo".to_string())
+    );
+
+    let _ = cli.close().await;
+    h.shutdown().await;
 }

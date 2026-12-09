@@ -4,14 +4,14 @@ export const deProjects: ProjectsMessages = {
   'projects.list.loadFailed': 'Projektliste konnte nicht geladen werden',
   'projects.list.loadingAria': 'Projektliste wird geladen',
   'projects.list.emptyTitle': 'Noch keine Projekte',
-  'projects.list.emptyDesc': 'Projektspezifische MCP-Dienste nach Verzeichnis isolieren',
+  'projects.list.emptyDesc': 'Verwaltet mit jedem Projektverzeichnis verknüpfte MCP-Dienste',
   'projects.list.add': 'Projekt hinzufügen',
   'projects.list.countOne': '{count} Projekt',
   'projects.list.countOther': '{count} Projekte',
   'projects.list.activeSessionsOne': '{count} aktive Sitzung',
   'projects.list.activeSessionsOther': '{count} aktive Sitzungen',
   'projects.list.noServicesHint':
-    'Keine Dienste konfiguriert · Klicken zum Hinzufügen projektspezifischer MCPs',
+    'Keine Dienste konfiguriert · Klicken zum Verknüpfen oder Hinzufügen',
   'projects.list.menuOpenDetail': 'Projektdetails öffnen',
   'projects.list.menuEdit': 'Projektinfo bearbeiten',
   'projects.list.menuIsolatedAccess': 'Isolierte Zugangskonfiguration',
@@ -33,7 +33,6 @@ export const deProjects: ProjectsMessages = {
   'projects.detail.isolatedAccess': 'Isolierter Zugang',
   'projects.detail.delete': 'Löschen',
   'projects.detail.copiedRoot': 'Projekt-Stammverzeichnis kopiert',
-  'projects.detail.tabServices': 'Eigene Dienste ({count})',
   'projects.detail.tabRoute': 'Live-Routing',
   'projects.detail.tabToolsUnprobed': 'Freigegebene Tools · Nicht verbunden',
   'projects.detail.tabToolsCount': 'Freigegebene Tools ({count})',
@@ -85,29 +84,13 @@ export const deProjects: ProjectsMessages = {
   'projects.form.instructionsCharsOne': '{count} Zeichen',
   'projects.form.instructionsCharsOther': '{count} Zeichen',
 
-  'projects.services.emptyTitle': 'Keine projektspezifischen MCP-Dienste',
-  'projects.services.emptyDesc':
-    'Eigene MCP-Dienste werden in diesem Verzeichnis automatisch geladen.',
-  'projects.services.add': 'Eigenen Dienst hinzufügen',
-  'projects.services.summaryTipAria': 'Info zu projektspezifischen Diensten',
-  'projects.services.summaryTip':
-    'Wird nur bei Treffer dieses Verzeichnisses oder über die isolierte URL geladen.',
+  'projects.services.add': 'Projektdienst hinzufügen',
   'projects.services.batchTesting': 'Alle werden getestet…',
   'projects.services.testUnprobed': 'Nicht verbundene testen ({count})',
   'projects.services.rechecking': 'Prüfe erneut…',
   'projects.services.recheckOffline': 'Offline erneut prüfen ({count})',
-  'projects.services.test': 'Testen',
-  'projects.services.testing': 'Teste',
-  'projects.services.testPassed': 'Bestanden',
-  'projects.services.testFailed': 'Fehlgeschlagen',
-  'projects.services.changeIconAria': 'Symbol für {name} ändern',
   'projects.services.toolCountOne': '{count} Tool',
   'projects.services.toolCountOther': '{count} Tools',
-  'projects.services.manage': 'Verwalten',
-  'projects.services.disabledTestTip':
-    'Dienst ist deaktiviert; zum Verbindungstest zuerst aktivieren',
-  'projects.services.edit': 'Bearbeiten',
-  'projects.services.toggleAria': 'Status für eigenen Dienst {name} umschalten',
   'projects.services.summaryRunningOne': '{count} aktiv',
   'projects.services.summaryRunningOther': '{count} aktiv',
   'projects.services.summaryReadyOne': '{count} bereit',
@@ -118,13 +101,8 @@ export const deProjects: ProjectsMessages = {
   'projects.services.summaryOfflineOther': '{count} offline',
   'projects.services.summaryDisabledOne': '{count} deaktiviert',
   'projects.services.summaryDisabledOther': '{count} deaktiviert',
-  'projects.services.summaryEmpty': 'Keine eigenen Dienste',
+  'projects.services.summaryEmpty': 'Keine Projektdienste',
 
-  'projects.actions.handshakePassed': '{name} Handshake bestanden ({duration})',
-  'projects.actions.cachedToolsOne': '{count} Tool zwischengespeichert',
-  'projects.actions.cachedToolsOther': '{count} Tools zwischengespeichert',
-  'projects.actions.connectFailed': 'Verbindung zu {name} fehlgeschlagen',
-  'projects.actions.testException': 'Verbindungstest fehlgeschlagen',
   'projects.actions.batchAllPassedOne': '{count} nicht verbundenen Dienst getestet',
   'projects.actions.batchAllPassedOther': '{count} nicht verbundene Dienste getestet',
   'projects.actions.batchTotalToolsOne': '{count} verfügbares Tool abgerufen',
@@ -138,15 +116,6 @@ export const deProjects: ProjectsMessages = {
     '{count} nicht verbundene Dienste konnten nicht verbinden',
   'projects.actions.batchCheckConfigHint':
     'Befehl, Endpunkt oder Authentifizierungskonfiguration prüfen',
-  'projects.actions.enabledAutoProbe':
-    '{name} aktiviert; Tool-Katalog wird im Hintergrund geladen…',
-  'projects.actions.enabledService': '{name} aktiviert',
-  'projects.actions.disabledService': '{name} deaktiviert',
-  'projects.actions.toggleFailed': 'Dienststatus konnte nicht geändert werden',
-  'projects.actions.loadDetailFailed': 'Dienstdetails konnten nicht gelesen werden',
-  'projects.actions.iconUpdated': 'Symbol für {name} auf „{icon}“ aktualisiert',
-  'projects.actions.iconReset': 'Standardsymbol für {name} wiederhergestellt',
-  'projects.actions.iconUpdateFailed': 'Dienstsymbol konnte nicht aktualisiert werden',
   'projects.actions.recheckFailed': 'Offline-Dienste konnten nicht erneut geprüft werden',
 
   'projects.tools.enabledRatio': '{enabled} / {total} aktiv',
@@ -159,9 +128,9 @@ export const deProjects: ProjectsMessages = {
   'projects.tools.unprobedHintOther':
     '{count} Dienste nicht verbunden; verbinden, um freigegebene Tools anzuzeigen',
   'projects.tools.emptyNoServices':
-    'Noch keine eigenen Dienste; zum Anzeigen von Tools hinzufügen und verbinden',
+    'Noch keine Projektdienste; zum Anzeigen von Tools verknüpfen oder hinzufügen und verbinden',
   'projects.tools.emptyAllDisabled':
-    'Eigene Dienste sind deaktiviert; aktivieren, um Tools anzuzeigen',
+    'Projektdienste sind deaktiviert; aktivieren, um Tools anzuzeigen',
   'projects.tools.emptyNoTools': 'Keine freigegebenen Tools',
   'projects.tools.emptyNoMatch': 'Keine passenden Tools',
   'projects.tools.clearSearch': 'Suche leeren',
@@ -176,9 +145,9 @@ export const deProjects: ProjectsMessages = {
   'projects.isolated.copiedUrl': 'Isolierte Projekt-URL kopiert',
   'projects.isolated.title': 'Isolierter Zugang · {name}',
   'projects.isolated.descBefore':
-    'Gibt nur die eigenen MCP-Dienste dieses Projekts frei; für Standard-Routing einfach ',
+    'Gibt nur mit diesem Projekt verknüpfte MCP-Dienste frei; für Standard-Routing einfach ',
   'projects.isolated.descAfter': ' verwenden.',
-  'projects.isolated.noEnabledWarning': 'Keine aktivierten eigenen Dienste',
+  'projects.isolated.noEnabledWarning': 'Keine aktivierten Projektdienste',
   'projects.isolated.copyUrlAria': 'Klicken, um isolierte Projekt-URL zu kopieren',
   'projects.isolated.targetClient': 'Ziel-Client',
   'projects.isolated.entryToken': 'Zugangs-Token',
@@ -189,12 +158,12 @@ export const deProjects: ProjectsMessages = {
   'projects.route.noRecentCalls': 'Keine kürzlichen Aufrufe',
   'projects.route.exactDuration': '{text} · Exakt {ms}',
   'projects.route.idle': 'Bereitschaft',
-  'projects.route.noEnabledTitle': 'Keine aktivierten eigenen Dienste',
+  'projects.route.noEnabledTitle': 'Keine aktivierten Projektdienste',
   'projects.route.noEnabledDesc':
-    'Mindestens einen eigenen Dienst aktivieren, um das Routing zu simulieren',
-  'projects.route.emptyTitle': 'Keine beobachtbaren eigenen Routen',
+    'Mindestens einen Projektdienst aktivieren, um das Routing zu simulieren',
+  'projects.route.emptyTitle': 'Keine beobachtbaren Projektrouten',
   'projects.route.emptyDesc':
-    'Fügen Sie einen projektspezifischen MCP-Dienst hinzu, um Routing und Latenz gebundener Clients live zu beobachten.',
+    'Verknüpfen Sie einen Projekt-MCP-Dienst, um passende Routing-Pfade und Latenzen live zu beobachten.',
   'projects.route.projectCountOne': '{count} Projekt',
   'projects.route.projectCountOther': '{count} Projekte',
   'projects.route.serviceCountOne': '{count} Dienst',
@@ -237,4 +206,50 @@ export const deProjects: ProjectsMessages = {
   'projects.color.toggleFormatAria': 'Farbformat umschalten',
   'projects.color.hexValueAria': 'HEX-Farbwert',
   'projects.color.channelAria': '{channel}-Kanal',
+
+  'projects.servicesTab.title': 'Projektdienste',
+  'projects.servicesTab.summaryOne': '{count} Projektdienst',
+  'projects.servicesTab.summaryOther': '{count} Projektdienste',
+  'projects.servicesTab.summaryTooltipAria': 'Hinweise zu Projektdiensten',
+  'projects.servicesTab.summaryTooltip':
+    'Globale Dienste gelten automatisch für den Standard-Einstieg; diese Liste verwaltet mit diesem Projekt verknüpfte Dienste.',
+  'projects.servicesTab.associateExisting': 'Vorhandene verknüpfen',
+  'projects.servicesTab.newService': 'Neuer Dienst',
+  'projects.servicesTab.sharedAcross': 'In {count} Projekten geteilt',
+  'projects.servicesTab.manage': 'Verwalten',
+  'projects.servicesTab.removeFromProject': 'Entfernen',
+  'projects.servicesTab.confirmRemoveTitle': '{name} aus {project} entfernen',
+  'projects.servicesTab.confirmRemoveDesc':
+    'Entfernt nur die Verknüpfung mit diesem Projekt; der Dienst selbst bleibt erhalten.',
+  'projects.servicesTab.confirmRemoveDescLast':
+    'Entfernt nur die Verknüpfung mit diesem Projekt; der Dienst selbst bleibt erhalten. Da {project} sein einziges verknüpftes Projekt ist, wechselt er zu „Nicht gebunden“.',
+  'projects.servicesTab.confirmRemoveBtn': 'Entfernen',
+  'projects.servicesTab.removedToast': '„{name}“ aus {project} entfernt',
+  'projects.servicesTab.removedToUnboundToast':
+    '„{name}“ aus {project} entfernt und nach Nicht gebunden verschoben',
+  'projects.servicesTab.empty':
+    'Diesem Projekt sind noch keine Dienste zugewiesen. Vorhandenen Dienst verknüpfen oder neuen erstellen.',
+
+  'projects.pickerDialog.title': 'Vorhandene Dienste mit {project} verknüpfen',
+  'projects.pickerDialog.searchPlaceholder': 'Dienste suchen…',
+  'projects.pickerDialog.clearSearchAria': 'Dienstsuche leeren',
+  'projects.pickerDialog.empty': 'Keine nicht-globalen Dienste zum Verknüpfen verfügbar.',
+  'projects.pickerDialog.noMatch': 'Keine Dienste passend zu „{query}“',
+  'projects.pickerDialog.globalNote':
+    'Globale Dienste gelten automatisch für alle Projekte. Passen Sie ihren Geltungsbereich bei Bedarf auf der Seite „MCP-Dienste“ an.',
+  'projects.pickerDialog.footerGlobalHintOne': '{count} globaler Dienst gilt automatisch',
+  'projects.pickerDialog.footerGlobalHintOther': '{count} globale Dienste gelten automatisch',
+  'projects.pickerDialog.boundCountOne': '{count} Projekt',
+  'projects.pickerDialog.boundCountOther': '{count} Projekte',
+  'projects.pickerDialog.confirm': 'Verknüpfung speichern',
+  'projects.pickerDialog.savedToast': 'Verknüpfte Dienste für {project} aktualisiert',
+
+  'projects.deleteConfirm.preserveServicesOne':
+    'Beim Löschen wird nur der Projekteintrag entfernt. {count} verknüpfter MCP-Dienst bleibt erhalten.',
+  'projects.deleteConfirm.preserveServicesOther':
+    'Beim Löschen wird nur der Projekteintrag entfernt. Alle {count} verknüpften MCP-Dienste bleiben erhalten.',
+  'projects.deleteConfirm.willUnbindServicesOne':
+    '{count} nur an dieses Projekt gebundener Dienst wechselt automatisch zu „Nicht gebunden“ (niemals Global).',
+  'projects.deleteConfirm.willUnbindServicesOther':
+    '{count} nur an dieses Projekt gebundene Dienste wechseln automatisch zu „Nicht gebunden“ (niemals Global).',
 };

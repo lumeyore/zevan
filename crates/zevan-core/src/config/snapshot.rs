@@ -7,10 +7,14 @@ use indexmap::IndexMap;
 use super::{
     AppConfig, CONFIG_MIGRATIONS, CURRENT_CONFIG_SCHEMA_VERSION, CURRENT_GLOBAL_SCHEMA_VERSION,
     CURRENT_PROJECT_SCHEMA_VERSION, DataPaths, GLOBAL_MIGRATIONS, GlobalManifest,
-    PROJECT_MIGRATIONS, ProjectManifest, UpstreamDef, atomic_write, clients::normalize_token_color,
-    read_schema_versioned_json,
+    PROJECT_MIGRATIONS, ProjectManifest, ProjectScopeMode, UpstreamDef, atomic_write,
+    catalog_scope_key, clients::normalize_token_color, merge_legacy_project_upstreams_in_json,
+    migrate_data_dir_v1_to_v2_on_disk, sha256_hex,
 };
-use crate::error::{ZevanError, ZevanResult};
+use crate::{
+    config_io::apply_schema_migrations,
+    error::{ZevanError, ZevanResult},
+};
 
 /// In-memory configuration document paired with its revision hash.
 #[derive(Debug, Clone)]
@@ -20,7 +24,7 @@ pub struct VersionedDoc<T> {
 }
 
 type FingerprintTable = HashMap<String, HashMap<String, (String, String)>>;
-type ToolOverrideTable = HashMap<String, HashMap<String, HashMap<String, Vec<usize>>>>;
+type ToolOverrideTable = HashMap<String, HashMap<String, Vec<usize>>>;
 
 /// Read-only derived index computed from a configuration snapshot.
 #[derive(Debug)]
@@ -71,27 +75,16 @@ impl ConfigSnapshot {
             atomic_write(&paths.global_file, text.as_bytes())?;
         }
 
+        migrate_data_dir_v1_to_v2_on_disk(paths)?;
         Self::load_strict(paths)
     }
 
     pub fn load_strict(paths: &DataPaths) -> ZevanResult<Self> {
-        let (cfg, cfg_rev) = read_schema_versioned_json::<AppConfig>(
-            &paths.config_file,
-            CURRENT_CONFIG_SCHEMA_VERSION,
-            CONFIG_MIGRATIONS,
-        )?;
-        cfg.validate()?;
+        let (mut cfg_raw, cfg_rev) = read_json_value_with_rev(&paths.config_file)?;
+        let (mut global_raw, global_rev) = read_json_value_with_rev(&paths.global_file)?;
 
-        let (global, global_rev) = read_schema_versioned_json::<GlobalManifest>(
-            &paths.global_file,
-            CURRENT_GLOBAL_SCHEMA_VERSION,
-            GLOBAL_MIGRATIONS,
-        )?;
-        for (name, def) in &global.upstreams {
-            def.validate(name, true)?;
-        }
-
-        let mut projects = IndexMap::new();
+        let mut raw_projects: Vec<(String, std::path::PathBuf, serde_json::Value, String)> =
+            Vec::new();
         let mut entries: Vec<_> = fs::read_dir(&paths.projects_dir)?
             .filter_map(Result::ok)
             .collect();
@@ -106,14 +99,75 @@ impl ConfigSnapshot {
                 continue;
             };
             validate_project_id(stem)?;
-            let (manifest, rev) = read_schema_versioned_json::<ProjectManifest>(
+            let (raw, rev) = read_json_value_with_rev(&path)?;
+            raw_projects.push((stem.to_string(), path, raw, rev));
+        }
+
+        // Losslessly fold any legacy v1 project upstreams in memory without writing to disk.
+        let any_legacy_project_upstreams = raw_projects.iter().any(|(_, _, raw, _)| {
+            raw.as_object()
+                .is_some_and(|obj| obj.contains_key("upstreams"))
+        });
+        if any_legacy_project_upstreams {
+            let mut pairs: Vec<(String, serde_json::Value)> = raw_projects
+                .iter()
+                .map(|(pid, _, raw, _)| (pid.clone(), raw.clone()))
+                .collect();
+            merge_legacy_project_upstreams_in_json(Some(&mut cfg_raw), &mut global_raw, &mut pairs);
+            for ((_, updated_val), (_, _, slot, _)) in
+                pairs.into_iter().zip(raw_projects.iter_mut())
+            {
+                *slot = updated_val;
+            }
+        }
+
+        apply_schema_migrations(
+            &mut cfg_raw,
+            &paths.config_file,
+            CURRENT_CONFIG_SCHEMA_VERSION,
+            CONFIG_MIGRATIONS,
+        )?;
+        let cfg: AppConfig = serde_json::from_value(cfg_raw).map_err(|e| {
+            ZevanError::Validation(format!(
+                "failed to parse config file ({}): {e}",
+                paths.config_file.display()
+            ))
+        })?;
+        cfg.validate()?;
+
+        apply_schema_migrations(
+            &mut global_raw,
+            &paths.global_file,
+            CURRENT_GLOBAL_SCHEMA_VERSION,
+            GLOBAL_MIGRATIONS,
+        )?;
+        let global: GlobalManifest = serde_json::from_value(global_raw).map_err(|e| {
+            ZevanError::Validation(format!(
+                "failed to parse config file ({}): {e}",
+                paths.global_file.display()
+            ))
+        })?;
+        for (name, def) in &global.upstreams {
+            def.validate(name)?;
+        }
+
+        let mut projects = IndexMap::new();
+        for (pid, path, mut raw, rev) in raw_projects {
+            apply_schema_migrations(
+                &mut raw,
                 &path,
                 CURRENT_PROJECT_SCHEMA_VERSION,
                 PROJECT_MIGRATIONS,
             )?;
-            validate_project_manifest(stem, &manifest)?;
+            let manifest: ProjectManifest = serde_json::from_value(raw).map_err(|e| {
+                ZevanError::Validation(format!(
+                    "failed to parse config file ({}): {e}",
+                    path.display()
+                ))
+            })?;
+            validate_project_manifest(&pid, &manifest)?;
             projects.insert(
-                stem.to_string(),
+                pid,
                 VersionedDoc {
                     data: manifest,
                     revision: rev,
@@ -139,34 +193,44 @@ impl ConfigSnapshot {
     /// Lazily builds derived upstream fingerprints and tool override indexes.
     fn derived_index(&self) -> &ConfigDerivedIndex {
         self.derived_cache.0.get_or_init(|| {
-            let collect = |ups: &IndexMap<String, UpstreamDef>, root: Option<&str>| {
-                ups.iter()
+            let mut fingerprints = HashMap::with_capacity(self.projects.len() + 1);
+            let global_fps: HashMap<String, (String, String)> = self
+                .global
+                .data
+                .upstreams
+                .iter()
+                .map(|(n, d)| {
+                    (
+                        n.clone(),
+                        (d.catalog_fingerprint(None), d.runtime_fingerprint(None)),
+                    )
+                })
+                .collect();
+            fingerprints.insert("global".to_string(), global_fps);
+
+            for (pid, pdoc) in &self.projects {
+                let root = Some(pdoc.data.root.as_str());
+                let proj_fps: HashMap<String, (String, String)> = self
+                    .global
+                    .data
+                    .upstreams
+                    .iter()
+                    .filter(|(_, d)| d.project_scope.contains_project(pid) || d.uses_project_vars())
                     .map(|(n, d)| {
                         (
                             n.clone(),
                             (d.catalog_fingerprint(root), d.runtime_fingerprint(root)),
                         )
                     })
-                    .collect()
-            };
-            let mut fingerprints = HashMap::with_capacity(self.projects.len() + 1);
-            fingerprints.insert(
-                "global".to_string(),
-                collect(&self.global.data.upstreams, None),
-            );
-            for (pid, pdoc) in &self.projects {
-                fingerprints.insert(
-                    pid.clone(),
-                    collect(&pdoc.data.upstreams, Some(&pdoc.data.root)),
-                );
+                    .collect();
+                fingerprints.insert(pid.clone(), proj_fps);
             }
+
             let mut tool_overrides: ToolOverrideTable = HashMap::new();
             for (idx, rec) in self.config.data.tool_overrides.iter().enumerate() {
                 let trimmed = rec.service_id.trim();
-                let (scope, upstream) = trimmed.split_once('/').unwrap_or(("global", trimmed));
+                let upstream = trimmed.strip_prefix("global/").unwrap_or(trimmed);
                 tool_overrides
-                    .entry(scope.to_string())
-                    .or_default()
                     .entry(upstream.to_string())
                     .or_default()
                     .entry(rec.original_tool_name.clone())
@@ -215,10 +279,10 @@ impl ConfigSnapshot {
         )
     }
 
-    /// Looks up override record indices for a service and original tool name.
+    /// Looks up override record indices for a unified service and original tool name.
     pub(crate) fn tool_override_indices(
         &self,
-        scope: &str,
+        _scope: &str,
         upstream_name: &str,
         original_tool_name: &str,
     ) -> &[usize] {
@@ -227,8 +291,7 @@ impl ConfigSnapshot {
             return &[];
         }
         index
-            .get(scope)
-            .and_then(|m| m.get(upstream_name))
+            .get(upstream_name)
             .and_then(|m| m.get(original_tool_name))
             .map(Vec::as_slice)
             .unwrap_or(&[])
@@ -240,16 +303,62 @@ impl ConfigSnapshot {
         scope: &str,
         name: &str,
     ) -> Option<(&UpstreamDef, Option<&str>)> {
+        let def = self.global.data.upstreams.get(name)?;
         if scope == "global" {
-            self.global.data.upstreams.get(name).map(|def| (def, None))
+            Some((def, None))
         } else {
-            self.projects.get(scope).and_then(|pdoc| {
-                pdoc.data
-                    .upstreams
-                    .get(name)
-                    .map(|def| (def, Some(pdoc.data.root.as_str())))
-            })
+            self.projects
+                .get(scope)
+                .map(|pdoc| (def, Some(pdoc.data.root.as_str())))
         }
+    }
+
+    /// Returns candidate `(runtime_scope, project_root)` pairs for reading catalog/runtime state.
+    pub(crate) fn effective_catalog_scopes<'a>(
+        &'a self,
+        runtime_scope: &'a str,
+        def: &'a UpstreamDef,
+        project_root: Option<&'a str>,
+    ) -> Vec<(&'a str, Option<&'a str>)> {
+        let mut scopes = vec![(runtime_scope, project_root)];
+        if runtime_scope == "global" && def.is_project_expanded() {
+            match def.project_scope.mode {
+                ProjectScopeMode::Selected => {
+                    for pid in &def.project_scope.projects {
+                        if let Some(pdoc) = self.projects.get(pid) {
+                            scopes.push((pid.as_str(), Some(pdoc.data.root.as_str())));
+                        }
+                    }
+                }
+                ProjectScopeMode::All => {
+                    for (pid, pdoc) in &self.projects {
+                        scopes.push((pid.as_str(), Some(pdoc.data.root.as_str())));
+                    }
+                }
+                ProjectScopeMode::Unassigned => {}
+            }
+        }
+        scopes
+    }
+
+    /// Computes `(catalog_scope_key, fingerprint)` lookup candidates for an upstream service.
+    pub(crate) fn effective_catalog_lookup_keys(
+        &self,
+        runtime_scope: &str,
+        name: &str,
+        def: &UpstreamDef,
+        project_root: Option<&str>,
+    ) -> Vec<(String, String)> {
+        self.effective_catalog_scopes(runtime_scope, def, project_root)
+            .into_iter()
+            .map(|(scope, root)| {
+                (
+                    catalog_scope_key(scope).to_string(),
+                    self.catalog_fingerprint_for(scope, name, def, root)
+                        .into_owned(),
+                )
+            })
+            .collect()
     }
 
     /// Returns whether a cached catalog entry still matches the current snapshot fingerprint.
@@ -261,6 +370,11 @@ impl ConfigSnapshot {
         };
         self.find_upstream(scope, upstream)
             .is_some_and(|(def, root)| {
+                if scope != "global"
+                    && !(def.is_project_expanded() && def.project_scope.applies_to_project(scope))
+                {
+                    return false;
+                }
                 self.catalog_fingerprint_for(scope, upstream, def, root) == fp
             })
     }
@@ -318,6 +432,22 @@ impl ConfigSnapshot {
     }
 }
 
+fn read_json_value_with_rev(path: &std::path::Path) -> ZevanResult<(serde_json::Value, String)> {
+    let bytes = fs::read(path)?;
+    let rev = sha256_hex(&bytes);
+    let text = std::str::from_utf8(&bytes).map_err(|e| {
+        ZevanError::Validation(format!("file is not valid UTF-8 ({}): {e}", path.display()))
+    })?;
+    let without_bom = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let raw: serde_json::Value = serde_json::from_str(without_bom).map_err(|e| {
+        ZevanError::Validation(format!(
+            "failed to parse config file ({}): {e}",
+            path.display()
+        ))
+    })?;
+    Ok((raw, rev))
+}
+
 pub(crate) fn validate_project_manifest(
     project_id: &str,
     manifest: &ProjectManifest,
@@ -334,9 +464,6 @@ pub(crate) fn validate_project_manifest(
         return Err(ZevanError::Validation(format!(
             "project `{project_id}` color `{raw_color}` is invalid; expected #RRGGBB"
         )));
-    }
-    for (name, def) in &manifest.upstreams {
-        def.validate(name, false)?;
     }
     Ok(())
 }
@@ -393,28 +520,18 @@ pub(crate) fn validate_tool_alias_suffix(value: &str) -> ZevanResult<()> {
     Ok(())
 }
 
-/// Builds the canonical service ID (`<name>` for global, `<scope>/<name>` for project).
-pub(crate) fn canonical_service_id(scope: &str, name: &str) -> String {
-    if scope == "global" {
-        name.to_string()
-    } else {
-        format!("{scope}/{name}")
-    }
+/// Builds the canonical single-track service ID (`<name>`).
+pub(crate) fn canonical_service_id(_scope: &str, name: &str) -> String {
+    name.to_string()
 }
 
-/// Returns whether an override record's `serviceId` matches `(scope, name)`.
-pub(crate) fn matches_service_id(record_service_id: &str, scope: &str, name: &str) -> bool {
+/// Returns whether an override record's `serviceId` matches a unified service name.
+pub(crate) fn matches_service_id(record_service_id: &str, _scope: &str, name: &str) -> bool {
     let trimmed = record_service_id.trim();
-    if scope == "global" {
-        trimmed == name
-            || trimmed
-                .strip_prefix("global/")
-                .is_some_and(|rest| rest == name)
-    } else {
-        trimmed
-            .split_once('/')
-            .is_some_and(|(s, n)| s == scope && n == name)
-    }
+    trimmed == name
+        || trimmed
+            .strip_prefix("global/")
+            .is_some_and(|rest| rest == name)
 }
 
 /// Validates a `[a-z0-9-]` slug identifier and length limit.
@@ -644,8 +761,14 @@ mod tests {
         fs::write(&paths.global_file, br#"{"upstreams":{}}"#).unwrap();
 
         let snap = ConfigSnapshot::load_strict(&paths).unwrap();
-        assert_eq!(snap.config.data.schema_version, 1);
-        assert_eq!(snap.global.data.schema_version, 1);
+        assert_eq!(
+            snap.config.data.schema_version,
+            CURRENT_CONFIG_SCHEMA_VERSION
+        );
+        assert_eq!(
+            snap.global.data.schema_version,
+            CURRENT_GLOBAL_SCHEMA_VERSION
+        );
         assert!(snap.ensure_writable().is_ok());
 
         // Verify older config upgrades sequentially through migrations and updates schemaVersion
@@ -719,7 +842,10 @@ mod tests {
         .unwrap();
         let saved_val: serde_json::Value =
             serde_json::from_slice(&fs::read(&proj_path).unwrap()).unwrap();
-        assert_eq!(saved_val["schemaVersion"], serde_json::json!(1));
+        assert_eq!(
+            saved_val["schemaVersion"],
+            serde_json::json!(CURRENT_PROJECT_SCHEMA_VERSION)
+        );
 
         // Newer project manifest opens read-only and rejects overwrite, rename, and delete without altering disk bytes
         let newer_proj = serde_json::json!({
@@ -779,5 +905,101 @@ mod tests {
 
         assert_eq!(fs::read(&proj_path).unwrap(), newer_bytes);
         assert!(!paths.project_file("demo-renamed").exists());
+    }
+
+    #[test]
+    fn is_catalog_entry_valid_rejects_stale_non_expanded_or_unbound_project_scopes() {
+        use super::super::{ProjectScope, TransportKind};
+        let mut global = GlobalManifest::default();
+        let mut plain_sel = UpstreamDef {
+            transport: TransportKind::Http,
+            url: Some("http://127.0.0.1:19420/mcp".into()),
+            ..Default::default()
+        };
+        plain_sel.project_scope = ProjectScope::selected(["alpha"]);
+        global.upstreams.insert("plain-sel".into(), plain_sel);
+
+        let mut exp_sel = UpstreamDef {
+            transport: TransportKind::Stdio,
+            command: Some("node".into()),
+            cwd: Some("${projectRoot}".into()),
+            ..Default::default()
+        };
+        exp_sel.project_scope = ProjectScope::selected(["alpha"]);
+        global.upstreams.insert("exp-sel".into(), exp_sel);
+
+        let mut exp_unassigned = UpstreamDef {
+            transport: TransportKind::Stdio,
+            command: Some("node".into()),
+            cwd: Some("${projectRoot}".into()),
+            ..Default::default()
+        };
+        exp_unassigned.project_scope = ProjectScope::unassigned();
+        global
+            .upstreams
+            .insert("exp-unassigned".into(), exp_unassigned);
+
+        let mut projects = IndexMap::new();
+        projects.insert(
+            "alpha".into(),
+            VersionedDoc {
+                data: ProjectManifest {
+                    name: "Alpha".into(),
+                    root: "D:/Work/alpha".into(),
+                    ..Default::default()
+                },
+                revision: "ra".into(),
+            },
+        );
+        projects.insert(
+            "beta".into(),
+            VersionedDoc {
+                data: ProjectManifest {
+                    name: "Beta".into(),
+                    root: "D:/Work/beta".into(),
+                    ..Default::default()
+                },
+                revision: "rb".into(),
+            },
+        );
+        let snap = ConfigSnapshot {
+            config: VersionedDoc {
+                data: AppConfig::generate_default(),
+                revision: "rc".into(),
+            },
+            global: VersionedDoc {
+                data: global,
+                revision: "rg".into(),
+            },
+            projects,
+            reload_errors: Vec::new(),
+            derived_cache: Default::default(),
+        };
+
+        let plain_def = &snap.global.data.upstreams["plain-sel"];
+        let plain_global_fp = snap.catalog_fingerprint_for("global", "plain-sel", plain_def, None);
+        let plain_alpha_fp =
+            snap.catalog_fingerprint_for("alpha", "plain-sel", plain_def, Some("D:/Work/alpha"));
+        assert!(snap.is_catalog_entry_valid("plain-sel", "", &plain_global_fp));
+        assert!(
+            !snap.is_catalog_entry_valid("plain-sel", "alpha", &plain_alpha_fp),
+            "non-expanded service must not retain per-project catalog entries"
+        );
+
+        let exp_def = &snap.global.data.upstreams["exp-sel"];
+        let exp_alpha_fp =
+            snap.catalog_fingerprint_for("alpha", "exp-sel", exp_def, Some("D:/Work/alpha"));
+        let exp_beta_fp =
+            snap.catalog_fingerprint_for("beta", "exp-sel", exp_def, Some("D:/Work/beta"));
+        assert!(snap.is_catalog_entry_valid("exp-sel", "alpha", &exp_alpha_fp));
+        assert!(
+            !snap.is_catalog_entry_valid("exp-sel", "beta", &exp_beta_fp),
+            "unbound project must not retain per-project catalog entries"
+        );
+
+        let un_def = &snap.global.data.upstreams["exp-unassigned"];
+        let un_alpha_fp =
+            snap.catalog_fingerprint_for("alpha", "exp-unassigned", un_def, Some("D:/Work/alpha"));
+        assert!(!snap.is_catalog_entry_valid("exp-unassigned", "alpha", &un_alpha_fp));
     }
 }

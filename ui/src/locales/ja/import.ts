@@ -30,9 +30,10 @@ export const jaImport: ImportMessages = {
 
   'import.filter.clientTabsAria': '検出元クライアントで絞り込み',
   'import.filter.allCount': 'すべて ({count})',
-  'import.filter.unhitOne': '他 {count} クライアント未検出',
-  'import.filter.unhitOther': '他 {count} クライアント未検出',
-  'import.filter.unhitTipAria': '未検出のクライアント一覧',
+  'import.filter.unhitOne': '他 {count} クライアントはインポート対象なし',
+  'import.filter.unhitOther': '他 {count} クライアントはインポート対象なし',
+  'import.filter.unhitTipAria': 'インポート対象のないクライアント一覧',
+  'import.filter.unhitTip': '外部 MCP 未設定、または Zevan のみ接続済み：{clients}',
   'import.filter.listSep': '・',
   'import.filter.mergedDupsOne': '· 重複 {count} 件を統合',
   'import.filter.mergedDupsOther': '· 重複 {count} 件を統合',

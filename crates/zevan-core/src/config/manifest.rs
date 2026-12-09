@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use super::{
     AppConfig, CURRENT_GLOBAL_SCHEMA_VERSION, CURRENT_PROJECT_SCHEMA_VERSION, UpstreamDef,
     clients::{normalize_token_color, resolve_preset_client_id},
+    snapshot::validate_project_id,
 };
+use crate::error::{ZevanError, ZevanResult};
 
 fn default_global_schema_version() -> u32 {
     CURRENT_GLOBAL_SCHEMA_VERSION
@@ -16,6 +18,163 @@ fn default_global_schema_version() -> u32 {
 
 fn default_project_schema_version() -> u32 {
     CURRENT_PROJECT_SCHEMA_VERSION
+}
+
+/// Project exposure mode for a unified MCP service in `global.json`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum ProjectScopeMode {
+    /// Registered but not exposed on any gateway endpoint.
+    Unassigned,
+    /// Globally resident on `/gateway` (never exposed on `/gateway?project=<id>`).
+    #[default]
+    All,
+    /// Bound to an explicit non-empty list of project IDs.
+    Selected,
+}
+
+/// Project scope assignment attached to an `UpstreamDef`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectScope {
+    #[serde(default)]
+    pub mode: ProjectScopeMode,
+    #[serde(default)]
+    pub projects: Vec<String>,
+}
+
+impl Default for ProjectScope {
+    fn default() -> Self {
+        Self {
+            mode: ProjectScopeMode::All,
+            projects: Vec::new(),
+        }
+    }
+}
+
+impl ProjectScope {
+    /// Creates a globally resident scope (`mode: "all", projects: []`).
+    pub fn all() -> Self {
+        Self {
+            mode: ProjectScopeMode::All,
+            projects: Vec::new(),
+        }
+    }
+
+    /// Creates an unassigned scope (`mode: "unassigned", projects: []`).
+    pub fn unassigned() -> Self {
+        Self {
+            mode: ProjectScopeMode::Unassigned,
+            projects: Vec::new(),
+        }
+    }
+
+    /// Creates a project-selected scope with deduplicated, trimmed project IDs.
+    /// Automatically transitions to `Unassigned` if no valid project IDs remain.
+    pub fn selected<I, S>(projects: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let raw: Vec<String> = projects.into_iter().map(Into::into).collect();
+        let deduped = dedup_trimmed_strings(&raw);
+        if deduped.is_empty() {
+            Self::unassigned()
+        } else {
+            Self {
+                mode: ProjectScopeMode::Selected,
+                projects: deduped,
+            }
+        }
+    }
+
+    pub fn is_all(&self) -> bool {
+        self.mode == ProjectScopeMode::All
+    }
+
+    pub fn is_unassigned(&self) -> bool {
+        self.mode == ProjectScopeMode::Unassigned
+    }
+
+    pub fn is_selected(&self) -> bool {
+        self.mode == ProjectScopeMode::Selected
+    }
+
+    /// Returns whether this service is explicitly bound to `project_id`.
+    pub fn contains_project(&self, project_id: &str) -> bool {
+        self.mode == ProjectScopeMode::Selected && self.projects.iter().any(|pid| pid == project_id)
+    }
+
+    /// Returns whether this service applies to `project_id` (`All` or explicitly `Selected`).
+    pub fn applies_to_project(&self, project_id: &str) -> bool {
+        self.is_all() || self.contains_project(project_id)
+    }
+
+    /// Removes `project_id` from `projects`. Transitions `Selected` to `Unassigned` if empty.
+    pub fn remove_project(&mut self, project_id: &str) -> bool {
+        let before = self.projects.len();
+        self.projects.retain(|pid| pid != project_id);
+        let removed = self.projects.len() != before;
+        if self.mode == ProjectScopeMode::Selected && self.projects.is_empty() {
+            self.mode = ProjectScopeMode::Unassigned;
+        }
+        removed
+    }
+
+    /// Replaces `old_id` with `new_id` while preserving order and uniqueness.
+    pub fn rename_project(&mut self, old_id: &str, new_id: &str) -> bool {
+        if self.mode != ProjectScopeMode::Selected {
+            return false;
+        }
+        let mut changed = false;
+        let mut next = Vec::with_capacity(self.projects.len());
+        for pid in &self.projects {
+            let mapped = if pid == old_id {
+                changed = true;
+                new_id
+            } else {
+                pid.as_str()
+            };
+            if !next.iter().any(|existing: &String| existing == mapped) {
+                next.push(mapped.to_string());
+            }
+        }
+        if changed {
+            self.projects = next;
+        }
+        changed
+    }
+
+    /// Validates structural invariants of `projectScope` independent of live project registry.
+    pub(crate) fn validate_structure(&self, upstream_name: &str) -> ZevanResult<()> {
+        match self.mode {
+            ProjectScopeMode::All | ProjectScopeMode::Unassigned => {
+                if !self.projects.is_empty() {
+                    let mode_label = match self.mode {
+                        ProjectScopeMode::All => "all",
+                        ProjectScopeMode::Unassigned => "unassigned",
+                        ProjectScopeMode::Selected => "selected",
+                    };
+                    return Err(ZevanError::Validation(format!(
+                        "upstream `{upstream_name}` with projectScope mode `{mode_label}` must have an empty projects list"
+                    )));
+                }
+            }
+            ProjectScopeMode::Selected => {
+                if self.projects.is_empty() {
+                    return Err(ZevanError::Validation(format!(
+                        "upstream `{upstream_name}` with projectScope mode `selected` requires at least one project"
+                    )));
+                }
+                for pid in &self.projects {
+                    validate_project_id(pid)?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Upstream sleep policy.
@@ -265,9 +424,9 @@ where
         .map(|trimmed| normalize_token_color(&trimmed).unwrap_or(trimmed)))
 }
 
-/// Project-scoped upstream manifest (`projects/<id>.json`).
+/// Project metadata and tool disablement manifest (`projects/<id>.json`).
 ///
-/// Project endpoints expose only project-specific upstreams without inheriting global ones.
+/// Services are stored centrally in `global.json` and associated via `projectScope`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -302,8 +461,6 @@ pub struct ProjectManifest {
     /// Project-level disabled tool list supporting `<upstream>::<tool>` or exposed names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_tools: Vec<String>,
-    #[serde(default)]
-    pub upstreams: IndexMap<String, UpstreamDef>,
 }
 
 impl Default for ProjectManifest {
@@ -316,7 +473,6 @@ impl Default for ProjectManifest {
             note: None,
             color: None,
             disabled_tools: Vec::new(),
-            upstreams: IndexMap::new(),
         }
     }
 }
@@ -482,79 +638,79 @@ mod tests {
         // Omitting optional description deserializes to None
         let minimal_proj_raw = r#"{
             "name": "Order Core",
-            "root": "D:/Projects/order-core",
-            "upstreams": {
-                "sqlkit": {
-                    "transport": "http",
-                    "url": "http://127.0.0.1:18900/mcp"
-                }
-            }
+            "root": "D:/Projects/order-core"
         }"#;
         let minimal_proj: ProjectManifest =
             serde_json::from_str(minimal_proj_raw).expect("parse project without description");
         assert_eq!(minimal_proj.description, None);
-        assert_eq!(minimal_proj.upstreams["sqlkit"].description, None);
+
+        let minimal_up: UpstreamDef =
+            serde_json::from_str(r#"{"transport": "http", "url": "http://127.0.0.1:18900/mcp"}"#)
+                .expect("parse upstream without description");
+        assert_eq!(minimal_up.description, None);
+        assert_eq!(minimal_up.project_scope, ProjectScope::all());
 
         // Verify non-empty description serialization does not alter fingerprints
         let with_desc_raw = r#"{
             "name": "Order Core",
             "root": "D:/Projects/order-core",
-            "description": "  电商交易与库存核心后端  ",
-            "upstreams": {
-                "sqlkit": {
-                    "title": "SQLKit",
-                    "description": "  订单库只读 SQL 查询与慢查询分析  ",
-                    "transport": "http",
-                    "url": "http://127.0.0.1:18900/mcp"
-                }
-            }
+            "description": "  Order core backend service  "
         }"#;
         let parsed: ProjectManifest =
             serde_json::from_str(with_desc_raw).expect("parse project with description");
         assert_eq!(
             parsed.description.as_deref(),
-            Some("电商交易与库存核心后端")
+            Some("Order core backend service")
+        );
+        let with_up_desc: UpstreamDef = serde_json::from_str(
+            r#"{
+                "title": "SQLKit",
+                "description": "  Read-only SQL query and analysis  ",
+                "transport": "http",
+                "url": "http://127.0.0.1:18900/mcp"
+            }"#,
+        )
+        .expect("parse upstream with description");
+        assert_eq!(
+            with_up_desc.description.as_deref(),
+            Some("Read-only SQL query and analysis")
         );
         assert_eq!(
-            parsed.upstreams["sqlkit"].description.as_deref(),
-            Some("订单库只读 SQL 查询与慢查询分析")
-        );
-        assert_eq!(
-            parsed.upstreams["sqlkit"].catalog_fingerprint(Some("D:/Projects/order-core")),
-            minimal_proj.upstreams["sqlkit"].catalog_fingerprint(Some("D:/Projects/order-core")),
+            with_up_desc.catalog_fingerprint(Some("D:/Projects/order-core")),
+            minimal_up.catalog_fingerprint(Some("D:/Projects/order-core")),
             "description change must not invalidate SQLite catalog fingerprint"
         );
         assert_eq!(
-            parsed.upstreams["sqlkit"].runtime_fingerprint(Some("D:/Projects/order-core")),
-            minimal_proj.upstreams["sqlkit"].runtime_fingerprint(Some("D:/Projects/order-core")),
+            with_up_desc.runtime_fingerprint(Some("D:/Projects/order-core")),
+            minimal_up.runtime_fingerprint(Some("D:/Projects/order-core")),
             "description change must not trigger instance restart"
         );
         let saved_json = serde_json::to_string(&parsed).expect("serialize project");
-        assert!(saved_json.contains("\"description\":\"电商交易与库存核心后端\""));
-        assert!(saved_json.contains("\"description\":\"订单库只读 SQL 查询与慢查询分析\""));
+        assert!(saved_json.contains("\"description\":\"Order core backend service\""));
+        assert!(!saved_json.contains("\"upstreams\""));
+        let saved_up = serde_json::to_string(&with_up_desc).expect("serialize upstream");
+        assert!(saved_up.contains("\"description\":\"Read-only SQL query and analysis\""));
 
         // Verify blank descriptions normalize to None
         let blank_raw = r#"{
             "name": "Order Core",
             "root": "D:/Projects/order-core",
-            "description": "   \n\t  ",
-            "upstreams": {
-                "sqlkit": {
-                    "description": "",
-                    "transport": "http",
-                    "url": "http://127.0.0.1:18900/mcp"
-                }
-            }
+            "description": "   \n\t  "
         }"#;
         let blank_parsed: ProjectManifest =
             serde_json::from_str(blank_raw).expect("parse blank descriptions");
         assert_eq!(blank_parsed.description, None);
-        assert_eq!(blank_parsed.upstreams["sqlkit"].description, None);
         let clean_json = serde_json::to_string(&blank_parsed).expect("serialize cleaned");
         assert!(
             !clean_json.contains("description"),
             "None description must be omitted on serialization: {clean_json}"
         );
+
+        let blank_up: UpstreamDef = serde_json::from_str(
+            r#"{"description": "", "transport": "http", "url": "http://127.0.0.1:18900/mcp"}"#,
+        )
+        .expect("parse blank upstream description");
+        assert_eq!(blank_up.description, None);
     }
 
     /// Verifies note persistence, trimming, and blank omission.
@@ -687,7 +843,7 @@ mod tests {
             agents: rules,
             ..Default::default()
         };
-        assert!(valid_def.validate("demo-up", true).is_ok());
+        assert!(valid_def.validate("demo-up").is_ok());
 
         let all_visible_def = UpstreamDef {
             transport: TransportKind::Http,
@@ -707,5 +863,19 @@ mod tests {
             blank_proj.display_name("MyMixed_Proj-01"),
             "MyMixed_Proj-01"
         );
+    }
+
+    #[test]
+    fn project_scope_applies_to_project_covers_all_selected_and_unassigned() {
+        let all = ProjectScope::all();
+        assert!(all.applies_to_project("alpha"));
+        assert!(all.applies_to_project("beta"));
+
+        let sel = ProjectScope::selected(["alpha"]);
+        assert!(sel.applies_to_project("alpha"));
+        assert!(!sel.applies_to_project("beta"));
+
+        let unassigned = ProjectScope::unassigned();
+        assert!(!unassigned.applies_to_project("alpha"));
     }
 }

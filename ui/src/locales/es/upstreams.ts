@@ -56,6 +56,8 @@ export const esUpstreams: UpstreamsMessages = {
   'upstreams.runtime.idleSecs': 'Reposo en ~{secs}s',
   'upstreams.runtime.sessionTail': 'Sesión ···{tail}',
   'upstreams.runtime.sharedInstance': 'Instancia compartida',
+  'upstreams.runtime.unboundHint': 'Sin vincular · solo prueba manual',
+  'upstreams.runtime.sharedAcrossProjects': 'Instancia única compartida · {count} proyectos',
   'upstreams.runtime.globalSharedInstance': 'Instancia compartida global',
   'upstreams.runtime.projectSharedInstance': 'Instancia compartida del proyecto',
   'upstreams.runtime.clientSessionInstance': 'Instancia de sesión de cliente',
@@ -355,4 +357,35 @@ export const esUpstreams: UpstreamsMessages = {
   'upstreams.page.confirmDisableDesc':
     'Al desactivarlo se detendrán las instancias activas y se quitará este servicio de los catálogos de los clientes conectados.',
   'upstreams.page.disablingBtn': 'Desactivando…',
+
+  'upstreams.projectScope.label': 'Ámbito',
+  'upstreams.projectScope.tooltip':
+    'Los servicios sin vincular permanecen en espera sin consumo de contexto. Global aplica a todas las sesiones con enrutamiento automático. Los proyectos seleccionados comparten configuración e instancia única.',
+  'upstreams.projectScope.selectedProjects': 'Proyectos seleccionados',
+  'upstreams.projectScope.selectAtLeastOne':
+    'Selecciona al menos 1 proyecto o cambia a «Sin vincular»',
+  'upstreams.projectScope.noProjectsHint':
+    'Aún no hay proyectos. Crea un proyecto primero o guárdalo como «Sin vincular».',
+  'upstreams.projectScope.selectedCountOne': '{count} seleccionado',
+  'upstreams.projectScope.searchPlaceholder': 'Filtrar proyectos…',
+  'upstreams.projectScope.noMatchingProjects': 'No hay proyectos coincidentes',
+  'upstreams.projectScope.selectedCountOther': '{count} seleccionados',
+  'upstreams.projectScope.globalHint': 'Residente en sesiones automáticas',
+  'upstreams.projectScope.unboundHint': 'En espera · ~0k',
+  'upstreams.projectScope.savedGlobal': '«{name}» actualizado a Global',
+  'upstreams.projectScope.savedUnbound': '«{name}» movido a Sin vincular',
+  'upstreams.projectScope.savedProjects': 'Proyectos actualizados para «{name}»',
+
+  'upstreams.sidebar.groupSelected': 'Proyectos seleccionados',
+  'upstreams.sidebar.groupUnbound': 'Sin vincular',
+  'upstreams.sidebar.unboundChip': 'Sin vincular ({count})',
+  'upstreams.sidebar.collapseGroup': 'Contraer grupo',
+  'upstreams.sidebar.expandGroup': 'Expandir grupo',
+  'upstreams.sidebar.emptyGroup': 'Sin servicios',
+  'upstreams.sidebar.footerUnbound': 'Sin vincular {count}',
+
+  'upstreams.deleteConfirm.boundProjectsOne':
+    'Vinculado actualmente a {count} proyecto ({projects}). Al eliminarlo se quitará de ese proyecto.',
+  'upstreams.deleteConfirm.boundProjectsOther':
+    'Vinculado actualmente a {count} proyectos ({projects}). Al eliminarlo se quitará de todos ellos.',
 };

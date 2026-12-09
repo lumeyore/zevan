@@ -45,16 +45,11 @@ pub(crate) async fn bind_ephemeral_listener() -> (TcpListener, SocketAddr) {
     (listener, addr)
 }
 
-/// Reserves an available local address via port 0 for tests that must configure URLs before binding.
-pub(crate) async fn reserve_free_addr() -> SocketAddr {
+/// Reserves an available local TCP port via port 0 (for child processes requiring a CLI port flag).
+pub(crate) async fn reserve_free_port() -> u16 {
     let (listener, addr) = bind_ephemeral_listener().await;
     drop(listener);
-    addr
-}
-
-/// Reserves an available local TCP port via port 0.
-pub(crate) async fn reserve_free_port() -> u16 {
-    reserve_free_addr().await.port()
+    addr.port()
 }
 
 /// Polls an async predicate until it returns `Some(T)` or times out.

@@ -25,10 +25,12 @@ function deferred<T>() {
 
 function ControllerHarness({
   open,
+  defaultProjectId,
   onReady,
   onI18n,
 }: {
   open: boolean;
+  defaultProjectId?: string;
   onReady: (ctrl: UpstreamSheetController) => void;
   onI18n?: (i18n: ReturnType<typeof useI18n>) => void;
 }) {
@@ -38,7 +40,7 @@ function ControllerHarness({
     open,
     onOpenChange: () => {},
     detail: null,
-    defaultScope: 'global',
+    defaultProjectId,
     onSaved: () => {},
   });
   onReady(ctrl);
@@ -272,6 +274,87 @@ describe('useUpstreamSheetController paste resolution and preflight seq guard', 
       expect(ctrl.jsonAnalysis.error).toBe(zhCnBundle.messages['upstreamsForm.json.emptyObject']);
     }
     expect(ctrl.jsonBlockingError).toBe(zhCnBundle.messages['upstreamsForm.json.emptyObject']);
+
+    await act(async () => {
+      root.unmount();
+      await Promise.resolve();
+    });
+  });
+
+  it('initializes defaultProjectId, preserves projectScope on JSON paste, and disables save when selected has 0 projects', async () => {
+    vi.spyOn(api, 'fetchTokens').mockResolvedValue({
+      revision: '',
+      listen: '127.0.0.1:18765',
+      mcpBaseUrl: 'http://127.0.0.1:18765/gateway',
+      adminToken: 'zv_adm_test',
+      entryTokens: [],
+    });
+
+    const env = installMiniDom({
+      rafMode: 'manual',
+      matchMediaDefault: true,
+      canvasContext: false,
+    });
+    teardownDom = env.cleanup;
+    const container = env.doc.createElement('div');
+    env.doc.body.appendChild(container);
+    const root = createRoot(container as unknown as HTMLElement);
+
+    let ctrl!: UpstreamSheetController;
+    let i18n!: ReturnType<typeof useI18n>;
+    await act(async () => {
+      root.render(
+        <LocaleProvider initialLocale="en" initialPreference="en" persist={false}>
+          <ControllerHarness
+            open
+            defaultProjectId="alpha"
+            onReady={(next) => {
+              ctrl = next;
+            }}
+            onI18n={(next) => {
+              i18n = next;
+            }}
+          />
+        </LocaleProvider>,
+      );
+      await Promise.resolve();
+    });
+
+    expect(ctrl.form.projectScopeMode).toBe('selected');
+    expect(ctrl.form.selectedProjects).toEqual(['alpha']);
+    expect(ctrl.isSubmitDisabledByProjectScope).toBe(false);
+
+    // Pasting JSON preserves the active projectScope binding
+    act(() => {
+      ctrl.handleFormJsonPaste({
+        clipboardData: {
+          getData: () =>
+            JSON.stringify({
+              mcpServers: { docs: { type: 'http', url: 'http://127.0.0.1:19200/mcp' } },
+            }),
+        },
+        preventDefault: () => {},
+      } as unknown as ClipboardEvent<HTMLInputElement>);
+    });
+    expect(ctrl.form.projectScopeMode).toBe('selected');
+    expect(ctrl.form.selectedProjects).toEqual(['alpha']);
+
+    // Unchecking the last project disables Save and surfaces a localized validation error
+    act(() => {
+      ctrl.handleToggleProjectScopeId('alpha');
+    });
+    expect(ctrl.form.selectedProjects).toEqual([]);
+    expect(ctrl.isSubmitDisabledByProjectScope).toBe(true);
+    expect(ctrl.projectScopeError).toBe(
+      enBundle.messages['upstreams.projectScope.selectAtLeastOne'],
+    );
+
+    await act(async () => {
+      await i18n.setLanguage('zh-CN');
+    });
+    expect(ctrl.projectScopeError).toBe(
+      zhCnBundle.messages['upstreams.projectScope.selectAtLeastOne'],
+    );
 
     await act(async () => {
       root.unmount();

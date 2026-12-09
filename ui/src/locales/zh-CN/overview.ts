@@ -94,10 +94,8 @@ export const zhCnOverview: OverviewMessages = {
   'overview.page.headerSummary': '{services} 服务已启用 · {tools}',
   'overview.page.contextPopoverTitle': '当前上下文占用',
   'overview.page.contextPopoverCloseAria': '关闭当前上下文占用',
-  'overview.page.globalResidentHeader': '全局常驻 ({count})',
   'overview.page.globalResidentTooltipPrefix': '全局常驻约',
   'overview.page.noTokenUsage': '暂无占用',
-  'overview.page.projectOnDemandHeader': '项目按需',
   'overview.page.projectOnDemandTooltipPrefix': '项目按需约',
   'overview.page.zeroTokensCollapse': '收起其余 {count} 项 (~0k)',
   'overview.page.zeroTokensExpand': '其余 {count} 项 (~0k)',
@@ -147,4 +145,13 @@ export const zhCnOverview: OverviewMessages = {
   'overview.page.addingBtn': '添加中',
   'overview.page.addedBtn': '已添加',
   'overview.page.saveAndOpenProject': '保存并进入项目',
+
+  'overview.tokens.unboundExcluded': '未关联项不计入',
+  'overview.tokens.tier0Global': '全局常驻',
+  'overview.tokens.tier1Project': '项目按需',
+
+  'overview.summary.unboundCountOne': '{count} 未关联',
+  'overview.summary.unboundCountOther': '{count} 未关联',
+
+  'overview.servers.standby': '备用',
 };

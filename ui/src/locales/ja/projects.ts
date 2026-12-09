@@ -4,13 +4,13 @@ export const jaProjects: ProjectsMessages = {
   'projects.list.loadFailed': 'プロジェクト一覧の読み込みに失敗しました',
   'projects.list.loadingAria': 'プロジェクト一覧を読み込み中',
   'projects.list.emptyTitle': 'プロジェクトはまだありません',
-  'projects.list.emptyDesc': 'ディレクトリ単位で専用 MCP サービスを分離します',
+  'projects.list.emptyDesc': 'ディレクトリ単位でプロジェクト関連 MCP サービスを管理します',
   'projects.list.add': 'プロジェクトを追加',
   'projects.list.countOne': '全 {count} 件のプロジェクト',
   'projects.list.countOther': '全 {count} 件のプロジェクト',
   'projects.list.activeSessionsOne': '{count} 件のアクティブセッション',
   'projects.list.activeSessionsOther': '{count} 件のアクティブセッション',
-  'projects.list.noServicesHint': 'サービス未設定 · クリックして専用 MCP を追加',
+  'projects.list.noServicesHint': 'サービス未設定 · クリックして関連付けまたは追加',
   'projects.list.menuOpenDetail': 'プロジェクト詳細を開く',
   'projects.list.menuEdit': 'プロジェクト情報を編集',
   'projects.list.menuIsolatedAccess': '個別接続設定',
@@ -31,7 +31,6 @@ export const jaProjects: ProjectsMessages = {
   'projects.detail.isolatedAccess': '個別接続',
   'projects.detail.delete': '削除',
   'projects.detail.copiedRoot': 'プロジェクトのルートディレクトリをコピーしました',
-  'projects.detail.tabServices': '専用サービス ({count})',
   'projects.detail.tabRoute': 'ライブルーティング',
   'projects.detail.tabToolsUnprobed': '公開ツール · 未接続',
   'projects.detail.tabToolsCount': '公開ツール ({count})',
@@ -82,27 +81,13 @@ export const jaProjects: ProjectsMessages = {
   'projects.form.instructionsCharsOne': '{count} 文字',
   'projects.form.instructionsCharsOther': '{count} 文字',
 
-  'projects.services.emptyTitle': 'プロジェクト専用 MCP がありません',
-  'projects.services.emptyDesc': '専用 MCP を追加すると対象ディレクトリで自動的に読み込まれます。',
-  'projects.services.add': '専用サービスを追加',
-  'projects.services.summaryTipAria': 'プロジェクト専用サービスの説明',
-  'projects.services.summaryTip':
-    'このプロジェクトのディレクトリに一致した場合、または個別接続 URL 経由でのみ読み込まれます。',
+  'projects.services.add': 'プロジェクトサービスを追加',
   'projects.services.batchTesting': '一括テスト中…',
   'projects.services.testUnprobed': '未接続をテスト ({count})',
   'projects.services.rechecking': '再確認中…',
   'projects.services.recheckOffline': 'オフラインを再確認 ({count})',
-  'projects.services.test': 'テスト',
-  'projects.services.testing': 'テスト中',
-  'projects.services.testPassed': '成功',
-  'projects.services.testFailed': '失敗',
-  'projects.services.changeIconAria': '{name} のアイコンを変更',
   'projects.services.toolCountOne': '{count} ツール',
   'projects.services.toolCountOther': '{count} ツール',
-  'projects.services.manage': '詳細へ',
-  'projects.services.disabledTestTip': 'サービスは無効です。有効にしてから接続テストしてください',
-  'projects.services.edit': '編集',
-  'projects.services.toggleAria': '専用サービス {name} の有効状態を切り替え',
   'projects.services.summaryRunningOne': '{count} 件実行中',
   'projects.services.summaryRunningOther': '{count} 件実行中',
   'projects.services.summaryReadyOne': '{count} 件準備完了',
@@ -113,13 +98,8 @@ export const jaProjects: ProjectsMessages = {
   'projects.services.summaryOfflineOther': '{count} 件オフライン',
   'projects.services.summaryDisabledOne': '{count} 件無効',
   'projects.services.summaryDisabledOther': '{count} 件無効',
-  'projects.services.summaryEmpty': '専用サービスなし',
+  'projects.services.summaryEmpty': 'プロジェクトサービスなし',
 
-  'projects.actions.handshakePassed': '{name} ハンドシェイク成功 ({duration})',
-  'projects.actions.cachedToolsOne': '{count} 件のツールをキャッシュしました',
-  'projects.actions.cachedToolsOther': '{count} 件のツールをキャッシュしました',
-  'projects.actions.connectFailed': '{name} の接続に失敗しました',
-  'projects.actions.testException': '接続テストエラー',
   'projects.actions.batchAllPassedOne': '{count} 件の未接続サービスをテストしました',
   'projects.actions.batchAllPassedOther': '{count} 件の未接続サービスをテストしました',
   'projects.actions.batchTotalToolsOne': '合計 {count} 件のツールを取得しました',
@@ -130,15 +110,6 @@ export const jaProjects: ProjectsMessages = {
   'projects.actions.batchAllFailedOne': '{count} 件の未接続サービスがすべて接続失敗しました',
   'projects.actions.batchAllFailedOther': '{count} 件の未接続サービスがすべて接続失敗しました',
   'projects.actions.batchCheckConfigHint': 'コマンド、エンドポイント、認証設定を確認してください',
-  'projects.actions.enabledAutoProbe':
-    '{name} を有効にしました。バックグラウンドでツール一覧を取得中…',
-  'projects.actions.enabledService': '{name} を有効にしました',
-  'projects.actions.disabledService': '{name} を無効にしました',
-  'projects.actions.toggleFailed': 'サービスの切り替えに失敗しました',
-  'projects.actions.loadDetailFailed': 'サービス詳細の取得に失敗しました',
-  'projects.actions.iconUpdated': '{name} のアイコンを「{icon}」に更新しました',
-  'projects.actions.iconReset': '{name} のアイコンをデフォルトに戻しました',
-  'projects.actions.iconUpdateFailed': 'サービスアイコンの更新に失敗しました',
   'projects.actions.recheckFailed': 'オフラインサービスの再確認に失敗しました',
 
   'projects.tools.enabledRatio': '{enabled} / {total} 有効',
@@ -151,8 +122,9 @@ export const jaProjects: ProjectsMessages = {
   'projects.tools.unprobedHintOther':
     '{count} 件のサービスが未接続です。接続すると公開ツールを確認できます',
   'projects.tools.emptyNoServices':
-    '専用サービスがありません。追加して接続するとツールが表示されます',
-  'projects.tools.emptyAllDisabled': '専用サービスは無効です。有効にするとツールが表示されます',
+    'プロジェクトサービスがありません。関連付けまたは追加して接続するとツールが表示されます',
+  'projects.tools.emptyAllDisabled':
+    'プロジェクトサービスは無効です。有効にするとツールが表示されます',
   'projects.tools.emptyNoTools': '公開ツールがありません',
   'projects.tools.emptyNoMatch': '一致するツールがありません',
   'projects.tools.clearSearch': '検索をクリア',
@@ -166,9 +138,10 @@ export const jaProjects: ProjectsMessages = {
 
   'projects.isolated.copiedUrl': 'プロジェクトの個別接続 URL をコピーしました',
   'projects.isolated.title': '個別接続 · {name}',
-  'projects.isolated.descBefore': 'このプロジェクト専用 MCP のみを公開します。通常は既定の ',
+  'projects.isolated.descBefore':
+    'このプロジェクトに関連付けられた MCP のみを公開します。通常は既定の ',
   'projects.isolated.descAfter': ' に接続してください。',
-  'projects.isolated.noEnabledWarning': '有効な専用サービスがありません',
+  'projects.isolated.noEnabledWarning': '有効なプロジェクトサービスがありません',
   'projects.isolated.copyUrlAria': 'クリックしてプロジェクトの個別接続 URL をコピー',
   'projects.isolated.targetClient': '対象クライアント',
   'projects.isolated.entryToken': 'エントリートークン',
@@ -179,12 +152,12 @@ export const jaProjects: ProjectsMessages = {
   'projects.route.noRecentCalls': '最近の呼び出しはありません',
   'projects.route.exactDuration': '{text} · 正確な所要時間 {ms}',
   'projects.route.idle': 'スタンバイ',
-  'projects.route.noEnabledTitle': '有効な専用サービスがありません',
+  'projects.route.noEnabledTitle': '有効なプロジェクトサービスがありません',
   'projects.route.noEnabledDesc':
-    '1 件以上の専用サービスを有効にするとルーティングをシミュレートできます',
-  'projects.route.emptyTitle': '観測可能な専用ルートがありません',
+    '1 件以上のプロジェクトサービスを有効にするとルーティングをシミュレートできます',
+  'projects.route.emptyTitle': '観測可能なプロジェクトルートがありません',
   'projects.route.emptyDesc':
-    'プロジェクト専用 MCP サービスを追加すると、バインド中クライアントの経路と応答時間をリアルタイム観測できます。',
+    'プロジェクト MCP サービスを関連付けると、このプロジェクトに一致する経路と応答時間をリアルタイム観測できます。',
   'projects.route.projectCountOne': '{count} 件のプロジェクト',
   'projects.route.projectCountOther': '{count} 件のプロジェクト',
   'projects.route.serviceCountOne': '{count} サービス',
@@ -227,4 +200,50 @@ export const jaProjects: ProjectsMessages = {
   'projects.color.toggleFormatAria': 'カラー表記形式を切り替え',
   'projects.color.hexValueAria': 'HEX カラー値',
   'projects.color.channelAria': '{channel} チャンネル',
+
+  'projects.servicesTab.title': 'プロジェクトサービス',
+  'projects.servicesTab.summaryOne': 'プロジェクトサービス {count} 件',
+  'projects.servicesTab.summaryOther': 'プロジェクトサービス {count} 件',
+  'projects.servicesTab.summaryTooltipAria': 'プロジェクトサービスの説明',
+  'projects.servicesTab.summaryTooltip':
+    'グローバルサービスは既定エントリーに自動適用されます。ここではこのプロジェクトに関連付けられたサービスのみを管理します。',
+  'projects.servicesTab.associateExisting': '既存サービスを関連付け',
+  'projects.servicesTab.newService': '新規サービス',
+  'projects.servicesTab.sharedAcross': '{count} プロジェクトで共有',
+  'projects.servicesTab.manage': '詳細へ',
+  'projects.servicesTab.removeFromProject': '解除',
+  'projects.servicesTab.confirmRemoveTitle': '{name} を {project} から解除しますか',
+  'projects.servicesTab.confirmRemoveDesc':
+    'このプロジェクトとの関連付けのみを解除し、サービス本体は削除されません。',
+  'projects.servicesTab.confirmRemoveDescLast':
+    'このプロジェクトとの関連付けのみを解除し、サービス本体は削除されません。現在 {project} のみに関連付けられているため、解除後は「未バインド」になります。',
+  'projects.servicesTab.confirmRemoveBtn': '解除する',
+  'projects.servicesTab.removedToast': '「{name}」を {project} から外しました',
+  'projects.servicesTab.removedToUnboundToast':
+    '「{name}」を {project} から外し、未バインドへ移動しました',
+  'projects.servicesTab.empty':
+    'このプロジェクトにバインドされたサービスはありません。既存サービスを関連付けるか新規作成してください。',
+
+  'projects.pickerDialog.title': '{project} に既存サービスを関連付け',
+  'projects.pickerDialog.searchPlaceholder': 'サービス名を検索…',
+  'projects.pickerDialog.clearSearchAria': 'サービス検索をクリア',
+  'projects.pickerDialog.empty': '関連付け可能な非グローバルサービスがありません。',
+  'projects.pickerDialog.noMatch': '「{query}」に一致するサービスが見つかりません',
+  'projects.pickerDialog.globalNote':
+    'グローバルサービスはすべてのプロジェクトに自動適用されます。指定プロジェクトに変更する場合は「MCP サービス」画面で適用範囲を調整してください。',
+  'projects.pickerDialog.footerGlobalHintOne': '他に {count} 件のグローバルサービスが自動適用',
+  'projects.pickerDialog.footerGlobalHintOther': '他に {count} 件のグローバルサービスが自動適用',
+  'projects.pickerDialog.boundCountOne': '{count} プロジェクト',
+  'projects.pickerDialog.boundCountOther': '{count} プロジェクト',
+  'projects.pickerDialog.confirm': '関連付けを保存',
+  'projects.pickerDialog.savedToast': 'プロジェクト {project} の関連サービスを更新しました',
+
+  'projects.deleteConfirm.preserveServicesOne':
+    '削除するとプロジェクト記録のみが取り除かれ、関連する {count} 件の MCP サービス本体は保持されます。',
+  'projects.deleteConfirm.preserveServicesOther':
+    '削除するとプロジェクト記録のみが取り除かれ、関連する {count} 件の MCP サービス本体はすべて保持されます。',
+  'projects.deleteConfirm.willUnbindServicesOne':
+    'このプロジェクトのみにバインドされた {count} 件は自動的に「未バインド」になり、グローバルにはなりません。',
+  'projects.deleteConfirm.willUnbindServicesOther':
+    'このプロジェクトのみにバインドされた {count} 件は自動的に「未バインド」になり、グローバルにはなりません。',
 };

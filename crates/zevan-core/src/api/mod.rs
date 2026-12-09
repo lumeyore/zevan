@@ -25,7 +25,7 @@ use axum::{
         IntoResponse, Redirect, Response,
         sse::{Event, KeepAlive, Sse},
     },
-    routing::{delete, get, patch, post},
+    routing::{delete, get, patch, post, put},
 };
 use futures::{Stream, StreamExt};
 use rust_embed::Embed;
@@ -35,8 +35,9 @@ use tracing::Instrument;
 
 use crate::{
     config::{
-        AppConfig, CONFIG_MIGRATIONS, CURRENT_CONFIG_SCHEMA_VERSION, ConfigSnapshot, DataPaths,
-        EntryToken, normalize_optional_text, read_schema_versioned_json, save_versioned_json,
+        AppConfig, CONFIG_MIGRATIONS, CURRENT_CONFIG_SCHEMA_VERSION, CURRENT_GLOBAL_SCHEMA_VERSION,
+        ConfigSnapshot, DataPaths, EntryToken, GLOBAL_MIGRATIONS, GlobalManifest,
+        normalize_optional_text, read_schema_versioned_json, save_versioned_json,
     },
     error::{REQUEST_ID_HEADER, ZevanError, ZevanResult, scope_request_id},
     state::{GatewayEvent, GatewayState},
@@ -99,7 +100,7 @@ pub(crate) fn admin_api_routes() -> Router<Arc<GatewayState>> {
             "/upstreams",
             get(upstreams::list_upstreams).post(upstreams::create_upstream),
         )
-        .route("/upstreams/test", post(upstreams::test_upstream))
+        .route("/upstreams/test", post(upstreams_lifecycle::test_upstream))
         .route(
             "/upstreams/redact-preview",
             post(upstreams::redact_upstream_preview),
@@ -169,6 +170,14 @@ pub(crate) fn admin_api_routes() -> Router<Arc<GatewayState>> {
             get(projects::get_project_detail)
                 .put(projects::update_project)
                 .delete(projects::delete_project),
+        )
+        .route(
+            "/projects/{id}/services",
+            put(projects::update_project_services),
+        )
+        .route(
+            "/projects/{id}/upstreams",
+            put(projects::update_project_services),
         )
         .route(
             "/projects/{id}/preview",
@@ -384,22 +393,17 @@ pub(super) fn resolve_client_kind_for_agent(cfg: &AppConfig, agent: &str) -> Opt
     find_entry_token(cfg, agent, None).and_then(|(_, t)| t.client_kind.clone())
 }
 
-/// Resolves the defining upstream scope for a call record.
+/// Resolves the logical scope for a call record under single-track storage.
 pub(super) fn resolve_upstream_call_scope<'a>(
     snap: &'a ConfigSnapshot,
     project: &'a str,
     upstream: &str,
 ) -> &'a str {
     let trimmed = project.trim();
-    if !trimmed.is_empty() {
-        if let Some(pdoc) = snap.projects.get(trimmed)
-            && pdoc.data.upstreams.contains_key(upstream)
-        {
-            return trimmed;
-        }
-        if snap.global.data.upstreams.contains_key(upstream) {
-            return "global";
-        }
+    if !trimmed.is_empty()
+        && let Some(def) = snap.global.data.upstreams.get(upstream)
+        && def.project_scope.contains_project(trimmed)
+    {
         return trimmed;
     }
     "global"
@@ -519,6 +523,36 @@ where
     Err(ZevanError::RevisionConflict)
 }
 
+/// Updates `global.json` with optimistic retry on revision conflicts.
+pub(super) fn update_global_with_retry<F>(paths: &DataPaths, mut mutate: F) -> ZevanResult<bool>
+where
+    F: FnMut(&mut GlobalManifest) -> bool,
+{
+    const MAX_ATTEMPTS: usize = 4;
+    for attempt in 0..MAX_ATTEMPTS {
+        let (mut manifest, rev) = read_schema_versioned_json::<GlobalManifest>(
+            &paths.global_file,
+            CURRENT_GLOBAL_SCHEMA_VERSION,
+            GLOBAL_MIGRATIONS,
+        )?;
+        if !mutate(&mut manifest) {
+            return Ok(false);
+        }
+        match save_versioned_json(
+            &paths.global_file,
+            &paths.backups_dir,
+            "global",
+            Some(&rev),
+            &manifest,
+        ) {
+            Ok(_) => return Ok(true),
+            Err(ZevanError::RevisionConflict) if attempt + 1 < MAX_ATTEMPTS => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(ZevanError::RevisionConflict)
+}
+
 /// Resolves the display name for a session's client.
 fn resolve_session_display_name(
     token_name: Option<&str>,
@@ -588,7 +622,7 @@ async fn enrich_instances_client_names(
     }
 }
 
-/// Appends offline managed service failures deduplicated by scope and name.
+/// Appends offline managed service failures deduplicated by service name.
 fn append_offline_server_failures(
     servers: &[dto::OverviewServerItem],
     failed_upstreams: &mut Vec<dto::FailedInstanceItem>,
@@ -597,14 +631,11 @@ fn append_offline_server_failures(
         if !srv.enabled || !srv.status.is_offline() {
             continue;
         }
-        if failed_upstreams
-            .iter()
-            .any(|f| f.scope == srv.scope && f.name == srv.raw_name)
-        {
+        if failed_upstreams.iter().any(|f| f.name == srv.raw_name) {
             continue;
         }
         failed_upstreams.push(dto::FailedInstanceItem {
-            scope: srv.scope.clone(),
+            scope: "global".to_string(),
             name: srv.raw_name.clone(),
             transport: srv.transport,
             kind: "failed".into(),

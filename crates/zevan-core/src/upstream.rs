@@ -48,7 +48,7 @@ use crate::{
     redact::redact_error_text,
     store::{CatalogEntry, ZevanStore},
     upstream_log::snapshot_tail,
-    upstream_transport::spawn_and_handshake,
+    upstream_transport::{list_upstream_tools_bounded, spawn_and_handshake},
 };
 
 pub(crate) use crate::upstream_log::{read_upstream_log_tail, truncate_upstream_log};
@@ -214,7 +214,7 @@ impl ClientHandler for UpstreamClientHandler {
         let fp = self.catalog_fingerprint.clone();
 
         tokio::spawn(async move {
-            if let Ok(tools) = peer.list_all_tools().await {
+            if let Ok(tools) = list_upstream_tools_bounded(&peer, &upstream).await {
                 let (server_info, instructions) = peer
                     .peer_info()
                     .map(|info| (info.server_info.clone(), info.instructions.clone()))
@@ -872,7 +872,10 @@ impl SharedUpstreamPool {
         } else {
             Duration::from_secs(30)
         };
-        let tools_fut = tokio::time::timeout(tools_timeout, service.peer().list_all_tools());
+        let tools_fut = tokio::time::timeout(
+            tools_timeout,
+            list_upstream_tools_bounded(service.peer(), upstream_name),
+        );
         let tools_outcome = match options.cancel_token.as_ref() {
             Some(ct) => {
                 tokio::select! {
@@ -1452,14 +1455,17 @@ impl SharedUpstreamPool {
         defined_in: &str,
         catalog_fp: &str,
     ) {
-        let Ok(Ok(fresh_tools)) =
-            tokio::time::timeout(Duration::from_secs(15), peer.list_all_tools()).await
+        let Ok(Ok(fresh_tools)) = tokio::time::timeout(
+            Duration::from_secs(15),
+            list_upstream_tools_bounded(peer, upstream_name),
+        )
+        .await
         else {
             return;
         };
         let (server_info, instructions) = peer
             .peer_info()
-            .map(|info| (info.server_info.clone(), info.instructions.clone()))
+            .map(|i| (i.server_info.clone(), i.instructions.clone()))
             .unwrap_or((None, None));
         let canonical_tools = crate::store::canonicalize_tools(&fresh_tools);
         let store = self.store.clone();
@@ -1487,11 +1493,7 @@ impl SharedUpstreamPool {
                     tools: canonical_tools,
                 };
                 if let Err(err) = store.upsert_catalog(&entry) {
-                    tracing::warn!(
-                        "failed to write upstream catalog cache: scope={}, upstream={}, err={err}",
-                        def_in,
-                        up_name
-                    );
+                    tracing::warn!("failed to write upstream catalog cache: scope={def_in}, upstream={up_name}, err={err}");
                 }
             }
             needs_update
@@ -1641,12 +1643,7 @@ impl SharedUpstreamPool {
             .lock()
             .retain(|(scope, name)| snap.find_upstream(scope, name).is_some());
         self.prune_idle_flight_locks(|k| {
-            let name = k.upstream_name();
-            !snap.global.data.upstreams.contains_key(name)
-                && !snap
-                    .projects
-                    .values()
-                    .any(|p| p.data.upstreams.contains_key(name))
+            !snap.global.data.upstreams.contains_key(k.upstream_name())
         });
     }
 

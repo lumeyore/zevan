@@ -45,6 +45,8 @@ export const zhCNUpstreams: UpstreamsMessages = {
   'upstreams.runtime.idleSecs': '约 {secs}s 后休眠',
   'upstreams.runtime.sessionTail': '会话 ···{tail}',
   'upstreams.runtime.sharedInstance': '共享实例',
+  'upstreams.runtime.unboundHint': '未关联 · 不自动拉起，支持手动测试连接',
+  'upstreams.runtime.sharedAcrossProjects': '单实例共享运行 · 供 {count} 个项目复用',
   'upstreams.runtime.globalSharedInstance': '全局共享实例',
   'upstreams.runtime.projectSharedInstance': '项目共享实例',
   'upstreams.runtime.clientSessionInstance': '客户端会话实例',
@@ -328,4 +330,33 @@ export const zhCNUpstreams: UpstreamsMessages = {
   'upstreams.page.confirmDisableDesc':
     '停用将中止当前运行实例并从接入客户端的工具列表中移除该服务。',
   'upstreams.page.disablingBtn': '停用中…',
+
+  'upstreams.projectScope.label': '生效范围',
+  'upstreams.projectScope.tooltip':
+    '未关联仅存库备用、零上下文占用；全局在所有自动路由会话生效；指定项目支持单选或多项目共享，互不冲突。',
+  'upstreams.projectScope.selectedProjects': '指定项目',
+  'upstreams.projectScope.selectAtLeastOne': '至少选 1 项，或切换为「未关联」',
+  'upstreams.projectScope.noProjectsHint': '暂无项目，可先保存为「未关联」，创建项目后再关联。',
+  'upstreams.projectScope.searchPlaceholder': '搜索项目…',
+  'upstreams.projectScope.noMatchingProjects': '无匹配项目',
+  'upstreams.projectScope.selectedCountOne': '已选 {count} 项目',
+  'upstreams.projectScope.selectedCountOther': '已选 {count} 项目',
+  'upstreams.projectScope.globalHint': '自动路由常驻',
+  'upstreams.projectScope.unboundHint': '存库备用 · ~0k',
+  'upstreams.projectScope.savedGlobal': '已将「{name}」设为全局生效',
+  'upstreams.projectScope.savedUnbound': '已将「{name}」移至「未关联」备用',
+  'upstreams.projectScope.savedProjects': '已更新「{name}」生效项目',
+
+  'upstreams.sidebar.groupSelected': '指定项目',
+  'upstreams.sidebar.groupUnbound': '未关联',
+  'upstreams.sidebar.unboundChip': '未关联 ({count})',
+  'upstreams.sidebar.collapseGroup': '收起分组',
+  'upstreams.sidebar.expandGroup': '展开分组',
+  'upstreams.sidebar.emptyGroup': '暂无服务',
+  'upstreams.sidebar.footerUnbound': '未关联 {count}',
+
+  'upstreams.deleteConfirm.boundProjectsOne':
+    '该服务当前关联了 {count} 个项目（{projects}），删除后将从该项目中移除。',
+  'upstreams.deleteConfirm.boundProjectsOther':
+    '该服务当前关联了 {count} 个项目（{projects}），删除后将从这些项目中移除。',
 };

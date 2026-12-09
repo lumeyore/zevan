@@ -21,7 +21,6 @@ import {
 const SCRIPT = fileURLToPath(new URL('./preflight-scan.mjs', import.meta.url));
 const SCRIPTS_DIR = path.dirname(SCRIPT);
 const REPO_ROOT = path.resolve(SCRIPTS_DIR, '..');
-const SKILL_ROOT = path.join(REPO_ROOT, '.agents', 'skills', 'zevan-code-review');
 const FIXTURE_REL = 'scripts/preflight-scan.test.mjs';
 const RS = 'crates/zevan-core/src/demo.rs';
 
@@ -313,12 +312,11 @@ test('self-scan: skills and scripts directories are scanned cleanly with zero fi
       else collected.push(abs);
     }
   };
-  walk(SKILL_ROOT);
+  walk(path.join(REPO_ROOT, '.agents', 'skills', 'zevan-code-review'));
   walk(SCRIPTS_DIR);
 
   const rels = collected.map((abs) => path.relative(REPO_ROOT, abs).split(path.sep).join('/'));
-  assert.ok(rels.includes(FIXTURE_REL));
-  assert.ok(rels.some((r) => r.endsWith('SKILL.md')));
+  assert.ok(rels.includes(FIXTURE_REL) && rels.some((r) => r.endsWith('SKILL.md')));
   for (const [i, abs] of collected.entries()) {
     const findings = scan(rels[i], fs.readFileSync(abs, 'utf8'));
     assert.deepEqual(findings, [], rels[i]);
@@ -510,6 +508,7 @@ test('--base: combines branch commits, worktree edits, and untracked files; BLOC
 
   const expected = [
     'crates/zevan-core/src/clean.rs:2 BLOCKER',
+    'crates/zevan-core/src/fresh.rs WARN',
     'crates/zevan-core/src/fresh.rs:1 BLOCKER',
     'crates/zevan-core/src/old.rs:1 WARN',
     'crates/zevan-core/src/old.rs:3 BLOCKER',
@@ -522,7 +521,7 @@ test('--base: combines branch commits, worktree edits, and untracked files; BLOC
   assert.deepEqual(explicit.findings, byDefault.findings);
 
   const fromHead = runCli(repo, '--base', 'HEAD');
-  assert.deepEqual([...fromHead.findings].sort(), [expected[0], expected[1]]);
+  assert.deepEqual([...fromHead.findings].sort(), [expected[0], expected[1], expected[2]]);
 
   const all = runCli(repo, '--all');
   assert.ok(all.findings.length >= 4);
@@ -545,7 +544,8 @@ test('--base: exits with error when base ref does not exist', () => {
 test('--base: uses merge-base after base advances without flagging new master commits', () => {
   const repo = makeRepo();
   git(repo, 'checkout', '-q', '-b', 'feature');
-  writeFile(repo, 'crates/zevan-core/src/mine.rs', 'fn mine() {}\n');
+  const solid = Array.from({ length: 25 }, (_, i) => `pub fn mine_${i}() -> usize { ${i} }`).join('\n');
+  writeFile(repo, 'crates/zevan-core/src/mine.rs', `${solid}\n`);
   commitAll(repo, 'feature work');
   git(repo, 'checkout', '-q', 'master');
   writeFile(repo, 'crates/zevan-core/src/theirs.rs', 'let t = "192.168.1.10";\n');

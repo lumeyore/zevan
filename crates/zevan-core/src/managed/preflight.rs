@@ -990,7 +990,7 @@ mod tests {
         assert_eq!(legacy_dk.compose_project, None);
         assert_eq!(legacy_dk.compose_env_file, None);
         assert!(legacy_dk.compose_services.is_empty());
-        assert!(legacy_def.validate("legacy-dk", true).is_ok());
+        assert!(legacy_def.validate("legacy-dk").is_ok());
 
         // Verify Compose serialization, validation, template expansion, and up/stop previews
         let dir = tempfile::tempdir().unwrap();
@@ -1019,7 +1019,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        assert!(compose_def.validate("compose-svc", true).is_ok());
+        assert!(compose_def.validate("compose-svc").is_ok());
         assert!(compose_def.uses_service_data_dir());
 
         let roundtrip: UpstreamDef =
@@ -1065,7 +1065,7 @@ mod tests {
             .unwrap()
             .compose_files
             .clear();
-        assert!(empty_files.validate("compose-svc", true).is_err());
+        assert!(empty_files.validate("compose-svc").is_err());
 
         let mut bad_proj = compose_def.clone();
         bad_proj
@@ -1076,6 +1076,6 @@ mod tests {
             .as_mut()
             .unwrap()
             .compose_project = Some("-injected".into());
-        assert!(bad_proj.validate("compose-svc", true).is_err());
+        assert!(bad_proj.validate("compose-svc").is_err());
     }
 }

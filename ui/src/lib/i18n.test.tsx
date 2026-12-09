@@ -328,7 +328,7 @@ describe('LocaleProvider atomic switching and reqSeq race protection', () => {
     });
 
     expect(container.textContent).toContain('Overview');
-    expect(container.textContent).toContain('3 dedicated services');
+    expect(container.textContent).toContain('3 services');
     expect(capturedMotionDismiss).toBe('Dismiss notification');
     expect(env.doc.documentElement.getAttribute('lang')).toBe('en');
 

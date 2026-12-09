@@ -30,9 +30,10 @@ export const esImport: ImportMessages = {
 
   'import.filter.clientTabsAria': 'Filtrar por cliente de origen',
   'import.filter.allCount': 'Todos ({count})',
-  'import.filter.unhitOne': '{count} cliente más sin detectar',
-  'import.filter.unhitOther': '{count} clientes más sin detectar',
-  'import.filter.unhitTipAria': 'Lista de clientes no detectados',
+  'import.filter.unhitOne': '{count} cliente más sin nada que importar',
+  'import.filter.unhitOther': '{count} clientes más sin nada que importar',
+  'import.filter.unhitTipAria': 'Clientes sin nada que importar',
+  'import.filter.unhitTip': 'Sin MCP externo configurado o solo conectado a Zevan: {clients}',
   'import.filter.listSep': ', ',
   'import.filter.mergedDupsOne': '· {count} duplicado combinado',
   'import.filter.mergedDupsOther': '· {count} duplicados combinados',

@@ -260,7 +260,7 @@ export function UpstreamJsonPanel({
               </div>
             ) : (
               <>
-                <pre className="min-h-[16rem] w-full overflow-x-auto rounded-[8px] border border-border bg-card-subtle p-3 font-mono text-[0.75rem] leading-relaxed text-ink-2 whitespace-pre-wrap break-all">
+                <pre className="min-h-[180px] max-h-[210px] w-full overflow-auto rounded-[8px] border border-border bg-card-subtle p-3 font-mono text-[0.75rem] leading-relaxed text-ink-2 whitespace-pre-wrap break-all">
                   {ctrl.redactedPreview.jsonText}
                 </pre>
                 <p data-testid="json-masked-status" className="text-[0.6875rem] text-ink-3">
@@ -271,14 +271,14 @@ export function UpstreamJsonPanel({
           </div>
         ) : (
           <Textarea
-            rows={14}
+            rows={10}
             spellCheck={false}
             value={ctrl.jsonText}
             error={Boolean(ctrl.effectiveJsonError)}
             onChange={(e) => ctrl.handleJsonInputChange(e.target.value)}
             onPaste={ctrl.handleJsonPaste}
             placeholder={t('upstreamsForm.json.placeholder')}
-            className="min-h-[17.5rem] resize-y rounded-[8px] bg-card font-mono text-[0.75rem] leading-relaxed"
+            className="min-h-[180px] h-[210px] resize-y rounded-[8px] bg-card font-mono text-[0.75rem] leading-relaxed"
           />
         )}
 

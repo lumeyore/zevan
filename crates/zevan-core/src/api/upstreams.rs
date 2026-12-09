@@ -16,9 +16,9 @@ use serde::Deserialize;
 
 use crate::{
     config::{
-        ConfigSnapshot, GlobalManifest, ProjectManifest, ShareScope, SleepPolicy, UpstreamDef,
-        canonical_service_id, catalog_scope_key, normalize_optional_text, save_versioned_json,
-        validate_project_id, validate_slug,
+        ConfigSnapshot, GlobalManifest, ProjectScope, ShareScope, SleepPolicy, UpstreamDef,
+        canonical_service_id, normalize_optional_text, save_versioned_json, validate_project_id,
+        validate_slug,
     },
     error::{ZevanError, ZevanResult},
     managed::{LogStreamKind, ServiceLogEntry, preflight_managed_upstream},
@@ -26,15 +26,17 @@ use crate::{
         ToolAnnotationsView, format_exposed_tool_name, is_project_tool_disabled, is_tool_allowed,
         is_visible_to_agent,
     },
-    state::{AdminStaticAgg, GatewayState},
+    state::{
+        AdminStaticAgg, GatewayState, load_catalog_by_keys, resolve_effective_lifecycle_and_status,
+    },
     store::{CallFilter, UsageGroupRow},
     tool_overrides::{
         ServiceTokenTotals, compute_service_token_totals, remove_overrides_for_upstream,
         resolve_tool_override_with_schema_tokens_in_snapshot,
     },
     upstream::{
-        CallUpstreamParams, InstanceInfoDto, ProbeExecution, ProbeOptions, TestConnectionResult,
-        UpstreamCallOutcome, build_instance_key, read_upstream_log_tail, truncate_upstream_log,
+        CallUpstreamParams, InstanceInfoDto, UpstreamCallOutcome, build_instance_key,
+        read_upstream_log_tail, truncate_upstream_log,
     },
 };
 
@@ -43,64 +45,12 @@ use crate::upstream::resolve_upstream_status;
 
 use super::{
     RevisionQuery, dto, parse_optional_body, resolve_client_kind_for_agent,
-    resolve_upstream_call_scope,
+    upstreams_lifecycle::{
+        ScopedUpstream, load_scoped_upstream, normalize_and_validate_project_scope,
+    },
 };
 
-/// Collects project IDs that shadow a global upstream with a same-name project upstream.
-fn shadowed_projects_for_global_upstream(snap: &ConfigSnapshot, upstream: &str) -> Vec<String> {
-    snap.projects
-        .iter()
-        .filter(|(_, pdoc)| pdoc.data.upstreams.contains_key(upstream))
-        .map(|(pid, _)| pid.clone())
-        .collect()
-}
-
 const ADMIN_TOOL_CALL_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Resolved upstream definition with its owning manifest context.
-pub(super) struct ScopedUpstream {
-    // Upstream definition
-    pub(super) def: UpstreamDef,
-    // Owning manifest revision
-    pub(super) revision: String,
-    // Owning project ID
-    pub(super) project_id: Option<String>,
-    // Owning project root directory
-    pub(super) project_root: Option<String>,
-}
-
-/// Loads an upstream definition and scope context by scope and name.
-pub(super) fn load_scoped_upstream(
-    snap: &ConfigSnapshot,
-    scope: &str,
-    name: &str,
-) -> ZevanResult<ScopedUpstream> {
-    if scope == "global" {
-        let def =
-            snap.global.data.upstreams.get(name).ok_or_else(|| {
-                ZevanError::NotFound(format!("global upstream `{name}` not found"))
-            })?;
-        return Ok(ScopedUpstream {
-            def: def.clone(),
-            revision: snap.global.revision.clone(),
-            project_id: None,
-            project_root: None,
-        });
-    }
-    let pdoc = snap
-        .projects
-        .get(scope)
-        .ok_or_else(|| ZevanError::NotFound(format!("project `{scope}` not found")))?;
-    let def = pdoc.data.upstreams.get(name).ok_or_else(|| {
-        ZevanError::NotFound(format!("upstream `{name}` not found in project `{scope}`"))
-    })?;
-    Ok(ScopedUpstream {
-        def: def.clone(),
-        revision: pdoc.revision.clone(),
-        project_id: Some(scope.to_string()),
-        project_root: Some(pdoc.data.root.clone()),
-    })
-}
 
 /// Optional override resolution context parameters for upstream list and detail views.
 #[derive(Default, Deserialize)]
@@ -130,29 +80,19 @@ pub(super) async fn list_upstreams(
         None
     };
 
-    let catalog_keys: Vec<(String, String, String, String)> = if static_agg.is_none() {
-        let mut keys = Vec::new();
-        for (name, def) in &snap.global.data.upstreams {
-            keys.push((
-                "global".to_string(),
-                name.clone(),
-                catalog_scope_key("global").to_string(),
-                snap.catalog_fingerprint_for("global", name, def, None)
-                    .into_owned(),
-            ));
-        }
-        for (pid, pdoc) in &snap.projects {
-            for (name, def) in &pdoc.data.upstreams {
-                keys.push((
-                    pid.clone(),
+    let catalog_keys = if static_agg.is_none() {
+        snap.global
+            .data
+            .upstreams
+            .iter()
+            .map(|(name, def)| {
+                (
+                    "global".to_string(),
                     name.clone(),
-                    catalog_scope_key(pid).to_string(),
-                    snap.catalog_fingerprint_for(pid, name, def, Some(&pdoc.data.root))
-                        .into_owned(),
-                ));
-            }
-        }
-        keys
+                    snap.effective_catalog_lookup_keys("global", name, def, None),
+                )
+            })
+            .collect()
     } else {
         Vec::new()
     };
@@ -160,8 +100,8 @@ pub(super) async fn list_upstreams(
     let (usage_rows, direct_catalogs) = super::run_store_read(&state.store, move |store| {
         let usage = store.usage_breakdown_since(seven_days_ago)?;
         let mut cats = HashMap::with_capacity(catalog_keys.len());
-        for (scope, name, cat_scope, fp) in catalog_keys {
-            let cat = store.get_catalog_cached(&name, &cat_scope, &fp)?;
+        for (scope, name, keys) in catalog_keys {
+            let cat = load_catalog_by_keys(store, &name, &keys)?;
             cats.insert((scope, name), cat);
         }
         Ok((usage, cats))
@@ -173,7 +113,7 @@ pub(super) async fn list_upstreams(
         Some(agg) => UpstreamCatalogSource::Static(agg),
         None => UpstreamCatalogSource::Direct(&direct_catalogs),
     };
-    let mut items = Vec::new();
+    let mut items = Vec::with_capacity(snap.global.data.upstreams.len());
     for (name, def) in &snap.global.data.upstreams {
         items.push(build_upstream_summary_item(
             &state,
@@ -187,22 +127,6 @@ pub(super) async fn list_upstreams(
             client_ctx,
             &memory_map,
         ));
-    }
-    for (pid, pdoc) in &snap.projects {
-        for (name, def) in &pdoc.data.upstreams {
-            items.push(build_upstream_summary_item(
-                &state,
-                &snap,
-                catalog_source,
-                pid,
-                name,
-                def,
-                &instances,
-                &usage_rows,
-                client_ctx,
-                &memory_map,
-            ));
-        }
     }
 
     Ok(Json(dto::UpstreamsListResponse {
@@ -251,11 +175,10 @@ fn build_upstream_summary_item(
         }
     };
 
-    let running_count = instances
-        .iter()
-        .filter(|i| i.defined_in == scope && i.upstream == name)
-        .count();
-    let (lifecycle, status_enum) = state.upstream_pool.lifecycle_snapshot_and_status(
+    let running_count = instances.iter().filter(|i| i.upstream == name).count();
+    let (lifecycle, status_enum, _) = resolve_effective_lifecycle_and_status(
+        snap,
+        &state.upstream_pool,
         scope,
         name,
         def,
@@ -264,10 +187,7 @@ fn build_upstream_summary_item(
     );
     let (calls_7d, failed_7d) = usage_rows
         .iter()
-        .filter(|r| {
-            r.upstream == name
-                && resolve_upstream_call_scope(snap, &r.project, &r.upstream) == scope
-        })
+        .filter(|r| r.upstream == name)
         .fold((0i64, 0i64), |(acc_t, acc_f), r| {
             (acc_t + r.total, acc_f + r.failed)
         });
@@ -295,6 +215,7 @@ fn build_upstream_summary_item(
         calls_7d,
         failed_7d,
         agents: def.agents.clone(),
+        project_scope: def.project_scope.clone(),
         definition: def.redacted_clone(),
     }
 }
@@ -309,35 +230,28 @@ pub(super) async fn get_upstream_detail(
     let ScopedUpstream {
         def,
         revision,
+        runtime_scope,
         project_root,
         ..
     } = load_scoped_upstream(&snap, &scope, &name)?;
 
-    let catalog_scope = catalog_scope_key(&scope).to_string();
-    let fp = snap
-        .catalog_fingerprint_for(&scope, &name, &def, project_root.as_deref())
-        .into_owned();
+    let catalog_keys =
+        snap.effective_catalog_lookup_keys(&runtime_scope, &name, &def, project_root.as_deref());
     let seven_days_ago = Utc::now().timestamp() - 7 * 86_400;
     let proj_filter = (scope != "global").then(|| scope.clone());
-    let excluded_projects = if scope == "global" {
-        shadowed_projects_for_global_upstream(&snap, &name)
-    } else {
-        Vec::new()
-    };
     let query_name = name.clone();
     let (catalog, tool_stats, all_usage_rows, recent_errors) =
         super::run_store_read(&state.store, move |store| {
-            let cat = store.get_catalog_cached(&query_name, &catalog_scope, &fp)?;
+            let cat = load_catalog_by_keys(store, &query_name, &catalog_keys)?;
             let stats = store.tool_stats_for_upstream_excluding(
                 &query_name,
                 proj_filter.as_deref(),
-                &excluded_projects,
+                &[],
                 seven_days_ago,
             )?;
             let usage = store.usage_breakdown_since(seven_days_ago)?;
             let errors = store.query_calls(&CallFilter {
                 projects: proj_filter.into_iter().collect(),
-                excluded_projects,
                 upstreams: vec![query_name],
                 status: Some("failed".into()),
                 limit: Some(20),
@@ -351,16 +265,19 @@ pub(super) async fn get_upstream_detail(
         .upstream_pool
         .list_instances()
         .into_iter()
-        .filter(|i| i.defined_in == scope && i.upstream == name)
+        .filter(|i| {
+            i.upstream == name
+                && (scope == "global"
+                    || !def.is_project_expanded()
+                    || i.defined_in == runtime_scope)
+        })
         .collect();
     super::enrich_instances_client_names(&state, &mut instances).await;
     let (_, memory_map) = state.upstream_pool.sample_running_memory_with_self().await;
-    let liveness = state.upstream_pool.get_liveness(&scope, &name);
-    let failure = liveness
-        .as_ref()
-        .and_then(|lv| lv.failure_status().cloned());
-    let (lifecycle, status_enum) = state.upstream_pool.lifecycle_snapshot_and_status(
-        &scope,
+    let (lifecycle, status_enum, failure) = resolve_effective_lifecycle_and_status(
+        &snap,
+        &state.upstream_pool,
+        &runtime_scope,
         &name,
         &def,
         catalog.is_some(),
@@ -448,11 +365,7 @@ pub(super) async fn get_upstream_detail(
         })
         .unwrap_or_default();
 
-    let configured_projects = if scope == "global" {
-        Vec::new()
-    } else {
-        vec![scope.clone()]
-    };
+    let configured_projects = def.project_scope.projects.clone();
 
     let mut candidate_agents = snap.config.data.all_known_agent_ids();
     for custom in &def.agents.only {
@@ -471,10 +384,7 @@ pub(super) async fn get_upstream_detail(
 
     let usage_rows: Vec<_> = all_usage_rows
         .into_iter()
-        .filter(|r| {
-            r.upstream == name
-                && resolve_upstream_call_scope(&snap, &r.project, &r.upstream) == scope
-        })
+        .filter(|r| r.upstream == name && (scope == "global" || r.project == scope))
         .collect();
 
     let recent_errors: Vec<dto::CallRecordDto> = recent_errors
@@ -486,6 +396,7 @@ pub(super) async fn get_upstream_detail(
         .collect();
 
     let redacted_definition = def.redacted_clone();
+    let project_scope = def.project_scope.clone();
     Ok(Json(dto::UpstreamDetail {
         service_id: canonical_service_id(&scope, &name),
         scope: scope.clone(),
@@ -498,6 +409,7 @@ pub(super) async fn get_upstream_detail(
         estimated_tokens: token_totals.estimated_tokens,
         original_estimated_tokens: token_totals.original_estimated_tokens,
         failure,
+        project_scope,
         definition: def,
         redacted_definition,
         catalog_fetched_at: catalog.as_ref().map(|c| c.entry.fetched_at),
@@ -508,7 +420,7 @@ pub(super) async fn get_upstream_detail(
             scope,
             configured_projects,
             visible_agents,
-            actual_calls_7d: usage_rows,
+            actual_calls_7d: usage_rows.into_iter().map(Into::into).collect(),
         },
         recent_errors,
     }))
@@ -524,7 +436,17 @@ pub(super) struct UpsertUpstreamPayload {
     name: Option<String>,
     #[cfg_attr(test, ts(optional = nullable))]
     revision: Option<String>,
-    definition: UpstreamDef,
+    #[cfg_attr(test, ts(as = "UpstreamDef"))]
+    definition: serde_json::Value,
+}
+
+fn parse_upsert_definition(raw: serde_json::Value) -> ZevanResult<(UpstreamDef, bool)> {
+    let has_explicit_project_scope = raw
+        .as_object()
+        .and_then(|obj| obj.get("projectScope"))
+        .is_some_and(|v| !v.is_null());
+    let def: UpstreamDef = serde_json::from_value(raw)?;
+    Ok((def, has_explicit_project_scope))
 }
 
 /// Creates a new upstream service definition.
@@ -544,12 +466,14 @@ pub(super) async fn create_upstream(
         .ok_or_else(|| ZevanError::Validation("upstream `name` is required".into()))?
         .trim()
         .to_string();
+    let (def, has_explicit_project_scope) = parse_upsert_definition(payload.definition)?;
 
     save_upstream_entry(
         &state,
         &scope,
         &name,
-        payload.definition,
+        def,
+        has_explicit_project_scope,
         payload.revision.as_deref(),
         true,
     )
@@ -562,11 +486,13 @@ pub(super) async fn update_upstream(
     Path((scope, name)): Path<(String, String)>,
     Json(payload): Json<UpsertUpstreamPayload>,
 ) -> ZevanResult<impl IntoResponse> {
+    let (def, has_explicit_project_scope) = parse_upsert_definition(payload.definition)?;
     save_upstream_entry(
         &state,
         &scope,
         &name,
-        payload.definition,
+        def,
+        has_explicit_project_scope,
         payload.revision.as_deref(),
         false,
     )
@@ -590,6 +516,7 @@ async fn save_upstream_entry(
     scope: &str,
     name: &str,
     mut def: UpstreamDef,
+    has_explicit_project_scope: bool,
     expected_rev: Option<&str>,
     is_create: bool,
 ) -> ZevanResult<Json<dto::SaveUpstreamResponse>> {
@@ -598,67 +525,99 @@ async fn save_upstream_entry(
     let snap = state.current_snapshot();
     snap.ensure_writable()?;
     def.normalize_visibility_rules(&snap.config.data);
+
     let prev_def = (!is_create)
-        .then(|| snap.find_upstream(scope, name).map(|(d, _)| d.clone()))
+        .then(|| snap.global.data.upstreams.get(name).cloned())
         .flatten();
+    // Bridge legacy callers using a project-scoped route without an explicit `projectScope`.
+    if scope != "global" && !has_explicit_project_scope {
+        let Some((canonical_pid, _)) = snap.find_project_case_insensitive(scope) else {
+            return Err(ZevanError::NotFound(format!("project `{scope}` not found")));
+        };
+        if let Some(prev) = prev_def.as_ref()
+            && prev.project_scope.contains_project(canonical_pid)
+        {
+            def.project_scope = prev.project_scope.clone();
+        } else {
+            def.project_scope = ProjectScope::selected([canonical_pid]);
+        }
+    }
+    normalize_and_validate_project_scope(name, &mut def, &snap)?;
+    def.validate(name)?;
     let next_enabled = def.enabled;
     let next_is_managed = def.is_managed();
     let next_always_on = def.sleep_policy == SleepPolicy::AlwaysOn;
+    let next_unassigned = def.project_scope.is_unassigned();
+    let mut active_scopes: Vec<String> = snap
+        .effective_catalog_scopes("global", &def, None)
+        .into_iter()
+        .map(|(s, _)| s.to_string())
+        .collect();
+    if active_scopes.len() > 1 {
+        active_scopes.retain(|s| s != "global");
+    }
+    let mut cancel_scopes: Vec<String> = Vec::new();
+    if next_is_managed || next_unassigned {
+        cancel_scopes.push("global".to_string());
+        for active_scope in &active_scopes {
+            if !cancel_scopes.iter().any(|s| s == active_scope) {
+                cancel_scopes.push(active_scope.clone());
+            }
+        }
+    }
+    if let Some(prev) = prev_def.as_ref() {
+        for (cand, _) in snap.effective_catalog_scopes("global", prev, None) {
+            let unbound = next_unassigned
+                || next_is_managed
+                || (cand != "global"
+                    && (!def.is_project_expanded() || !def.project_scope.applies_to_project(cand)));
+            if unbound && !cancel_scopes.iter().any(|s| s == cand) {
+                cancel_scopes.push(cand.to_string());
+            }
+        }
+    }
     let skip_reprobe = prev_def
         .as_ref()
         .is_some_and(|prev| only_icon_changed(prev, &def));
 
-    let new_rev = if scope == "global" {
-        def.validate(name, true)?;
-        let mut manifest: GlobalManifest = snap.global.data.clone();
-        if is_create && manifest.upstreams.contains_key(name) {
-            return Err(ZevanError::Validation(format!(
-                "global upstream `{name}` already exists"
-            )));
-        }
-        manifest.upstreams.insert(name.to_string(), def);
-        save_versioned_json(
-            &state.paths.global_file,
-            &state.paths.backups_dir,
-            "global",
-            expected_rev,
-            &manifest,
-        )?
-    } else {
-        def.validate(name, false)?;
-        let pdoc = snap
-            .projects
-            .get(scope)
-            .ok_or_else(|| ZevanError::NotFound(format!("project `{scope}` not found")))?;
-        let mut manifest: ProjectManifest = pdoc.data.clone();
-        if is_create && manifest.upstreams.contains_key(name) {
-            return Err(ZevanError::Validation(format!(
-                "upstream `{name}` already exists in project `{scope}`"
-            )));
-        }
-        manifest.upstreams.insert(name.to_string(), def);
-        save_versioned_json(
-            &state.paths.project_file(scope),
-            &state.paths.backups_dir,
-            &format!("projects_{scope}"),
-            expected_rev,
-            &manifest,
-        )?
-    };
+    let mut manifest: GlobalManifest = snap.global.data.clone();
+    if is_create && manifest.upstreams.contains_key(name) {
+        return Err(ZevanError::Validation(format!(
+            "upstream `{name}` already exists"
+        )));
+    }
+    manifest.upstreams.insert(name.to_string(), def);
+    let new_rev = save_versioned_json(
+        &state.paths.global_file,
+        &state.paths.backups_dir,
+        "global",
+        expected_rev,
+        &manifest,
+    )?;
 
+    if next_unassigned && let Some(saved_def) = manifest.upstreams.get(name) {
+        state
+            .upstream_pool
+            .sleep_upstream("global", name, saved_def, true)
+            .await;
+    }
     state.reload_from_disk().await?;
-    if next_enabled && next_is_managed && next_always_on {
+    if next_enabled && !next_unassigned && next_is_managed && next_always_on {
         state.spawn_always_on_managed_services();
     }
-    if next_is_managed {
-        state.cancel_upstream_probes(scope, name);
-        state.reset_offline_recheck_backoff(scope, name);
+    for cancel_scope in &cancel_scopes {
+        state.cancel_upstream_probes(cancel_scope, name);
+        state.reset_offline_recheck_backoff(cancel_scope, name);
     }
-    let auto_probing = if skip_reprobe || next_is_managed {
+    let auto_probing = if skip_reprobe || next_is_managed || next_unassigned {
         false
     } else {
-        state.reset_offline_recheck_backoff(scope, name);
-        state.spawn_upstream_auto_probe(scope.to_string(), name.to_string())
+        let mut probed = false;
+        for active_scope in active_scopes {
+            state.reset_offline_recheck_backoff(&active_scope, name);
+            probed |= state.spawn_upstream_auto_probe(active_scope, name.to_string());
+        }
+        probed
     };
     Ok(Json(dto::SaveUpstreamResponse {
         ok: true,
@@ -667,7 +626,7 @@ async fn save_upstream_entry(
     }))
 }
 
-/// Deletes an upstream service definition.
+/// Deletes an upstream service definition from `global.json`.
 pub(super) async fn delete_upstream(
     State(state): State<Arc<GatewayState>>,
     Path((scope, name)): Path<(String, String)>,
@@ -675,148 +634,45 @@ pub(super) async fn delete_upstream(
 ) -> ZevanResult<impl IntoResponse> {
     let snap = state.current_snapshot();
     snap.ensure_writable()?;
-    let new_rev = if scope == "global" {
-        let mut manifest = snap.global.data.clone();
-        if manifest.upstreams.shift_remove(&name).is_none() {
-            return Err(ZevanError::NotFound(format!(
-                "global upstream `{name}` not found"
-            )));
-        }
-        save_versioned_json(
-            &state.paths.global_file,
-            &state.paths.backups_dir,
-            "global",
-            q.revision.as_deref(),
-            &manifest,
-        )?
-    } else {
-        let pdoc = snap
-            .projects
-            .get(&scope)
-            .ok_or_else(|| ZevanError::NotFound(format!("project `{scope}` not found")))?;
-        let mut manifest = pdoc.data.clone();
-        if manifest.upstreams.shift_remove(&name).is_none() {
-            return Err(ZevanError::NotFound(format!(
-                "upstream `{name}` not found in project `{scope}`"
-            )));
-        }
-        save_versioned_json(
-            &state.paths.project_file(&scope),
-            &state.paths.backups_dir,
-            &format!("projects_{scope}"),
-            q.revision.as_deref(),
-            &manifest,
-        )?
-    };
+    let prev_bound_projects: Vec<String> = snap
+        .global
+        .data
+        .upstreams
+        .get(&name)
+        .filter(|d| d.is_project_expanded())
+        .map(|d| d.project_scope.projects.clone())
+        .unwrap_or_default();
+    let _ = load_scoped_upstream(&snap, &scope, &name)?;
+    let mut manifest = snap.global.data.clone();
+    if manifest.upstreams.shift_remove(&name).is_none() {
+        return Err(ZevanError::NotFound(format!("upstream `{name}` not found")));
+    }
+    let new_rev = save_versioned_json(
+        &state.paths.global_file,
+        &state.paths.backups_dir,
+        "global",
+        q.revision.as_deref(),
+        &manifest,
+    )?;
 
     let config_update_res = super::update_config_with_retry(&state.paths, |cfg| {
-        remove_overrides_for_upstream(&mut cfg.tool_overrides, &scope, &name) > 0
+        remove_overrides_for_upstream(&mut cfg.tool_overrides, "global", &name) > 0
     });
-    state.cancel_upstream_probes(&scope, &name);
+    state.cancel_upstream_probes("global", &name);
+    if scope != "global" {
+        state.cancel_upstream_probes(&scope, &name);
+    }
+    for pid in &prev_bound_projects {
+        if pid != "global" && pid != &scope {
+            state.cancel_upstream_probes(pid, &name);
+        }
+    }
     state.reload_from_disk().await?;
     config_update_res?;
     Ok(Json(dto::DeleteUpstreamResponse {
         ok: true,
         revision: new_rev,
     }))
-}
-
-#[derive(Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "camelCase")]
-pub(super) struct TestUpstreamPayload {
-    scope: String,
-    name: String,
-    #[cfg_attr(test, ts(optional = nullable))]
-    definition: Option<UpstreamDef>,
-    #[cfg_attr(test, ts(optional = nullable))]
-    project_root: Option<String>,
-}
-
-/// Tests connectivity and tool discovery for an upstream service.
-pub(super) async fn test_upstream(
-    State(state): State<Arc<GatewayState>>,
-    Json(payload): Json<TestUpstreamPayload>,
-) -> ZevanResult<impl IntoResponse> {
-    let snap = state.current_snapshot();
-    let raw_scope = payload.scope.trim();
-    let (scope, existing_proj) = if raw_scope.eq_ignore_ascii_case("global") {
-        ("global", None)
-    } else {
-        validate_project_id(raw_scope)?;
-        if let Some((canonical_pid, pdoc)) = snap.find_project_case_insensitive(raw_scope) {
-            (canonical_pid, Some(pdoc))
-        } else {
-            (raw_scope, None)
-        }
-    };
-    let is_global = scope == "global";
-
-    let (def, proj_id, proj_root, record_liveness) = if let Some(inline_def) = payload.definition {
-        inline_def.validate(&payload.name, is_global)?;
-        let root = if is_global {
-            None
-        } else {
-            payload
-                .project_root
-                .as_deref()
-                .map(|r| r.trim().replace('\\', "/"))
-                .filter(|r| !r.is_empty())
-                .or_else(|| existing_proj.map(|p| p.data.root.clone()))
-        };
-        let pid = (!is_global).then(|| scope.to_string());
-        let saved_fp = snap
-            .find_upstream(scope, &payload.name)
-            .map(|(d, saved_root)| d.catalog_fingerprint(saved_root));
-        let inline_fp =
-            inline_def.catalog_fingerprint(if is_global { None } else { root.as_deref() });
-        let matches_saved = saved_fp.as_deref() == Some(inline_fp.as_str());
-        (inline_def, pid, root, matches_saved)
-    } else {
-        let loaded = load_scoped_upstream(&snap, scope, &payload.name)?;
-        (loaded.def, loaded.project_id, loaded.project_root, true)
-    };
-
-    let result = match state
-        .upstream_pool
-        .probe_connection(
-            &payload.name,
-            scope,
-            &def,
-            proj_id.as_deref(),
-            proj_root.as_deref(),
-            ProbeOptions {
-                timeout_cap: None,
-                record_liveness,
-                persist_catalog: record_liveness,
-                cancel_token: None,
-            },
-        )
-        .await
-    {
-        ProbeExecution::Completed(res) => *res,
-        ProbeExecution::Cancelled => TestConnectionResult {
-            ok: false,
-            duration_ms: 0,
-            server_info: None,
-            instructions: None,
-            tools: vec![],
-            stderr_tail: vec![],
-            error: Some("connection test cancelled".into()),
-        },
-    };
-
-    if record_liveness {
-        let fp = def.catalog_fingerprint(if is_global {
-            None
-        } else {
-            proj_root.as_deref()
-        });
-        state.reset_offline_recheck_backoff(scope, &payload.name);
-        state.emit_upstream_status_changed(scope, &payload.name, def.enabled, &fp);
-    }
-
-    Ok(Json(result))
 }
 
 #[derive(Default, Deserialize)]
@@ -866,12 +722,12 @@ pub(super) async fn get_upstream_logs(
     Query(q): Query<LogTailQuery>,
 ) -> ZevanResult<impl IntoResponse> {
     let snap = state.current_snapshot();
-    load_scoped_upstream(&snap, &scope, &name)?;
+    let loaded = load_scoped_upstream(&snap, &scope, &name)?;
     let log_store = state.upstream_pool.service_logs();
     let max_lines = q.lines.unwrap_or(200).clamp(10, log_store.capacity());
     let stream_filter = LogStreamKind::parse_filter(q.stream.as_deref());
     let (mut entries, mut total) = log_store.query(
-        &scope,
+        &loaded.runtime_scope,
         &name,
         stream_filter,
         q.keyword.as_deref(),
@@ -885,7 +741,8 @@ pub(super) async fn get_upstream_logs(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_lowercase);
-        let fallback_lines = read_upstream_log_tail(&state.paths, &scope, &name, max_lines);
+        let fallback_lines =
+            read_upstream_log_tail(&state.paths, &loaded.runtime_scope, &name, max_lines);
         total = fallback_lines.len();
         entries = fallback_lines
             .into_iter()
@@ -921,9 +778,12 @@ pub(super) async fn clear_upstream_logs(
     Path((scope, name)): Path<(String, String)>,
 ) -> ZevanResult<impl IntoResponse> {
     let snap = state.current_snapshot();
-    load_scoped_upstream(&snap, &scope, &name)?;
-    state.upstream_pool.service_logs().clear(&scope, &name);
-    truncate_upstream_log(&state.paths, &scope, &name)?;
+    let loaded = load_scoped_upstream(&snap, &scope, &name)?;
+    state
+        .upstream_pool
+        .service_logs()
+        .clear(&loaded.runtime_scope, &name);
+    truncate_upstream_log(&state.paths, &loaded.runtime_scope, &name)?;
     Ok(Json(dto::ClearUpstreamLogsResponse {
         ok: true,
         scope,
@@ -1052,6 +912,7 @@ pub(super) async fn call_upstream_tool_admin(
     let snap = state.current_snapshot();
     let ScopedUpstream {
         def,
+        runtime_scope,
         project_id,
         project_root,
         ..
@@ -1064,8 +925,16 @@ pub(super) async fn call_upstream_tool_admin(
     }
 
     let temp_session_id = format!("playground-{}", uuid::Uuid::new_v4());
-    let share = def.effective_share();
-    let inst_key = build_instance_key(share, &name, project_id.as_deref(), &temp_session_id);
+    let (share, call_project, call_project_root) = if def.is_managed() {
+        (ShareScope::Global, None, None)
+    } else {
+        (
+            def.effective_share(),
+            project_id.as_deref(),
+            project_root.as_deref(),
+        )
+    };
+    let inst_key = build_instance_key(share, &name, call_project, &temp_session_id);
     let call_ct = state.shutdown_ct.child_token();
     let started = Instant::now();
 
@@ -1073,10 +942,10 @@ pub(super) async fn call_upstream_tool_admin(
         ADMIN_TOOL_CALL_TIMEOUT,
         state.upstream_pool.call_tool(CallUpstreamParams {
             key: inst_key,
-            defined_in: &scope,
+            defined_in: &runtime_scope,
             def: &def,
-            project: project_id.as_deref(),
-            project_root: project_root.as_deref(),
+            project: call_project,
+            project_root: call_project_root,
             agent: "admin",
             tool_name,
             arguments: Some(args_obj),
@@ -1131,10 +1000,10 @@ pub(super) async fn call_upstream_tool_admin(
     };
 
     if upstream_responded {
-        state.reset_offline_recheck_backoff(&scope, &name);
+        state.reset_offline_recheck_backoff(&runtime_scope, &name);
     }
     let fp = def.catalog_fingerprint(project_root.as_deref());
-    state.emit_upstream_status_changed(&scope, &name, def.enabled, &fp);
+    state.emit_upstream_status_changed(&runtime_scope, &name, def.enabled, &fp);
 
     Ok(Json(response))
 }
@@ -1170,7 +1039,7 @@ pub(super) async fn stop_instance(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{AgentVisibilityRules, DataPaths, TransportKind};
+    use crate::config::{AgentVisibilityRules, DataPaths, ProjectManifest, TransportKind};
     use indexmap::IndexMap;
     use serde_json::json;
 
@@ -1639,10 +1508,20 @@ mod tests {
             enabled: true,
             ..Default::default()
         };
+        let alpha_def = UpstreamDef {
+            transport: crate::config::TransportKind::Http,
+            url: Some("http://127.0.0.1:19893/mcp".into()),
+            project_scope: ProjectScope::selected(["alpha"]),
+            enabled: true,
+            ..Default::default()
+        };
         let mut global_manifest = GlobalManifest::default();
         global_manifest
             .upstreams
             .insert("memory".into(), shared_def.clone());
+        global_manifest
+            .upstreams
+            .insert("alpha-memory".into(), alpha_def.clone());
         save_versioned_json(
             &paths.global_file,
             &paths.backups_dir,
@@ -1652,14 +1531,11 @@ mod tests {
         )
         .unwrap();
 
-        let mut alpha_manifest = ProjectManifest {
+        let alpha_manifest = ProjectManifest {
             name: "Alpha".into(),
             root: "D:/Work/alpha".into(),
             ..Default::default()
         };
-        alpha_manifest
-            .upstreams
-            .insert("memory".into(), shared_def.clone());
         save_versioned_json(
             &paths.project_file("alpha"),
             &paths.backups_dir,
@@ -1701,9 +1577,9 @@ mod tests {
         state
             .store
             .upsert_catalog(&CatalogEntry {
-                fingerprint: shared_def.catalog_fingerprint(Some("D:/Work/alpha")),
-                upstream: "memory".into(),
-                project: "alpha".into(),
+                fingerprint: alpha_def.catalog_fingerprint(None),
+                upstream: "alpha-memory".into(),
+                project: String::new(),
                 fetched_at: 1700000000,
                 server_info: None,
                 instructions: None,
@@ -1711,14 +1587,17 @@ mod tests {
             })
             .unwrap();
 
-        let record = |project: &'static str, status: CallStatus, err: Option<&'static str>| {
+        let record = |upstream: &'static str,
+                      project: &'static str,
+                      status: CallStatus,
+                      err: Option<&'static str>| {
             state
                 .store
                 .record_call(&NewCallRecord {
                     session_id: "s-scope",
                     project,
                     agent: "claude-code",
-                    upstream: "memory",
+                    upstream,
                     tool: "find",
                     duration_ms: 12,
                     status,
@@ -1733,12 +1612,22 @@ mod tests {
                 .unwrap();
         };
 
-        // global and beta calls belong to global/memory; alpha calls must stay isolated to alpha/memory
-        record("", CallStatus::Ok, None);
-        record("beta", CallStatus::Failed, Some("global-boom"));
-        record("alpha", CallStatus::Ok, None);
-        record("alpha", CallStatus::Failed, Some("alpha-boom-1"));
-        record("alpha", CallStatus::Failed, Some("alpha-boom-2"));
+        // global and beta calls belong to memory; alpha calls stay isolated to alpha-memory
+        record("memory", "", CallStatus::Ok, None);
+        record("memory", "beta", CallStatus::Failed, Some("global-boom"));
+        record("alpha-memory", "alpha", CallStatus::Ok, None);
+        record(
+            "alpha-memory",
+            "alpha",
+            CallStatus::Failed,
+            Some("alpha-boom-1"),
+        );
+        record(
+            "alpha-memory",
+            "alpha",
+            CallStatus::Failed,
+            Some("alpha-boom-2"),
+        );
 
         let app = admin_api_routes().with_state(state.clone());
         let send = |method: Method, uri: &str, body: Option<Value>| {
@@ -1760,7 +1649,7 @@ mod tests {
             }
         };
 
-        // 7-day call stats in list response remain isolated by scope
+        // 7-day call stats in list response remain isolated by service
         let (_, list_json) = send(Method::GET, "/upstreams", None).await;
         let items = list_json["items"].as_array().unwrap();
         let g_item = items
@@ -1769,14 +1658,14 @@ mod tests {
             .unwrap();
         let a_item = items
             .iter()
-            .find(|i| i["scope"] == "alpha" && i["name"] == "memory")
+            .find(|i| i["scope"] == "global" && i["name"] == "alpha-memory")
             .unwrap();
         assert_eq!(g_item["calls7d"], 2);
         assert_eq!(g_item["failed7d"], 1);
         assert_eq!(a_item["calls7d"], 3);
         assert_eq!(a_item["failed7d"], 2);
 
-        // Detail tool stats, call attribution, and recent errors remain isolated by scope
+        // Detail tool stats, call attribution, and recent errors remain isolated by service
         let (_, g_detail) = send(Method::GET, "/upstreams/global/memory", None).await;
         assert_eq!(g_detail["tools"][0]["calls7d"], 2);
         assert_eq!(g_detail["tools"][0]["failed7d"], 1);
@@ -1786,7 +1675,7 @@ mod tests {
         assert_eq!(g_errs.len(), 1);
         assert_eq!(g_errs[0]["error"], "global-boom");
 
-        let (_, a_detail) = send(Method::GET, "/upstreams/alpha/memory", None).await;
+        let (_, a_detail) = send(Method::GET, "/upstreams/global/alpha-memory", None).await;
         assert_eq!(a_detail["tools"][0]["calls7d"], 3);
         assert_eq!(a_detail["tools"][0]["failed7d"], 2);
         let a_errs = a_detail["recentErrors"].as_array().unwrap();
@@ -1890,14 +1779,24 @@ mod tests {
         headers.insert("X-Root".into(), "${projectRoot}".into());
         let mut saved_def = UpstreamDef::test_http(&format!("http://{addr}/mcp"));
         saved_def.share = Some(crate::config::ShareScope::Project);
+        saved_def.project_scope = ProjectScope::selected(["alpha"]);
         saved_def.headers = headers;
 
-        let mut proj_ups = IndexMap::new();
-        proj_ups.insert("probe-svc".into(), saved_def.clone());
+        let mut global_manifest = GlobalManifest::default();
+        global_manifest
+            .upstreams
+            .insert("probe-svc".into(), saved_def.clone());
+        save_versioned_json(
+            &paths.global_file,
+            &paths.backups_dir,
+            "global",
+            None,
+            &global_manifest,
+        )
+        .unwrap();
         let alpha_manifest = ProjectManifest {
             name: "Alpha".into(),
             root: "D:/Work/alpha".into(),
-            upstreams: proj_ups,
             ..Default::default()
         };
         save_versioned_json(

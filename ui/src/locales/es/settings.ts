@@ -8,7 +8,6 @@ export const esSettings: SettingsMessages = {
   'settings.language.label': 'Idioma',
   'settings.language.groupTitle': 'Idioma',
   'settings.language.ariaLabel': 'Seleccionar idioma de la interfaz',
-  'settings.language.savedToast': 'Idioma cambiado a {label}',
   'settings.language.saveFailedToast': 'Error al guardar el idioma',
 
   'settings.language.name.en': 'Inglés',
@@ -185,7 +184,7 @@ export const esSettings: SettingsMessages = {
     '); vuelve a introducir las credenciales en cada servicio tras importar',
   'settings.backup.groupGlobal': 'Servicios globales',
   'settings.backup.groupProjects': 'Proyectos',
-  'settings.backup.groupProjectUpstreams': 'Servicios dedicados de proyecto',
+  'settings.backup.groupProjectUpstreams': 'Servicios de proyecto',
   'settings.backup.importing': 'Importando…',
   'settings.backup.confirmImport': 'Confirmar importación',
 
@@ -246,4 +245,10 @@ export const esSettings: SettingsMessages = {
   'settings.save.savingBtn': 'Guardando',
   'settings.save.savedBtn': 'Guardado',
   'settings.save.saveErrorBtn': 'Error',
+
+  'settings.basic.onDemandToolDiscovery': 'Descubrimiento de herramientas bajo demanda',
+  'settings.basic.onDemandToolDiscoveryTooltipAria':
+    'Acerca del descubrimiento de herramientas bajo demanda',
+  'settings.basic.onDemandToolDiscoveryTooltip':
+    'Al activarse, los clientes con más de 10 herramientas visibles se agrupan automáticamente en zevan__find_tools y zevan__call_tool para su descubrimiento bajo demanda. Añade ?tools=all a una URL de pasarela para exponer todas las herramientas directamente.',
 };

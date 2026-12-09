@@ -9,15 +9,122 @@ use axum::{
 };
 
 use crate::{
-    config::{TransportKind, UpstreamDef, catalog_scope_key},
+    config::{
+        ConfigSnapshot, ProjectScopeMode, TransportKind, UpstreamDef, catalog_scope_key,
+        validate_project_id,
+    },
     error::{ZevanError, ZevanResult},
     state::GatewayState,
+    upstream::{ProbeExecution, ProbeOptions, TestConnectionResult},
 };
+use serde::Deserialize;
 
-use super::{
-    dto, parse_optional_body,
-    upstreams::{ScopedUpstream, load_scoped_upstream},
-};
+use super::{dto, parse_optional_body};
+
+/// Resolved upstream definition with its unified manifest and optional project context.
+pub(super) struct ScopedUpstream {
+    pub(super) def: UpstreamDef,
+    pub(super) revision: String,
+    pub(super) runtime_scope: String,
+    pub(super) project_id: Option<String>,
+    pub(super) project_root: Option<String>,
+}
+
+/// Validates and normalizes `def.project_scope` using a case-insensitive project lookup function.
+pub(super) fn normalize_and_validate_project_scope_with<'a, F>(
+    name: &str,
+    def: &mut UpstreamDef,
+    find_project: F,
+) -> ZevanResult<()>
+where
+    F: Fn(&str) -> Option<&'a str>,
+{
+    match def.project_scope.mode {
+        ProjectScopeMode::All | ProjectScopeMode::Unassigned => {
+            if !def.project_scope.projects.is_empty() {
+                return Err(ZevanError::Validation(format!(
+                    "upstream `{name}` with projectScope mode `{:?}` must have an empty projects list",
+                    def.project_scope.mode
+                )));
+            }
+        }
+        ProjectScopeMode::Selected => {
+            let mut normalized = Vec::new();
+            for raw_pid in &def.project_scope.projects {
+                let trimmed = raw_pid.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let Some(canonical_pid) = find_project(trimmed) else {
+                    return Err(ZevanError::Validation(format!(
+                        "upstream `{name}` references unknown project `{trimmed}`"
+                    )));
+                };
+                if !normalized.iter().any(|existing| existing == canonical_pid) {
+                    normalized.push(canonical_pid.to_string());
+                }
+            }
+            if normalized.is_empty() {
+                return Err(ZevanError::Validation(format!(
+                    "upstream `{name}` with projectScope mode `selected` requires at least one registered project"
+                )));
+            }
+            def.project_scope.projects = normalized;
+        }
+    }
+    Ok(())
+}
+
+/// Validates and normalizes `def.project_scope` against the live registered projects.
+pub(super) fn normalize_and_validate_project_scope(
+    name: &str,
+    def: &mut UpstreamDef,
+    snap: &ConfigSnapshot,
+) -> ZevanResult<()> {
+    normalize_and_validate_project_scope_with(name, def, |pid| {
+        snap.find_project_case_insensitive(pid).map(|(id, _)| id)
+    })
+}
+
+/// Loads a unified upstream definition from `global.json`, validating optional project scope routes.
+pub(super) fn load_scoped_upstream(
+    snap: &ConfigSnapshot,
+    scope: &str,
+    name: &str,
+) -> ZevanResult<ScopedUpstream> {
+    let def = snap
+        .global
+        .data
+        .upstreams
+        .get(name)
+        .ok_or_else(|| ZevanError::NotFound(format!("upstream `{name}` not found")))?;
+    if scope == "global" {
+        return Ok(ScopedUpstream {
+            def: def.clone(),
+            revision: snap.global.revision.clone(),
+            runtime_scope: "global".to_string(),
+            project_id: None,
+            project_root: None,
+        });
+    }
+    let pdoc = snap
+        .projects
+        .get(scope)
+        .ok_or_else(|| ZevanError::NotFound(format!("project `{scope}` not found")))?;
+    if !def.project_scope.contains_project(scope) {
+        return Err(ZevanError::NotFound(format!(
+            "upstream `{name}` is not bound to project `{scope}`"
+        )));
+    }
+    let (rt_scope, rt_root) = def.effective_runtime_scope(Some((scope, &pdoc.data.root)));
+    Ok(ScopedUpstream {
+        def: def.clone(),
+        revision: snap.global.revision.clone(),
+        runtime_scope: rt_scope.to_string(),
+        project_id: (!def.is_managed()).then(|| scope.to_string()),
+        project_root: rt_root.map(String::from),
+    })
+}
 
 /// Broadcasts an upstream lifecycle state change and builds the action response.
 async fn build_lifecycle_action_response(
@@ -64,6 +171,7 @@ async fn run_enabled_lifecycle_action(
     let snap = state.current_snapshot();
     let ScopedUpstream {
         def,
+        runtime_scope,
         project_id,
         project_root,
         ..
@@ -75,10 +183,11 @@ async fn run_enabled_lifecycle_action(
         )));
     }
     let op_res = if is_restart {
+        state.reset_offline_recheck_backoff(&runtime_scope, name);
         state
             .upstream_pool
             .restart_upstream(
-                scope,
+                &runtime_scope,
                 name,
                 &def,
                 project_id.as_deref(),
@@ -86,10 +195,11 @@ async fn run_enabled_lifecycle_action(
             )
             .await
     } else {
+        state.reset_offline_recheck_backoff(&runtime_scope, name);
         state
             .upstream_pool
             .start_upstream(
-                scope,
+                &runtime_scope,
                 name,
                 &def,
                 project_id.as_deref(),
@@ -97,9 +207,15 @@ async fn run_enabled_lifecycle_action(
             )
             .await
     };
-    let body =
-        build_lifecycle_action_response(state, scope, name, &def, project_root.as_deref(), None)
-            .await?;
+    let body = build_lifecycle_action_response(
+        state,
+        &runtime_scope,
+        name,
+        &def,
+        project_root.as_deref(),
+        None,
+    )
+    .await?;
     op_res.map(|()| body).map_err(ZevanError::Internal)
 }
 
@@ -120,16 +236,19 @@ pub(super) async fn sleep_upstream_handler(
 ) -> ZevanResult<impl IntoResponse> {
     let snap = state.current_snapshot();
     let ScopedUpstream {
-        def, project_root, ..
+        def,
+        runtime_scope,
+        project_root,
+        ..
     } = load_scoped_upstream(&snap, &scope, &name)?;
     let was_running = state
         .upstream_pool
-        .sleep_upstream(&scope, &name, &def, false)
+        .sleep_upstream(&runtime_scope, &name, &def, false)
         .await;
     Ok(Json(
         build_lifecycle_action_response(
             &state,
-            &scope,
+            &runtime_scope,
             &name,
             &def,
             project_root.as_deref(),
@@ -165,13 +284,14 @@ pub(super) async fn sleep_all_upstreams_handler(
         if def.is_managed() || def.transport == TransportKind::Stdio {
             let fp = snap.catalog_fingerprint_for("global", name, def, None);
             state.emit_upstream_status_changed("global", name, def.enabled, &fp);
-        }
-    }
-    for (pid, pdoc) in &snap.projects {
-        for (name, def) in &pdoc.data.upstreams {
-            if def.is_managed() || def.transport == TransportKind::Stdio {
-                let fp = snap.catalog_fingerprint_for(pid, name, def, Some(&pdoc.data.root));
-                state.emit_upstream_status_changed(pid, name, def.enabled, &fp);
+            if def.is_project_expanded() {
+                for (pid, pdoc) in &snap.projects {
+                    if def.project_scope.applies_to_project(pid) {
+                        let pfp =
+                            snap.catalog_fingerprint_for(pid, name, def, Some(&pdoc.data.root));
+                        state.emit_upstream_status_changed(pid, name, def.enabled, &pfp);
+                    }
+                }
             }
         }
     }
@@ -179,4 +299,114 @@ pub(super) async fn sleep_all_upstreams_handler(
         ok: true,
         slept_count: slept,
     }))
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TestUpstreamPayload {
+    scope: String,
+    name: String,
+    #[cfg_attr(test, ts(optional = nullable))]
+    definition: Option<UpstreamDef>,
+    #[cfg_attr(test, ts(optional = nullable))]
+    project_root: Option<String>,
+}
+
+/// Tests connectivity and tool discovery for an upstream service.
+pub(super) async fn test_upstream(
+    State(state): State<Arc<GatewayState>>,
+    Json(payload): Json<TestUpstreamPayload>,
+) -> ZevanResult<impl IntoResponse> {
+    let snap = state.current_snapshot();
+    let raw_scope = payload.scope.trim();
+    let (scope, existing_proj) = if raw_scope.eq_ignore_ascii_case("global") {
+        ("global", None)
+    } else {
+        validate_project_id(raw_scope)?;
+        if let Some((canonical_pid, pdoc)) = snap.find_project_case_insensitive(raw_scope) {
+            (canonical_pid, Some(pdoc))
+        } else {
+            (raw_scope, None)
+        }
+    };
+    let is_global = scope == "global";
+
+    let (def, rt_scope, proj_id, proj_root, record_liveness) =
+        if let Some(inline_def) = payload.definition {
+            inline_def.validate(&payload.name)?;
+            let root = if is_global {
+                None
+            } else {
+                payload
+                    .project_root
+                    .as_deref()
+                    .map(|r| r.trim().replace('\\', "/"))
+                    .filter(|r| !r.is_empty())
+                    .or_else(|| existing_proj.map(|p| p.data.root.clone()))
+            };
+            let pid = (!is_global).then(|| scope.to_string());
+            let (effective_scope, effective_root) =
+                inline_def.effective_runtime_scope(pid.as_deref().zip(root.as_deref()));
+            let saved_fp = snap
+                .find_upstream(effective_scope, &payload.name)
+                .map(|(d, saved_root)| d.catalog_fingerprint(saved_root));
+            let inline_fp = inline_def.catalog_fingerprint(effective_root);
+            let matches_saved = saved_fp.as_deref() == Some(inline_fp.as_str());
+            let effective_scope_owned = effective_scope.to_string();
+            let effective_root_owned = effective_root.map(String::from);
+            (
+                inline_def,
+                effective_scope_owned,
+                pid,
+                effective_root_owned,
+                matches_saved,
+            )
+        } else {
+            let loaded = load_scoped_upstream(&snap, scope, &payload.name)?;
+            (
+                loaded.def,
+                loaded.runtime_scope,
+                loaded.project_id,
+                loaded.project_root,
+                true,
+            )
+        };
+
+    let result = match state
+        .upstream_pool
+        .probe_connection(
+            &payload.name,
+            &rt_scope,
+            &def,
+            proj_id.as_deref(),
+            proj_root.as_deref(),
+            ProbeOptions {
+                timeout_cap: None,
+                record_liveness,
+                persist_catalog: record_liveness,
+                cancel_token: None,
+            },
+        )
+        .await
+    {
+        ProbeExecution::Completed(res) => *res,
+        ProbeExecution::Cancelled => TestConnectionResult {
+            ok: false,
+            duration_ms: 0,
+            server_info: None,
+            instructions: None,
+            tools: vec![],
+            stderr_tail: vec![],
+            error: Some("connection test cancelled".into()),
+        },
+    };
+
+    if record_liveness {
+        let fp = def.catalog_fingerprint(proj_root.as_deref());
+        state.reset_offline_recheck_backoff(&rt_scope, &payload.name);
+        state.emit_upstream_status_changed(&rt_scope, &payload.name, def.enabled, &fp);
+    }
+
+    Ok(Json(result))
 }

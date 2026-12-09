@@ -156,6 +156,7 @@ describe('UpstreamEndpointRuntimeBar flat layout', () => {
       revision: 'rev-1',
       status: 'standby',
       health: 'ready',
+      projectScope: { mode: 'all', projects: [] },
       definition: {
         transport: 'http',
         url: 'http://127.0.0.1:8080/mcp',

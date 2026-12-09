@@ -2,15 +2,47 @@ import { clearFlightSlotText, hasFlightSlot, setFlightSlotText } from '@/lib/fli
 import { formatDuration, formatDurationExactMs } from '@/lib/format';
 import { translate } from '@/lib/locale-store';
 import { hexToRgb, isHexColor, rgbToHex, withHexAlpha } from '@/lib/palette';
-export interface Point {
-  x: number;
-  y: number;
-}
-export interface HubGeometry {
-  cx: number;
-  cy: number;
-  r: number;
-}
+import {
+  buildLinkControlPoints,
+  buildLinkCurve,
+  type CometTailGeometry,
+  type CubicBezierCurve,
+  clampNum,
+  computeCometTailGeometry,
+  drawTopologyComet,
+  getLinkControlPoints,
+  type HubGeometry,
+  IDLE_DASHED_WIRE_WIDTH,
+  IDLE_WIRE_WIDTH,
+  type Point,
+  polyAt,
+  polyLen,
+  SILENT_DASH_PATTERN,
+  sampleCubic,
+  strokeTopologyWire,
+  wireEdgeKey,
+} from '@/lib/route-geometry';
+
+export {
+  buildLinkControlPoints,
+  buildLinkCurve,
+  type CometTailGeometry,
+  type CubicBezierCurve,
+  clampNum,
+  computeCometTailGeometry,
+  drawTopologyComet,
+  getLinkControlPoints,
+  type HubGeometry,
+  IDLE_DASHED_WIRE_WIDTH,
+  IDLE_WIRE_WIDTH,
+  type Point,
+  polyAt,
+  polyLen,
+  SILENT_DASH_PATTERN,
+  sampleCubic,
+  strokeTopologyWire,
+  wireEdgeKey,
+};
 
 export interface HubWaveSpec {
   // Current ripple radius
@@ -34,15 +66,12 @@ export interface HubRippleSnapshot {
 
 export const HUB_RIPPLE_WINDOW_SEC = 0.32;
 export const HUB_RIPPLE_MAX_EXPAND = 22;
-export const SILENT_DASH_PATTERN: readonly [number, number] = [4, 5];
 export const TOPOLOGY_CANVAS_BG_LIGHT = '#F8F9FA';
 export const TOPOLOGY_CANVAS_BG_DARK = '#171920';
 export const HIGHLIGHT_WIRE_BLEND_LIGHT = 0.8;
 export const HIGHLIGHT_WIRE_BLEND_DARK = 0.85;
 export const HIGHLIGHT_WIRE_WIDTH = 1.5;
 export const MUTED_HIGHLIGHT_WIRE_WIDTH = 1.25;
-export const IDLE_WIRE_WIDTH = 1.05;
-export const IDLE_DASHED_WIRE_WIDTH = 1;
 export const TOPOLOGY_NODE_GAP_MAX_PX = 12;
 export const TOPOLOGY_NODE_GAP_MIN_PX = 6;
 
@@ -153,17 +182,6 @@ export function resolveTopologyWireStyle(params: {
     width: dashed ? IDLE_DASHED_WIRE_WIDTH : IDLE_WIRE_WIDTH,
     dashed,
   };
-}
-
-/**
- * Clamp a numeric value within a closed interval
- * @param value Input value
- * @param min Lower bound
- * @param max Upper bound
- * @returns Clamped value
- */
-export function clampNum(value: number, min: number, max: number): number {
-  return Math.min(Math.max(value, min), max);
 }
 
 /**
@@ -421,218 +439,6 @@ export function drawConcentricRings(
     ctx.arc(cx, cy, radius, 0, Math.PI * 2);
     ctx.stroke();
   }
-  ctx.restore();
-}
-
-/**
- * Sample a cubic Bezier curve into discrete points
- * @param p0 Start point
- * @param p1 Control point 1
- * @param p2 Control point 2
- * @param p3 End point
- * @param steps Sampling segment count
- * @returns Discrete point array
- */
-export function sampleCubic(p0: Point, p1: Point, p2: Point, p3: Point, steps = 44): Point[] {
-  const pts: Point[] = [];
-  for (let i = 0; i <= steps; i += 1) {
-    const t = i / steps;
-    const mt = 1 - t;
-    pts.push({
-      x: mt * mt * mt * p0.x + 3 * mt * mt * t * p1.x + 3 * mt * t * t * p2.x + t * t * t * p3.x,
-      y: mt * mt * mt * p0.y + 3 * mt * mt * t * p1.y + 3 * mt * t * t * p2.y + t * t * t * p3.y,
-    });
-  }
-  return pts;
-}
-
-/**
- * Build discrete points for a symmetric horizontal-tangent S-curve
- * @param x0 Start X coordinate
- * @param y0 Start Y coordinate
- * @param x1 End X coordinate
- * @param y1 End Y coordinate
- * @param curvature Horizontal handle ratio, defaulting to 0.5 for symmetry
- * @returns Sampled curve points
- */
-export function buildLinkCurve(
-  x0: number,
-  y0: number,
-  x1: number,
-  y1: number,
-  curvature = 0.5,
-): Point[] {
-  const dx = (x1 - x0) * curvature;
-  return sampleCubic(
-    { x: x0, y: y0 },
-    { x: x0 + dx, y: y0 },
-    { x: x1 - dx, y: y1 },
-    { x: x1, y: y1 },
-  );
-}
-
-/**
- * Compute total arc length of a polyline
- * @param pts Polyline points
- * @returns Total length in pixels
- */
-export function polyLen(pts: Point[]): number {
-  let total = 0;
-  for (let i = 1; i < pts.length; i += 1) {
-    total += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
-  }
-  return total;
-}
-
-/**
- * Sample coordinates on a polyline at a target arc-length distance
- * @param pts Polyline points
- * @param dist Target arc-length distance
- * @returns Interpolated point coordinates
- */
-export function polyAt(pts: Point[], dist: number): Point {
-  let acc = 0;
-  for (let i = 1; i < pts.length; i += 1) {
-    const seg = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
-    if (acc + seg >= dist || i === pts.length - 1) {
-      const t = seg === 0 ? 0 : clampNum((dist - acc) / seg, 0, 1);
-      return {
-        x: pts[i - 1].x + (pts[i].x - pts[i - 1].x) * t,
-        y: pts[i - 1].y + (pts[i].y - pts[i - 1].y) * t,
-      };
-    }
-    acc += seg;
-  }
-  return pts[pts.length - 1];
-}
-
-/**
- * Stroke a resting or highlighted topology edge in a single uniform pass
- * @param ctx 2D canvas rendering context
- * @param pts Curve points
- * @param options Line style and opacity options
- */
-export function strokeTopologyWire(
-  ctx: CanvasRenderingContext2D,
-  pts: Point[] | null,
-  options: {
-    color: string;
-    width?: number;
-    dashed?: boolean;
-    alpha?: number;
-  },
-): void {
-  if (!pts || pts.length < 2) return;
-  const width = options.width ?? IDLE_WIRE_WIDTH;
-  const alpha = options.alpha ?? 1;
-
-  ctx.save();
-  ctx.beginPath();
-  if (options.dashed) {
-    ctx.setLineDash([...SILENT_DASH_PATTERN]);
-  }
-  pts.forEach((p, idx) => {
-    if (idx === 0) ctx.moveTo(p.x, p.y);
-    else ctx.lineTo(p.x, p.y);
-  });
-  ctx.strokeStyle = options.color;
-  ctx.lineWidth = width;
-  ctx.globalAlpha = alpha;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  ctx.stroke();
-  ctx.restore();
-}
-
-export interface CometTailGeometry {
-  // Comet head arc-length position
-  headDist: number;
-  // Comet tail start arc-length position
-  startDist: number;
-  // Effective trail length
-  tailLen: number;
-}
-
-/**
- * Compute head and tail arc-length interval for a curve comet
- * @param total Total curve arc length
- * @param progress Travel progress in [0, 1]
- * @param slim Whether to use a compact trail
- * @returns Head and tail arc-length parameters
- */
-export function computeCometTailGeometry(
-  total: number,
-  progress: number,
-  slim = false,
-): CometTailGeometry {
-  if (total <= 0) {
-    return { headDist: 0, startDist: 0, tailLen: 0 };
-  }
-  const headDist = total * clampNum(progress, 0, 1);
-  const maxTail = Math.min(slim ? 54 : 62, total * (slim ? 0.34 : 0.36));
-  const startDist = Math.max(0, headDist - maxTail);
-  return {
-    headDist,
-    startDist,
-    tailLen: headDist - startDist,
-  };
-}
-
-/**
- * Draw a gradient-tailed comet with a bright core head along a curve
- * @param ctx 2D canvas rendering context
- * @param pts Curve points
- * @param progress Travel progress in [0, 1]
- * @param color Comet hex accent color
- * @param reverse Whether to travel in reverse along the curve
- * @param slim Whether to use a compact trail
- */
-export function drawTopologyComet(
-  ctx: CanvasRenderingContext2D,
-  pts: Point[] | null,
-  progress: number,
-  color: string,
-  reverse = false,
-  slim = false,
-): void {
-  if (!pts || pts.length < 2) return;
-  const path = reverse ? [...pts].reverse() : pts;
-  const total = polyLen(path);
-  if (total <= 0) return;
-
-  const { headDist: headD, startDist: startD } = computeCometTailGeometry(total, progress, slim);
-  const segs = 18;
-
-  ctx.save();
-  ctx.lineCap = 'round';
-  for (let i = 0; i < segs; i += 1) {
-    const d0 = startD + ((headD - startD) * i) / segs;
-    const d1 = startD + ((headD - startD) * (i + 1)) / segs;
-    const a = polyAt(path, d0);
-    const b = polyAt(path, d1);
-    const k = (i + 1) / segs;
-
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-    ctx.strokeStyle = color;
-    ctx.globalAlpha = k * k * 0.9;
-    ctx.lineWidth = (slim ? 1.2 : 1.35) + k * (slim ? 1.9 : 2.25);
-    ctx.stroke();
-  }
-
-  const head = polyAt(path, headD);
-  ctx.beginPath();
-  ctx.arc(head.x, head.y, slim ? 4.0 : 4.5, 0, Math.PI * 2);
-  ctx.fillStyle = color;
-  ctx.globalAlpha = 0.28;
-  ctx.fill();
-
-  ctx.beginPath();
-  ctx.arc(head.x, head.y, slim ? 2.0 : 2.2, 0, Math.PI * 2);
-  ctx.fillStyle = '#ffffff';
-  ctx.globalAlpha = 0.96;
-  ctx.fill();
   ctx.restore();
 }
 
@@ -897,26 +703,160 @@ export interface RenderTopologyFlightsParams<T extends FlightJobBase> {
   resolveBinding: (job: T) => FlightNodeBinding;
 }
 
-/** Render the shared 7-beat beam state machine, node feedback, and hub badge across both canvases */
-export function renderTopologyFlights<T extends FlightJobBase>(
+interface PreparedFlightEntry<T extends FlightJobBase> {
+  job: T;
+  beat: Exclude<FlightBeatEvaluation, { kind: 'expired' }>;
+  binding: FlightNodeBinding;
+  cCol: string;
+  sCol: string;
+  cWireCol: string;
+  sWireCol: string;
+  hasActivePath: boolean;
+}
+
+export interface PreparedTopologyFlights<T extends FlightJobBase> {
+  params: RenderTopologyFlightsParams<T>;
+  entries: PreparedFlightEntry<T>[];
+  activeWires: Map<string, { pts: Point[]; color: string }>;
+  activeEdgeKeys: { has(key: string): boolean };
+  hasActiveFlights: boolean;
+}
+
+/**
+ * Prune expired flights, evaluate active beats once, and deduplicate active wire strokes
+ * @param params Flight rendering parameters
+ * @returns Prepared frame state exposing activeEdgeKeys so base wire passes skip active edges
+ */
+export function prepareTopologyFlights<T extends FlightJobBase>(
   params: RenderTopologyFlightsParams<T>,
-): { showTag: boolean; tagText: string; tagColor: string } {
+): PreparedTopologyFlights<T> {
   const {
-    ctx,
     now,
     jobs,
-    hub,
-    hubCircle,
-    hubTag,
     footLog,
     baseFootText,
     baseFootTitle,
     isDark,
     errColor,
     reducedMotion,
-    defaultTagColor = '',
     resolveBinding,
   } = params;
+
+  // Clean up finished or disconnected tasks in reverse order and restore node text
+  const activeEntries: Array<{
+    job: T;
+    beat: Exclude<FlightBeatEvaluation, { kind: 'expired' }>;
+    binding: FlightNodeBinding;
+  }> = [];
+  let removedPreviewOrDisconnected = false;
+  let removedAny = false;
+
+  const restoreStatSlot = (
+    el: HTMLElement | undefined,
+    baseText: string | undefined,
+    baseTitle: string | undefined,
+    force: boolean,
+  ) => {
+    if ((force || hasFlightSlot(el)) && el && baseText !== undefined) {
+      clearFlightSlotText(el, baseText);
+      el.title = baseTitle ?? '';
+    }
+  };
+
+  for (let i = jobs.length - 1; i >= 0; i -= 1) {
+    const job = jobs[i];
+    const binding = resolveBinding(job);
+    const beat = evaluateFlightBeat(job, now, reducedMotion);
+    if (binding.disconnected || beat.kind === 'expired') {
+      removedAny = true;
+      if (binding.serverChip) {
+        Object.assign(binding.serverChip.style, {
+          backgroundColor: '',
+          borderColor: '',
+          color: '',
+        });
+        clearFlightSlotText(binding.serverChip, binding.baseChipText);
+      }
+      const forceRestore = Boolean(job.preview || binding.disconnected);
+      restoreStatSlot(
+        binding.serverStat,
+        binding.baseStatText,
+        binding.baseStatTitle,
+        forceRestore,
+      );
+      restoreStatSlot(
+        binding.clientStat,
+        binding.baseClientStatText,
+        binding.baseClientStatTitle,
+        forceRestore,
+      );
+      if (forceRestore) removedPreviewOrDisconnected = true;
+      jobs.splice(i, 1);
+      continue;
+    }
+    activeEntries.push({ job, beat, binding });
+  }
+
+  if (
+    activeEntries.length === 0 &&
+    (removedPreviewOrDisconnected || (removedAny && hasFlightSlot(footLog))) &&
+    footLog &&
+    baseFootText !== undefined
+  ) {
+    clearFlightSlotText(footLog, baseFootText);
+    footLog.title = baseFootTitle ?? '';
+  }
+
+  activeEntries.reverse();
+
+  const entries: PreparedFlightEntry<T>[] = activeEntries.map(({ job, beat, binding }) => {
+    const cCol = job.blocked ? errColor : job.clientColorHex;
+    const sCol = job.blocked || (job.finished && !job.ok) ? errColor : binding.serverColorHex;
+    const cWireCol = resolveSoftHighlightColor(cCol, isDark);
+    const sWireCol = resolveSoftHighlightColor(sCol, isDark);
+    const hasActivePath = beat.kind !== 'ripple-tail';
+    return { job, beat, binding, cCol, sCol, cWireCol, sWireCol, hasActivePath };
+  });
+
+  // Deduplicate active wire strokes per edge (last-writer-wins) so concurrent flights never overdraw
+  const activeWires = new Map<string, { pts: Point[]; color: string }>();
+  for (const entry of entries) {
+    if (!entry.hasActivePath) continue;
+    const { job, binding, cWireCol, sWireCol } = entry;
+    const inKey = wireEdgeKey(binding.inPts);
+    if (binding.inPts && inKey) {
+      activeWires.set(inKey, { pts: binding.inPts, color: cWireCol });
+    }
+    const outKey = !job.blocked ? wireEdgeKey(binding.outPts) : null;
+    if (binding.outPts && outKey) {
+      activeWires.set(outKey, { pts: binding.outPts, color: sWireCol });
+    }
+  }
+
+  return {
+    params,
+    entries,
+    activeWires,
+    activeEdgeKeys: activeWires,
+    hasActiveFlights: entries.length > 0,
+  };
+}
+
+/** Paint deduplicated active flight wires, node glow, comets, ripples, and hub badge */
+export function paintTopologyFlights<T extends FlightJobBase>(
+  prepared: PreparedTopologyFlights<T>,
+): { showTag: boolean; tagText: string; tagColor: string } {
+  const {
+    ctx,
+    hub,
+    hubCircle,
+    hubTag,
+    footLog,
+    isDark,
+    errColor,
+    defaultTagColor = '',
+  } = prepared.params;
+  const { entries: preparedEntries, activeWires } = prepared;
 
   const glowClientNode = (
     card: HTMLElement | undefined,
@@ -950,85 +890,23 @@ export function renderTopologyFlights<T extends FlightJobBase>(
     }
   };
 
-  // Clean up finished or disconnected tasks in reverse order and restore node text
-  const activeEntries: Array<{
-    job: T;
-    beat: Exclude<FlightBeatEvaluation, { kind: 'expired' }>;
-    binding: FlightNodeBinding;
-  }> = [];
-  let removedPreviewOrDisconnected = false;
-  let removedAny = false;
-
-  for (let i = jobs.length - 1; i >= 0; i -= 1) {
-    const job = jobs[i];
-    const binding = resolveBinding(job);
-    const beat = evaluateFlightBeat(job, now, reducedMotion);
-    if (binding.disconnected || beat.kind === 'expired') {
-      removedAny = true;
-      if (binding.serverChip) {
-        binding.serverChip.style.backgroundColor = '';
-        binding.serverChip.style.borderColor = '';
-        binding.serverChip.style.color = '';
-        clearFlightSlotText(binding.serverChip, binding.baseChipText);
-      }
-      if (job.preview || binding.disconnected || hasFlightSlot(binding.serverStat)) {
-        if (binding.serverStat && binding.baseStatText !== undefined) {
-          clearFlightSlotText(binding.serverStat, binding.baseStatText);
-          binding.serverStat.title = binding.baseStatTitle ?? '';
-        }
-      }
-      if (job.preview || binding.disconnected || hasFlightSlot(binding.clientStat)) {
-        if (binding.clientStat && binding.baseClientStatText !== undefined) {
-          clearFlightSlotText(binding.clientStat, binding.baseClientStatText);
-          binding.clientStat.title = binding.baseClientStatTitle ?? '';
-        }
-      }
-      if (job.preview || binding.disconnected) removedPreviewOrDisconnected = true;
-      jobs.splice(i, 1);
-      continue;
-    }
-    activeEntries.push({ job, beat, binding });
+  // Stroke each active edge at most once per frame before comets
+  for (const wire of activeWires.values()) {
+    strokeTopologyWire(ctx, wire.pts, {
+      color: wire.color,
+      alpha: 1,
+      width: HIGHLIGHT_WIRE_WIDTH,
+    });
   }
 
-  if (
-    activeEntries.length === 0 &&
-    (removedPreviewOrDisconnected || (removedAny && hasFlightSlot(footLog))) &&
-    footLog &&
-    baseFootText !== undefined
-  ) {
-    clearFlightSlotText(footLog, baseFootText);
-    footLog.title = baseFootTitle ?? '';
-  }
-
-  activeEntries.reverse();
-
-  const preparedEntries = activeEntries.map(({ job, beat, binding }) => {
-    const cCol = job.blocked ? errColor : job.clientColorHex;
-    const sCol = job.blocked || (job.finished && !job.ok) ? errColor : binding.serverColorHex;
-    const cWireCol = resolveSoftHighlightColor(cCol, isDark);
-    const sWireCol = resolveSoftHighlightColor(sCol, isDark);
-    const hasActivePath = beat.kind !== 'ripple-tail';
-    return { job, beat, binding, cCol, sCol, cWireCol, sWireCol, hasActivePath };
-  });
-
-  // Draw end-to-end highlighted edges and port feedback for all active calls
+  // Apply card/port glow feedback for all active calls
   for (const entry of preparedEntries) {
     if (!entry.hasActivePath) continue;
     const { job, binding, sCol, cWireCol, sWireCol } = entry;
     if (binding.inPts) {
-      strokeTopologyWire(ctx, binding.inPts, {
-        color: cWireCol,
-        alpha: 1,
-        width: HIGHLIGHT_WIRE_WIDTH,
-      });
       glowClientNode(binding.clientCard, binding.clientPort, cWireCol);
     }
     if (!job.blocked && binding.outPts) {
-      strokeTopologyWire(ctx, binding.outPts, {
-        color: sWireCol,
-        alpha: 1,
-        width: HIGHLIGHT_WIRE_WIDTH,
-      });
       glowServerNode(binding.serverCard, binding.serverPort, sCol, sWireCol);
       binding.highlightGroupWrap?.(sCol);
     }
@@ -1207,4 +1085,11 @@ export function renderTopologyFlights<T extends FlightJobBase>(
   }
 
   return { showTag, tagText, tagColor };
+}
+
+/** Render the shared 7-beat beam state machine, node feedback, and hub badge across both canvases */
+export function renderTopologyFlights<T extends FlightJobBase>(
+  params: RenderTopologyFlightsParams<T>,
+): { showTag: boolean; tagText: string; tagColor: string } {
+  return paintTopologyFlights(prepareTopologyFlights(params));
 }

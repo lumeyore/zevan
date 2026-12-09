@@ -9,7 +9,7 @@ import {
   WarningCircle,
 } from '@phosphor-icons/react';
 import type React from 'react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { type ButtonState, StatefulButton } from '@/components/motion/button/stateful';
 import { SettingsAppearanceCard } from '@/components/settings-appearance-card';
@@ -152,6 +152,9 @@ export function SettingsPage({
   const [freezeSessionToolsDraft, setFreezeSessionToolsDraft] = useState(
     () => data?.config.freezeSessionTools ?? false,
   );
+  const [onDemandToolDiscoveryDraft, setOnDemandToolDiscoveryDraft] = useState(
+    () => data?.config.onDemandToolDiscovery ?? true,
+  );
   const [syncingTools, setSyncingTools] = useState(false);
   const cacheProtection = useCacheProtectionState();
   const [runtimeErrors, setRuntimeErrors] = useState<RuntimeFieldErrors>(EMPTY_RUNTIME_ERRORS);
@@ -192,6 +195,7 @@ export function SettingsPage({
     retentionDays: retentionDaysDraft,
     recordPayloads: recordPayloadsDraft,
     freezeSessionTools: freezeSessionToolsDraft,
+    onDemandToolDiscovery: onDemandToolDiscoveryDraft,
   };
   const runtimeDraftsRef = useRef(runtimeDrafts);
   runtimeDraftsRef.current = runtimeDrafts;
@@ -211,6 +215,7 @@ export function SettingsPage({
     setRetentionDaysDraft(String(nextCfg.callLogRetentionDays));
     setRecordPayloadsDraft(nextCfg.recordCallPayloads);
     setFreezeSessionToolsDraft(nextCfg.freezeSessionTools);
+    setOnDemandToolDiscoveryDraft(nextCfg.onDemandToolDiscovery ?? true);
     setRuntimeErrors(EMPTY_RUNTIME_ERRORS);
   }, []);
 
@@ -311,21 +316,7 @@ export function SettingsPage({
     };
   }, [inTauri, data, autoCheckConfigured]);
 
-  const dirtyFieldCount = useMemo(
-    () =>
-      cfg
-        ? countDirtyRuntimeFields(
-            {
-              listen: listenDraft,
-              retentionDays: retentionDaysDraft,
-              recordPayloads: recordPayloadsDraft,
-              freezeSessionTools: freezeSessionToolsDraft,
-            },
-            cfg,
-          )
-        : 0,
-    [cfg, listenDraft, retentionDaysDraft, recordPayloadsDraft, freezeSessionToolsDraft],
-  );
+  const dirtyFieldCount = cfg ? countDirtyRuntimeFields(runtimeDrafts, cfg) : 0;
 
   useEffect(() => {
     onDirtyChange?.(dirtyFieldCount);
@@ -572,6 +563,7 @@ export function SettingsPage({
         callLogRetentionDays: retentionDaysVal,
         recordCallPayloads: recordPayloadsDraft,
         freezeSessionTools: freezeSessionToolsDraft,
+        onDemandToolDiscovery: onDemandToolDiscoveryDraft,
       }));
       if (!mountedRef.current || !res) return;
       setSaveState('success');
@@ -795,6 +787,7 @@ export function SettingsPage({
         onTextChange={handleRuntimeTextChange}
         onRecordPayloadsChange={setRecordPayloadsDraft}
         onFreezeSessionToolsChange={setFreezeSessionToolsDraft}
+        onOnDemandToolDiscoveryChange={setOnDemandToolDiscoveryDraft}
         onSyncTools={() => void handleSyncSessionTools()}
       />
 

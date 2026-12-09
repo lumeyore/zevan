@@ -3,4 +3,4 @@
 /**
  * Summary item in the projects list.
  */
-export type ProjectSummary = { id: string, name: string, rawName: string, root: string, rootExists: boolean, description?: string | null, note?: string | null, color?: string | null, revision: string, upstreamCount: number, projectUpstreamCount: number, onlineSessions: number, entryUrl: string, };
+export type ProjectSummary = { id: string, name: string, rawName: string, root: string, rootExists: boolean, description?: string | null, note?: string | null, color?: string | null, revision: string, upstreamCount: number, projectUpstreamCount: number, serviceNames: Array<string>, onlineSessions: number, entryUrl: string, };

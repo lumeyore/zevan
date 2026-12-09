@@ -23,6 +23,7 @@ export interface RuntimeDraftValues {
   retentionDays: string;
   recordPayloads: boolean;
   freezeSessionTools: boolean;
+  onDemandToolDiscovery: boolean;
 }
 
 /** Render shared settings card container with hairline row dividers */
@@ -88,6 +89,7 @@ export interface SettingsRuntimeCardProps {
   onTextChange: (key: RuntimeFieldKey, value: string) => void;
   onRecordPayloadsChange: (checked: boolean) => void;
   onFreezeSessionToolsChange: (checked: boolean) => void;
+  onOnDemandToolDiscoveryChange: (checked: boolean) => void;
   onSyncTools: () => void;
 }
 
@@ -102,6 +104,7 @@ export function SettingsRuntimeCard({
   onTextChange,
   onRecordPayloadsChange,
   onFreezeSessionToolsChange,
+  onOnDemandToolDiscoveryChange,
   onSyncTools,
 }: SettingsRuntimeCardProps) {
   const { t } = useI18n();
@@ -226,6 +229,24 @@ export function SettingsRuntimeCard({
             ariaLabel={t('terms.prefixCacheProtection')}
           />
         </div>
+      </div>
+
+      <div className={SETTINGS_ROW_CLS}>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className={SETTINGS_ROW_LABEL_CLS}>
+            {t('settings.basic.onDemandToolDiscovery')}
+          </span>
+          <InfoTooltip
+            ariaLabel={t('settings.basic.onDemandToolDiscoveryTooltipAria')}
+            side="top"
+            content={t('settings.basic.onDemandToolDiscoveryTooltip')}
+          />
+        </div>
+        <DesktopSwitch
+          checked={drafts.onDemandToolDiscovery}
+          onCheckedChange={onOnDemandToolDiscoveryChange}
+          ariaLabel={t('settings.basic.onDemandToolDiscovery')}
+        />
       </div>
     </SettingsCard>
   );

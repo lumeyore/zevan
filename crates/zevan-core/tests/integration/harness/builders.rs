@@ -2,7 +2,6 @@
 
 use std::{collections::BTreeMap, path::Path};
 
-use indexmap::IndexMap;
 use serde_json::Value;
 use zevan_core::{
     CallStatus, EntryToken, ManagedRuntimeKind, ManagedUpstreamConfig, NewCallRecord,
@@ -121,16 +120,17 @@ pub(crate) fn managed_node_http_upstream(
     }
 }
 
+/// Attaches a `selected` project scope binding to an upstream fixture.
+pub(crate) fn with_selected(mut def: UpstreamDef, projects: &[&str]) -> UpstreamDef {
+    def.project_scope = zevan_core::ProjectScope::selected(projects.iter().copied());
+    def
+}
+
 /// Builds a project manifest fixture.
-pub(crate) fn project_manifest(
-    name: &str,
-    root: &Path,
-    upstreams: IndexMap<String, UpstreamDef>,
-) -> ProjectManifest {
+pub(crate) fn project_manifest(name: &str, root: &Path) -> ProjectManifest {
     ProjectManifest {
         name: name.into(),
         root: path_posix(root),
-        upstreams,
         ..Default::default()
     }
 }

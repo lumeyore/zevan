@@ -193,8 +193,18 @@ describe('calls-page query builders, redaction segments and replay resolution', 
   it('guards replay and upstream jump for builtin, deleted, disabled and global-fallback services', () => {
     const upstreams = [
       makeUpstream({ scope: 'global', name: 'github-mcp', enabled: true }),
-      makeUpstream({ scope: 'acme-api', name: 'postgres-dev', enabled: true }),
-      makeUpstream({ scope: 'acme-api', name: 'legacy-mcp', enabled: false }),
+      makeUpstream({
+        scope: 'global',
+        name: 'postgres-dev',
+        enabled: true,
+        projectScope: { mode: 'selected', projects: ['acme-api'] },
+      }),
+      makeUpstream({
+        scope: 'global',
+        name: 'legacy-mcp',
+        enabled: false,
+        projectScope: { mode: 'selected', projects: ['acme-api'] },
+      }),
     ];
 
     const builtin = resolveCallUpstreamTarget(
@@ -214,6 +224,13 @@ describe('calls-page query builders, redaction segments and replay resolution', 
       canReplay: true,
       canOpenUpstream: true,
       scope: 'global',
+    });
+    expect(
+      resolveCallUpstreamTarget({ project: 'acme-api', upstream: 'postgres-dev' }, upstreams),
+    ).toEqual({
+      canReplay: true,
+      canOpenUpstream: true,
+      scope: 'acme-api',
     });
 
     const disabledTarget = resolveCallUpstreamTarget(
@@ -273,109 +290,83 @@ describe('calls-page query builders, redaction segments and replay resolution', 
   });
 
   it('allows arrow navigation inside narrow-screen inspector drawer while blocking other dialogs', () => {
-    interface MockElement {
+    interface MockEl {
       tagName: string;
       isContentEditable: boolean;
       role?: string;
       attrs: Set<string>;
-      parentElement: MockElement | null;
-      children: MockElement[];
+      parentElement: MockEl | null;
+      children: MockEl[];
       hasAttribute: (name: string) => boolean;
-      closest: (selector: string) => MockElement | null;
-      querySelector: (selector: string) => MockElement | null;
+      closest: (selector: string) => MockEl | null;
+      querySelector: (selector: string) => MockEl | null;
     }
 
-    const matchesToken = (node: MockElement, token: string): boolean => {
-      if (token === '[role="dialog"]') return node.role === 'dialog';
-      if (token === '[role="alertdialog"]') return node.role === 'alertdialog';
-      if (token === '[role="listbox"]') return node.role === 'listbox';
-      if (token === '[data-calls-inspector-drawer]') {
-        return node.attrs.has('data-calls-inspector-drawer');
-      }
-      return false;
-    };
+    const matchTok = (n: MockEl, tok: string) =>
+      tok === '[role="dialog"]'
+        ? n.role === 'dialog'
+        : tok === '[role="alertdialog"]'
+          ? n.role === 'alertdialog'
+          : tok === '[role="listbox"]'
+            ? n.role === 'listbox'
+            : tok === '[data-calls-inspector-drawer]' && n.attrs.has('data-calls-inspector-drawer');
 
-    const createMockElement = (
-      opts: {
-        tagName?: string;
-        isContentEditable?: boolean;
-        role?: string;
-        attrs?: string[];
-        parent?: MockElement | null;
-      } = {},
-    ): MockElement => {
-      const el: MockElement = {
+    const mkEl = (
+      opts: { tagName?: string; role?: string; attrs?: string[]; parent?: MockEl | null } = {},
+    ): MockEl => {
+      const el: MockEl = {
         tagName: (opts.tagName ?? 'DIV').toUpperCase(),
-        isContentEditable: Boolean(opts.isContentEditable),
+        isContentEditable: false,
         role: opts.role,
         attrs: new Set(opts.attrs ?? []),
         parentElement: opts.parent ?? null,
         children: [],
-        hasAttribute(name: string): boolean {
-          return el.attrs.has(name);
-        },
-        closest(selector: string): MockElement | null {
-          const tokens = selector.split(',').map((s) => s.trim());
-          let cur: MockElement | null = el;
-          while (cur) {
-            if (tokens.some((token) => matchesToken(cur as MockElement, token))) {
-              return cur;
-            }
-            cur = cur.parentElement;
+        hasAttribute: (name) => el.attrs.has(name),
+        closest(selector) {
+          const toks = selector.split(',').map((s) => s.trim());
+          for (let cur: MockEl | null = el; cur; cur = cur.parentElement) {
+            if (toks.some((t) => matchTok(cur, t))) return cur;
           }
           return null;
         },
-        querySelector(selector: string): MockElement | null {
-          const tokens = selector.split(',').map((s) => s.trim());
-          const visit = (node: MockElement): MockElement | null => {
-            for (const child of node.children) {
-              if (tokens.some((token) => matchesToken(child, token))) {
-                return child;
-              }
-              const nested = visit(child);
-              if (nested) return nested;
+        querySelector(selector) {
+          const toks = selector.split(',').map((s) => s.trim());
+          const visit = (n: MockEl): MockEl | null => {
+            for (const c of n.children) {
+              if (toks.some((t) => matchTok(c, t))) return c;
+              const hit = visit(c);
+              if (hit) return hit;
             }
             return null;
           };
           return visit(el);
         },
       };
-      if (opts.parent) {
-        opts.parent.children.push(el);
-      }
+      opts.parent?.children.push(el);
       return el;
     };
 
-    const body = createMockElement({ tagName: 'BODY' });
-    const listRowButton = createMockElement({ tagName: 'BUTTON', parent: body });
+    const body = mkEl({ tagName: 'BODY' });
+    const listRowButton = mkEl({ tagName: 'BUTTON', parent: body });
 
     // Narrow AppDrawer mounts role="dialog" on outer wrapper and data-calls-inspector-drawer on inner container
-    const drawerDialog = createMockElement({ role: 'dialog', parent: body });
-    const inspectorContainer = createMockElement({
+    const drawerDialog = mkEl({ role: 'dialog', parent: body });
+    const inspectorContainer = mkEl({
       attrs: ['data-calls-inspector-drawer'],
       parent: drawerDialog,
     });
-    const drawerCloseButton = createMockElement({ tagName: 'BUTTON', parent: inspectorContainer });
-    const drawerReplayTextarea = createMockElement({
-      tagName: 'TEXTAREA',
-      parent: inspectorContainer,
-    });
-    const nestedDialogInDrawer = createMockElement({
-      role: 'dialog',
-      parent: inspectorContainer,
-    });
-    const nestedDialogButton = createMockElement({
-      tagName: 'BUTTON',
-      parent: nestedDialogInDrawer,
-    });
+    const drawerCloseButton = mkEl({ tagName: 'BUTTON', parent: inspectorContainer });
+    const drawerReplayTextarea = mkEl({ tagName: 'TEXTAREA', parent: inspectorContainer });
+    const nestedDialogInDrawer = mkEl({ role: 'dialog', parent: inspectorContainer });
+    const nestedDialogButton = mkEl({ tagName: 'BUTTON', parent: nestedDialogInDrawer });
 
     // Standard confirmation dialogs, command palette, and alert dialogs
-    const confirmDialog = createMockElement({ role: 'dialog', parent: body });
-    const confirmDialogButton = createMockElement({ tagName: 'BUTTON', parent: confirmDialog });
-    const alertDialog = createMockElement({ role: 'alertdialog', parent: body });
-    const alertDialogButton = createMockElement({ tagName: 'BUTTON', parent: alertDialog });
-    const listbox = createMockElement({ role: 'listbox', parent: body });
-    const listboxOption = createMockElement({ tagName: 'DIV', parent: listbox });
+    const confirmDialog = mkEl({ role: 'dialog', parent: body });
+    const confirmDialogButton = mkEl({ tagName: 'BUTTON', parent: confirmDialog });
+    const alertDialog = mkEl({ role: 'alertdialog', parent: body });
+    const alertDialogButton = mkEl({ tagName: 'BUTTON', parent: alertDialog });
+    const listbox = mkEl({ role: 'listbox', parent: body });
+    const listboxOption = mkEl({ tagName: 'DIV', parent: listbox });
 
     // Allow arrow-key log switching when focus is on a button inside the narrow drawer or on the drawer itself
     expect(shouldBlockCallListArrowNavigation(drawerCloseButton as unknown as HTMLElement)).toBe(
@@ -542,6 +533,7 @@ describe('CallsPage handleEnterReplay annotations sequence guard', () => {
         estimatedTokens: 0,
         originalEstimatedTokens: 0,
         failure: null,
+        projectScope: { mode: 'all', projects: [] },
         definition: { transport: 'http', url: 'https://mcp.example.com/mcp' },
         redactedDefinition: { transport: 'http', url: 'https://mcp.example.com/mcp' },
         catalogFetchedAt: null,

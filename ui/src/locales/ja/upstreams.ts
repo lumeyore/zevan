@@ -56,6 +56,8 @@ export const jaUpstreams: UpstreamsMessages = {
   'upstreams.runtime.idleSecs': '約 {secs}s 後にスリープ',
   'upstreams.runtime.sessionTail': 'セッション ···{tail}',
   'upstreams.runtime.sharedInstance': '共有インスタンス',
+  'upstreams.runtime.unboundHint': '未バインド · 自動起動せず手動テストのみ対応',
+  'upstreams.runtime.sharedAcrossProjects': '単一インスタンス共有 · {count} プロジェクトで共用',
   'upstreams.runtime.globalSharedInstance': 'グローバル共有インスタンス',
   'upstreams.runtime.projectSharedInstance': 'プロジェクト共有インスタンス',
   'upstreams.runtime.clientSessionInstance': 'クライアントセッションインスタンス',
@@ -348,4 +350,35 @@ export const jaUpstreams: UpstreamsMessages = {
   'upstreams.page.confirmDisableDesc':
     '無効化すると実行中のインスタンスが停止し、接続クライアントのツール一覧から除外されます。',
   'upstreams.page.disablingBtn': '無効化中…',
+
+  'upstreams.projectScope.label': '適用範囲',
+  'upstreams.projectScope.tooltip':
+    '未バインドはスタンバイ状態でコンテキスト消費ゼロ。グローバルは全自動ルートセッションに適用。指定プロジェクトは設定と単一インスタンスを共有します。',
+  'upstreams.projectScope.selectedProjects': '指定プロジェクト',
+  'upstreams.projectScope.selectAtLeastOne':
+    '1 件以上選択するか、「未バインド」に切り替えてください',
+  'upstreams.projectScope.noProjectsHint':
+    'プロジェクトがまだありません。先に作成するか、「未バインド」として保存してください。',
+  'upstreams.projectScope.selectedCountOne': '{count} 件選択中',
+  'upstreams.projectScope.searchPlaceholder': 'プロジェクトを検索…',
+  'upstreams.projectScope.noMatchingProjects': '一致するプロジェクトがありません',
+  'upstreams.projectScope.selectedCountOther': '{count} 件選択中',
+  'upstreams.projectScope.globalHint': '自動ルートに常駐',
+  'upstreams.projectScope.unboundHint': 'スタンバイ · ~0k',
+  'upstreams.projectScope.savedGlobal': '「{name}」をグローバルに設定しました',
+  'upstreams.projectScope.savedUnbound': '「{name}」を未バインドへ移動しました',
+  'upstreams.projectScope.savedProjects': '「{name}」の対象プロジェクトを更新しました',
+
+  'upstreams.sidebar.groupSelected': '指定プロジェクト',
+  'upstreams.sidebar.groupUnbound': '未バインド',
+  'upstreams.sidebar.unboundChip': '未バインド ({count})',
+  'upstreams.sidebar.collapseGroup': 'グループを折りたたむ',
+  'upstreams.sidebar.expandGroup': 'グループを展開',
+  'upstreams.sidebar.emptyGroup': 'サービスなし',
+  'upstreams.sidebar.footerUnbound': '未バインド {count}',
+
+  'upstreams.deleteConfirm.boundProjectsOne':
+    '現在 {count} 件のプロジェクト（{projects}）にバインドされています。削除するとこのプロジェクトから外れます。',
+  'upstreams.deleteConfirm.boundProjectsOther':
+    '現在 {count} 件のプロジェクト（{projects}）にバインドされています。削除するとすべてのプロジェクトから外れます。',
 };

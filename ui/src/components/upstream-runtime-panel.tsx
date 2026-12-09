@@ -1,11 +1,29 @@
-import { ArrowsClockwise, Eye, EyeSlash, Moon, Play, Square } from '@phosphor-icons/react';
+import {
+  ArrowsClockwise,
+  CheckCircle,
+  Eye,
+  EyeSlash,
+  Info,
+  Moon,
+  Play,
+  Square,
+  WarningCircle,
+} from '@phosphor-icons/react';
 import { useEffect, useState } from 'react';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { CopyStateIcon } from '@/components/copy-state-icon';
 import { Tooltip } from '@/components/motion/tooltip';
 import { Button } from '@/components/ui/button';
-import type { DockerManagedMode, InstanceInfo, UpstreamDetail } from '@/lib/api';
+import type {
+  DockerManagedMode,
+  InstanceInfo,
+  TestConnectionResult,
+  UpstreamDetail,
+} from '@/lib/api';
 import {
+  formatConnectionError,
+  formatDuration,
+  formatDurationExactMs,
   formatManagedRuntimeLabel,
   formatMemoryBytes,
   formatShareScope,
@@ -14,6 +32,7 @@ import {
 } from '@/lib/format';
 import { useI18n } from '@/lib/i18n';
 import { translate } from '@/lib/locale-store';
+import { resolveUpstreamProjectScope } from '@/lib/project-scope';
 import { getUpstreamStatusMeta } from '@/lib/upstream-health';
 import { cn } from '@/lib/utils';
 
@@ -78,6 +97,85 @@ export function resolveInstanceDisplay(inst: InstanceInfo): {
     return { headline: translate('upstreams.runtime.projectSharedInstance'), sessionTail: null };
   }
   return { headline: translate('upstreams.runtime.clientSessionInstance'), sessionTail };
+}
+
+export interface UpstreamConnectionBannerProps {
+  detail: UpstreamDetail;
+  testOutcome: { key: string; result: TestConnectionResult } | null;
+}
+
+/** Render inline connection test result or latest runtime failure banner */
+export function UpstreamConnectionBanner({ detail, testOutcome }: UpstreamConnectionBannerProps) {
+  const { t, plural } = useI18n();
+  const currentKey = `${detail.scope}/${detail.name}`;
+  const activeOutcome = testOutcome?.key === currentKey ? testOutcome.result : null;
+
+  if (activeOutcome?.ok) {
+    return (
+      <div className="min-w-0 max-w-full overflow-hidden rounded-[9px] border border-emerald-500/25 bg-emerald-500/8 px-3 py-2 text-[0.75rem] text-emerald-800 dark:text-emerald-200">
+        <div className="flex min-w-0 items-start gap-2">
+          <CheckCircle weight="fill" className="mt-0.5 size-4 shrink-0 text-emerald-500" />
+          <div className="min-w-0 flex-1 font-medium break-words [overflow-wrap:anywhere]">
+            {t('upstreams.page.bannerConnected')}
+            <span title={formatDurationExactMs(activeOutcome.durationMs)} className="tabular-nums">
+              {formatDuration(activeOutcome.durationMs)}
+            </span>
+            {plural(
+              activeOutcome.tools.length,
+              {
+                one: t('upstreams.page.bannerToolsOne'),
+                other: t('upstreams.page.bannerToolsOther'),
+              },
+              { count: activeOutcome.tools.length },
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const rawError =
+    activeOutcome && !activeOutcome.ok
+      ? activeOutcome.error || detail.failure?.message
+      : detail.failure?.message;
+  if (!rawError && !(activeOutcome && !activeOutcome.ok)) {
+    return null;
+  }
+
+  const failInfo = formatConnectionError(rawError);
+  const metaParts: string[] = [];
+  if (detail.failure?.ts) {
+    metaParts.push(formatTime(detail.failure.ts));
+  }
+  if (activeOutcome && !activeOutcome.ok) {
+    metaParts.push(formatDuration(activeOutcome.durationMs));
+  }
+
+  return (
+    <div className="min-w-0 max-w-full overflow-hidden rounded-[9px] border border-red-500/25 bg-red-500/8 px-3 py-2 text-[0.75rem] text-red-700 dark:text-red-300">
+      <div className="flex min-w-0 items-start gap-2">
+        <WarningCircle weight="fill" className="mt-0.5 size-4 shrink-0" />
+        <div className="min-w-0 flex-1">
+          <div
+            title={
+              activeOutcome && !activeOutcome.ok
+                ? formatDurationExactMs(activeOutcome.durationMs)
+                : undefined
+            }
+            className="font-medium tabular-nums break-words [overflow-wrap:anywhere]"
+          >
+            {failInfo.summary}
+            {metaParts.length > 0 ? ` · ${metaParts.join(' · ')}` : ''}
+          </div>
+          {failInfo.detail && (
+            <div className="mt-1 max-h-24 overflow-y-auto overflow-x-hidden pb-2 font-mono text-[0.6875rem] leading-relaxed break-all [overflow-wrap:anywhere] whitespace-pre-wrap opacity-90">
+              {failInfo.detail}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export interface UpstreamEndpointRuntimeBarProps {
@@ -159,6 +257,13 @@ export function UpstreamEndpointRuntimeBar({
       : runtimeStatusMeta.label;
   const sleepLabel = formatSleepPolicyLabel(def.sleepPolicy, def.idleSleepSec);
   const memLabel = lc?.memoryBytes != null ? formatMemoryBytes(lc.memoryBytes) : null;
+  const projectScope = resolveUpstreamProjectScope(detail);
+  const scopeRuntimeHint =
+    projectScope.mode === 'unassigned'
+      ? t('upstreams.runtime.unboundHint')
+      : projectScope.mode === 'selected' && projectScope.projects.length >= 2
+        ? t('upstreams.runtime.sharedAcrossProjects', { count: projectScope.projects.length })
+        : null;
 
   return (
     <div className="grid min-w-0 grid-cols-1 gap-x-6 gap-y-3 border-y border-border/80 py-3 @[36rem]:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
@@ -366,6 +471,16 @@ export function UpstreamEndpointRuntimeBar({
           )}
         </div>
       </div>
+
+      {scopeRuntimeHint && (
+        <div
+          data-testid="runtime-scope-hint"
+          className="col-span-full flex items-center gap-1.5 border-t border-border/60 pt-2 text-[0.6875rem] text-ink-3"
+        >
+          <Info className="size-3.5 shrink-0 text-ink-3" />
+          <span className="min-w-0 leading-snug">{scopeRuntimeHint}</span>
+        </div>
+      )}
     </div>
   );
 }

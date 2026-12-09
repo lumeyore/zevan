@@ -27,9 +27,10 @@ export const zhCNImport: ImportMessages = {
 
   'import.filter.clientTabsAria': '按来源客户端筛选',
   'import.filter.allCount': '全部 ({count})',
-  'import.filter.unhitOne': '另有 {count} 端未检出',
-  'import.filter.unhitOther': '另有 {count} 端未检出',
-  'import.filter.unhitTipAria': '未检出客户端列表',
+  'import.filter.unhitOne': '另有 {count} 端无可导入项',
+  'import.filter.unhitOther': '另有 {count} 端无可导入项',
+  'import.filter.unhitTipAria': '无可导入项的客户端列表',
+  'import.filter.unhitTip': '未配置外部 MCP，或仅接入了 Zevan：{clients}',
   'import.filter.listSep': '、',
   'import.filter.mergedDupsOne': '· 已合并 {count} 处重复',
   'import.filter.mergedDupsOther': '· 已合并 {count} 处重复',

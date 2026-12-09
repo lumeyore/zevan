@@ -64,10 +64,12 @@ export function buildResourceUsageSummary(
   }
 
   const liveServiceMemMap = new Map<string, number | null>();
-  if (liveMemory) {
-    for (const item of liveMemory.services) {
-      liveServiceMemMap.set(`${item.scope}/${item.name}`, item.memoryBytes ?? null);
-    }
+  const liveServiceMemByName = new Map<string, number | null>();
+  for (const item of liveMemory?.services ?? []) {
+    const bytes = item.memoryBytes ?? null;
+    liveServiceMemMap.set(`${item.scope}/${item.name}`, bytes);
+    const prev = liveServiceMemByName.get(item.name);
+    liveServiceMemByName.set(item.name, bytes != null ? (prev ?? 0) + bytes : (prev ?? null));
   }
 
   const rawSelf = liveMemory ? liveMemory.selfMemoryBytes : overview?.selfMemoryBytes;
@@ -80,21 +82,30 @@ export function buildResourceUsageSummary(
     const isStdio = u.transport === 'stdio';
     const isManaged = !isStdio && Boolean(u.managed || u.definition.managed?.enabled);
     if (!isStdio && !isManaged) continue;
-
     const state = u.lifecycle?.state;
-    const isRunning =
-      u.status === 'running' ||
-      u.status === 'starting' ||
-      state === 'running' ||
-      state === 'starting';
-    if (!isRunning) continue;
+    if (
+      u.status !== 'running' &&
+      u.status !== 'starting' &&
+      state !== 'running' &&
+      state !== 'starting'
+    ) {
+      continue;
+    }
 
     const svcKey = `${u.scope}/${u.name}`;
     const rawMem = liveServiceMemMap.has(svcKey)
       ? liveServiceMemMap.get(svcKey)
-      : u.lifecycle?.memoryBytes;
+      : u.scope === 'global' && liveServiceMemByName.has(u.name)
+        ? liveServiceMemByName.get(u.name)
+        : u.lifecycle?.memoryBytes;
     const memoryBytes = rawMem != null && Number.isFinite(rawMem) && rawMem >= 0 ? rawMem : null;
-    const projMeta = u.scope !== 'global' ? projectMap.get(u.scope) : undefined;
+    const boundPid =
+      u.scope !== 'global'
+        ? u.scope
+        : u.projectScope?.mode === 'selected' && u.projectScope.projects.length === 1
+          ? u.projectScope.projects[0]
+          : null;
+    const projMeta = boundPid ? projectMap.get(boundPid) : undefined;
     const isCompose =
       isManaged &&
       u.definition.managed?.runtime === 'docker' &&
@@ -108,8 +119,8 @@ export function buildResourceUsageSummary(
       name: u.name,
       displayName: u.title || u.name,
       icon: u.icon ?? u.definition.icon ?? null,
-      projectName: u.scope !== 'global' ? projMeta?.name || u.scope : null,
-      projectColor: u.scope !== 'global' ? (projMeta?.color ?? null) : null,
+      projectName: boundPid ? projMeta?.name || boundPid : null,
+      projectColor: boundPid ? (projMeta?.color ?? null) : null,
       pid: u.lifecycle?.pid ?? null,
       containerName: u.lifecycle?.containerName ?? null,
       composeProject,
@@ -192,33 +203,19 @@ export function computeResourcePopoverLayout(
   return { left, bottom, width, transformOrigin: 'bottom left' };
 }
 
+const MEMORY_USAGE_TONES: Record<MemoryUsageLevel, { textClass: string; dotClass: string }> = {
+  normal: { textClass: 'text-emerald-600 dark:text-emerald-400', dotClass: 'bg-emerald-500' },
+  warn: { textClass: 'text-amber-600 dark:text-amber-400', dotClass: 'bg-amber-500' },
+  high: { textClass: 'text-rose-600 dark:text-rose-400', dotClass: 'bg-rose-500' },
+  unknown: { textClass: 'text-ink-3', dotClass: 'bg-ink-3/55' },
+};
+
 /** Return text and dot color classes for a memory severity tier */
 export function getMemoryUsageToneClasses(level: MemoryUsageLevel): {
   textClass: string;
   dotClass: string;
 } {
-  switch (level) {
-    case 'normal':
-      return {
-        textClass: 'text-emerald-600 dark:text-emerald-400',
-        dotClass: 'bg-emerald-500',
-      };
-    case 'warn':
-      return {
-        textClass: 'text-amber-600 dark:text-amber-400',
-        dotClass: 'bg-amber-500',
-      };
-    case 'high':
-      return {
-        textClass: 'text-rose-600 dark:text-rose-400',
-        dotClass: 'bg-rose-500',
-      };
-    default:
-      return {
-        textClass: 'text-ink-3',
-        dotClass: 'bg-ink-3/55',
-      };
-  }
+  return MEMORY_USAGE_TONES[level] ?? MEMORY_USAGE_TONES.unknown;
 }
 
 /** Sidebar footer global process memory summary trigger and breakdown popover */

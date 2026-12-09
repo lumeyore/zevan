@@ -8,8 +8,8 @@ use super::{
     AppConfig,
     manifest::{
         AgentVisibilityRules, DockerManagedMode, ManagedRuntimeKind, ManagedUpstreamConfig,
-        ShareScope, SleepPolicy, ToolFilterRules, TransportKind, default_idle_sleep_sec,
-        deserialize_optional_trimmed,
+        ProjectScope, ShareScope, SleepPolicy, ToolFilterRules, TransportKind,
+        default_idle_sleep_sec, deserialize_optional_trimmed,
     },
     snapshot::validate_slug,
 };
@@ -75,6 +75,10 @@ pub struct UpstreamDef {
     /// Lifecycle management config for HTTP/SSE upstreams.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managed: Option<ManagedUpstreamConfig>,
+    /// Project exposure scope (`all`, `selected`, or `unassigned`).
+    #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<ProjectScope>", optional))]
+    pub project_scope: ProjectScope,
 }
 
 fn default_enabled() -> bool {
@@ -102,6 +106,7 @@ impl Default for UpstreamDef {
             sleep_policy: SleepPolicy::default(),
             idle_sleep_sec: default_idle_sleep_sec(),
             managed: None,
+            project_scope: ProjectScope::default(),
         }
     }
 }
@@ -239,13 +244,40 @@ impl UpstreamDef {
         self.agents.normalize(Some(cfg));
     }
 
-    pub fn validate(&self, name: &str, is_global_manifest: bool) -> ZevanResult<()> {
+    /// Returns whether any template field references `${project}` or `${projectRoot}`.
+    pub(crate) fn uses_project_vars(&self) -> bool {
+        self.collect_template_strings()
+            .iter()
+            .any(|s| s.contains("${project}") || s.contains("${projectRoot}"))
+    }
+
+    /// Returns whether this service expands per active project root rather than sharing a single global runtime.
+    pub(crate) fn is_project_expanded(&self) -> bool {
+        !self.is_managed() && self.uses_project_vars()
+    }
+
+    /// Resolves the canonical storage/runtime scope and project root for this unified service.
+    pub(crate) fn effective_runtime_scope<'a>(
+        &self,
+        project_ctx: Option<(&'a str, &'a str)>,
+    ) -> (&'a str, Option<&'a str>) {
+        if self.is_project_expanded()
+            && let Some((pid, root)) = project_ctx
+        {
+            (pid, Some(root))
+        } else {
+            ("global", None)
+        }
+    }
+
+    pub fn validate(&self, name: &str) -> ZevanResult<()> {
         validate_slug(name, 16, "upstream name")?;
         if name.eq_ignore_ascii_case("zevan") {
             return Err(ZevanError::Validation(
                 "upstream name cannot use reserved name `zevan`".into(),
             ));
         }
+        self.project_scope.validate_structure(name)?;
         if let Some(ref raw_icon) = self.icon {
             let trimmed = raw_icon.trim();
             if !trimmed.is_empty() {
@@ -288,15 +320,6 @@ impl UpstreamDef {
         if uses_project_var && share == ShareScope::Global {
             return Err(ZevanError::Validation(format!(
                 "upstream `{name}` uses ${{project}} or ${{projectRoot}}; share cannot be global"
-            )));
-        }
-        if uses_project_var
-            && is_global_manifest
-            && share != ShareScope::Project
-            && share != ShareScope::Session
-        {
-            return Err(ZevanError::Validation(format!(
-                "global upstream `{name}` uses project variables; share must be project or session"
             )));
         }
         if uses_agent_var && share != ShareScope::Session {
@@ -651,16 +674,16 @@ mod tests {
             share: Some(ShareScope::Global),
             ..Default::default()
         };
-        assert!(def.validate("fs", true).is_err());
+        assert!(def.validate("fs").is_err());
 
         def.share = Some(ShareScope::Project);
-        assert!(def.validate("fs", true).is_ok());
+        assert!(def.validate("fs").is_ok());
 
         def.args.push("${agent}".into());
-        assert!(def.validate("fs", true).is_err());
+        assert!(def.validate("fs").is_err());
 
         def.share = Some(ShareScope::Session);
-        assert!(def.validate("fs", true).is_ok());
+        assert!(def.validate("fs").is_ok());
     }
 
     /// Verifies display redaction covers CLI flags, URL credentials, and template exemptions.
@@ -806,14 +829,14 @@ mod tests {
             args: vec!["-y".into(), "demo-db-mcp".into()],
             ..Default::default()
         };
-        assert!(base.validate("db-mcp", true).is_ok());
+        assert!(base.validate("db-mcp").is_ok());
 
         let base_cat_fp = base.catalog_fingerprint(Some("/repo/demo"));
         let base_run_fp = base.runtime_fingerprint(Some("/repo/demo"));
 
         let mut with_icon = base.clone();
         with_icon.icon = Some("database".into());
-        assert!(with_icon.validate("db-mcp", true).is_ok());
+        assert!(with_icon.validate("db-mcp").is_ok());
         assert_eq!(
             with_icon.catalog_fingerprint(Some("/repo/demo")),
             base_cat_fp
@@ -825,7 +848,7 @@ mod tests {
 
         let mut switched_icon = base.clone();
         switched_icon.icon = Some("git-branch-2".into());
-        assert!(switched_icon.validate("db-mcp", true).is_ok());
+        assert!(switched_icon.validate("db-mcp").is_ok());
         assert_eq!(
             switched_icon.catalog_fingerprint(Some("/repo/demo")),
             base_cat_fp
@@ -855,7 +878,7 @@ mod tests {
             let mut bad = base.clone();
             bad.icon = Some(bad_icon.into());
             assert!(
-                bad.validate("db-mcp", true).is_err(),
+                bad.validate("db-mcp").is_err(),
                 "expected icon `{bad_icon}` to fail validation"
             );
         }

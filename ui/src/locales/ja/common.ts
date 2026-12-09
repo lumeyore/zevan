@@ -4,6 +4,7 @@ export const jaCommon: CommonMessages = {
   'app.windowTitle': 'Zevan · ローカル MCP ゲートウェイ',
 
   'common.global': 'グローバル',
+  'common.unbound': '未バインド',
   'common.close': '閉じる',
   'common.closeDialog': 'ダイアログを閉じる',
   'common.cancel': 'キャンセル',
@@ -31,7 +32,7 @@ export const jaCommon: CommonMessages = {
   'nav.projectsWithId': 'プロジェクト · {projectId}',
   'nav.projectsTooltipAria': 'プロジェクト管理について',
   'nav.projectsTooltip':
-    'ディレクトリ別にプロジェクト専用 MCP を分離します。/gateway は自動ルーティング、?project=<id> は単一プロジェクトに固定します。',
+    'ディレクトリ別にプロジェクト関連 MCP サービスを管理します。/gateway は自動ルーティング、?project=<id> は単一プロジェクトに固定します。',
   'nav.upstreamAlertTip': '{count} 件オフラインまたは異常',
   'nav.quickJump': 'クイックジャンプ ({shortcut})',
   'nav.quickJumpAria': 'クイックジャンプ',
@@ -80,8 +81,6 @@ export const jaCommon: CommonMessages = {
   'shell.dirtyNav.confirm': '破棄して移動',
   'shell.dirtyNav.cancel': 'このページにとどまる',
 
-  'palette.placeholder': 'ページ、MCP サービス、プロジェクト、操作を検索…',
-  'palette.empty': '一致するコマンドまたはリソースが見つかりません',
   'palette.group.nav': 'ナビゲーション',
   'palette.group.projects': 'プロジェクト',
   'palette.group.upstreams': 'MCP サービス',
@@ -89,8 +88,8 @@ export const jaCommon: CommonMessages = {
   'palette.group.theme': '外観テーマ',
   'palette.group.language': '表示言語',
   'palette.navPrefix': '移動：{title}',
-  'palette.projectExclusiveOne': '専用サービス {count} 件',
-  'palette.projectExclusiveOther': '専用サービス {count} 件',
+  'palette.projectExclusiveOne': 'サービス {count} 件',
+  'palette.projectExclusiveOther': 'サービス {count} 件',
   'palette.upstreamToolsOne': '{count} ツール · {tokens}',
   'palette.upstreamToolsOther': '{count} ツール · {tokens}',
   'palette.action.recheckOffline': 'オフラインサービスを再確認',

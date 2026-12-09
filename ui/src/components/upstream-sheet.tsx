@@ -1,14 +1,12 @@
 import { Lightning, Plus, Sparkle, Trash, X } from '@phosphor-icons/react';
-import { useRef } from 'react';
+import { useMemo, useRef } from 'react';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { StatefulButton } from '@/components/motion/button/stateful';
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/motion/select';
+  normalizeProjectScopeOptions,
+  ProjectScopeEditor,
+  type ProjectScopeOption,
+} from '@/components/project-scope-popover';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { FieldError, Input } from '@/components/ui/input';
@@ -29,17 +27,26 @@ import { useUpstreamSheetController } from '@/components/use-upstream-sheet-cont
 import type { UpstreamDetail } from '@/lib/api';
 import { getCacheProtectionFooterHint, useCacheProtectionState } from '@/lib/cache-protection';
 import { useI18n } from '@/lib/i18n';
+import { resolveProjectColorHex } from '@/lib/palette';
+import { resolveUpstreamProjectScope } from '@/lib/project-scope';
 import { useTheme } from '@/lib/theme';
 import { cn } from '@/lib/utils';
 
-export { resolveIdleSleepSec, type UpstreamSavedContext, validateIdleSleepMinutes };
+export {
+  type ProjectScopeOption as UpstreamSheetProjectOption,
+  resolveIdleSleepSec,
+  type UpstreamSavedContext,
+  validateIdleSleepMinutes,
+};
 
-interface UpstreamSheetProps {
+export interface UpstreamSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   detail: UpstreamDetail | null;
-  defaultScope?: string;
-  projects: string[];
+  /** Optional project ID to pre-select under `selected` mode when creating a new service */
+  defaultProjectId?: string;
+  /** Registered projects (accepts project IDs or rich project summaries with display names) */
+  projects: ReadonlyArray<string | ProjectScopeOption>;
   onSaved: (saved?: UpstreamSavedContext) => void;
 }
 
@@ -47,17 +54,111 @@ export function UpstreamSheet({
   open,
   onOpenChange,
   detail,
-  defaultScope = 'global',
+  defaultProjectId,
   projects,
   onSaved,
 }: UpstreamSheetProps) {
-  const { t } = useI18n();
+  const { t, plural } = useI18n();
   const { resolved } = useTheme();
   const isDark = resolved === 'dark';
   const { freezeSessionTools } = useCacheProtectionState();
   const iconButtonRef = useRef<HTMLButtonElement | null>(null);
-  const ctrl = useUpstreamSheetController({ open, onOpenChange, detail, defaultScope, onSaved });
+  const ctrl = useUpstreamSheetController({
+    open,
+    onOpenChange,
+    detail,
+    defaultProjectId,
+    onSaved,
+  });
   const closeLabel = t('common.close');
+
+  const projectOptions = useMemo<ProjectScopeOption[]>(
+    () =>
+      normalizeProjectScopeOptions(projects, ctrl.form.selectedProjects).map((opt) => ({
+        id: opt.id,
+        name: opt.label,
+        color: opt.color,
+      })),
+    [projects, ctrl.form.selectedProjects],
+  );
+
+  const projectOptionMap = useMemo(() => {
+    const map = new Map<string, ProjectScopeOption>();
+    for (const opt of projectOptions) {
+      map.set(opt.id, opt);
+    }
+    return map;
+  }, [projectOptions]);
+
+  const editHeaderScopeBadge = useMemo(() => {
+    if (!ctrl.isEdit || !detail) return null;
+    if (ctrl.form.projectScopeMode === 'all') {
+      return (
+        <Badge variant="secondary" className="shrink-0">
+          {t('common.global')}
+        </Badge>
+      );
+    }
+    if (ctrl.form.projectScopeMode === 'unassigned') {
+      return (
+        <Badge variant="secondary" className="shrink-0">
+          {t('common.unbound')}
+        </Badge>
+      );
+    }
+    if (ctrl.form.selectedProjects.length === 1) {
+      const pid = ctrl.form.selectedProjects[0];
+      const opt = projectOptionMap.get(pid);
+      return (
+        <Badge
+          variant="secondary"
+          data-testid="sheet-header-project-badge"
+          className="max-w-[10rem] shrink-0 gap-1.5"
+        >
+          <span
+            aria-hidden="true"
+            className="size-[6px] shrink-0 rounded-full"
+            style={{ backgroundColor: resolveProjectColorHex(opt?.color) }}
+          />
+          <span className="truncate">{opt?.name || pid}</span>
+        </Badge>
+      );
+    }
+    return null;
+  }, [
+    ctrl.isEdit,
+    detail,
+    ctrl.form.projectScopeMode,
+    ctrl.form.selectedProjects,
+    projectOptionMap,
+    t,
+  ]);
+
+  const deleteConfirmDescription = useMemo(() => {
+    const baseDesc = t('upstreamsForm.sheet.deleteDesc');
+    if (!detail) return baseDesc;
+    const savedScope = resolveUpstreamProjectScope(detail);
+    if (savedScope.mode !== 'selected' || savedScope.projects.length === 0) {
+      return baseDesc;
+    }
+    const labels = savedScope.projects.map((pid) => projectOptionMap.get(pid)?.name || pid);
+    const boundParams = {
+      count: savedScope.projects.length,
+      projects: labels.join(t('upstreams.visibility.listSeparator')),
+    };
+    const boundHint =
+      savedScope.projects.length === 1
+        ? t('upstreams.deleteConfirm.boundProjectsOne', boundParams)
+        : t('upstreams.deleteConfirm.boundProjectsOther', boundParams);
+    return (
+      <span className="flex flex-col gap-1.5">
+        <span className="font-medium text-foreground">{boundHint}</span>
+        <span>{baseDesc}</span>
+      </span>
+    );
+  }, [detail, projectOptionMap, t]);
+
+  const isSaveDisabled = ctrl.isSubmitDisabledByJson || ctrl.isSubmitDisabledByProjectScope;
 
   return (
     <>
@@ -97,11 +198,7 @@ export function UpstreamSheet({
                   ? `${detail?.definition.title || detail?.name}`
                   : t('upstreams.page.addService')}
               </h2>
-              {ctrl.isEdit && detail && (
-                <Badge variant="secondary">
-                  {detail.scope === 'global' ? t('common.global') : detail.scope}
-                </Badge>
-              )}
+              {editHeaderScopeBadge}
             </div>
             <button
               type="button"
@@ -176,67 +273,78 @@ export function UpstreamSheet({
           )}
 
           {!ctrl.isEdit && (
-            <div data-testid="add-scope-name-row" className="grid grid-cols-2 gap-3">
-              <div className="min-w-0 space-y-1.5">
+            <div data-testid="add-name-row" className="min-w-0 space-y-1.5">
+              <div className="flex items-center justify-between gap-1">
                 <FieldLabel
-                  label={t('upstreamsForm.sheet.scopeLabel')}
-                  tip={t('upstreamsForm.sheet.scopeTip')}
+                  label={t('upstreamsForm.sheet.serviceNameLabel')}
+                  required={ctrl.mode === 'form'}
+                  tip={
+                    ctrl.mode === 'json'
+                      ? t('upstreamsForm.sheet.serviceNameTipJson')
+                      : t('upstreamsForm.sheet.serviceNameTipForm')
+                  }
                 />
-                <Select value={ctrl.scope} onValueChange={ctrl.setScope}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="global">{t('common.global')}</SelectItem>
-                    {projects.map((p) => (
-                      <SelectItem key={p} value={p}>
-                        {p}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                {ctrl.mode === 'form' && !ctrl.aliasExpanded && (
+                  <button
+                    type="button"
+                    data-testid="expand-alias-btn"
+                    onClick={ctrl.expandAlias}
+                    className="inline-flex h-5 items-center gap-0.5 rounded-[5px] px-1 text-[0.6875rem] font-medium text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground cursor-pointer"
+                  >
+                    <Plus className="size-3" />
+                    <span>{t('upstreamsForm.form.displayAlias')}</span>
+                  </button>
+                )}
               </div>
-
-              <div className="min-w-0 space-y-1.5">
-                <div className="flex items-center justify-between gap-1">
-                  <FieldLabel
-                    label={t('upstreamsForm.sheet.serviceNameLabel')}
-                    required={ctrl.mode === 'form'}
-                    tip={
-                      ctrl.mode === 'json'
-                        ? t('upstreamsForm.sheet.serviceNameTipJson')
-                        : t('upstreamsForm.sheet.serviceNameTipForm')
-                    }
-                  />
-                  {ctrl.mode === 'form' && !ctrl.aliasExpanded && (
-                    <button
-                      type="button"
-                      data-testid="expand-alias-btn"
-                      onClick={ctrl.expandAlias}
-                      className="inline-flex h-5 items-center gap-0.5 rounded-[5px] px-1 text-[0.6875rem] font-medium text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground cursor-pointer"
-                    >
-                      <Plus className="size-3" />
-                      <span>{t('upstreamsForm.form.displayAlias')}</span>
-                    </button>
-                  )}
-                </div>
-                <Input
-                  value={ctrl.name}
-                  error={Boolean(ctrl.effectiveNameError)}
-                  onPaste={ctrl.mode === 'form' ? ctrl.handleFormJsonPaste : undefined}
-                  onChange={(e) => ctrl.handleNameChange(e.target.value)}
-                  placeholder="my-mcp"
-                  className="font-mono"
-                />
-                <FieldError message={ctrl.effectiveNameError} />
-              </div>
+              <Input
+                value={ctrl.name}
+                error={Boolean(ctrl.effectiveNameError)}
+                onPaste={ctrl.mode === 'form' ? ctrl.handleFormJsonPaste : undefined}
+                onChange={(e) => ctrl.handleNameChange(e.target.value)}
+                placeholder="my-mcp"
+                className="font-mono"
+              />
+              <FieldError message={ctrl.effectiveNameError} />
             </div>
           )}
 
           {ctrl.mode === 'form' ? (
-            <UpstreamFormSection ctrl={ctrl} isDark={isDark} />
+            <UpstreamFormSection ctrl={ctrl} isDark={isDark} projects={projectOptions} />
           ) : (
-            <UpstreamJsonPanel ctrl={ctrl} detail={detail} />
+            <>
+              <UpstreamJsonPanel ctrl={ctrl} detail={detail} />
+              <div
+                data-testid="json-project-scope-section"
+                className="min-w-0 space-y-2 border-t border-border/80 pt-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <FieldLabel
+                    label={t('upstreams.projectScope.label')}
+                    tip={t('upstreams.projectScope.tooltip')}
+                  />
+                  {ctrl.form.projectScopeMode === 'selected' && (
+                    <span
+                      data-testid="json-project-scope-count"
+                      className="rounded-[5px] bg-secondary px-1.5 py-[1px] text-[0.65625rem] font-medium tabular-nums text-ink-2"
+                    >
+                      {plural(ctrl.form.selectedProjects.length, {
+                        one: t('upstreams.projectScope.selectedCountOne'),
+                        other: t('upstreams.projectScope.selectedCountOther'),
+                      })}
+                    </span>
+                  )}
+                </div>
+                <ProjectScopeEditor
+                  mode={ctrl.form.projectScopeMode}
+                  selectedProjects={ctrl.form.selectedProjects}
+                  projects={projectOptions}
+                  compact
+                  error={ctrl.projectScopeError || ctrl.errors.projectScope}
+                  onModeChange={ctrl.handleProjectScopeModeChange}
+                  onToggleProject={ctrl.handleToggleProjectScopeId}
+                />
+              </div>
+            </>
           )}
 
           {ctrl.actions.testResult && <UpstreamTestResultCard result={ctrl.actions.testResult} />}
@@ -277,7 +385,7 @@ export function UpstreamSheet({
               <StatefulButton
                 variant="primary"
                 size="sm"
-                disabled={ctrl.isSubmitDisabledByJson}
+                disabled={isSaveDisabled}
                 state={ctrl.actions.saveBtnState}
                 loadingText={t('upstreams.override.saving')}
                 successText={t('upstreams.override.saved')}
@@ -329,7 +437,7 @@ export function UpstreamSheet({
         open={ctrl.actions.confirmDeleteOpen}
         onOpenChange={ctrl.actions.setConfirmDeleteOpen}
         title={t('upstreamsForm.sheet.deleteTitle', { name: detail?.name ?? '' })}
-        description={t('upstreamsForm.sheet.deleteDesc')}
+        description={deleteConfirmDescription}
         confirmText={t('upstreamsForm.sheet.deleteConfirmBtn')}
         busyText={t('upstreamsForm.sheet.deletingBtn')}
         busy={ctrl.actions.deleting}

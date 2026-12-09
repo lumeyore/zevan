@@ -8,10 +8,13 @@
  * - `node scripts/entropy-check.mjs --json` (print current measured metrics as JSON)
  */
 
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { splitRustText } from './preflight-scan.mjs';
+import { HOTSPOTS, ICON_OUTPUTS, sliceRustProd, splitRustText } from './preflight-scan.mjs';
+
+export { sliceRustProd };
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = path.resolve(SCRIPT_DIR, '..');
@@ -33,28 +36,6 @@ function walkFiles(dir, predicate, out = []) {
 
 function toRelPosix(repoRoot, absPath) {
   return path.relative(repoRoot, absPath).split(path.sep).join('/');
-}
-
-/**
- * Slice Rust production source preceding `#[cfg(test)] mod tests`
- */
-export function sliceRustProd(content) {
-  const lines = content.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i += 1) {
-    if (/^\s*#\[cfg\(test\)\]\s*mod\s+tests\b/.test(lines[i])) {
-      return lines.slice(0, i).join('\n');
-    }
-    if (/^\s*#\[cfg\(test\)\]\s*$/.test(lines[i])) {
-      let j = i + 1;
-      while (j < lines.length && (/^\s*$/.test(lines[j]) || /^\s*#\[/.test(lines[j]))) {
-        j += 1;
-      }
-      if (j < lines.length && /^\s*mod\s+tests\b/.test(lines[j])) {
-        return lines.slice(0, i).join('\n');
-      }
-    }
-  }
-  return content;
 }
 
 function countLines(text) {
@@ -271,7 +252,7 @@ export function collectMetrics(repoRoot, options = {}) {
 export function checkDependencyDirections(repoRoot) {
   const violations = [];
 
-  // 1. store.rs and files under store/ may only reference crate::error and crate::store
+  // 1. store.rs and files under store/ may only reference crate::error and crate::store, and must stay free of ts_rs/TS
   const storeFiles = [];
   const storePath = path.join(repoRoot, 'crates', 'zevan-core', 'src', 'store.rs');
   if (fs.existsSync(storePath)) {
@@ -282,8 +263,10 @@ export function checkDependencyDirections(repoRoot) {
   const allowedStoreRefs = new Set(['crate::error', 'crate::store']);
   for (const abs of storeFiles) {
     const rel = toRelPosix(repoRoot, abs);
-    const prod = sliceRustProd(fs.readFileSync(abs, 'utf8'));
+    const raw = fs.readFileSync(abs, 'utf8');
+    const prod = sliceRustProd(raw);
     const { code } = splitRustText(prod);
+    const { code: fullCode } = splitRustText(raw);
     const matches = code.matchAll(/\bcrate::([A-Za-z_]\w*)(?:::[A-Za-z_]\w*)*/g);
     const seen = new Set();
     for (const m of matches) {
@@ -293,6 +276,11 @@ export function checkDependencyDirections(repoRoot) {
         seen.add(full);
         violations.push(`Dependency direction violation: ${rel} must not reference ${full}`);
       }
+    }
+    if (/\bts_rs\b/.test(fullCode) || /\bderive\s*\([^)]*\bTS\b[^)]*\)/.test(fullCode)) {
+      violations.push(
+        `Dependency direction violation: ${rel} must not reference ts_rs or derive TS (keep HTTP/TS transport contracts out of store)`,
+      );
     }
   }
 
@@ -336,25 +324,275 @@ export function checkDependencyDirections(repoRoot) {
     }
   }
 
-  // 3. zevan-import must not depend on or reference zevan-core
-  const importManifest = path.join(repoRoot, 'crates', 'zevan-import', 'Cargo.toml');
-  if (fs.existsSync(importManifest)) {
-    const text = fs.readFileSync(importManifest, 'utf8');
-    if (/(?:^|\W)zevan-core(?:\W|$)/.test(text)) {
-      violations.push('Dependency direction violation: crates/zevan-import/Cargo.toml must not depend on zevan-core');
+  // 3. One-way crate dependencies: zevan-desktop -> zevan-core -> zevan-import
+  const crateChecks = [
+    {
+      manifest: 'crates/zevan-import/Cargo.toml',
+      srcDir: 'crates/zevan-import/src',
+      forbiddenDeps: ['zevan-core', 'zevan-desktop'],
+      forbiddenIdents: ['zevan_core', 'zevan_desktop'],
+    },
+    {
+      manifest: 'crates/zevan-core/Cargo.toml',
+      srcDir: 'crates/zevan-core/src',
+      forbiddenDeps: ['zevan-desktop'],
+      forbiddenIdents: ['zevan_desktop'],
+    },
+    {
+      manifest: 'apps/zevan-desktop/Cargo.toml',
+      srcDir: null,
+      forbiddenDeps: ['zevan-import', 'rmcp', 'rusqlite'],
+      forbiddenIdents: [],
+    },
+  ];
+  for (const check of crateChecks) {
+    const manifestAbs = path.join(repoRoot, check.manifest);
+    if (fs.existsSync(manifestAbs)) {
+      const text = fs.readFileSync(manifestAbs, 'utf8');
+      for (const dep of check.forbiddenDeps) {
+        if (new RegExp(`(?:^|\\W)${dep}(?:\\W|$)`).test(text)) {
+          violations.push(`Dependency direction violation: ${check.manifest} must not depend on ${dep}`);
+        }
+      }
     }
-  }
-  const importRsFiles = walkFiles(path.join(repoRoot, 'crates', 'zevan-import', 'src'), (p) =>
-    p.endsWith('.rs'),
-  );
-  for (const abs of importRsFiles) {
-    const rel = toRelPosix(repoRoot, abs);
-    const { code } = splitRustText(fs.readFileSync(abs, 'utf8'));
-    if (/\bzevan_core\b/.test(code)) {
-      violations.push(`Dependency direction violation: ${rel} must not reference zevan_core`);
+    if (check.srcDir && check.forbiddenIdents.length > 0) {
+      for (const abs of walkFiles(path.join(repoRoot, check.srcDir), (p) => p.endsWith('.rs'))) {
+        const rel = toRelPosix(repoRoot, abs);
+        const { code } = splitRustText(fs.readFileSync(abs, 'utf8'));
+        for (const ident of check.forbiddenIdents) {
+          if (new RegExp(`\\b${ident}\\b`).test(code)) {
+            violations.push(`Dependency direction violation: ${rel} must not reference ${ident}`);
+          }
+        }
+      }
     }
   }
 
+  // 4. One-way frontend dependencies: App -> pages -> components -> lib
+  const uiSrcDir = path.join(repoRoot, 'ui', 'src');
+  const legacyLibComponentBridge = new Set([
+    'ui/src/lib/toast.tsx::@/components/motion/animated-toast-stack',
+  ]);
+  const uiProdFiles = walkFiles(
+    uiSrcDir,
+    (p) =>
+      /\.(?:ts|tsx)$/.test(p) &&
+      !/\.test\.(?:ts|tsx)$/.test(p) &&
+      !p.includes(`${path.sep}generated${path.sep}`) &&
+      !p.includes(`${path.sep}test-utils${path.sep}`),
+  );
+  const importStmtRe = /^\s*(?:import|export)\s+(type\s+)?[\s\S]*?\bfrom\s+['"]([^'"]+)['"]/gm;
+  const resolveUiTarget = (fileAbs, spec) => {
+    if (spec.startsWith('@/')) return spec.slice(2);
+    if (!spec.startsWith('.')) return null;
+    const resolved = path.resolve(path.dirname(fileAbs), spec);
+    if (!resolved.startsWith(`${uiSrcDir}${path.sep}`)) return null;
+    return toRelPosix(uiSrcDir, resolved).replace(/\.(?:ts|tsx)$/, '');
+  };
+  for (const abs of uiProdFiles) {
+    const rel = toRelPosix(repoRoot, abs);
+    const raw = fs.readFileSync(abs, 'utf8');
+    const isComponent = rel.startsWith('ui/src/components/');
+    const isLib = rel.startsWith('ui/src/lib/');
+    importStmtRe.lastIndex = 0;
+    for (const m of raw.matchAll(importStmtRe)) {
+      const isTypeOnly = Boolean(m[1]);
+      const spec = m[2];
+      const target = resolveUiTarget(abs, spec);
+      if (!target) continue;
+      if (target === 'App' && rel !== 'ui/src/main.tsx' && rel !== 'ui/src/App.tsx') {
+        violations.push(`Dependency direction violation: ${rel} must not import @/App`);
+      } else if ((isComponent || isLib) && (target === 'pages' || target.startsWith('pages/'))) {
+        violations.push(`Dependency direction violation: ${rel} must not import ${spec}`);
+      } else if (
+        isLib &&
+        !isTypeOnly &&
+        (target === 'components' || target.startsWith('components/')) &&
+        !legacyLibComponentBridge.has(`${rel}::${spec}`)
+      ) {
+        violations.push(
+          `Dependency direction violation: ${rel} must not have runtime import from ${spec}`,
+        );
+      }
+    }
+  }
+
+  return violations;
+}
+
+/**
+ * Verify static gate path configs have not drifted from real repository files
+ */
+export function checkGateAntiDrift(repoRoot) {
+  const violations = [];
+  for (const h of HOTSPOTS) {
+    const abs = path.join(repoRoot, h.prefix);
+    if (!fs.existsSync(abs)) {
+      violations.push(`Gate anti-drift violation: preflight-scan HOTSPOTS path does not exist: ${h.prefix}`);
+    }
+  }
+  for (const iconRel of ICON_OUTPUTS) {
+    if (!fs.existsSync(path.join(repoRoot, iconRel))) {
+      violations.push(`Gate anti-drift violation: preflight-scan ICON_OUTPUTS path does not exist: ${iconRel}`);
+    }
+  }
+  const importClippy = path.join(repoRoot, 'crates', 'zevan-import', 'clippy.toml');
+  if (!fs.existsSync(importClippy)) {
+    violations.push('Gate anti-drift violation: missing crates/zevan-import/clippy.toml');
+  }
+  const biomePath = path.join(repoRoot, 'ui', 'biome.json');
+  if (fs.existsSync(biomePath)) {
+    const biome = JSON.parse(fs.readFileSync(biomePath, 'utf8'));
+    for (const ov of biome.overrides ?? []) {
+      for (const pat of ov.includes ?? []) {
+        const stripped = pat.replace(/^\*\*\//, '');
+        if (!/[*?[\]{}]/.test(stripped) && !fs.existsSync(path.join(repoRoot, 'ui', stripped))) {
+          violations.push(`Gate anti-drift violation: ui/biome.json override target does not exist: ${pat}`);
+        }
+      }
+    }
+  }
+  const lefthookPath = path.join(repoRoot, 'lefthook.yml');
+  if (fs.existsSync(lefthookPath)) {
+    const text = fs.readFileSync(lefthookPath, 'utf8');
+    const seen = new Set();
+    for (const m of text.matchAll(/\bscripts\/[A-Za-z0-9._-]+\.mjs\b/g)) {
+      if (seen.has(m[0])) continue;
+      seen.add(m[0]);
+      if (!fs.existsSync(path.join(repoRoot, m[0]))) {
+        violations.push(`Gate anti-drift violation: lefthook.yml references missing script: ${m[0]}`);
+      }
+    }
+  }
+  return violations;
+}
+
+/**
+ * Verify #[ts(optional = nullable)] is applied only to Option<...> fields in Rust DTOs
+ */
+export function checkTsOptionalNullableGuards(repoRoot) {
+  const violations = [];
+  const rsFiles = walkFiles(path.join(repoRoot, 'crates'), (p) => p.endsWith('.rs'));
+  for (const abs of rsFiles) {
+    const rel = toRelPosix(repoRoot, abs);
+    const lines = fs.readFileSync(abs, 'utf8').split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      if (!/\bts\([^)]*\boptional\s*=\s*nullable\b/.test(lines[i])) continue;
+      let j = i + 1;
+      while (
+        j < lines.length &&
+        (/^\s*#\[/.test(lines[j]) || /^\s*\/\//.test(lines[j]) || /^\s*$/.test(lines[j]))
+      ) {
+        j += 1;
+      }
+      const fieldLine = lines[j] ?? '';
+      if (!/:\s*(?:std::option::)?Option\s*</.test(fieldLine)) {
+        violations.push(
+          `ts-rs contract violation: ${rel}:${i + 1} applies optional = nullable to non-Option field (${fieldLine.trim()})`,
+        );
+      }
+    }
+  }
+  return violations;
+}
+
+const BASELINE_LINE_LIMIT_MAPS = new Set([
+  'rsProdLines',
+  'rustProdLines',
+  'tsProdLines',
+  'testFileLines',
+]);
+
+// Bounded total-chunk evolution allowance for feature branches adding lazy UI surfaces.
+// Entry bundle (`jsEntryKB`), quality/zero-tolerance scalars, dependency counts, and file line limits remain strictly non-inflatable.
+const JS_CHUNK_EVOLUTION_MIN_KB = 128;
+const JS_CHUNK_EVOLUTION_RATIO = 0.05;
+
+function compareBaselineNode(headVal, curVal, keyPath, headRoot, measuredMetrics, violations) {
+  if (typeof headVal === 'number') {
+    if (typeof curVal === 'number' && curVal > headVal) {
+      if (keyPath === 'jsChunkKB') {
+        const maxDelta = Math.max(
+          JS_CHUNK_EVOLUTION_MIN_KB,
+          Math.ceil(headVal * JS_CHUNK_EVOLUTION_RATIO),
+        );
+        const ceiling = headVal + maxDelta;
+        if (curVal > ceiling) {
+          violations.push(
+            `Baseline inflation violation: ${DEFAULT_BASELINE_REL} increased jsChunkKB from ${headVal} to ${curVal} (exceeds bounded feature ceiling ${ceiling})`,
+          );
+        } else if (
+          typeof measuredMetrics?.jsChunkKB === 'number' &&
+          curVal > measuredMetrics.jsChunkKB
+        ) {
+          violations.push(
+            `Baseline inflation violation: ${DEFAULT_BASELINE_REL} padded jsChunkKB to ${curVal} above measured ${measuredMetrics.jsChunkKB}`,
+          );
+        }
+        return;
+      }
+      violations.push(
+        `Baseline inflation violation: ${DEFAULT_BASELINE_REL} increased ${keyPath} from ${headVal} to ${curVal}`,
+      );
+    }
+    return;
+  }
+  if (!headVal || typeof headVal !== 'object' || Array.isArray(headVal)) return;
+  if (!curVal || typeof curVal !== 'object' || Array.isArray(curVal)) return;
+
+  for (const [key, prev] of Object.entries(headVal)) {
+    if (!Object.hasOwn(curVal, key)) continue;
+    const nextPath = keyPath ? `${keyPath}.${key}` : key;
+    compareBaselineNode(prev, curVal[key], nextPath, headRoot, measuredMetrics, violations);
+  }
+
+  if (BASELINE_LINE_LIMIT_MAPS.has(keyPath)) {
+    const fallbackCap =
+      keyPath === 'testFileLines' ? headRoot?.newTestFileMax : headRoot?.newFileMax;
+    if (typeof fallbackCap === 'number') {
+      for (const [key, next] of Object.entries(curVal)) {
+        if (!Object.hasOwn(headVal, key) && typeof next === 'number' && next > fallbackCap) {
+          violations.push(
+            `Baseline inflation violation: ${DEFAULT_BASELINE_REL} added ${keyPath}.${key}=${next} exceeding HEAD limit ${fallbackCap}`,
+          );
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Verify scripts/entropy-baseline.json numeric thresholds have not been inflated relative to HEAD
+ */
+export function checkBaselineNotInflated(
+  repoRoot,
+  currentBaseline = null,
+  measuredMetrics = null,
+) {
+  const baselinePath = path.join(repoRoot, DEFAULT_BASELINE_REL);
+  if (!currentBaseline && !fs.existsSync(baselinePath)) return [];
+
+  let headRaw;
+  try {
+    headRaw = execFileSync('git', ['show', `HEAD:${DEFAULT_BASELINE_REL}`], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch {
+    return [];
+  }
+
+  let headBaseline;
+  try {
+    headBaseline = JSON.parse(headRaw);
+  } catch {
+    return [];
+  }
+
+  const curBaseline = currentBaseline ?? JSON.parse(fs.readFileSync(baselinePath, 'utf8'));
+  const violations = [];
+  compareBaselineNode(headBaseline, curBaseline, '', headBaseline, measuredMetrics, violations);
   return violations;
 }
 
@@ -510,8 +748,17 @@ function runCli(argv) {
   const { failures, ratchets } = evaluateBaseline(metrics, baseline, {
     requireDist: args.requireDist,
   });
+  const baselineInflationViolations = checkBaselineNotInflated(repoRoot, baseline, metrics);
   const depViolations = checkDependencyDirections(repoRoot);
-  const allFailures = [...failures, ...depViolations];
+  const driftViolations = checkGateAntiDrift(repoRoot);
+  const tsGuardViolations = checkTsOptionalNullableGuards(repoRoot);
+  const allFailures = [
+    ...failures,
+    ...baselineInflationViolations,
+    ...depViolations,
+    ...driftViolations,
+    ...tsGuardViolations,
+  ];
 
   console.log('=== Zevan Entropy Baseline & Dependency Direction Check ===');
   console.log(

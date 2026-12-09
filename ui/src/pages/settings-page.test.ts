@@ -1,5 +1,36 @@
+import { type ComponentType, createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { TooltipProvider } from '@/components/motion/tooltip';
+import { countDirtyRuntimeFields } from '@/components/settings-helpers';
+import { EMPTY_RUNTIME_ERRORS, SettingsRuntimeCard } from '@/components/settings-runtime-card';
+import type { AppConfig } from '@/lib/api';
 import { validateIntSetting, validateListenAddress } from '@/pages/settings-page';
+
+const Provider = TooltipProvider as ComponentType<{ delay?: number; children?: ReactNode }>;
+
+function makeAppConfig(overrides: Partial<AppConfig> = {}): AppConfig {
+  return {
+    schemaVersion: 2,
+    listen: '127.0.0.1:18765',
+    adminToken: 'zv_adm_test',
+    entryTokens: [],
+    agents: {},
+    toolNameBudget: 64,
+    idleStopMinutes: 10,
+    sessionIdleMinutes: 30,
+    callLogRetentionDays: 30,
+    callIdleTimeoutSec: 300,
+    recordCallPayloads: true,
+    closeToTray: true,
+    autoCheckUpdates: false,
+    freezeSessionTools: false,
+    onDemandToolDiscovery: true,
+    onDemandToolThreshold: 10,
+    language: 'system',
+    ...overrides,
+  };
+}
 
 describe('settings-page runtime validation contract', () => {
   it('allows only 127.0.0.1 loopback listen addresses and rejects IPv6 or invalid ports', () => {
@@ -22,5 +53,41 @@ describe('settings-page runtime validation contract', () => {
     expect(validateIntSetting('3651', 1, 3650, '日志保留')).not.toBeNull();
     expect(validateIntSetting('3.5', 1, 3650, '日志保留')).not.toBeNull();
     expect(validateIntSetting('', 1, 3650, '日志保留')).not.toBeNull();
+  });
+
+  it('tracks onDemandToolDiscovery dirty state and renders only the minimal switch in Core Runtime', () => {
+    const cfg = makeAppConfig({ onDemandToolDiscovery: true, onDemandToolThreshold: 12 });
+    const baseDraft = {
+      listen: cfg.listen,
+      retentionDays: String(cfg.callLogRetentionDays),
+      recordPayloads: cfg.recordCallPayloads,
+      freezeSessionTools: cfg.freezeSessionTools,
+      onDemandToolDiscovery: true,
+    };
+    expect(countDirtyRuntimeFields(baseDraft, cfg)).toBe(0);
+    expect(countDirtyRuntimeFields({ ...baseDraft, onDemandToolDiscovery: false }, cfg)).toBe(1);
+
+    const html = renderToStaticMarkup(
+      createElement(
+        Provider,
+        { delay: 0 },
+        createElement(SettingsRuntimeCard, {
+          dataDir: 'D:/Workspaces/demo/.zevan',
+          drafts: baseDraft,
+          errors: EMPTY_RUNTIME_ERRORS,
+          savedFreezeSessionTools: false,
+          frozenPendingSessions: 0,
+          syncingTools: false,
+          onTextChange: () => {},
+          onRecordPayloadsChange: () => {},
+          onFreezeSessionToolsChange: () => {},
+          onOnDemandToolDiscoveryChange: () => {},
+          onSyncTools: () => {},
+        }),
+      ),
+    );
+    expect(html).toContain('前缀缓存保护');
+    expect(html).toContain('工具按需发现');
+    expect(html).not.toContain('onDemandToolThreshold');
   });
 });

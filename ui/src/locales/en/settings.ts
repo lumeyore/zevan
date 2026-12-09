@@ -6,7 +6,6 @@ export const enSettings = {
   'settings.language.label': 'Language',
   'settings.language.groupTitle': 'Language',
   'settings.language.ariaLabel': 'Select interface language',
-  'settings.language.savedToast': 'Language updated to {label}',
   'settings.language.saveFailedToast': 'Failed to save language preference',
 
   'settings.language.name.en': 'English',
@@ -182,7 +181,7 @@ export const enSettings = {
     '); please restore credentials in each service after import',
   'settings.backup.groupGlobal': 'Global Services',
   'settings.backup.groupProjects': 'Projects',
-  'settings.backup.groupProjectUpstreams': 'Project-Dedicated Services',
+  'settings.backup.groupProjectUpstreams': 'Project Services',
   'settings.backup.importing': 'Importing…',
   'settings.backup.confirmImport': 'Confirm Import',
 
@@ -243,4 +242,9 @@ export const enSettings = {
   'settings.save.savingBtn': 'Saving',
   'settings.save.savedBtn': 'Saved',
   'settings.save.saveErrorBtn': 'Save failed',
+
+  'settings.basic.onDemandToolDiscovery': 'On-demand tool discovery',
+  'settings.basic.onDemandToolDiscoveryTooltipAria': 'On-demand tool discovery info',
+  'settings.basic.onDemandToolDiscoveryTooltip':
+    'When enabled, clients with more than 10 visible tools automatically fold into zevan__find_tools and zevan__call_tool for on-demand discovery. Append ?tools=all to a gateway URL to expose all tools directly.',
 } as const;

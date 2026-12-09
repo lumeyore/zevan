@@ -1,3 +1,4 @@
+import { normalizeProjectScope, validateProjectScope } from '@/components/project-scope-popover';
 import { normalizeUpstreamIconValue } from '@/components/upstream-icon';
 import { type KvRow, kvMapToRows, kvRowsToMap, kvTextToRows } from '@/components/upstream-kv-field';
 import {
@@ -15,6 +16,8 @@ import type {
   DockerManagedMode,
   ManagedRuntimeKind,
   ManagedUpstreamConfig,
+  ProjectScope,
+  ProjectScopeMode,
   ResolvedLanguage,
   ShareScope,
   SleepPolicy,
@@ -24,6 +27,7 @@ import type {
 } from '@/lib/api';
 import { formatShareScope } from '@/lib/format';
 import { translate } from '@/lib/locale-store';
+import { resolveUpstreamProjectScope } from '@/lib/project-scope';
 import {
   type parseSingleUpstreamJson,
   type UpstreamFormDraft,
@@ -72,6 +76,8 @@ export interface UpstreamSheetFormState {
   managedStopGraceSec: string;
   managedAutoRestart: boolean;
   managedMaxRestarts: string;
+  projectScopeMode: ProjectScopeMode;
+  selectedProjects: string[];
   agentMode: AgentVisibilityMode;
   selectedAgents: string[];
 }
@@ -85,6 +91,7 @@ export interface UpstreamSheetErrors {
   managedDockerContainer: string | null;
   managedDockerComposeFiles: string | null;
   managedReadyUrl: string | null;
+  projectScope: string | null;
   agent: string | null;
   jsonEmpty: string | null;
 }
@@ -98,6 +105,7 @@ export const EMPTY_SHEET_ERRORS: UpstreamSheetErrors = {
   managedDockerContainer: null,
   managedDockerComposeFiles: null,
   managedReadyUrl: null,
+  projectScope: null,
   agent: null,
   jsonEmpty: null,
 };
@@ -145,7 +153,8 @@ function managedFieldsFromConfig(
 }
 
 /** Create default form state for adding a new service */
-export function createDefaultUpstreamFormState(): UpstreamSheetFormState {
+export function createDefaultUpstreamFormState(defaultProjectId?: string): UpstreamSheetFormState {
+  const cleanProjectId = defaultProjectId?.trim();
   return {
     title: '',
     description: '',
@@ -165,6 +174,8 @@ export function createDefaultUpstreamFormState(): UpstreamSheetFormState {
     sleepPolicy: 'on_demand',
     idleSleepMinutes: '10',
     ...managedFieldsFromConfig(undefined),
+    projectScopeMode: cleanProjectId ? 'selected' : 'unassigned',
+    selectedProjects: cleanProjectId ? [cleanProjectId] : [],
     agentMode: 'all',
     selectedAgents: [],
   };
@@ -175,6 +186,7 @@ export function formStateFromDetail(detail: UpstreamDetail): UpstreamSheetFormSt
   const d = detail.definition;
   const rd = detail.redactedDefinition;
   const vis = deriveAgentVisibilityState(d.agents?.only);
+  const ps = resolveUpstreamProjectScope(detail);
   return {
     title: d.title || '',
     description: d.description || '',
@@ -194,19 +206,27 @@ export function formStateFromDetail(detail: UpstreamDetail): UpstreamSheetFormSt
     sleepPolicy: d.sleepPolicy ?? 'on_demand',
     idleSleepMinutes: String(Math.max(1, Math.round((d.idleSleepSec ?? 600) / 60))),
     ...managedFieldsFromConfig(d.managed, rd.managed?.env),
+    projectScopeMode: ps.mode,
+    selectedProjects: ps.projects,
     agentMode: vis.mode,
     selectedAgents: vis.items,
   };
 }
 
-/** Construct form state from a parsed JSON candidate draft */
+/** Construct form state from a parsed JSON candidate draft while preserving projectScope */
 export function formStateFromDraft(
   draft: UpstreamFormDraft,
   detail?: UpstreamDetail | null,
+  currentProjectScope?: ProjectScope,
 ): UpstreamSheetFormState {
   const vis = deriveAgentVisibilityState(draft.agentsOnly);
   const origDef = detail?.definition;
   const origRedacted = detail?.redactedDefinition;
+  const ps = currentProjectScope
+    ? normalizeProjectScope(currentProjectScope)
+    : detail
+      ? resolveUpstreamProjectScope(detail)
+      : { mode: 'unassigned' as const, projects: [] };
   return {
     title: draft.title,
     description: draft.description,
@@ -226,6 +246,8 @@ export function formStateFromDraft(
     sleepPolicy: draft.sleepPolicy ?? 'on_demand',
     idleSleepMinutes: String(Math.max(1, Math.round((draft.idleSleepSec ?? 600) / 60))),
     ...managedFieldsFromConfig(draft.managed, origRedacted?.managed?.env),
+    projectScopeMode: ps.mode,
+    selectedProjects: ps.projects,
     agentMode: vis.mode,
     selectedAgents: vis.items,
   };
@@ -296,6 +318,8 @@ export function buildSheetDirtySnapshot(params: {
   return JSON.stringify({
     scope,
     name: name.trim(),
+    projectScopeMode: form.projectScopeMode,
+    selectedProjects: [...form.selectedProjects].sort(),
     agentMode: form.agentMode,
     def,
     env: normalizeKvSnapshot(form.envRows),
@@ -337,6 +361,10 @@ export function buildUpstreamDefinition(
       deny: parseCsv(form.denyCsv),
     },
     agents,
+    projectScope: normalizeProjectScope({
+      mode: form.projectScopeMode,
+      projects: form.selectedProjects,
+    }),
   };
   if (form.title.trim()) def.title = form.title.trim();
   if (form.description.trim()) def.description = form.description.trim();
@@ -534,6 +562,7 @@ export function validateSheetSubmission(params: {
   jsonBlockingError: string | null;
   activeKvError: string | null;
   idleSleepError: string | null;
+  skipProjectScope?: boolean;
 }): { ok: boolean; cleanName: string; errorPatch: Partial<UpstreamSheetErrors> } {
   const {
     mode,
@@ -546,6 +575,7 @@ export function validateSheetSubmission(params: {
     jsonBlockingError,
     activeKvError,
     idleSleepError,
+    skipProjectScope = false,
   } = params;
   let hasError = false;
   const errorPatch: Partial<UpstreamSheetErrors> = {};
@@ -564,6 +594,17 @@ export function validateSheetSubmission(params: {
   if (slugErr) {
     errorPatch.name = slugErr;
     hasError = true;
+  }
+
+  if (!skipProjectScope) {
+    const projectScopeErr = validateProjectScope({
+      mode: form.projectScopeMode,
+      projects: form.selectedProjects,
+    });
+    if (projectScopeErr) {
+      errorPatch.projectScope = projectScopeErr;
+      hasError = true;
+    }
   }
 
   if (mode === 'form') {

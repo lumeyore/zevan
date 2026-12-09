@@ -55,6 +55,8 @@ export const frUpstreams: UpstreamsMessages = {
   'upstreams.runtime.idleSecs': 'Veille dans ~{secs}s',
   'upstreams.runtime.sessionTail': 'Session ···{tail}',
   'upstreams.runtime.sharedInstance': 'Instance partagée',
+  'upstreams.runtime.unboundHint': 'Non lié · test manuel uniquement',
+  'upstreams.runtime.sharedAcrossProjects': 'Instance unique partagée · {count} projets',
   'upstreams.runtime.globalSharedInstance': 'Instance partagée globale',
   'upstreams.runtime.projectSharedInstance': 'Instance partagée du projet',
   'upstreams.runtime.clientSessionInstance': 'Instance de session client',
@@ -350,4 +352,35 @@ export const frUpstreams: UpstreamsMessages = {
   'upstreams.page.confirmDisableDesc':
     'La désactivation arrête les instances actives et retire ce service des catalogues d’outils des clients connectés.',
   'upstreams.page.disablingBtn': 'Désactivation…',
+
+  'upstreams.projectScope.label': 'Portée',
+  'upstreams.projectScope.tooltip':
+    'Les services non liés restent en attente sans coût de contexte. Global s’applique à toutes les sessions à routage automatique. Les projets sélectionnés partagent une configuration et une instance unique.',
+  'upstreams.projectScope.selectedProjects': 'Projets sélectionnés',
+  'upstreams.projectScope.selectAtLeastOne':
+    'Sélectionnez au moins 1 projet ou basculez sur « Non lié »',
+  'upstreams.projectScope.noProjectsHint':
+    'Aucun projet pour l’instant. Créez d’abord un projet ou enregistrez en tant que « Non lié ».',
+  'upstreams.projectScope.selectedCountOne': '{count} sélectionné',
+  'upstreams.projectScope.searchPlaceholder': 'Filtrer les projets…',
+  'upstreams.projectScope.noMatchingProjects': 'Aucun projet correspondant',
+  'upstreams.projectScope.selectedCountOther': '{count} sélectionnés',
+  'upstreams.projectScope.globalHint': 'Résident en routage automatique',
+  'upstreams.projectScope.unboundHint': 'En attente · ~0k',
+  'upstreams.projectScope.savedGlobal': '« {name} » défini sur Global',
+  'upstreams.projectScope.savedUnbound': '« {name} » déplacé vers Non lié',
+  'upstreams.projectScope.savedProjects': 'Projets de « {name} » mis à jour',
+
+  'upstreams.sidebar.groupSelected': 'Projets sélectionnés',
+  'upstreams.sidebar.groupUnbound': 'Non lié',
+  'upstreams.sidebar.unboundChip': 'Non liés ({count})',
+  'upstreams.sidebar.collapseGroup': 'Replier le groupe',
+  'upstreams.sidebar.expandGroup': 'Déplier le groupe',
+  'upstreams.sidebar.emptyGroup': 'Aucun service',
+  'upstreams.sidebar.footerUnbound': 'Non liés {count}',
+
+  'upstreams.deleteConfirm.boundProjectsOne':
+    'Actuellement lié à {count} projet ({projects}). La suppression le retirera de ce projet.',
+  'upstreams.deleteConfirm.boundProjectsOther':
+    'Actuellement lié à {count} projets ({projects}). La suppression le retirera de chacun d’eux.',
 };

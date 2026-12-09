@@ -152,6 +152,11 @@ function upstreamPath(scope: string, name: string, suffix = ''): string {
   return `/upstreams/${encodeURIComponent(scope)}/${encodeURIComponent(name)}${suffix}`;
 }
 
+/** Build URL-encoded project endpoint path */
+function projectPath(projectId: string, suffix = ''): string {
+  return `/projects/${encodeURIComponent(projectId)}${suffix}`;
+}
+
 /** Build URL-encoded single-tool override endpoint path */
 function toolOverridePath(scope: string, name: string, toolName: string, suffix = ''): string {
   return `${upstreamPath(scope, name, '/tools')}/${encodeURIComponent(toolName)}/overrides${suffix}`;
@@ -343,7 +348,7 @@ export function createProject(payload: G.CreateProjectPayload): Promise<G.Projec
 
 /** Fetch details for a single project */
 export function fetchProjectDetail(projectId: string): Promise<G.ProjectDetail> {
-  return apiRequest<G.ProjectDetail>(`/projects/${encodeURIComponent(projectId)}`);
+  return apiRequest<G.ProjectDetail>(projectPath(projectId));
 }
 
 /** Update or rename a project configuration */
@@ -351,18 +356,26 @@ export function updateProject(
   projectId: string,
   payload: G.UpdateProjectPayload,
 ): Promise<G.ProjectMutationResponse> {
-  return sendJson(`/projects/${encodeURIComponent(projectId)}`, 'PUT', payload);
+  return sendJson(projectPath(projectId), 'PUT', payload);
+}
+
+/** Atomically update non-global MCP services bound to a project */
+export function updateProjectServices(
+  projectId: string,
+  payload: G.UpdateProjectServicesPayload,
+): Promise<G.UpdateProjectServicesResponse> {
+  return sendJson(projectPath(projectId, '/services'), 'PUT', payload);
 }
 
 /** Delete a project manifest */
 export function deleteProject(projectId: string, revision?: string): Promise<G.OkResponse> {
-  return deleteWithRevision<G.OkResponse>(`/projects/${encodeURIComponent(projectId)}`, revision);
+  return deleteWithRevision<G.OkResponse>(projectPath(projectId), revision);
 }
 
 /** Preview tools exposed by a project for a given client */
 export function previewProjectTools(projectId: string, agent?: string): Promise<G.ViewPreview> {
   const qs = agent ? `?agent=${encodeURIComponent(agent)}` : '';
-  return apiRequest<G.ViewPreview>(`/projects/${encodeURIComponent(projectId)}/preview${qs}`);
+  return apiRequest<G.ViewPreview>(projectPath(projectId, `/preview${qs}`));
 }
 
 /** Manually push and sync tool lists for frozen live sessions */
@@ -601,12 +614,8 @@ let inFlightAdminTokenResolve: Promise<string> | null = null;
 /** Obtain active admin token with desktop auto-fetch and single-flight deduplication */
 export async function resolveAdminToken(): Promise<string> {
   const cached = getAdminToken();
-  if (cached || !isTauriDesktop()) {
-    return cached;
-  }
-  if (inFlightAdminTokenResolve) {
-    return inFlightAdminTokenResolve;
-  }
+  if (cached || !isTauriDesktop()) return cached;
+  if (inFlightAdminTokenResolve) return inFlightAdminTokenResolve;
   const req = fetchDesktopAdminToken()
     .then((desktopToken) => {
       if (desktopToken) {
@@ -616,9 +625,7 @@ export async function resolveAdminToken(): Promise<string> {
       return getAdminToken();
     })
     .finally(() => {
-      if (inFlightAdminTokenResolve === req) {
-        inFlightAdminTokenResolve = null;
-      }
+      if (inFlightAdminTokenResolve === req) inFlightAdminTokenResolve = null;
     });
   inFlightAdminTokenResolve = req;
   return req;
@@ -638,15 +645,8 @@ export function subscribeGatewayEvents(
       try {
         const resp = await fetchWithAdminAuth('/api/v1/events', (tk) => {
           const headers = new Headers({ Accept: 'text/event-stream' });
-          if (tk) {
-            headers.set('Authorization', `Bearer ${tk}`);
-          }
-          return {
-            method: 'GET',
-            headers,
-            signal: controller.signal,
-            cache: 'no-store',
-          };
+          if (tk) headers.set('Authorization', `Bearer ${tk}`);
+          return { method: 'GET', headers, signal: controller.signal, cache: 'no-store' };
         });
 
         if (!resp.ok || !resp.body) {
@@ -673,16 +673,12 @@ export function subscribeGatewayEvents(
             buffer = buffer.slice(boundary + 2);
             const dataLines: string[] = [];
             for (const line of rawFrame.split('\n')) {
-              if (line.startsWith('data:')) {
-                dataLines.push(line.slice(5).trimStart());
-              }
+              if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
             }
             if (dataLines.length > 0) {
               try {
                 const parsed = JSON.parse(dataLines.join('\n')) as G.GatewayEvent;
-                if (parsed && typeof parsed.type === 'string') {
-                  onEvent(parsed);
-                }
+                if (parsed && typeof parsed.type === 'string') onEvent(parsed);
               } catch {
                 // Ignore non-JSON heartbeats or malformed frames
               }

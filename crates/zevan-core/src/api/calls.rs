@@ -237,7 +237,7 @@ pub(super) async fn list_sessions(
     let history = super::run_store_read(&state.store, |s| s.list_recent_sessions(100)).await?;
     Ok(Json(SessionsListResponse {
         online: active,
-        recent: history,
+        recent: history.into_iter().map(Into::into).collect(),
     }))
 }
 
@@ -271,7 +271,7 @@ pub(super) async fn list_calls(
         page: page.page,
         page_size: page.page_size,
         total_pages: page.total_pages,
-        status_counts: page.status_counts,
+        status_counts: page.status_counts.into(),
     }))
 }
 

@@ -95,10 +95,8 @@ export const frOverview: OverviewMessages = {
   'overview.page.headerSummary': '{services} services actifs · {tools}',
   'overview.page.contextPopoverTitle': 'Empreinte du contexte',
   'overview.page.contextPopoverCloseAria': 'Fermer l’empreinte du contexte',
-  'overview.page.globalResidentHeader': 'Résident global ({count})',
   'overview.page.globalResidentTooltipPrefix': 'Résident global env.',
   'overview.page.noTokenUsage': 'Aucune empreinte',
-  'overview.page.projectOnDemandHeader': 'Projet à la demande',
   'overview.page.projectOnDemandTooltipPrefix': 'Projet à la demande env.',
   'overview.page.zeroTokensCollapse': 'Masquer {count} autres éléments (~0k)',
   'overview.page.zeroTokensExpand': '{count} autres éléments (~0k)',
@@ -149,4 +147,13 @@ export const frOverview: OverviewMessages = {
   'overview.page.addingBtn': 'Ajout',
   'overview.page.addedBtn': 'Ajouté',
   'overview.page.saveAndOpenProject': 'Enregistrer et ouvrir',
+
+  'overview.tokens.unboundExcluded': 'Non liés exclus',
+  'overview.tokens.tier0Global': 'Global',
+  'overview.tokens.tier1Project': 'Projet à la demande',
+
+  'overview.summary.unboundCountOne': '{count} non lié',
+  'overview.summary.unboundCountOther': '{count} non liés',
+
+  'overview.servers.standby': 'En attente',
 };

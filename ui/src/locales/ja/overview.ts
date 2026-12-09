@@ -95,10 +95,8 @@ export const jaOverview: OverviewMessages = {
   'overview.page.headerSummary': '有効サービス {services} 件 · {tools}',
   'overview.page.contextPopoverTitle': 'コンテキスト使用量',
   'overview.page.contextPopoverCloseAria': 'コンテキスト使用量を閉じる',
-  'overview.page.globalResidentHeader': 'グローバル常駐 ({count})',
   'overview.page.globalResidentTooltipPrefix': 'グローバル常駐 約',
   'overview.page.noTokenUsage': '使用量なし',
-  'overview.page.projectOnDemandHeader': 'プロジェクト別オンデマンド',
   'overview.page.projectOnDemandTooltipPrefix': 'プロジェクト別 約',
   'overview.page.zeroTokensCollapse': 'その他 {count} 件を折りたたむ (~0k)',
   'overview.page.zeroTokensExpand': 'その他 {count} 件 (~0k)',
@@ -149,4 +147,13 @@ export const jaOverview: OverviewMessages = {
   'overview.page.addingBtn': '追加中',
   'overview.page.addedBtn': '追加済み',
   'overview.page.saveAndOpenProject': '保存してプロジェクトを開く',
+
+  'overview.tokens.unboundExcluded': '未バインドは除外',
+  'overview.tokens.tier0Global': 'グローバル常駐',
+  'overview.tokens.tier1Project': 'プロジェクト別オンデマンド',
+
+  'overview.summary.unboundCountOne': '{count} 件未バインド',
+  'overview.summary.unboundCountOther': '{count} 件未バインド',
+
+  'overview.servers.standby': 'スタンバイ',
 };

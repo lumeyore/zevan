@@ -30,9 +30,11 @@ export const frImport: ImportMessages = {
 
   'import.filter.clientTabsAria': 'Filtrer par client source',
   'import.filter.allCount': 'Tous ({count})',
-  'import.filter.unhitOne': '{count} autre client non détecté',
-  'import.filter.unhitOther': '{count} autres clients non détectés',
-  'import.filter.unhitTipAria': 'Liste des clients non détectés',
+  'import.filter.unhitOne': '{count} autre client sans élément à importer',
+  'import.filter.unhitOther': '{count} autres clients sans élément à importer',
+  'import.filter.unhitTipAria': 'Clients sans élément à importer',
+  'import.filter.unhitTip':
+    'Aucun MCP externe configuré, ou connecté uniquement à Zevan : {clients}',
   'import.filter.listSep': ', ',
   'import.filter.mergedDupsOne': '· {count} doublon fusionné',
   'import.filter.mergedDupsOther': '· {count} doublons fusionnés',

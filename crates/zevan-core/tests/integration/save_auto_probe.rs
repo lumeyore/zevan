@@ -26,8 +26,8 @@ use serde_json::{Value, json};
 use zevan_core::{AppConfig, DataPaths, GatewayStartOptions, GlobalManifest};
 
 use crate::harness::{
-    TestGatewayHarness, bind_ephemeral_listener, connect_recording_agent, wait_until,
-    write_stdio_sentinel_script,
+    TestGatewayHarness, bind_ephemeral_listener, connect_recording_agent, make_tool, path_posix,
+    project_manifest, start_dynamic_http_upstream, wait_until, write_stdio_sentinel_script,
 };
 
 #[derive(Clone)]
@@ -171,10 +171,10 @@ async fn save_upstream_auto_probe_and_routing_descriptions_e2e() {
 
     tokio::time::sleep(Duration::from_millis(250)).await;
     assert!(!stdio_flag.exists());
-    let shop_val: Value =
-        serde_json::from_str(&fs::read_to_string(paths.project_file("shop")).unwrap()).unwrap();
+    let global_val: Value =
+        serde_json::from_str(&fs::read_to_string(&paths.global_file).unwrap()).unwrap();
     assert!(
-        shop_val["upstreams"]["sentinel-cli"]
+        global_val["upstreams"]["sentinel-cli"]
             .get("description")
             .is_none()
     );
@@ -341,5 +341,167 @@ async fn save_upstream_auto_probe_and_routing_descriptions_e2e() {
     assert!(!stdio_flag.exists());
 
     let _ = auto_cli.close().await;
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn project_expanded_remote_save_and_root_change_probe_all_bound_scopes() {
+    let up_addr = start_dynamic_http_upstream(vec![make_tool("scan_repo", "Scan repo")]).await;
+    let temp_dir = tempfile::tempdir().unwrap();
+    let alpha_root = temp_dir.path().join("alpha-v1");
+    let alpha_root_v2 = temp_dir.path().join("alpha-v2");
+    let beta_root = temp_dir.path().join("beta-v1");
+    for dir in [&alpha_root, &alpha_root_v2, &beta_root] {
+        fs::create_dir_all(dir).unwrap();
+    }
+
+    let h = TestGatewayHarness::start_custom(
+        temp_dir,
+        AppConfig::generate_default(),
+        GlobalManifest::default(),
+        vec![
+            ("alpha", project_manifest("Alpha", &alpha_root)),
+            ("beta", project_manifest("Beta", &beta_root)),
+        ],
+        GatewayStartOptions {
+            startup_probe: false,
+            offline_recheck: false,
+            ..Default::default()
+        },
+    )
+    .await;
+
+    // 1. Saving a project-expanded upstream bound to Selected(["alpha", "beta"]) probes BOTH scopes.
+    let sel_res = h
+        .admin_post(
+            "/upstreams",
+            Some(json!({
+                "scope": "global",
+                "name": "exp-sel",
+                "definition": {
+                    "transport": "http",
+                    "url": format!("http://{up_addr}/mcp"),
+                    "headers": { "x-project-root": "${projectRoot}" },
+                    "share": "project",
+                    "enabled": true,
+                    "projectScope": { "mode": "selected", "projects": ["alpha", "beta"] }
+                }
+            })),
+        )
+        .await;
+    assert_eq!(sel_res["ok"], true);
+    assert_eq!(sel_res["autoProbing"], true);
+
+    let snap = h.gw.state.current_snapshot();
+    let sel_def = snap.global.data.upstreams.get("exp-sel").unwrap().clone();
+    let sel_fp_alpha = sel_def.catalog_fingerprint(Some(&path_posix(&alpha_root)));
+    let sel_fp_beta = sel_def.catalog_fingerprint(Some(&path_posix(&beta_root)));
+    assert_ne!(sel_fp_alpha, sel_fp_beta);
+
+    wait_until(
+        Duration::from_secs(8),
+        Duration::from_millis(80),
+        "Selected project-expanded upstream auto-probes both alpha and beta",
+        || async {
+            let has_a =
+                h.gw.state
+                    .store
+                    .get_catalog_cached("exp-sel", "alpha", &sel_fp_alpha)
+                    .ok()
+                    .flatten()
+                    .is_some();
+            let has_b =
+                h.gw.state
+                    .store
+                    .get_catalog_cached("exp-sel", "beta", &sel_fp_beta)
+                    .ok()
+                    .flatten()
+                    .is_some();
+            (has_a && has_b).then_some(())
+        },
+    )
+    .await;
+
+    // 2. Saving a project-expanded upstream with mode=All auto-probes every registered project scope.
+    let all_res = h
+        .admin_post(
+            "/upstreams",
+            Some(json!({
+                "scope": "global",
+                "name": "exp-all",
+                "definition": {
+                    "transport": "http",
+                    "url": format!("http://{up_addr}/mcp"),
+                    "headers": { "x-project-root": "${projectRoot}" },
+                    "share": "project",
+                    "enabled": true,
+                    "projectScope": { "mode": "all", "projects": [] }
+                }
+            })),
+        )
+        .await;
+    assert_eq!(all_res["ok"], true);
+    assert_eq!(all_res["autoProbing"], true);
+
+    let snap = h.gw.state.current_snapshot();
+    let all_def = snap.global.data.upstreams.get("exp-all").unwrap().clone();
+    let all_fp_alpha = all_def.catalog_fingerprint(Some(&path_posix(&alpha_root)));
+    let all_fp_beta = all_def.catalog_fingerprint(Some(&path_posix(&beta_root)));
+
+    wait_until(
+        Duration::from_secs(8),
+        Duration::from_millis(80),
+        "All-scoped project-expanded upstream auto-probes both alpha and beta",
+        || async {
+            let has_a =
+                h.gw.state
+                    .store
+                    .get_catalog_cached("exp-all", "alpha", &all_fp_alpha)
+                    .ok()
+                    .flatten()
+                    .is_some();
+            let has_b =
+                h.gw.state
+                    .store
+                    .get_catalog_cached("exp-all", "beta", &all_fp_beta)
+                    .ok()
+                    .flatten()
+                    .is_some();
+            (has_a && has_b).then_some(())
+        },
+    )
+    .await;
+
+    // 3. Updating project alpha's root re-probes the All-scoped project-expanded upstream.
+    let alpha_cur = h.admin_get("/projects/alpha").await;
+    let edit_alpha = h
+        .admin_put(
+            "/projects/alpha",
+            json!({
+                "revision": alpha_cur["revision"],
+                "name": "Alpha",
+                "root": path_posix(&alpha_root_v2)
+            }),
+        )
+        .await;
+    assert_eq!(edit_alpha["ok"], true);
+
+    let all_fp_alpha_v2 = all_def.catalog_fingerprint(Some(&path_posix(&alpha_root_v2)));
+    assert_ne!(all_fp_alpha, all_fp_alpha_v2);
+    wait_until(
+        Duration::from_secs(8),
+        Duration::from_millis(80),
+        "root change on alpha re-probes All-scoped project-expanded upstream",
+        || async {
+            h.gw.state
+                .store
+                .get_catalog_cached("exp-all", "alpha", &all_fp_alpha_v2)
+                .ok()
+                .flatten()
+                .map(|_| ())
+        },
+    )
+    .await;
+
     h.shutdown().await;
 }

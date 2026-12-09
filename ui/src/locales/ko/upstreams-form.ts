@@ -285,9 +285,6 @@ export const koUpstreamsForm: UpstreamsFormMessages = {
   'upstreamsForm.sheet.tabForm': '폼 구성',
   'upstreamsForm.sheet.tabJson': 'JSON 구성',
   'upstreamsForm.sheet.smartPaste': '스마트 붙여넣기',
-  'upstreamsForm.sheet.scopeLabel': '범위',
-  'upstreamsForm.sheet.scopeTip':
-    '전역은 항상 표시되며 프로젝트 범위는 /gateway 경로 자동 라우팅 또는 전용 URL로 노출됩니다',
   'upstreamsForm.sheet.serviceNameLabel': '서비스 이름',
   'upstreamsForm.sheet.serviceNameTipJson':
     '도구 이름 접두사(이름__도구명), 소문자/숫자/하이픈(1~16자). 비우면 JSON의 서비스 이름을 사용합니다',

@@ -3,7 +3,6 @@
 use std::{fs, net::SocketAddr, sync::Arc, sync::atomic::Ordering, time::Duration};
 
 use axum::Router;
-use indexmap::IndexMap;
 use reqwest::StatusCode;
 use rmcp::{
     ServerHandler,
@@ -26,8 +25,9 @@ use zevan_core::{
 
 use crate::harness::{
     TestGatewayHarness, TestGatewayHarness as GatewayHarness, bind_ephemeral_listener,
-    connect_recording_agent, make_tool, reserve_free_addr, start_dynamic_http_upstream,
-    start_dynamic_http_upstream as start_echo_http_upstream, wait_until,
+    connect_recording_agent, make_tool, start_dynamic_http_upstream,
+    start_dynamic_http_upstream as start_echo_http_upstream, start_gated_http_upstream, wait_until,
+    with_selected,
 };
 
 #[derive(Clone)]
@@ -168,8 +168,7 @@ rl.on('line', (line) => {
     .unwrap();
 
     let play_http_addr = start_playground_mock_http_upstream().await;
-    let offline_addr = reserve_free_addr().await;
-
+    let offline_srv = start_gated_http_upstream("offline-srv", vec![], false).await;
     let data_dir = temp_dir.path().join("data");
     let paths = DataPaths::from_root(data_dir.clone());
     paths.ensure_dirs().unwrap();
@@ -222,41 +221,41 @@ rl.on('line', (line) => {
         UpstreamDef {
             title: Some("Offline HTTP".into()),
             transport: TransportKind::Http,
-            url: Some(format!("http://{offline_addr}/mcp")),
+            url: Some(format!("http://{}/mcp", offline_srv.addr)),
             share: Some(ShareScope::Global),
             startup_timeout_sec: Some(2),
             ..Default::default()
         },
+    );
+    let demo_root = temp_dir.path().join("demo-repo");
+    fs::create_dir_all(&demo_root).unwrap();
+    global_manifest.upstreams.insert(
+        "echo-cli".into(),
+        with_selected(
+            UpstreamDef {
+                title: Some("Demo Stdio".into()),
+                command: Some("node".into()),
+                args: vec![stdio_script.to_string_lossy().to_string()],
+                cwd: Some("${projectRoot}".into()),
+                share: Some(ShareScope::Session),
+                tools: ToolFilterRules {
+                    allow: vec![],
+                    deny: vec!["*".into()],
+                },
+                startup_timeout_sec: Some(10),
+                ..Default::default()
+            },
+            &["demo"],
+        ),
     );
     fs::write(
         &paths.global_file,
         serde_json::to_vec_pretty(&global_manifest).unwrap(),
     )
     .unwrap();
-
-    let demo_root = temp_dir.path().join("demo-repo");
-    fs::create_dir_all(&demo_root).unwrap();
-    let mut demo_upstreams = IndexMap::new();
-    demo_upstreams.insert(
-        "echo-cli".into(),
-        UpstreamDef {
-            title: Some("Demo Stdio".into()),
-            command: Some("node".into()),
-            args: vec![stdio_script.to_string_lossy().to_string()],
-            cwd: Some("${projectRoot}".into()),
-            share: Some(ShareScope::Session),
-            tools: ToolFilterRules {
-                allow: vec![],
-                deny: vec!["*".into()],
-            },
-            startup_timeout_sec: Some(10),
-            ..Default::default()
-        },
-    );
     let demo_manifest = ProjectManifest {
         name: "Demo Play".into(),
         root: demo_root.to_string_lossy().replace('\\', "/"),
-        upstreams: demo_upstreams,
         ..Default::default()
     };
     fs::write(
@@ -861,14 +860,16 @@ async fn wave4a_p1_08_p1_09_p1_10_p2_05_overrides_delete_conflict_chain_call_cas
         },
     );
 
-    let mut proj_upstreams = IndexMap::new();
-    proj_upstreams.insert(
+    global.upstreams.insert(
         "p-svc".into(),
-        UpstreamDef {
-            transport: TransportKind::Http,
-            url: Some(format!("http://{upstream_addr}/mcp")),
-            ..Default::default()
-        },
+        with_selected(
+            UpstreamDef {
+                transport: TransportKind::Http,
+                url: Some(format!("http://{upstream_addr}/mcp")),
+                ..Default::default()
+            },
+            &["proj-del"],
+        ),
     );
     let proj_manifest = ProjectManifest {
         name: "Cascade Proj".into(),
@@ -877,7 +878,6 @@ async fn wave4a_p1_08_p1_09_p1_10_p2_05_overrides_delete_conflict_chain_call_cas
             .path()
             .to_string_lossy()
             .replace('\\', "/"),
-        upstreams: proj_upstreams,
         ..Default::default()
     };
 
@@ -1118,14 +1118,16 @@ async fn wave4a_p1_11_token_metrics_consistent_across_overview_upstreams_and_pre
         },
     );
 
-    let mut proj_upstreams = IndexMap::new();
-    proj_upstreams.insert(
+    global.upstreams.insert(
         "p-svc".into(),
-        UpstreamDef {
-            transport: TransportKind::Http,
-            url: Some(format!("http://{p_addr}/mcp")),
-            ..Default::default()
-        },
+        with_selected(
+            UpstreamDef {
+                transport: TransportKind::Http,
+                url: Some(format!("http://{p_addr}/mcp")),
+                ..Default::default()
+            },
+            &["proj-tok"],
+        ),
     );
     let proj_manifest = ProjectManifest {
         name: "Token Project".into(),
@@ -1134,7 +1136,6 @@ async fn wave4a_p1_11_token_metrics_consistent_across_overview_upstreams_and_pre
             .path()
             .to_string_lossy()
             .replace('\\', "/"),
-        upstreams: proj_upstreams,
         disabled_tools: vec!["p-svc__p2".into()],
         ..Default::default()
     };
@@ -1210,7 +1211,7 @@ async fn wave4a_p1_11_token_metrics_consistent_across_overview_upstreams_and_pre
         .as_array()
         .unwrap()
         .iter()
-        .find(|s| s["scope"] == "proj-tok" && s["name"] == "p-svc")
+        .find(|s| s["scope"] == "global" && s["name"] == "p-svc")
         .unwrap();
 
     let g_tokens = up_g_def["estimatedTokens"].as_u64().unwrap();
@@ -1227,12 +1228,11 @@ async fn wave4a_p1_11_token_metrics_consistent_across_overview_upstreams_and_pre
         .sum();
     assert_eq!(global_preview_tokens, g_tokens);
 
-    // Project service deducts project.disabled_tools consistently across all three endpoints
+    // Project views deduct project.disabled_tools while unified service list keeps service-level count
+    assert_eq!(up_p["exposedTools"], 2);
     assert_eq!(ov_p["toolCount"], 1);
-    assert_eq!(up_p["exposedTools"], 1);
     assert_eq!(proj_preview["totalTools"], 1);
-    let p_tokens = up_p["estimatedTokens"].as_u64().unwrap();
-    assert_eq!(ov_p["estimatedTokens"], p_tokens);
+    let p_tokens = ov_p["estimatedTokens"].as_u64().unwrap();
     assert_eq!(proj_preview["estimatedTokens"], p_tokens);
     let proj_preview_tokens: u64 = proj_preview["tools"]
         .as_array()

@@ -2,14 +2,13 @@
 
 use std::{fs, time::Duration};
 
-use indexmap::IndexMap;
 use serde_json::{Value, json};
 use zevan_core::{GatewayEvent, GatewayStartOptions, GlobalManifest, ShareScope, ToolFilterRules};
 
 use crate::harness::{
     TestGatewayHarness, call_tool_result, call_tool_text, connect_agent, http_upstream,
     list_tool_names, make_entry_token, path_posix, project_manifest, sse_upstream,
-    start_mock_http_upstream, start_mock_legacy_sse_upstream, stdio_upstream,
+    start_mock_http_upstream, start_mock_legacy_sse_upstream, stdio_upstream, with_selected,
     write_stdio_mcp_script,
 };
 
@@ -102,21 +101,20 @@ async fn auto_mode_project_index_activation_fallback_and_topology_verification()
     let mut off_def = http_upstream(format!("http://{http_up_addr}/mcp"), ShareScope::Global);
     off_def.title = Some("Disabled Server".into());
     off_def.enabled = false;
-    let mut nova_manifest = project_manifest(
-        "NOVA",
-        &nova_root,
-        IndexMap::from([("design".into(), design_def), ("off-srv".into(), off_def)]),
-    );
+    let sse_def = sse_upstream(format!("http://{sse_up_addr}/sse"), ShareScope::Project);
+    global
+        .upstreams
+        .insert("design".into(), with_selected(design_def, &["NOVA"]));
+    global
+        .upstreams
+        .insert("off-srv".into(), with_selected(off_def, &["NOVA"]));
+    global
+        .upstreams
+        .insert("ij-sse".into(), with_selected(sse_def, &["alpha"]));
+    let mut nova_manifest = project_manifest("NOVA", &nova_root);
     nova_manifest.disabled_tools = vec!["design::disabled_tool".into()];
 
-    let alpha_manifest = project_manifest(
-        "Alpha App",
-        &alpha_root,
-        IndexMap::from([(
-            "ij-sse".into(),
-            sse_upstream(format!("http://{sse_up_addr}/sse"), ShareScope::Project),
-        )]),
-    );
+    let alpha_manifest = project_manifest("Alpha App", &alpha_root);
 
     let mut cfg = zevan_core::AppConfig::generate_default();
     cfg.entry_tokens = vec![make_entry_token(
@@ -431,11 +429,13 @@ async fn auto_mode_direct_call_tool_syncs_stream_inline_session_overview_and_eve
     sql_def.cwd = Some("${projectRoot}".into());
     let mut aux_def = http_upstream(format!("http://{http_up_addr}/mcp"), ShareScope::Project);
     aux_def.title = Some("Unprobed Aux".into());
-    let nova_manifest = project_manifest(
-        "NOVA",
-        &nova_root,
-        IndexMap::from([("sqlkit".into(), sql_def), ("unprobed-aux".into(), aux_def)]),
-    );
+    global
+        .upstreams
+        .insert("sqlkit".into(), with_selected(sql_def, &["nova"]));
+    global
+        .upstreams
+        .insert("unprobed-aux".into(), with_selected(aux_def, &["nova"]));
+    let nova_manifest = project_manifest("NOVA", &nova_root);
 
     let mut cfg = zevan_core::AppConfig::generate_default();
     cfg.entry_tokens = vec![make_entry_token(

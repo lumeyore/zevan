@@ -15,14 +15,14 @@ use crate::{
     },
     error::{ZevanError, ZevanResult},
     naming::{
-        AUTO_CALL_TOOL, AUTO_USE_PROJECT_TOOL, format_exposed_tool_name, is_project_tool_disabled,
-        is_tool_allowed,
+        AUTO_CALL_TOOL, AUTO_FIND_TOOLS, AUTO_USE_PROJECT_TOOL, format_exposed_tool_name,
+        is_project_tool_disabled, is_tool_allowed,
     },
     store::{CachedCatalog, CatalogEntry},
 };
 
 /// Reserved gateway meta-tool names that upstream tool overrides cannot claim.
-const RESERVED_META_TOOLS: &[&str] = &[AUTO_USE_PROJECT_TOOL, AUTO_CALL_TOOL];
+const RESERVED_META_TOOLS: &[&str] = &[AUTO_USE_PROJECT_TOOL, AUTO_FIND_TOOLS, AUTO_CALL_TOOL];
 
 /// Fixed JSON wrapper token overhead per tool definition.
 const TOOL_SCHEMA_BASE_OVERHEAD_TOKENS: usize = 8;
@@ -781,31 +781,6 @@ pub(crate) fn remove_overrides_for_upstream(
     let before = overrides.len();
     overrides.retain(|rec| !matches_service_id(&rec.service_id, scope, upstream_name));
     before - overrides.len()
-}
-
-/// Cascade-deletes all tool overrides belonging to upstreams under a deleted project.
-pub(crate) fn remove_overrides_for_project(
-    overrides: &mut Vec<ToolOverrideRecord>,
-    project_id: &str,
-) -> usize {
-    let slash_prefix = format!("{project_id}/");
-    let before = overrides.len();
-    overrides.retain(|rec| !rec.service_id.trim().starts_with(&slash_prefix));
-    before - overrides.len()
-}
-
-/// Updates project-scoped override `serviceId` values when a project is renamed.
-pub(crate) fn rename_project_in_overrides(
-    overrides: &mut [ToolOverrideRecord],
-    old_project_id: &str,
-    new_project_id: &str,
-) {
-    let old_prefix = format!("{old_project_id}/");
-    for rec in overrides {
-        if let Some(rest) = rec.service_id.strip_prefix(&old_prefix) {
-            rec.service_id = format!("{new_project_id}/{rest}");
-        }
-    }
 }
 
 #[cfg(test)]

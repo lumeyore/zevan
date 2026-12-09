@@ -4,6 +4,7 @@ export const frCommon: CommonMessages = {
   'app.windowTitle': 'Zevan · Passerelle MCP locale',
 
   'common.global': 'Global',
+  'common.unbound': 'Non lié',
   'common.close': 'Fermer',
   'common.closeDialog': 'Fermer la boîte de dialogue',
   'common.cancel': 'Annuler',
@@ -31,7 +32,7 @@ export const frCommon: CommonMessages = {
   'nav.projectsWithId': 'Projets · {projectId}',
   'nav.projectsTooltipAria': 'À propos de la gestion de projets',
   'nav.projectsTooltip':
-    'Isole les services MCP par répertoire ; /gateway route automatiquement, tandis que ?project=<id> verrouille un seul projet.',
+    'Gère les services MCP associés à chaque répertoire de projet ; /gateway route automatiquement, tandis que ?project=<id> verrouille un seul projet.',
   'nav.upstreamAlertTip': '{count} hors ligne ou en erreur',
   'nav.quickJump': 'Accès rapide ({shortcut})',
   'nav.quickJumpAria': 'Accès rapide',
@@ -80,8 +81,6 @@ export const frCommon: CommonMessages = {
   'shell.dirtyNav.confirm': 'Abandonner et quitter',
   'shell.dirtyNav.cancel': 'Rester sur cette page',
 
-  'palette.placeholder': 'Rechercher une page, un service MCP, un projet ou une action…',
-  'palette.empty': 'Aucune commande ou ressource correspondante',
   'palette.group.nav': 'Navigation',
   'palette.group.projects': 'Projets',
   'palette.group.upstreams': 'Services MCP',
@@ -89,8 +88,8 @@ export const frCommon: CommonMessages = {
   'palette.group.theme': 'Thème d’apparence',
   'palette.group.language': 'Langue de l’interface',
   'palette.navPrefix': 'Aller à : {title}',
-  'palette.projectExclusiveOne': '{count} service dédié',
-  'palette.projectExclusiveOther': '{count} services dédiés',
+  'palette.projectExclusiveOne': '{count} service',
+  'palette.projectExclusiveOther': '{count} services',
   'palette.upstreamToolsOne': '{count} outil · {tokens}',
   'palette.upstreamToolsOther': '{count} outils · {tokens}',
   'palette.action.recheckOffline': 'Revérifier les services hors ligne',

@@ -13,6 +13,7 @@ import * as Controls from '@/components/ui/controls';
 import { WindowControls } from '@/components/window-controls';
 import * as tauri from '@/lib/tauri';
 import { installMiniDom } from '@/test-utils/mini-dom';
+import { CROSS_FILE_ICON_WEIGHTS, scanUsedPhosphorWeights } from '../../vite.config';
 
 const Provider = TooltipProvider as ComponentType<{ delay?: number; children?: ReactNode }>;
 let teardownDom: (() => void) | null = null;
@@ -171,5 +172,270 @@ describe('desktop UI micro-interactions regressions', () => {
     await act(async () => {
       root.unmount();
     });
+  });
+
+  it('pins InfoTooltip open on click, stays open across pointerleave, and closes on repeat click or Escape', async () => {
+    const dom = installMiniDom({
+      rafMode: 'manual',
+      matchMediaDefault: true,
+      canvasContext: false,
+    });
+    vi.stubGlobal('requestAnimationFrame', window.requestAnimationFrame);
+    vi.stubGlobal('cancelAnimationFrame', window.cancelAnimationFrame);
+    vi.stubGlobal(
+      'MutationObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const winHandlers = new Map<string, Set<EventListener>>();
+    const origAdd = dom.win.addEventListener as (type: string, fn: EventListener) => void;
+    const origRemove = dom.win.removeEventListener as (type: string, fn: EventListener) => void;
+    dom.win.addEventListener = (type: string, fn: EventListener) => {
+      origAdd(type, fn);
+      let set = winHandlers.get(type);
+      if (!set) {
+        set = new Set();
+        winHandlers.set(type, set);
+      }
+      set.add(fn);
+    };
+    dom.win.removeEventListener = (type: string, fn: EventListener) => {
+      origRemove(type, fn);
+      winHandlers.get(type)?.delete(fn);
+    };
+    const dispatchWin = (type: string, ev: Record<string, unknown>) => {
+      for (const fn of Array.from(winHandlers.get(type) ?? [])) {
+        fn({ preventDefault: () => {}, ...ev } as unknown as Event);
+      }
+    };
+    const host = dom.doc.createElement('div');
+    dom.doc.body.appendChild(host);
+    const root = createRoot(host as unknown as Element);
+
+    try {
+      await act(async () => {
+        root.render(
+          createElement(
+            Provider,
+            { delay: 0 },
+            createElement(InfoTooltip, {
+              content: 'Pinned tooltip details',
+              ariaLabel: 'Info pin trigger',
+            }),
+          ),
+        );
+        await Promise.resolve();
+      });
+
+      const trigger = host.findFirst((el) => el.getAttribute('aria-label') === 'Info pin trigger');
+      expect(trigger).not.toBeNull();
+      expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+
+      // Click pins the tooltip open
+      await act(async () => {
+        trigger?.click();
+        await Promise.resolve();
+      });
+      expect(trigger?.getAttribute('aria-expanded')).toBe('true');
+      expect(dom.doc.body.textContent).toContain('Pinned tooltip details');
+
+      // Pointer leave while pinned does not dismiss the tooltip
+      await act(async () => {
+        trigger?.dispatchEvent({ type: 'pointerleave', pointerType: 'mouse' } as unknown as {
+          type: string;
+        });
+        await Promise.resolve();
+      });
+      expect(trigger?.getAttribute('aria-expanded')).toBe('true');
+
+      // Second click toggles pinned tooltip closed
+      await act(async () => {
+        trigger?.click();
+        await Promise.resolve();
+      });
+      expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+
+      // Re-open by click, then dismiss with Escape
+      await act(async () => {
+        trigger?.click();
+        await Promise.resolve();
+      });
+      expect(trigger?.getAttribute('aria-expanded')).toBe('true');
+      await act(async () => {
+        dispatchWin('keydown', { key: 'Escape' });
+        await Promise.resolve();
+      });
+      expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+
+      // Re-open by click, then dismiss via outside pointerdown
+      await act(async () => {
+        trigger?.click();
+        await Promise.resolve();
+      });
+      expect(trigger?.getAttribute('aria-expanded')).toBe('true');
+      const outsideEl = dom.doc.createElement('div');
+      dom.doc.body.appendChild(outsideEl);
+      await act(async () => {
+        dispatchWin('pointerdown', { target: outsideEl });
+        await Promise.resolve();
+      });
+      expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+
+      await act(async () => {
+        root.unmount();
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      dom.cleanup();
+    }
+  });
+
+  it('stops Enter/Space propagation on InfoTooltip with stopPropagation while letting Escape bubble and dismiss', async () => {
+    const dom = installMiniDom({
+      rafMode: 'manual',
+      matchMediaDefault: true,
+      canvasContext: false,
+    });
+    vi.stubGlobal('requestAnimationFrame', window.requestAnimationFrame);
+    vi.stubGlobal('cancelAnimationFrame', window.cancelAnimationFrame);
+    vi.stubGlobal(
+      'MutationObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const winKeyListeners = new Set<EventListener>();
+    const origAdd = dom.win.addEventListener as (type: string, fn: EventListener) => void;
+    const origRemove = dom.win.removeEventListener as (type: string, fn: EventListener) => void;
+    dom.win.addEventListener = (type: string, fn: EventListener) => {
+      origAdd(type, fn);
+      if (type === 'keydown') winKeyListeners.add(fn);
+    };
+    dom.win.removeEventListener = (type: string, fn: EventListener) => {
+      origRemove(type, fn);
+      if (type === 'keydown') winKeyListeners.delete(fn);
+    };
+    const host = dom.doc.createElement('div');
+    dom.doc.body.appendChild(host);
+    const root = createRoot(host as unknown as Element);
+
+    try {
+      await act(async () => {
+        root.render(
+          createElement(
+            Provider,
+            { delay: 0 },
+            createElement(InfoTooltip, {
+              content: 'Scoped hint',
+              ariaLabel: 'Scoped trigger',
+              stopPropagation: true,
+            }),
+          ),
+        );
+        await Promise.resolve();
+      });
+
+      const trigger = host.findFirst((el) => el.getAttribute('aria-label') === 'Scoped trigger');
+      expect(trigger).not.toBeNull();
+      const propsKey = Object.keys(trigger ?? {}).find((k) => k.startsWith('__reactProps$'));
+      const onKeyDown = (
+        trigger as unknown as Record<
+          string,
+          { onKeyDown?: (e: { key: string; stopPropagation: () => void }) => void }
+        >
+      )[propsKey as string]?.onKeyDown;
+      expect(onKeyDown).toBeTypeOf('function');
+
+      const enterStop = vi.fn();
+      onKeyDown?.({ key: 'Enter', stopPropagation: enterStop });
+      expect(enterStop).toHaveBeenCalledTimes(1);
+
+      const spaceStop = vi.fn();
+      onKeyDown?.({ key: ' ', stopPropagation: spaceStop });
+      expect(spaceStop).toHaveBeenCalledTimes(1);
+
+      // Pin open, then verify Escape is not stopped and dismisses the tooltip via window bubble listener
+      await act(async () => {
+        trigger?.click();
+        await Promise.resolve();
+      });
+      expect(trigger?.getAttribute('aria-expanded')).toBe('true');
+
+      const escStop = vi.fn();
+      await act(async () => {
+        onKeyDown?.({ key: 'Escape', stopPropagation: escStop });
+        if (escStop.mock.calls.length === 0) {
+          for (const fn of Array.from(winKeyListeners)) {
+            fn({ key: 'Escape', preventDefault: () => {} } as unknown as Event);
+          }
+        }
+        await Promise.resolve();
+      });
+      expect(escStop).not.toHaveBeenCalled();
+      expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+
+      await act(async () => {
+        root.unmount();
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      dom.cleanup();
+    }
+  });
+
+  it('retains all cross-file Phosphor weights for SidebarNavButton icons in production builds', () => {
+    const appSrc = readUiSource('App.tsx');
+    const usedWeights = scanUsedPhosphorWeights(path.resolve(process.cwd(), 'src'));
+    const navIconEntries = Array.from(
+      appSrc.matchAll(/\{\s*key:\s*'[^']+',[\s\S]*?icon:\s*([A-Z][A-Za-z0-9_]*)([\s\S]*?)\}/g),
+      (m) => ({
+        icon: m[1],
+        strokeOnly: /\bstrokeOnly:\s*true\b/.test(m[2]),
+      }),
+    );
+
+    expect(navIconEntries.length).toBeGreaterThanOrEqual(6);
+    for (const { icon, strokeOnly } of navIconEntries) {
+      const requiredWeights = strokeOnly ? ['regular', 'bold'] : ['regular', 'fill'];
+      const retained = usedWeights.get(icon);
+      for (const weight of requiredWeights) {
+        expect(
+          CROSS_FILE_ICON_WEIGHTS[icon],
+          `${icon} must list ${weight} in CROSS_FILE_ICON_WEIGHTS`,
+        ).toContain(weight);
+        expect(retained?.has(weight), `${icon} missing pruned weight ${weight}`).toBe(true);
+      }
+    }
+  });
+
+  it('forbids blanket transition-all and conflicting press + transition-colors classes in UI source', () => {
+    const srcDir = path.resolve(process.cwd(), 'src');
+    const violations: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name === 'generated' || entry.name === 'test-utils') continue;
+          walk(full);
+        } else if (/\.(?:ts|tsx|css)$/.test(entry.name) && !entry.name.includes('.test.')) {
+          const rel = path.relative(srcDir, full).replace(/\\/g, '/');
+          const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/);
+          for (let i = 0; i < lines.length; i += 1) {
+            const line = lines[i];
+            if (/\btransition-all\b/.test(line)) {
+              violations.push(`${rel}:${i + 1} uses blanket transition-all`);
+            }
+            if (/\bpress\b/.test(line) && /\btransition-colors\b/.test(line)) {
+              violations.push(`${rel}:${i + 1} stacks @utility press with transition-colors`);
+            }
+          }
+        }
+      }
+    };
+    walk(srcDir);
+    expect(violations).toEqual([]);
   });
 });

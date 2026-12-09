@@ -2,6 +2,7 @@ import { act, type ComponentType, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TooltipProvider } from '@/components/motion/tooltip';
+import { resolveTokenActivitySummary } from '@/components/token-page-sections';
 import type {
   CallListResponse,
   ClientSetupStatus,
@@ -16,7 +17,12 @@ import { CallsPage } from '@/pages/calls-page';
 import { ProjectsPage } from '@/pages/projects-page';
 import { SettingsPage } from '@/pages/settings-page';
 import { TokensPage } from '@/pages/tokens-page';
-import { makeProjectSummary } from '@/test-utils/fixtures';
+import {
+  makeEmptyOverview,
+  makeOverviewClient,
+  makeProjectSummary,
+  makeUpstreamSummary,
+} from '@/test-utils/fixtures';
 import { installMiniDom } from '@/test-utils/mini-dom';
 
 vi.mock('@/components/ui/overlays', async (importOriginal) => {
@@ -112,6 +118,8 @@ function makeSettingsResponse(idleStopMinutes = 15, revision = 's-1'): SettingsR
       callIdleTimeoutSec: 300,
       recordCallPayloads: true,
       freezeSessionTools: false,
+      onDemandToolDiscovery: false,
+      onDemandToolThreshold: 30,
       language: 'system',
       closeToTray: true,
       autoCheckUpdates: true,
@@ -355,5 +363,24 @@ describe('page SWR caching and TokensPage request decoupling', () => {
     // Unsaved user draft must remain intact and not be overwritten by silent background refresh
     expect(listenInput?.value).toBe('127.0.0.1:19999');
     await s2.unmount();
+  });
+
+  it('resolves token activity summary for unified projectScope services online and offline', () => {
+    const upstreams = [
+      makeUpstreamSummary({ name: 'ov', projectScope: { mode: 'all', projects: [] } }),
+      makeUpstreamSummary({ name: 'gh', projectScope: { mode: 'selected', projects: ['alpha'] } }),
+      makeUpstreamSummary({ name: 'draft', projectScope: { mode: 'unassigned', projects: [] } }),
+    ];
+    const entry = makeTokensResponse().entryTokens[0];
+    const ov = makeEmptyOverview({
+      activeClients: [
+        makeOverviewClient({
+          tokenId: entry.id,
+          accessibleServerKeys: ['global/ov', 'alpha/gh'],
+        }),
+      ],
+    });
+    expect(resolveTokenActivitySummary(entry, 'claude-code', ov, upstreams)).toContain('2');
+    expect(resolveTokenActivitySummary(entry, 'claude-code', null, upstreams)).toContain('1');
   });
 });

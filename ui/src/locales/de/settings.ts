@@ -8,7 +8,6 @@ export const deSettings: SettingsMessages = {
   'settings.language.label': 'Sprache',
   'settings.language.groupTitle': 'Sprache',
   'settings.language.ariaLabel': 'Oberflächensprache auswählen',
-  'settings.language.savedToast': 'Sprache auf {label} umgestellt',
   'settings.language.saveFailedToast': 'Spracheinstellung konnte nicht gespeichert werden',
 
   'settings.language.name.en': 'Englisch',
@@ -185,7 +184,7 @@ export const deSettings: SettingsMessages = {
     '); bitte Zugangsdaten nach dem Import je Dienst ergänzen',
   'settings.backup.groupGlobal': 'Globale Dienste',
   'settings.backup.groupProjects': 'Projekte',
-  'settings.backup.groupProjectUpstreams': 'Projektspezifische Dienste',
+  'settings.backup.groupProjectUpstreams': 'Projektdienste',
   'settings.backup.importing': 'Importiere…',
   'settings.backup.confirmImport': 'Import bestätigen',
 
@@ -246,4 +245,10 @@ export const deSettings: SettingsMessages = {
   'settings.save.savingBtn': 'Speichere',
   'settings.save.savedBtn': 'Gespeichert',
   'settings.save.saveErrorBtn': 'Fehler',
+
+  'settings.basic.onDemandToolDiscovery': 'Bedarfsabhängige Tool-Erkennung',
+  'settings.basic.onDemandToolDiscoveryTooltipAria':
+    'Hinweise zur bedarfsabhängigen Tool-Erkennung',
+  'settings.basic.onDemandToolDiscoveryTooltip':
+    'Wenn aktiviert, werden Clients mit mehr als 10 sichtbaren Tools automatisch in zevan__find_tools und zevan__call_tool zur bedarfsabhängigen Erkennung gebündelt. Hängen Sie ?tools=all an eine Gateway-URL an, um alle Tools direkt freizugeben.',
 };

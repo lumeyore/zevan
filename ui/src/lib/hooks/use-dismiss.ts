@@ -1,7 +1,7 @@
 'use client';
 
 import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react';
-import { inOtherLayer, type Layer, openLayer, ownsEscape } from '@/lib/layers';
+import { inLayerAbove, inOtherLayer, type Layer, openLayer, ownsEscape } from '@/lib/layers';
 
 /**
  * What the dismissing gesture does to the control it landed on.
@@ -111,7 +111,7 @@ export function useDismiss(
     };
     const onPointer = (event: PointerEvent) => {
       const target = event.target as Element | null;
-      if (!target || inside(target)) return;
+      if (!target || inside(target) || inLayerAbove(layer, target)) return;
       // Outside this overlay, but inside another open one: the gesture is
       // that overlay's to answer, and swallowing its click from behind would
       // cost the user the control they actually aimed at.
@@ -122,7 +122,9 @@ export function useDismiss(
     };
     const onFocus = (event: FocusEvent) => {
       const target = event.target;
-      if (target instanceof Node && !inside(target)) dismissRef.current('focus');
+      if (target instanceof Node && !inside(target) && !inLayerAbove(layer, target)) {
+        dismissRef.current('focus');
+      }
     };
     window.addEventListener('keydown', onKey);
     if (outsidePress) window.addEventListener('pointerdown', onPointer, true);

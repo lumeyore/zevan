@@ -95,10 +95,8 @@ export const koOverview: OverviewMessages = {
   'overview.page.headerSummary': '활성 서비스 {services}개 · {tools}',
   'overview.page.contextPopoverTitle': '현재 컨텍스트 점유량',
   'overview.page.contextPopoverCloseAria': '컨텍스트 점유량 닫기',
-  'overview.page.globalResidentHeader': '전역 상주 ({count})',
   'overview.page.globalResidentTooltipPrefix': '전역 상주 약',
   'overview.page.noTokenUsage': '사용량 없음',
-  'overview.page.projectOnDemandHeader': '프로젝트 온디맨드',
   'overview.page.projectOnDemandTooltipPrefix': '프로젝트 온디맨드 약',
   'overview.page.zeroTokensCollapse': '나머지 {count}개 접기 (~0k)',
   'overview.page.zeroTokensExpand': '나머지 {count}개 (~0k)',
@@ -148,4 +146,13 @@ export const koOverview: OverviewMessages = {
   'overview.page.addingBtn': '추가 중',
   'overview.page.addedBtn': '추가됨',
   'overview.page.saveAndOpenProject': '저장 후 프로젝트 열기',
+
+  'overview.tokens.unboundExcluded': '미바인딩 항목 제외',
+  'overview.tokens.tier0Global': '전역 상주',
+  'overview.tokens.tier1Project': '프로젝트 온디맨드',
+
+  'overview.summary.unboundCountOne': '{count}개 미바인딩',
+  'overview.summary.unboundCountOther': '{count}개 미바인딩',
+
+  'overview.servers.standby': '대기',
 };

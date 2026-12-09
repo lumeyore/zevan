@@ -177,20 +177,13 @@ pub(crate) struct CallFilter {
 
 /// Per-status call count breakdown.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CallStatusCounts {
-    #[cfg_attr(test, ts(type = "number"))]
     pub all: u64,
-    #[cfg_attr(test, ts(type = "number"))]
     pub ok: u64,
-    #[cfg_attr(test, ts(type = "number"))]
     pub tool_error: u64,
-    #[cfg_attr(test, ts(type = "number"))]
     pub failed: u64,
-    #[cfg_attr(test, ts(type = "number"))]
     pub blocked: u64,
-    #[cfg_attr(test, ts(type = "number"))]
     pub cancelled: u64,
 }
 

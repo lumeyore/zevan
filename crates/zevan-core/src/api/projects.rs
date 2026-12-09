@@ -1,6 +1,6 @@
 //! Project manifest management and tool-view preview endpoints.
 
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use axum::{
     Json,
@@ -13,15 +13,14 @@ use serde::Deserialize;
 
 use crate::{
     config::{
-        ProjectManifest, UpstreamDef, dedup_trimmed_strings, delete_project_file,
+        ProjectManifest, ProjectScope, UpstreamDef, dedup_trimmed_strings, delete_project_file,
         normalize_optional_text, normalize_token_color, rename_and_save_project_json,
         save_versioned_json, validate_project_id, validate_project_manifest,
     },
     error::{ZevanError, ZevanResult},
-    naming::{build_view_preview, resolve_effective_upstreams},
+    naming::build_view_preview,
     state::GatewayState,
     store::CallFilter,
-    tool_overrides::{remove_overrides_for_project, rename_project_in_overrides},
 };
 
 use super::{
@@ -53,7 +52,15 @@ pub(super) async fn list_projects(
 
     // Assemble project summaries and online connection counts
     for (pid, pdoc) in &snap.projects {
-        let upstream_count = resolve_effective_upstreams(&snap, Some(pid)).len();
+        let service_names: Vec<String> = snap
+            .global
+            .data
+            .upstreams
+            .iter()
+            .filter(|(_, def)| def.project_scope.contains_project(pid))
+            .map(|(name, _)| name.clone())
+            .collect();
+        let upstream_count = service_names.len();
         let online = online_by_project.get(pid).copied().unwrap_or(0);
 
         items.push(dto::ProjectSummary {
@@ -67,7 +74,8 @@ pub(super) async fn list_projects(
             color: pdoc.data.color.clone(),
             revision: pdoc.revision.clone(),
             upstream_count,
-            project_upstream_count: pdoc.data.upstreams.len(),
+            project_upstream_count: upstream_count,
+            service_names,
             online_sessions: online,
             entry_url: format!("{base_url}?project={pid}"),
         });
@@ -176,12 +184,47 @@ pub(super) async fn get_project_detail(
 
     let call_stats: Vec<_> = usage_rows.into_iter().filter(|r| r.project == id).collect();
 
-    let redacted_upstreams: IndexMap<String, UpstreamDef> = pdoc
-        .data
-        .upstreams
-        .iter()
-        .map(|(k, v)| (k.clone(), v.redacted_clone()))
-        .collect();
+    let static_agg = state.admin_static_agg(&snap)?;
+    let (_, memory_map) = state.upstream_pool.sample_running_memory_with_self().await;
+    let mut redacted_upstreams: IndexMap<String, UpstreamDef> = IndexMap::new();
+    let mut bound_services: Vec<dto::ProjectServiceSummary> = Vec::new();
+    for (uname, def) in &snap.global.data.upstreams {
+        if !def.project_scope.contains_project(&id) {
+            continue;
+        }
+        redacted_upstreams.insert(uname.clone(), def.redacted_clone());
+        let (rt_scope, _) = def.effective_runtime_scope(Some((&id, &pdoc.data.root)));
+        let srv_agg = static_agg
+            .services
+            .get(&(rt_scope.to_string(), uname.clone()))
+            .or_else(|| {
+                static_agg
+                    .services
+                    .get(&("global".to_string(), uname.clone()))
+            })
+            .copied()
+            .unwrap_or_default();
+        let (_, status_enum) = state.upstream_pool.lifecycle_snapshot_and_status(
+            rt_scope,
+            uname,
+            def,
+            srv_agg.has_catalog,
+            Some(&memory_map),
+        );
+        bound_services.push(dto::ProjectServiceSummary {
+            name: uname.clone(),
+            title: def.title.clone(),
+            description: def.description.clone(),
+            icon: def.icon.clone(),
+            transport: def.transport,
+            enabled: def.enabled,
+            project_scope: def.project_scope.clone(),
+            exposed_tools: srv_agg.token_totals.enabled_tool_count,
+            total_tools: srv_agg.total_tools,
+            status: status_enum,
+            health: status_enum.health(),
+        });
+    }
 
     let base_url = state.effective_mcp_base_url(&snap);
     Ok(Json(dto::ProjectDetail {
@@ -198,9 +241,10 @@ pub(super) async fn get_project_detail(
             disabled_tools: pdoc.data.disabled_tools.clone(),
             upstreams: redacted_upstreams,
         },
+        services: bound_services,
         online_sessions: active_sessions,
         recent_call,
-        call_stats_7d: call_stats,
+        call_stats_7d: call_stats.into_iter().map(Into::into).collect(),
         known_agents: snap.config.data.all_known_agent_ids(),
     }))
 }
@@ -227,11 +271,9 @@ pub(super) struct UpdateProjectPayload {
     color: Option<Option<String>>,
     #[cfg_attr(test, ts(optional = nullable))]
     disabled_tools: Option<Vec<String>>,
-    #[cfg_attr(test, ts(optional = nullable))]
-    upstreams: Option<IndexMap<String, UpstreamDef>>,
 }
 
-/// Updates or renames an existing project manifest.
+/// Updates or renames an existing project manifest, cascading `newId` into `global.json` `projectScope`.
 pub(super) async fn update_project(
     State(state): State<Arc<GatewayState>>,
     Path(id): Path<String>,
@@ -289,18 +331,6 @@ pub(super) async fn update_project(
         None => existing.data.color.clone(),
     };
     let old_root = existing.data.root.clone();
-    let old_upstreams = existing.data.upstreams.clone();
-    let upstreams = match payload.upstreams {
-        Some(mut map) => {
-            for def in map.values_mut() {
-                def.description = normalize_optional_text(def.description.as_deref());
-                def.icon = normalize_optional_text(def.icon.as_deref());
-                def.normalize_visibility_rules(&snap.config.data);
-            }
-            map
-        }
-        None => existing.data.upstreams.clone(),
-    };
 
     let manifest = ProjectManifest {
         schema_version: existing.data.schema_version,
@@ -310,12 +340,11 @@ pub(super) async fn update_project(
         note,
         color,
         disabled_tools,
-        upstreams,
     };
     validate_project_manifest(&target_id, &manifest)?;
     snap.ensure_writable()?;
 
-    let mut config_update_res: ZevanResult<()> = Ok(());
+    let mut global_update_res: ZevanResult<bool> = Ok(false);
     let rev = if is_renamed {
         let rev = rename_and_save_project_json(
             &state.paths.project_file(&id),
@@ -326,13 +355,17 @@ pub(super) async fn update_project(
             payload.revision.as_deref(),
             &manifest,
         )?;
+        global_update_res = super::update_global_with_retry(&state.paths, |global| {
+            let mut changed = false;
+            for def in global.upstreams.values_mut() {
+                if def.project_scope.rename_project(&id, &target_id) {
+                    changed = true;
+                }
+            }
+            changed
+        });
         state.store.rename_project(&id, &target_id)?;
         state.on_project_renamed(&id, &target_id);
-        config_update_res = super::update_config_with_retry(&state.paths, |cfg| {
-            let before = cfg.tool_overrides.clone();
-            rename_project_in_overrides(&mut cfg.tool_overrides, &id, &target_id);
-            cfg.tool_overrides != before
-        });
         rev
     } else {
         save_versioned_json(
@@ -345,37 +378,28 @@ pub(super) async fn update_project(
     };
 
     state.reload_from_disk().await?;
-    config_update_res?;
+    global_update_res?;
 
-    // Cancel probes for removed/disabled upstreams and probe newly added or modified enabled remote upstreams
-    if !is_renamed {
-        for old_name in old_upstreams.keys() {
-            if !manifest.upstreams.contains_key(old_name) {
-                state.cancel_upstream_probes(&target_id, old_name);
-            }
-        }
-    }
+    // Re-probe project-expanded remote services when the project root or ID changed.
     let new_root = manifest.root.as_str();
-    for (uname, new_def) in &manifest.upstreams {
-        if !new_def.enabled || !new_def.transport.is_remote() || new_def.is_managed() {
-            state.cancel_upstream_probes(&target_id, uname);
-            continue;
-        }
-        let needs_probe = is_renamed
-            || match old_upstreams.get(uname) {
-                None => true,
-                Some(old_def) => {
-                    !old_def.enabled
-                        || !old_def.transport.is_remote()
-                        || old_def.catalog_fingerprint(Some(old_root.as_str()))
-                            != new_def.catalog_fingerprint(Some(new_root))
-                        || old_def.runtime_fingerprint(Some(old_root.as_str()))
-                            != new_def.runtime_fingerprint(Some(new_root))
-                }
-            };
-        if needs_probe {
-            state.reset_offline_recheck_backoff(&target_id, uname);
-            state.spawn_upstream_auto_probe(target_id.clone(), uname.clone());
+    if is_renamed || new_root != old_root {
+        let fresh_snap = state.current_snapshot();
+        for (uname, def) in &fresh_snap.global.data.upstreams {
+            if !def.enabled
+                || !def.transport.is_remote()
+                || def.is_managed()
+                || !def.is_project_expanded()
+                || !def.project_scope.applies_to_project(&target_id)
+            {
+                continue;
+            }
+            if is_renamed
+                || def.catalog_fingerprint(Some(old_root.as_str()))
+                    != def.catalog_fingerprint(Some(new_root))
+            {
+                state.reset_offline_recheck_backoff(&target_id, uname);
+                state.spawn_upstream_auto_probe(target_id.clone(), uname.clone());
+            }
         }
     }
 
@@ -386,7 +410,140 @@ pub(super) async fn update_project(
     }))
 }
 
-/// Deletes a project manifest file.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub(super) struct UpdateProjectServicesPayload {
+    service_names: Vec<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
+    revision: Option<String>,
+}
+
+/// Atomically updates which non-global MCP services are bound to a project.
+///
+/// Removing the last bound project from a `selected` service automatically transitions it to
+/// `unassigned` (never `all`).
+pub(super) async fn update_project_services(
+    State(state): State<Arc<GatewayState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<UpdateProjectServicesPayload>,
+) -> ZevanResult<impl IntoResponse> {
+    validate_project_id(&id)?;
+    let snap = state.current_snapshot();
+    snap.ensure_writable()?;
+    if !snap.projects.contains_key(&id) {
+        return Err(ZevanError::NotFound(format!("project `{id}` not found")));
+    }
+
+    let requested = dedup_trimmed_strings(&payload.service_names);
+    for svc_name in &requested {
+        let Some(def) = snap.global.data.upstreams.get(svc_name) else {
+            return Err(ZevanError::Validation(format!(
+                "unknown service `{svc_name}`"
+            )));
+        };
+        if def.project_scope.is_all() {
+            return Err(ZevanError::Validation(format!(
+                "service `{svc_name}` has projectScope mode `all` and cannot be bound per-project"
+            )));
+        }
+    }
+
+    let target_set: HashSet<&str> = requested.iter().map(String::as_str).collect();
+    let mut next_global = snap.global.data.clone();
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut transitioned_to_unassigned = Vec::new();
+
+    for (uname, def) in &mut next_global.upstreams {
+        if def.project_scope.is_all() {
+            continue;
+        }
+        let want_bound = target_set.contains(uname.as_str());
+        let currently_bound = def.project_scope.contains_project(&id);
+        if want_bound && !currently_bound {
+            if def.project_scope.is_unassigned() {
+                def.project_scope = ProjectScope::selected(vec![id.clone()]);
+            } else {
+                def.project_scope.projects.push(id.clone());
+            }
+            added.push(uname.clone());
+        } else if !want_bound && currently_bound {
+            def.project_scope.remove_project(&id);
+            removed.push(uname.clone());
+            if def.project_scope.is_unassigned() {
+                transitioned_to_unassigned.push(uname.clone());
+            }
+        }
+    }
+
+    let expected_rev = payload
+        .revision
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(Some(snap.global.revision.as_str()));
+    let new_global_rev = save_versioned_json(
+        &state.paths.global_file,
+        &state.paths.backups_dir,
+        "global",
+        expected_rev,
+        &next_global,
+    )?;
+
+    for uname in &removed {
+        state.cancel_upstream_probes(&id, uname);
+    }
+    for uname in &transitioned_to_unassigned {
+        state.cancel_upstream_probes("global", uname);
+        if let Some(def) = next_global.upstreams.get(uname) {
+            state
+                .upstream_pool
+                .sleep_upstream("global", uname, def, true)
+                .await;
+        }
+    }
+    state.reload_from_disk().await?;
+    if !added.is_empty() {
+        state.spawn_always_on_managed_services();
+        let fresh_snap = state.current_snapshot();
+        let proj_pair = fresh_snap
+            .projects
+            .get(&id)
+            .map(|p| (id.as_str(), p.data.root.as_str()));
+        for uname in &added {
+            let Some(def) = fresh_snap.global.data.upstreams.get(uname) else {
+                continue;
+            };
+            let (rt_scope, _) = def.effective_runtime_scope(proj_pair);
+            state.reset_offline_recheck_backoff(rt_scope, uname);
+            if def.enabled && !def.is_managed() && def.transport.is_remote() {
+                state.spawn_upstream_auto_probe(rt_scope.to_string(), uname.clone());
+            }
+        }
+    }
+
+    let bound_after: Vec<String> = next_global
+        .upstreams
+        .iter()
+        .filter(|(_, def)| def.project_scope.contains_project(&id))
+        .map(|(name, _)| name.clone())
+        .collect();
+
+    Ok(Json(dto::UpdateProjectServicesResponse {
+        ok: true,
+        project_id: id,
+        global_revision: new_global_rev,
+        service_names: bound_after,
+        added,
+        removed,
+        transitioned_to_unassigned,
+    }))
+}
+
+/// Deletes a project manifest file and removes the project from all `global.json` `projectScope` bindings.
+///
+/// Any `selected` service whose last bound project is deleted automatically transitions to `unassigned`.
 pub(super) async fn delete_project(
     State(state): State<Arc<GatewayState>>,
     Path(id): Path<String>,
@@ -401,12 +558,30 @@ pub(super) async fn delete_project(
         &id,
         q.revision.as_deref(),
     )?;
-    let config_update_res = super::update_config_with_retry(&state.paths, |cfg| {
-        remove_overrides_for_project(&mut cfg.tool_overrides, &id) > 0
+    let mut transitioned_unassigned: Vec<(String, UpstreamDef)> = Vec::new();
+    let global_update_res = super::update_global_with_retry(&state.paths, |global| {
+        let mut changed = false;
+        transitioned_unassigned.clear();
+        for (uname, def) in &mut global.upstreams {
+            if def.project_scope.remove_project(&id) {
+                changed = true;
+                if def.project_scope.is_unassigned() {
+                    transitioned_unassigned.push((uname.clone(), def.clone()));
+                }
+            }
+        }
+        changed
     });
+    for (uname, def) in &transitioned_unassigned {
+        state.cancel_upstream_probes("global", uname);
+        state
+            .upstream_pool
+            .sleep_upstream("global", uname, def, true)
+            .await;
+    }
     state.on_project_deleted(&id);
     state.reload_from_disk().await?;
-    config_update_res?;
+    global_update_res?;
     Ok(Json(dto::OkResponse { ok: true }))
 }
 
@@ -716,12 +891,25 @@ mod tests {
             Some(json!({
                 "revision": rev,
                 "name": "",
-                "root": "/srv/mixed-proj",
-                "upstreams": ups
+                "root": "/srv/mixed-proj"
             })),
         )
         .await;
         assert_eq!(st, StatusCode::OK);
+        for (uname, mut def) in ups {
+            def.project_scope = crate::config::ProjectScope::selected(["MyMixed_Proj-01"]);
+            let (st_up, _) = send(
+                Method::POST,
+                "/upstreams",
+                Some(json!({
+                    "scope": "global",
+                    "name": uname,
+                    "definition": def
+                })),
+            )
+            .await;
+            assert_eq!(st_up, StatusCode::OK);
+        }
 
         let mk_tool = |name: &str, with_schema: bool| {
             let mut schema = serde_json::Map::new();
@@ -738,9 +926,9 @@ mod tests {
         state
             .store
             .upsert_catalog(&CatalogEntry {
-                fingerprint: cursor_only.catalog_fingerprint(Some("/srv/mixed-proj")),
+                fingerprint: cursor_only.catalog_fingerprint(None),
                 upstream: "cur-svc".into(),
-                project: "MyMixed_Proj-01".into(),
+                project: String::new(),
                 fetched_at: 1000,
                 server_info: None,
                 instructions: None,
@@ -750,9 +938,9 @@ mod tests {
         state
             .store
             .upsert_catalog(&CatalogEntry {
-                fingerprint: claude_only.catalog_fingerprint(Some("/srv/mixed-proj")),
+                fingerprint: claude_only.catalog_fingerprint(None),
                 upstream: "cc-svc".into(),
-                project: "MyMixed_Proj-01".into(),
+                project: String::new(),
                 fetched_at: 1000,
                 server_info: None,
                 instructions: None,
@@ -1018,31 +1206,26 @@ mod tests {
         .await;
         let rev = created["revision"].as_str().unwrap().to_string();
 
-        // Adding a remote upstream via PUT /projects/:id triggers an async probe
-        let mut up_map = IndexMap::new();
-        up_map.insert(
-            "slow-http".to_string(),
-            UpstreamDef {
-                icon: Some("cloud".into()),
-                transport: TransportKind::Http,
-                url: Some(format!("http://{srv_addr}/mcp")),
-                enabled: true,
-                ..Default::default()
-            },
-        );
-        let (st_upd, upd_json) = send(
-            Method::PUT,
-            "/projects/probe-proj",
+        // Creating a project-bound remote upstream via POST /upstreams triggers an async probe
+        let slow_def = UpstreamDef {
+            icon: Some("cloud".into()),
+            transport: TransportKind::Http,
+            url: Some(format!("http://{srv_addr}/mcp")),
+            project_scope: crate::config::ProjectScope::selected(["probe-proj"]),
+            enabled: true,
+            ..Default::default()
+        };
+        let (st_upd, _) = send(
+            Method::POST,
+            "/upstreams",
             Some(json!({
-                "revision": rev,
-                "name": "Probe Proj",
-                "root": proj_dir.to_string_lossy(),
-                "upstreams": up_map
+                "scope": "global",
+                "name": "slow-http",
+                "definition": slow_def
             })),
         )
         .await;
         assert_eq!(st_upd, StatusCode::OK);
-        let next_rev = upd_json["revision"].as_str().unwrap().to_string();
 
         let deadline = Instant::now() + Duration::from_secs(3);
         while hits.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
@@ -1050,7 +1233,7 @@ mod tests {
         }
         assert!(
             hits.load(Ordering::SeqCst) >= 1,
-            "update_project must trigger remote upstream auto-probe"
+            "creating a project-bound remote upstream must trigger auto-probe"
         );
 
         let (_, detail) = send(Method::GET, "/projects/probe-proj", None).await;
@@ -1059,10 +1242,10 @@ mod tests {
             "cloud"
         );
 
-        // Deleting the project cancels in-flight probes without polluting probe or catalog caches
+        // Deleting the project transitions the service to unassigned and cancels in-flight probes
         let (st_del, _) = send(
             Method::DELETE,
-            &format!("/projects/probe-proj?revision={next_rev}"),
+            &format!("/projects/probe-proj?revision={rev}"),
             None,
         )
         .await;
@@ -1071,8 +1254,13 @@ mod tests {
         assert!(
             state
                 .upstream_pool
-                .get_liveness("probe-proj", "slow-http")
+                .get_liveness("global", "slow-http")
                 .is_none()
+        );
+        let snap_after = state.current_snapshot();
+        assert_eq!(
+            snap_after.global.data.upstreams["slow-http"].project_scope,
+            crate::config::ProjectScope::unassigned()
         );
 
         state.shutdown_ct.cancel();
@@ -1275,18 +1463,30 @@ mod tests {
         let remote_def = UpstreamDef {
             transport: TransportKind::Http,
             url: Some(format!("http://127.0.0.1:{port}/mcp")),
+            share: Some(crate::config::ShareScope::Project),
+            headers: std::collections::BTreeMap::from([("X-Project".into(), "${project}".into())]),
+            project_scope: crate::config::ProjectScope::selected(["old-proj"]),
             startup_timeout_sec: Some(2),
             enabled: true,
             ..Default::default()
         };
-        let mut manifest = ProjectManifest {
+        let mut global = crate::config::GlobalManifest::default();
+        global
+            .upstreams
+            .insert("remote-svc".into(), remote_def.clone());
+        save_versioned_json(
+            &paths.global_file,
+            &paths.backups_dir,
+            "global",
+            None,
+            &global,
+        )
+        .unwrap();
+        let manifest = ProjectManifest {
             name: "Old Name".into(),
             root: "D:/Work/rename-probe".into(),
             ..Default::default()
         };
-        manifest
-            .upstreams
-            .insert("remote-svc".into(), remote_def.clone());
         let rev = save_versioned_json(
             &paths.project_file("old-proj"),
             &paths.backups_dir,

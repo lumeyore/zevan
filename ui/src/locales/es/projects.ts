@@ -4,14 +4,14 @@ export const esProjects: ProjectsMessages = {
   'projects.list.loadFailed': 'Error al cargar la lista de proyectos',
   'projects.list.loadingAria': 'Cargando lista de proyectos',
   'projects.list.emptyTitle': 'Sin proyectos todavía',
-  'projects.list.emptyDesc': 'Aísla los servicios MCP de cada proyecto por directorio',
+  'projects.list.emptyDesc': 'Gestiona los servicios MCP asociados a cada directorio de proyecto',
   'projects.list.add': 'Agregar proyecto',
   'projects.list.countOne': '{count} proyecto',
   'projects.list.countOther': '{count} proyectos',
   'projects.list.activeSessionsOne': '{count} sesión activa',
   'projects.list.activeSessionsOther': '{count} sesiones activas',
   'projects.list.noServicesHint':
-    'Sin servicios configurados · Haz clic para agregar un MCP exclusivo',
+    'Sin servicios configurados · Haz clic para asociar o agregar un servicio',
   'projects.list.menuOpenDetail': 'Abrir detalles del proyecto',
   'projects.list.menuEdit': 'Editar proyecto',
   'projects.list.menuIsolatedAccess': 'Configuración de acceso aislado',
@@ -33,7 +33,6 @@ export const esProjects: ProjectsMessages = {
   'projects.detail.isolatedAccess': 'Acceso aislado',
   'projects.detail.delete': 'Eliminar',
   'projects.detail.copiedRoot': 'Directorio raíz del proyecto copiado',
-  'projects.detail.tabServices': 'Servicios dedicados ({count})',
   'projects.detail.tabRoute': 'Enrutamiento en vivo',
   'projects.detail.tabToolsUnprobed': 'Herramientas expuestas · Sin conectar',
   'projects.detail.tabToolsCount': 'Herramientas expuestas ({count})',
@@ -85,29 +84,13 @@ export const esProjects: ProjectsMessages = {
   'projects.form.instructionsCharsOne': '{count} carácter',
   'projects.form.instructionsCharsOther': '{count} caracteres',
 
-  'projects.services.emptyTitle': 'Sin servicios MCP dedicados',
-  'projects.services.emptyDesc':
-    'Los servicios MCP dedicados se cargan automáticamente en este directorio.',
-  'projects.services.add': 'Agregar servicio dedicado',
-  'projects.services.summaryTipAria': 'Acerca de los servicios dedicados',
-  'projects.services.summaryTip':
-    'Se cargan solo al coincidir con este directorio o usar su URL de acceso aislado.',
+  'projects.services.add': 'Agregar servicio del proyecto',
   'projects.services.batchTesting': 'Probando todos…',
   'projects.services.testUnprobed': 'Probar sin conectar ({count})',
   'projects.services.rechecking': 'Comprobando…',
   'projects.services.recheckOffline': 'Reprobar sin conexión ({count})',
-  'projects.services.test': 'Probar',
-  'projects.services.testing': 'Probando',
-  'projects.services.testPassed': 'OK',
-  'projects.services.testFailed': 'Error',
-  'projects.services.changeIconAria': 'Cambiar icono de {name}',
   'projects.services.toolCountOne': '{count} herramienta',
   'projects.services.toolCountOther': '{count} herramientas',
-  'projects.services.manage': 'Gestionar',
-  'projects.services.disabledTestTip':
-    'El servicio está desactivado; actívalo antes de probar la conexión',
-  'projects.services.edit': 'Editar',
-  'projects.services.toggleAria': 'Alternar estado del servicio dedicado {name}',
   'projects.services.summaryRunningOne': '{count} activo',
   'projects.services.summaryRunningOther': '{count} activos',
   'projects.services.summaryReadyOne': '{count} listo',
@@ -118,13 +101,8 @@ export const esProjects: ProjectsMessages = {
   'projects.services.summaryOfflineOther': '{count} sin conexión',
   'projects.services.summaryDisabledOne': '{count} desactivado',
   'projects.services.summaryDisabledOther': '{count} desactivados',
-  'projects.services.summaryEmpty': 'Sin servicios dedicados',
+  'projects.services.summaryEmpty': 'Sin servicios del proyecto',
 
-  'projects.actions.handshakePassed': 'Handshake de {name} correcto ({duration})',
-  'projects.actions.cachedToolsOne': '{count} herramienta en caché',
-  'projects.actions.cachedToolsOther': '{count} herramientas en caché',
-  'projects.actions.connectFailed': 'Error de conexión con {name}',
-  'projects.actions.testException': 'Error en la prueba de conexión',
   'projects.actions.batchAllPassedOne': '{count} servicio sin conectar probado',
   'projects.actions.batchAllPassedOther': '{count} servicios sin conectar probados',
   'projects.actions.batchTotalToolsOne': '{count} herramienta disponible obtenida',
@@ -137,15 +115,6 @@ export const esProjects: ProjectsMessages = {
   'projects.actions.batchAllFailedOther': '{count} servicios sin conectar fallaron al conectar',
   'projects.actions.batchCheckConfigHint':
     'Revisa el comando, el endpoint o la configuración de autenticación',
-  'projects.actions.enabledAutoProbe':
-    '{name} habilitado; obteniendo catálogo de herramientas en segundo plano…',
-  'projects.actions.enabledService': '{name} habilitado',
-  'projects.actions.disabledService': '{name} desactivado',
-  'projects.actions.toggleFailed': 'Error al cambiar el estado del servicio',
-  'projects.actions.loadDetailFailed': 'Error al leer los detalles del servicio',
-  'projects.actions.iconUpdated': 'Icono de {name} actualizado a «{icon}»',
-  'projects.actions.iconReset': 'Icono predeterminado restaurado para {name}',
-  'projects.actions.iconUpdateFailed': 'Error al actualizar el icono del servicio',
   'projects.actions.recheckFailed': 'Error al reprobar los servicios sin conexión',
 
   'projects.tools.enabledRatio': '{enabled} / {total} activas',
@@ -158,9 +127,9 @@ export const esProjects: ProjectsMessages = {
   'projects.tools.unprobedHintOther':
     '{count} servicios sin conectar; conéctalos para ver las herramientas expuestas',
   'projects.tools.emptyNoServices':
-    'Sin servicios dedicados; agrega y conecta uno para ver las herramientas',
+    'Sin servicios del proyecto; asocia o agrega y conecta uno para ver las herramientas',
   'projects.tools.emptyAllDisabled':
-    'Los servicios dedicados están desactivados; activa uno para ver herramientas',
+    'Los servicios del proyecto están desactivados; activa uno para ver herramientas',
   'projects.tools.emptyNoTools': 'Sin herramientas expuestas',
   'projects.tools.emptyNoMatch': 'Sin herramientas coincidentes',
   'projects.tools.clearSearch': 'Limpiar búsqueda',
@@ -176,9 +145,9 @@ export const esProjects: ProjectsMessages = {
   'projects.isolated.copiedUrl': 'URL de acceso aislado del proyecto copiada',
   'projects.isolated.title': 'Acceso aislado · {name}',
   'projects.isolated.descBefore':
-    'Expone solo los servicios MCP dedicados de este proyecto; para uso general conéctate a ',
+    'Expone solo los servicios MCP asociados a este proyecto; para uso general conéctate a ',
   'projects.isolated.descAfter': '.',
-  'projects.isolated.noEnabledWarning': 'Sin servicios dedicados habilitados',
+  'projects.isolated.noEnabledWarning': 'Sin servicios del proyecto habilitados',
   'projects.isolated.copyUrlAria': 'Haz clic para copiar la URL de acceso aislado',
   'projects.isolated.targetClient': 'Cliente destino',
   'projects.isolated.entryToken': 'Token de entrada',
@@ -189,12 +158,12 @@ export const esProjects: ProjectsMessages = {
   'projects.route.noRecentCalls': 'Sin llamadas recientes',
   'projects.route.exactDuration': '{text} · Exacto {ms}',
   'projects.route.idle': 'En espera',
-  'projects.route.noEnabledTitle': 'Sin servicios dedicados habilitados',
+  'projects.route.noEnabledTitle': 'Sin servicios del proyecto habilitados',
   'projects.route.noEnabledDesc':
-    'Activa al menos un servicio dedicado para simular el enrutamiento',
-  'projects.route.emptyTitle': 'Sin rutas dedicadas observables',
+    'Activa al menos un servicio del proyecto para simular el enrutamiento',
+  'projects.route.emptyTitle': 'Sin rutas del proyecto observables',
   'projects.route.emptyDesc':
-    'Agrega un servicio MCP dedicado para observar en tiempo real el enrutamiento y la latencia de clientes vinculados.',
+    'Asocia un servicio MCP del proyecto para observar en tiempo real el enrutamiento coincidente y la latencia.',
   'projects.route.projectCountOne': '{count} proyecto',
   'projects.route.projectCountOther': '{count} proyectos',
   'projects.route.serviceCountOne': '{count} servicio',
@@ -237,4 +206,51 @@ export const esProjects: ProjectsMessages = {
   'projects.color.toggleFormatAria': 'Cambiar formato de color',
   'projects.color.hexValueAria': 'Valor HEX del color',
   'projects.color.channelAria': 'Canal {channel}',
+
+  'projects.servicesTab.title': 'Servicios del proyecto',
+  'projects.servicesTab.summaryOne': '{count} servicio del proyecto',
+  'projects.servicesTab.summaryOther': '{count} servicios del proyecto',
+  'projects.servicesTab.summaryTooltipAria': 'Información sobre servicios del proyecto',
+  'projects.servicesTab.summaryTooltip':
+    'Los servicios globales aplican automáticamente a la entrada predeterminada; esta lista gestiona los servicios asociados a este proyecto.',
+  'projects.servicesTab.associateExisting': 'Vincular existente',
+  'projects.servicesTab.newService': 'Nuevo servicio',
+  'projects.servicesTab.sharedAcross': 'Compartido en {count} proyectos',
+  'projects.servicesTab.manage': 'Gestionar',
+  'projects.servicesTab.removeFromProject': 'Quitar',
+  'projects.servicesTab.confirmRemoveTitle': 'Quitar {name} de {project}',
+  'projects.servicesTab.confirmRemoveDesc':
+    'Solo quita la asociación con este proyecto; el servicio en sí se conserva.',
+  'projects.servicesTab.confirmRemoveDescLast':
+    'Solo quita la asociación con este proyecto; el servicio en sí se conserva. Como {project} es su único proyecto asociado, pasará a «Sin vincular».',
+  'projects.servicesTab.confirmRemoveBtn': 'Quitar',
+  'projects.servicesTab.removedToast': '«{name}» quitado de {project}',
+  'projects.servicesTab.removedToUnboundToast':
+    '«{name}» quitado de {project} y movido a Sin vincular',
+  'projects.servicesTab.empty':
+    'Aún no hay servicios vinculados a este proyecto. Vincula uno existente o crea uno nuevo.',
+
+  'projects.pickerDialog.title': 'Vincular servicios existentes a {project}',
+  'projects.pickerDialog.searchPlaceholder': 'Buscar servicios…',
+  'projects.pickerDialog.clearSearchAria': 'Limpiar búsqueda de servicios',
+  'projects.pickerDialog.empty': 'No hay servicios no globales disponibles para vincular.',
+  'projects.pickerDialog.noMatch': 'No hay servicios que coincidan con «{query}»',
+  'projects.pickerDialog.globalNote':
+    'Los servicios globales aplican automáticamente a todos los proyectos. Ajusta su ámbito en la página «Servicios MCP» si lo necesitas.',
+  'projects.pickerDialog.footerGlobalHintOne': '{count} servicio global aplica automáticamente',
+  'projects.pickerDialog.footerGlobalHintOther':
+    '{count} servicios globales aplican automáticamente',
+  'projects.pickerDialog.boundCountOne': '{count} proyecto',
+  'projects.pickerDialog.boundCountOther': '{count} proyectos',
+  'projects.pickerDialog.confirm': 'Guardar vínculos',
+  'projects.pickerDialog.savedToast': 'Servicios vinculados actualizados para {project}',
+
+  'projects.deleteConfirm.preserveServicesOne':
+    'Al eliminar solo se borra el registro del proyecto. Se conserva {count} servicio MCP vinculado.',
+  'projects.deleteConfirm.preserveServicesOther':
+    'Al eliminar solo se borra el registro del proyecto. Los {count} servicios MCP vinculados se conservan.',
+  'projects.deleteConfirm.willUnbindServicesOne':
+    '{count} servicio vinculado solo a este proyecto pasará automáticamente a «Sin vincular» (nunca a Global).',
+  'projects.deleteConfirm.willUnbindServicesOther':
+    '{count} servicios vinculados solo a este proyecto pasarán automáticamente a «Sin vincular» (nunca a Global).',
 };

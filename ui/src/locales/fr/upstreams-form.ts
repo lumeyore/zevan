@@ -299,9 +299,6 @@ export const frUpstreamsForm: UpstreamsFormMessages = {
   'upstreamsForm.sheet.tabForm': 'Formulaire',
   'upstreamsForm.sheet.tabJson': 'JSON',
   'upstreamsForm.sheet.smartPaste': 'Collage malin',
-  'upstreamsForm.sheet.scopeLabel': 'Portée',
-  'upstreamsForm.sheet.scopeTip':
-    'Global est toujours visible ; un service projet est monté par dossier via /gateway ou URL dédiée',
   'upstreamsForm.sheet.serviceNameLabel': 'Nom du service',
   'upstreamsForm.sheet.serviceNameTipJson':
     'Préfixe d’outil (nom__outil), 1–16 minuscules, chiffres ou tirets ; vide reprend le nom JSON',

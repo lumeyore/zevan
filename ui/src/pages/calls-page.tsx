@@ -432,7 +432,7 @@ export function CallsPage({
         opts.push({
           value: u.name,
           label: u.name,
-          keywords: [u.title || '', u.scope],
+          keywords: [u.title || '', u.scope, ...(u.projectScope?.projects ?? [])],
           mono: true,
         });
       }

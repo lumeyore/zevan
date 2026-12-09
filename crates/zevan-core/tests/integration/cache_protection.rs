@@ -13,6 +13,7 @@ use zevan_core::{AppConfig, GatewayStartOptions, GlobalManifest, ShareScope, Ups
 use crate::harness::{
     TestGatewayHarness, call_tool_result, call_tool_text, connect_recording_agent, http_upstream,
     list_tool_names, make_tool, project_manifest, start_dynamic_http_upstream, wait_until,
+    with_selected,
 };
 
 async fn put_upstream(gw: &TestGatewayHarness, scope: &str, name: &str, def: UpstreamDef) {
@@ -42,10 +43,12 @@ async fn reconcile_debounce_batches_config_changes_and_exempts_switch_and_sync()
         "z-svc".into(),
         http_upstream(format!("http://{g_addr}/mcp"), ShareScope::Global),
     );
-    let mut proj_ups = IndexMap::new();
-    proj_ups.insert(
+    global_ups.insert(
         "a-svc".into(),
-        http_upstream(format!("http://{p_addr}/mcp"), ShareScope::Project),
+        with_selected(
+            http_upstream(format!("http://{p_addr}/mcp"), ShareScope::Project),
+            &["alpha"],
+        ),
     );
 
     let proj_root = tempfile::tempdir().unwrap();
@@ -54,10 +57,7 @@ async fn reconcile_debounce_batches_config_changes_and_exempts_switch_and_sync()
             upstreams: global_ups,
             ..Default::default()
         },
-        vec![(
-            "alpha",
-            project_manifest("Alpha", proj_root.path(), proj_ups),
-        )],
+        vec![("alpha", project_manifest("Alpha", proj_root.path()))],
         GatewayStartOptions {
             startup_probe: false,
             offline_recheck: false,
@@ -331,10 +331,12 @@ async fn changing_config_language_does_not_trigger_mcp_list_changed() {
         "g-svc".into(),
         http_upstream(format!("http://{g_addr}/mcp"), ShareScope::Global),
     );
-    let mut proj_ups = IndexMap::new();
-    proj_ups.insert(
+    global_ups.insert(
         "p-svc".into(),
-        http_upstream(format!("http://{p_addr}/mcp"), ShareScope::Project),
+        with_selected(
+            http_upstream(format!("http://{p_addr}/mcp"), ShareScope::Project),
+            &["alpha"],
+        ),
     );
 
     let proj_root = tempfile::tempdir().unwrap();
@@ -343,10 +345,7 @@ async fn changing_config_language_does_not_trigger_mcp_list_changed() {
             upstreams: global_ups,
             ..Default::default()
         },
-        vec![(
-            "alpha",
-            project_manifest("Alpha", proj_root.path(), proj_ups),
-        )],
+        vec![("alpha", project_manifest("Alpha", proj_root.path()))],
         GatewayStartOptions {
             startup_probe: false,
             offline_recheck: false,

@@ -1,25 +1,17 @@
 //! Integration tests for background offline backoff recheck, manual recheck API, and graceful shutdown with active SSE.
 
-use std::{
-    fs,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-    time::Duration,
-};
+use std::{fs, sync::atomic::Ordering, time::Duration};
 
 use indexmap::IndexMap;
 use serde_json::json;
-use tokio::net::TcpListener;
 use zevan_core::{
     AppConfig, GatewayStartOptions, GlobalManifest, OfflineRecheckBackoff, ShareScope,
 };
 
 use crate::harness::{
-    TestGatewayHarness, connect_recording_agent, find_upstream_status, http_upstream,
-    project_manifest, reserve_free_addr, spawn_counting_http_server,
-    start_cancellable_counting_http, stdio_upstream, wait_until, write_stdio_sentinel_script,
+    TestGatewayHarness, connect_recording_agent, find_upstream_status, http_upstream, make_tool,
+    project_manifest, start_gated_http_upstream, stdio_upstream, wait_until, with_selected,
+    write_stdio_sentinel_script,
 };
 
 /// Verifies background backoff recheck skips ineligible services, preserves caches while failing, and auto-recovers.
@@ -30,13 +22,36 @@ async fn background_offline_recheck_recovers_delayed_http_skips_ineligible_and_p
     let stdio_script = temp_dir.path().join("bg_recheck_stdio.mjs");
     write_stdio_sentinel_script(&stdio_script, &stdio_flag);
 
-    let (healthy_addr, healthy_hits, healthy_ct, healthy_handle) =
-        start_cancellable_counting_http("healthy-srv", "healthy_ping").await;
-    let (disabled_addr, disabled_hits, disabled_ct, disabled_handle) =
-        start_cancellable_counting_http("disabled-srv", "disabled_ping").await;
-    let (cached_addr, _cached_hits, cached_ct, cached_handle) =
-        start_cancellable_counting_http("cached-srv", "preserved_tool").await;
-    let delayed_addr = reserve_free_addr().await;
+    let healthy_srv = start_gated_http_upstream(
+        "healthy-srv",
+        vec![make_tool("healthy_ping", "Healthy ping")],
+        true,
+    )
+    .await;
+    let disabled_srv = start_gated_http_upstream(
+        "disabled-srv",
+        vec![make_tool("disabled_ping", "Disabled ping")],
+        true,
+    )
+    .await;
+    let cached_srv = start_gated_http_upstream(
+        "cached-srv",
+        vec![make_tool("preserved_tool", "Preserved tool")],
+        true,
+    )
+    .await;
+    let delayed_srv = start_gated_http_upstream(
+        "delayed-srv",
+        vec![make_tool("recovered_tool", "Recovered tool")],
+        false,
+    )
+    .await;
+    let healthy_addr = healthy_srv.addr;
+    let disabled_addr = disabled_srv.addr;
+    let cached_addr = cached_srv.addr;
+    let delayed_addr = delayed_srv.addr;
+    let healthy_hits = healthy_srv.hits.clone();
+    let disabled_hits = disabled_srv.hits.clone();
 
     let mk_http = |title: &str, url: String, enabled: bool| {
         let mut def = http_upstream(url, ShareScope::Global);
@@ -110,9 +125,8 @@ async fn background_offline_recheck_recovers_delayed_http_skips_ineligible_and_p
     )
     .await;
 
-    // Shut down cached-offline and probe it so it enters failed state with cached catalog
-    cached_ct.cancel();
-    let _ = cached_handle.await;
+    // Toggle cached-offline unavailable and probe it so it enters failed state with cached catalog
+    cached_srv.set_online(false);
     assert_eq!(
         h.admin_post(
             "/upstreams/test",
@@ -150,17 +164,9 @@ async fn background_offline_recheck_recovers_delayed_http_skips_ineligible_and_p
             .any(|f| f["scope"] == "global" && f["name"] == "cached-offline")
     );
 
-    // Bring up delayed-http on its original port and verify auto-recovery plus list_changed
+    // Bring up delayed-http on its original bound port and verify auto-recovery plus list_changed
     let before_recovery = notify_counter.load(Ordering::SeqCst);
-    let delayed_ct = tokio_util::sync::CancellationToken::new();
-    let delayed_handle = spawn_counting_http_server(
-        TcpListener::bind(delayed_addr).await.unwrap(),
-        "delayed-srv",
-        "recovered_tool",
-        Arc::new(AtomicUsize::new(0)),
-        delayed_ct.clone(),
-    )
-    .await;
+    delayed_srv.set_online(true);
 
     wait_until(
         Duration::from_secs(6),
@@ -177,6 +183,11 @@ async fn background_offline_recheck_recovers_delayed_http_skips_ineligible_and_p
     )
     .await;
 
+    // Background offline recheck and recovery must never spawn STDIO or touch disabled/healthy services.
+    assert!(!stdio_flag.exists());
+    assert_eq!(disabled_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(healthy_hits.load(Ordering::SeqCst), baseline_healthy_hits);
+
     let cli_tools = watch_cli.peer().list_all_tools().await.unwrap();
     assert!(
         cli_tools
@@ -191,15 +202,14 @@ async fn background_offline_recheck_recovers_delayed_http_skips_ineligible_and_p
             .iter()
             .any(|f| f["name"] == "delayed-http")
     );
-    assert!(!stdio_flag.exists());
-    assert_eq!(disabled_hits.load(Ordering::SeqCst), 0);
-    assert_eq!(healthy_hits.load(Ordering::SeqCst), baseline_healthy_hits);
 
     let _ = watch_cli.close().await;
-    for ct in [&healthy_ct, &disabled_ct, &delayed_ct] {
-        ct.cancel();
-    }
-    let _ = tokio::join!(healthy_handle, disabled_handle, delayed_handle);
+    tokio::join!(
+        healthy_srv.shutdown(),
+        disabled_srv.shutdown(),
+        cached_srv.shutdown(),
+        delayed_srv.shutdown()
+    );
     h.shutdown().await;
 }
 
@@ -211,13 +221,38 @@ async fn manual_recheck_offline_api_reports_accurate_stats_and_respects_scope_an
     let stdio_script = temp_dir.path().join("manual_recheck_stdio.mjs");
     write_stdio_sentinel_script(&stdio_script, &stdio_flag);
 
-    let (healthy_addr, healthy_hits, healthy_ct, healthy_handle) =
-        start_cancellable_counting_http("healthy-srv", "healthy_tool").await;
-    let (disabled_addr, disabled_hits, disabled_ct, disabled_handle) =
-        start_cancellable_counting_http("disabled-srv", "disabled_tool").await;
-    let glob_rec_addr = reserve_free_addr().await;
-    let glob_dead_addr = reserve_free_addr().await;
-    let proj_rec_addr = reserve_free_addr().await;
+    let healthy_srv = start_gated_http_upstream(
+        "healthy-srv",
+        vec![make_tool("healthy_tool", "Healthy tool")],
+        true,
+    )
+    .await;
+    let disabled_srv = start_gated_http_upstream(
+        "disabled-srv",
+        vec![make_tool("disabled_tool", "Disabled tool")],
+        true,
+    )
+    .await;
+    let glob_rec_srv = start_gated_http_upstream(
+        "glob-rec-srv",
+        vec![make_tool("glob_rec_tool", "Global recovered tool")],
+        false,
+    )
+    .await;
+    let glob_dead_srv = start_gated_http_upstream("glob-dead-srv", vec![], false).await;
+    let proj_rec_srv = start_gated_http_upstream(
+        "alpha-srv",
+        vec![make_tool("alpha_tool", "Alpha tool")],
+        false,
+    )
+    .await;
+    let healthy_addr = healthy_srv.addr;
+    let disabled_addr = disabled_srv.addr;
+    let glob_rec_addr = glob_rec_srv.addr;
+    let glob_dead_addr = glob_dead_srv.addr;
+    let proj_rec_addr = proj_rec_srv.addr;
+    let healthy_hits = healthy_srv.hits.clone();
+    let disabled_hits = disabled_srv.hits.clone();
 
     let mk_http = |url: String, share: ShareScope, enabled: bool| {
         let mut def = http_upstream(url, share);
@@ -263,24 +298,24 @@ async fn manual_recheck_offline_api_reports_accurate_stats_and_respects_scope_an
                     true,
                 ),
             ),
+            (
+                "proj-recover".into(),
+                with_selected(
+                    mk_http(
+                        format!("http://{proj_rec_addr}/mcp"),
+                        ShareScope::Project,
+                        true,
+                    ),
+                    &["alpha"],
+                ),
+            ),
         ]),
         ..GlobalManifest::default()
     };
 
     let alpha_root = temp_dir.path().join("alpha-repo");
     fs::create_dir_all(&alpha_root).unwrap();
-    let alpha_manifest = project_manifest(
-        "Alpha",
-        &alpha_root,
-        IndexMap::from([(
-            "proj-recover".into(),
-            mk_http(
-                format!("http://{proj_rec_addr}/mcp"),
-                ShareScope::Project,
-                true,
-            ),
-        )]),
-    );
+    let alpha_manifest = project_manifest("Alpha", &alpha_root);
 
     let h = TestGatewayHarness::start_custom(
         temp_dir,
@@ -321,16 +356,8 @@ async fn manual_recheck_offline_api_reports_accurate_stats_and_respects_scope_an
     h.assert_probe_ok("global", "healthy-http").await;
     let baseline_healthy_hits = healthy_hits.load(Ordering::SeqCst);
 
-    // Start alpha upstream and recheck with scope="alpha"
-    let proj_ct = tokio_util::sync::CancellationToken::new();
-    let proj_handle = spawn_counting_http_server(
-        TcpListener::bind(proj_rec_addr).await.unwrap(),
-        "alpha-srv",
-        "alpha_tool",
-        Arc::new(AtomicUsize::new(0)),
-        proj_ct.clone(),
-    )
-    .await;
+    // Bring alpha upstream online and recheck with scope="alpha"
+    proj_rec_srv.set_online(true);
 
     assert_eq!(
         h.admin_post(
@@ -349,16 +376,8 @@ async fn manual_recheck_offline_api_reports_accurate_stats_and_respects_scope_an
         json!({ "checked": 0, "recovered": 0, "stillFailed": 0 })
     );
 
-    // Start global recovery upstream and run full recheck with empty body
-    let glob_rec_ct = tokio_util::sync::CancellationToken::new();
-    let glob_rec_handle = spawn_counting_http_server(
-        TcpListener::bind(glob_rec_addr).await.unwrap(),
-        "glob-rec-srv",
-        "glob_rec_tool",
-        Arc::new(AtomicUsize::new(0)),
-        glob_rec_ct.clone(),
-    )
-    .await;
+    // Bring global recovery upstream online and run full recheck with empty body
+    glob_rec_srv.set_online(true);
 
     assert_eq!(
         h.admin_post("/upstreams/recheck-offline", None).await,
@@ -383,14 +402,12 @@ async fn manual_recheck_offline_api_reports_accurate_stats_and_respects_scope_an
         json!({ "checked": 0, "recovered": 0, "stillFailed": 0 })
     );
 
-    for ct in [&healthy_ct, &disabled_ct, &proj_ct, &glob_rec_ct] {
-        ct.cancel();
-    }
-    let _ = tokio::join!(
-        healthy_handle,
-        disabled_handle,
-        proj_handle,
-        glob_rec_handle
+    tokio::join!(
+        healthy_srv.shutdown(),
+        disabled_srv.shutdown(),
+        glob_rec_srv.shutdown(),
+        glob_dead_srv.shutdown(),
+        proj_rec_srv.shutdown()
     );
     h.shutdown().await;
 }

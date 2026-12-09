@@ -2,20 +2,27 @@ import {
   ArrowsClockwise,
   ArrowUpRight,
   Lightning,
-  PencilSimple,
+  LinkSimpleHorizontal,
   Plus,
 } from '@phosphor-icons/react';
-import { DesktopSwitch } from '@/components/desktop-switch';
+import { useEffect, useMemo, useState } from 'react';
+import { ConfirmDialog } from '@/components/confirm-dialog';
 import { InfoTooltip } from '@/components/info-tooltip';
-import { type ButtonState, StatefulButton } from '@/components/motion/button/stateful';
 import { Tooltip } from '@/components/motion/tooltip';
 import { Button } from '@/components/ui/button';
-import { UpstreamIconButton } from '@/components/upstream-icon';
+import { UpstreamIcon } from '@/components/upstream-icon';
 import {
   UpstreamFailureTooltipContent,
   UpstreamVisibilityBadge,
 } from '@/components/upstream-status-badge';
-import type { OverviewResponse, UpstreamDef, UpstreamStatus, UpstreamSummary } from '@/lib/api';
+import type {
+  OverviewResponse,
+  ProjectServiceSummary,
+  ProjectSummary,
+  UpstreamDef,
+  UpstreamStatus,
+  UpstreamSummary,
+} from '@/lib/api';
 import {
   formatTokensK,
   formatTokensTooltip,
@@ -24,82 +31,120 @@ import {
   SERVICE_TOKEN_WARN_THRESHOLD,
 } from '@/lib/format';
 import { useI18n } from '@/lib/i18n';
+import { resolveProjectColorHex } from '@/lib/palette';
 import type { ProjectExclusiveServicesSummary } from '@/lib/project-helpers';
 import { resolveUpstreamHealth } from '@/lib/upstream-health';
 import { cn } from '@/lib/utils';
 
 export interface ProjectServicesTabProps {
   projectId: string;
-  entries: Array<[string, UpstreamDef]>;
+  projectName?: string;
+  services: ProjectServiceSummary[];
+  manifestUpstreams: Record<string, UpstreamDef>;
+  allProjects: Array<Pick<ProjectSummary, 'id' | 'name' | 'color'>>;
   exclusiveSummary: ProjectExclusiveServicesSummary;
   upstreamStatusMap: Record<string, UpstreamSummary>;
   overviewSnapshot: OverviewResponse | null;
   upstreamFailures: Record<string, { kind: string; ts: number; message: string }>;
-  testStates: Record<string, ButtonState>;
-  togglingUpstreams: Record<string, boolean>;
+  removingServices: Record<string, boolean>;
   batchTestingUnprobed: boolean;
   offlineProjectRemoteCount: number;
   recheckingOffline: boolean;
+  onOpenAssociateExisting: () => void;
   onOpenAddUpstream: () => void;
   onBatchTestUnprobed: (names: string[]) => void;
   onRecheckOffline: () => void;
-  onPickIcon: (target: { name: string; icon?: string | null }) => void;
-  onTestUpstream: (uname: string, displayName: string) => void;
-  onEditUpstream: (uname: string) => void;
-  onToggleUpstream: (uname: string, displayName: string, nextEnabled: boolean) => void;
+  onRemoveFromProject: (uname: string, displayName: string) => void | Promise<void>;
   onOpenUpstream?: (scope: string, name: string) => void;
 }
 
-/** Render the "Dedicated Services" tab in project detail view */
+/** Render the unified "Project Services" tab in project detail view */
 export function ProjectServicesTab({
   projectId,
-  entries,
+  projectName,
+  services,
+  manifestUpstreams,
+  allProjects,
   exclusiveSummary,
   upstreamStatusMap,
   overviewSnapshot,
   upstreamFailures,
-  testStates,
-  togglingUpstreams,
+  removingServices,
   batchTestingUnprobed,
   offlineProjectRemoteCount,
   recheckingOffline,
+  onOpenAssociateExisting,
   onOpenAddUpstream,
   onBatchTestUnprobed,
   onRecheckOffline,
-  onPickIcon,
-  onTestUpstream,
-  onEditUpstream,
-  onToggleUpstream,
+  onRemoveFromProject,
   onOpenUpstream,
 }: ProjectServicesTabProps) {
   const { t, plural } = useI18n();
-  if (entries.length === 0) {
+  const [confirmRemoveTarget, setConfirmRemoveTarget] = useState<{
+    name: string;
+    displayName: string;
+    isLastProject: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    void projectId;
+    setConfirmRemoveTarget(null);
+  }, [projectId]);
+
+  const projectMetaMap = useMemo(() => {
+    const map = new Map<string, Pick<ProjectSummary, 'id' | 'name' | 'color'>>();
+    for (const proj of allProjects) {
+      map.set(proj.id, proj);
+    }
+    return map;
+  }, [allProjects]);
+  const resolvedProjectName =
+    projectName?.trim() || projectMetaMap.get(projectId)?.name?.trim() || projectId;
+
+  if (services.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center gap-3 rounded-[11px] border border-dashed border-border bg-card-subtle/40 px-6 py-14 text-center">
-        <p className="text-[0.84375rem] font-semibold text-foreground">
-          {t('projects.services.emptyTitle')}
+        <p className="max-w-[26rem] text-[0.78125rem] leading-relaxed text-ink-2">
+          {t('projects.servicesTab.empty')}
         </p>
-        <p className="max-w-[26rem] text-[0.75rem] leading-relaxed text-ink-3">
-          {t('projects.services.emptyDesc')}
-        </p>
-        <Button type="button" size="sm" onClick={onOpenAddUpstream}>
-          <Plus weight="bold" className="size-3.5" />
-          {t('projects.services.add')}
-        </Button>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <Button type="button" variant="outline" size="sm" onClick={onOpenAssociateExisting}>
+            <LinkSimpleHorizontal className="size-3.5" />
+            {t('projects.servicesTab.associateExisting')}
+          </Button>
+          <Button type="button" size="sm" onClick={onOpenAddUpstream}>
+            <Plus weight="bold" className="size-3.5" />
+            {t('projects.servicesTab.newService')}
+          </Button>
+        </div>
       </div>
     );
   }
 
   return (
     <div className="space-y-3">
-      {/* Compact summary toolbar */}
+      {/* Minimal summary and action toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-[0.75rem] tabular-nums text-ink-2">
-          <span>{exclusiveSummary.text}</span>
+        <div className="flex flex-wrap items-center gap-1.5 text-[0.75rem] tabular-nums text-ink-2">
+          <span className="font-medium text-foreground">
+            {plural(services.length, {
+              one: t('projects.servicesTab.summaryOne'),
+              other: t('projects.servicesTab.summaryOther'),
+            })}
+          </span>
+          {exclusiveSummary.text && (
+            <>
+              <span aria-hidden="true" className="text-ink-3/60">
+                ·
+              </span>
+              <span className="text-ink-3">{exclusiveSummary.text}</span>
+            </>
+          )}
           <InfoTooltip
-            ariaLabel={t('projects.services.summaryTipAria')}
-            side="bottom"
-            content={t('projects.services.summaryTip')}
+            ariaLabel={t('projects.servicesTab.summaryTooltipAria')}
+            side="top"
+            content={t('projects.servicesTab.summaryTooltip')}
           />
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -140,31 +185,36 @@ export function ProjectServicesTab({
               </span>
             </Button>
           )}
+          <Button type="button" variant="outline" size="xs" onClick={onOpenAssociateExisting}>
+            <LinkSimpleHorizontal className="size-3.5" />
+            {t('projects.servicesTab.associateExisting')}
+          </Button>
           <Button type="button" size="xs" onClick={onOpenAddUpstream}>
             <Plus weight="bold" className="size-3" />
-            {t('projects.services.add')}
+            {t('projects.servicesTab.newService')}
           </Button>
         </div>
       </div>
 
-      {/* Hairline list of project-scoped services */}
+      {/* Single unified list of services bound to this project */}
       <div className="divide-y divide-border overflow-hidden rounded-[10px] border border-border bg-card">
-        {entries.map(([uname, udef]) => {
-          const endpoint = formatUpstreamEndpoint(udef);
+        {services.map((svc) => {
+          const uname = svc.name;
+          const udef = manifestUpstreams[uname] ?? upstreamStatusMap[uname]?.definition;
+          const endpoint = udef ? formatUpstreamEndpoint(udef) : '';
           const upstreamSummary = upstreamStatusMap[uname];
-          const isEnabled = udef.enabled !== false;
-          const runtimeStatus: UpstreamStatus =
-            upstreamSummary?.status ?? (isEnabled ? 'unprobed' : 'disabled');
+          const isEnabled = svc.enabled;
+          const runtimeStatus: UpstreamStatus = upstreamSummary?.status ?? svc.status;
           const failure = upstreamFailures[uname];
           const statusMeta = getUpstreamStatusMeta(
             isEnabled ? runtimeStatus : 'disabled',
-            udef.transport,
-            Boolean(upstreamSummary?.managed || udef.managed?.enabled),
+            svc.transport,
+            Boolean(upstreamSummary?.managed || udef?.managed?.enabled),
           );
           const health = resolveUpstreamHealth({
             enabled: isEnabled,
             status: runtimeStatus,
-            health: upstreamSummary?.health,
+            health: upstreamSummary?.health ?? svc.health,
           });
           const isErrorState = health === 'offline';
           const errorTip = failure ? (
@@ -173,30 +223,22 @@ export function ProjectServicesTab({
             statusMeta.tip
           );
           const overviewServer = overviewSnapshot?.servers?.find(
-            (s) => s.scope === projectId && (s.rawName || s.id) === uname,
+            (s) =>
+              (s.scope === projectId || s.projectId === projectId) && (s.rawName || s.id) === uname,
           );
-          const toolCount = upstreamSummary?.exposedTools ?? overviewServer?.toolCount ?? 0;
+          const toolCount =
+            upstreamSummary?.exposedTools ?? overviewServer?.toolCount ?? svc.exposedTools;
           const srvTokens =
             upstreamSummary?.estimatedTokens ?? overviewServer?.estimatedTokens ?? 0;
-          const displayName = udef.title || uname;
-          const isToggling = Boolean(togglingUpstreams[uname]);
-
-          const testButton = (
-            <StatefulButton
-              variant="ghost"
-              size="sm"
-              disabled={!isEnabled || batchTestingUnprobed}
-              state={testStates[uname] || 'idle'}
-              loadingText={t('projects.services.testing')}
-              successText={t('projects.services.testPassed')}
-              errorText={t('projects.services.testFailed')}
-              icon={<Lightning weight="regular" className="size-3.5" />}
-              onClick={() => onTestUpstream(uname, displayName)}
-              className="h-7 rounded-[6px] px-2 text-[0.71875rem] text-ink-2 hover:text-foreground"
-            >
-              {t('projects.services.test')}
-            </StatefulButton>
-          );
+          const displayName = svc.title || uname;
+          const boundProjects = svc.projectScope.projects || [];
+          const isShared = boundProjects.length >= 2;
+          const sharedTooltip = isShared
+            ? boundProjects
+                .map((pid) => projectMetaMap.get(pid)?.name || pid)
+                .join(t('upstreams.visibility.listSeparator'))
+            : undefined;
+          const isRemoving = Boolean(removingServices[uname]);
 
           return (
             <div
@@ -212,12 +254,7 @@ export function ProjectServicesTab({
                   !isEnabled && 'opacity-55',
                 )}
               >
-                <UpstreamIconButton
-                  icon={udef.icon}
-                  size="sm"
-                  ariaLabel={t('projects.services.changeIconAria', { name: displayName })}
-                  onClick={() => onPickIcon({ name: uname, icon: udef.icon })}
-                />
+                <UpstreamIcon icon={svc.icon ?? udef?.icon} size="sm" />
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="truncate font-semibold text-foreground">{displayName}</span>
@@ -273,69 +310,119 @@ export function ProjectServicesTab({
                         </span>
                       </span>
                     )}
-                    <UpstreamVisibilityBadge agents={udef.agents} compact />
+                    {isShared && (
+                      <span
+                        title={sharedTooltip}
+                        className="inline-flex shrink-0 items-center gap-1.5 text-[0.6875rem] tabular-nums text-ink-3"
+                      >
+                        <span className="inline-flex items-center gap-1">
+                          {boundProjects.slice(0, 4).map((pid) => (
+                            <span
+                              key={pid}
+                              aria-hidden="true"
+                              className="size-[5.5px] shrink-0 rounded-full"
+                              style={{
+                                backgroundColor: resolveProjectColorHex(
+                                  projectMetaMap.get(pid)?.color,
+                                ),
+                              }}
+                            />
+                          ))}
+                        </span>
+                        <span>
+                          {t('projects.servicesTab.sharedAcross', {
+                            count: boundProjects.length,
+                          })}
+                        </span>
+                      </span>
+                    )}
+                    {udef?.agents && <UpstreamVisibilityBadge agents={udef.agents} compact />}
                   </div>
                   <div className="mt-1 flex min-w-0 items-center gap-1.5 text-[0.71875rem] text-ink-3">
                     <span className="shrink-0 font-mono text-[0.65625rem] font-medium text-ink-2">
-                      {udef.transport.toUpperCase()}
+                      {svc.transport.toUpperCase()}
                     </span>
-                    <span aria-hidden="true" className="text-ink-3/60">
-                      ·
-                    </span>
-                    <span title={endpoint} className="min-w-0 truncate font-mono">
-                      {endpoint}
-                    </span>
+                    {endpoint && (
+                      <>
+                        <span aria-hidden="true" className="text-ink-3/60">
+                          ·
+                        </span>
+                        <span title={endpoint} className="min-w-0 truncate font-mono">
+                          {endpoint}
+                        </span>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>
 
-              <div className="flex shrink-0 items-center gap-1">
+              <div className="flex shrink-0 items-center gap-2.5">
                 {onOpenUpstream && (
                   <Button
                     type="button"
                     variant="ghost"
                     size="xs"
-                    onClick={() => onOpenUpstream(projectId, uname)}
+                    onClick={() => onOpenUpstream('global', uname)}
                     className="h-7 rounded-[6px] px-2 text-[0.71875rem] text-ink-2 hover:text-foreground"
                   >
-                    <span>{t('projects.services.manage')}</span>
+                    <span>{t('projects.servicesTab.manage')}</span>
                     <ArrowUpRight className="size-3" />
                   </Button>
-                )}
-                {!isEnabled ? (
-                  <Tooltip
-                    content={t('projects.services.disabledTestTip')}
-                    side="top"
-                    sideOffset={6}
-                  >
-                    <span className="inline-flex">{testButton}</span>
-                  </Tooltip>
-                ) : (
-                  testButton
                 )}
                 <Button
                   type="button"
                   variant="ghost"
                   size="xs"
-                  onClick={() => onEditUpstream(uname)}
-                  className="h-7 rounded-[6px] px-2 text-[0.71875rem] text-ink-2 hover:text-foreground"
+                  disabled={isRemoving}
+                  onClick={() =>
+                    setConfirmRemoveTarget({
+                      name: uname,
+                      displayName,
+                      isLastProject: boundProjects.length <= 1,
+                    })
+                  }
+                  className="h-7 rounded-[6px] px-2 text-[0.71875rem] text-ink-2 hover:text-destructive"
                 >
-                  <PencilSimple className="size-3.5" />
-                  {t('projects.services.edit')}
+                  {t('projects.servicesTab.removeFromProject')}
                 </Button>
-                <div className="pl-1">
-                  <DesktopSwitch
-                    checked={isEnabled}
-                    disabled={isToggling}
-                    onCheckedChange={(checked) => onToggleUpstream(uname, displayName, checked)}
-                    ariaLabel={t('projects.services.toggleAria', { name: displayName })}
-                  />
-                </div>
               </div>
             </div>
           );
         })}
       </div>
+
+      <ConfirmDialog
+        open={confirmRemoveTarget !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setConfirmRemoveTarget(null);
+        }}
+        title={
+          confirmRemoveTarget
+            ? t('projects.servicesTab.confirmRemoveTitle', {
+                name: confirmRemoveTarget.displayName,
+                project: resolvedProjectName,
+              })
+            : ''
+        }
+        description={
+          confirmRemoveTarget
+            ? confirmRemoveTarget.isLastProject
+              ? t('projects.servicesTab.confirmRemoveDescLast', {
+                  project: resolvedProjectName,
+                })
+              : t('projects.servicesTab.confirmRemoveDesc')
+            : ''
+        }
+        confirmText={t('projects.servicesTab.confirmRemoveBtn')}
+        cancelText={t('common.cancel')}
+        busy={confirmRemoveTarget ? Boolean(removingServices[confirmRemoveTarget.name]) : false}
+        onConfirm={async () => {
+          if (!confirmRemoveTarget) return;
+          const target = confirmRemoveTarget;
+          await onRemoveFromProject(target.name, target.displayName);
+          setConfirmRemoveTarget(null);
+        }}
+      />
     </div>
   );
 }

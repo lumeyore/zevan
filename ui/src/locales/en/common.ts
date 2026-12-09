@@ -4,6 +4,7 @@ export const enCommon = {
   'app.windowTitle': 'Zevan · Local MCP Gateway',
 
   'common.global': 'Global',
+  'common.unbound': 'Unbound',
   'common.close': 'Close',
   'common.closeDialog': 'Close dialog',
   'common.cancel': 'Cancel',
@@ -31,7 +32,7 @@ export const enCommon = {
   'nav.projectsWithId': 'Projects · {projectId}',
   'nav.projectsTooltipAria': 'About project management',
   'nav.projectsTooltip':
-    'Isolate project-specific MCP services by directory; /gateway routes automatically, while ?project=<id> locks a single project.',
+    'Manage MCP services associated with each project directory; /gateway routes automatically, while ?project=<id> locks a single project.',
   'nav.upstreamAlertTip': '{count} offline or unhealthy',
   'nav.quickJump': 'Quick Jump ({shortcut})',
   'nav.quickJumpAria': 'Quick Jump',
@@ -80,8 +81,6 @@ export const enCommon = {
   'shell.dirtyNav.confirm': 'Discard & Leave',
   'shell.dirtyNav.cancel': 'Stay Here',
 
-  'palette.placeholder': 'Search pages, MCP services, projects, or actions…',
-  'palette.empty': 'No matching commands or resources found',
   'palette.group.nav': 'Navigation',
   'palette.group.projects': 'Projects',
   'palette.group.upstreams': 'MCP Services',
@@ -89,8 +88,8 @@ export const enCommon = {
   'palette.group.theme': 'Appearance Theme',
   'palette.group.language': 'Interface Language',
   'palette.navPrefix': 'Go to: {title}',
-  'palette.projectExclusiveOne': '{count} dedicated service',
-  'palette.projectExclusiveOther': '{count} dedicated services',
+  'palette.projectExclusiveOne': '{count} service',
+  'palette.projectExclusiveOther': '{count} services',
   'palette.upstreamToolsOne': '{count} tool · {tokens}',
   'palette.upstreamToolsOther': '{count} tools · {tokens}',
   'palette.action.recheckOffline': 'Recheck offline services',

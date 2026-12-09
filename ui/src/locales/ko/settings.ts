@@ -8,7 +8,6 @@ export const koSettings: SettingsMessages = {
   'settings.language.label': '언어',
   'settings.language.groupTitle': '언어',
   'settings.language.ariaLabel': '인터페이스 언어 선택',
-  'settings.language.savedToast': '인터페이스 언어가 {label}(으)로 변경되었습니다',
   'settings.language.saveFailedToast': '인터페이스 언어 저장에 실패했습니다',
 
   'settings.language.name.en': '영어',
@@ -183,7 +182,7 @@ export const koSettings: SettingsMessages = {
     '). 가져오기 후 각 서비스에서 자격 증명을 다시 입력하세요',
   'settings.backup.groupGlobal': '전역 서비스',
   'settings.backup.groupProjects': '프로젝트 설정',
-  'settings.backup.groupProjectUpstreams': '프로젝트 전용 서비스',
+  'settings.backup.groupProjectUpstreams': '프로젝트 연결 서비스',
   'settings.backup.importing': '가져오는 중…',
   'settings.backup.confirmImport': '가져오기 확인',
 
@@ -244,4 +243,9 @@ export const koSettings: SettingsMessages = {
   'settings.save.savingBtn': '저장 중',
   'settings.save.savedBtn': '저장됨',
   'settings.save.saveErrorBtn': '저장 실패',
+
+  'settings.basic.onDemandToolDiscovery': '온디맨드 도구 탐색',
+  'settings.basic.onDemandToolDiscoveryTooltipAria': '온디맨드 도구 탐색 안내',
+  'settings.basic.onDemandToolDiscoveryTooltip':
+    '켜면 표시 가능한 도구가 10개를 초과할 때 zevan__find_tools와 zevan__call_tool로 자동 축약되어 온디맨드로 탐색합니다. 모든 도구를 직접 노출하려면 게이트웨이 URL 뒤에 ?tools=all을 추가하세요.',
 };

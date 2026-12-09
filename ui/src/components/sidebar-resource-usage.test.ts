@@ -19,9 +19,15 @@ import { installMiniDom } from '@/test-utils/mini-dom';
 const Provider = TooltipProvider as ComponentType<{ delay?: number; children?: ReactNode }>;
 
 function makeUpstream(overrides: Partial<UpstreamSummary> = {}): UpstreamSummary {
+  const scope = overrides.scope ?? 'global';
+  const projectScope =
+    overrides.projectScope ??
+    (scope !== 'global'
+      ? { mode: 'selected' as const, projects: [scope] }
+      : { mode: 'all' as const, projects: [] });
   return {
-    serviceId: 'svc',
-    scope: 'global',
+    serviceId: `${scope}/${overrides.name ?? 'svc'}`,
+    scope,
     name: 'svc',
     title: null,
     description: null,
@@ -55,6 +61,7 @@ function makeUpstream(overrides: Partial<UpstreamSummary> = {}): UpstreamSummary
     calls7d: 0,
     failed7d: 0,
     agents: {},
+    projectScope,
     definition: {
       transport: 'stdio',
       enabled: true,
@@ -233,7 +240,11 @@ describe('buildResourceUsageSummary', () => {
     const overview = makeOverview({ selfMemoryBytes: 60 * 1024 * 1024 });
     const upstreams = [
       makeUpstream({ name: 'svc-a' }),
-      makeUpstream({ scope: 'proj-alpha', name: 'svc-b' }),
+      makeUpstream({
+        scope: 'global',
+        name: 'svc-b',
+        projectScope: { mode: 'selected', projects: ['proj-alpha'] },
+      }),
     ];
     const res = buildResourceUsageSummary(overview, upstreams, {
       selfMemoryBytes: 95 * 1024 * 1024,
@@ -244,6 +255,7 @@ describe('buildResourceUsageSummary', () => {
     });
     expect(res.selfMemoryBytes).toBe(95 * 1024 * 1024);
     expect(res.children.map((c) => c.name)).toEqual(['svc-b', 'svc-a']);
+    expect(res.children[0].projectName).toBe('Alpha 工程');
     expect(res.totalMemoryBytes).toBe((95 + 150 + 30) * 1024 * 1024);
   });
 

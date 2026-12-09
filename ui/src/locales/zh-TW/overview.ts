@@ -94,10 +94,8 @@ export const zhTwOverview: OverviewMessages = {
   'overview.page.headerSummary': '{services} 服務已啟用 · {tools}',
   'overview.page.contextPopoverTitle': '目前上下文佔用',
   'overview.page.contextPopoverCloseAria': '關閉目前上下文佔用',
-  'overview.page.globalResidentHeader': '全域常駐 ({count})',
   'overview.page.globalResidentTooltipPrefix': '全域常駐約',
   'overview.page.noTokenUsage': '暫無佔用',
-  'overview.page.projectOnDemandHeader': '專案按需',
   'overview.page.projectOnDemandTooltipPrefix': '專案按需約',
   'overview.page.zeroTokensCollapse': '收合其餘 {count} 項 (~0k)',
   'overview.page.zeroTokensExpand': '其餘 {count} 項 (~0k)',
@@ -147,4 +145,13 @@ export const zhTwOverview: OverviewMessages = {
   'overview.page.addingBtn': '新增中',
   'overview.page.addedBtn': '已新增',
   'overview.page.saveAndOpenProject': '儲存並進入專案',
+
+  'overview.tokens.unboundExcluded': '未關聯項不計入',
+  'overview.tokens.tier0Global': '全域常駐',
+  'overview.tokens.tier1Project': '專案按需',
+
+  'overview.summary.unboundCountOne': '{count} 未關聯',
+  'overview.summary.unboundCountOther': '{count} 未關聯',
+
+  'overview.servers.standby': '備用',
 };

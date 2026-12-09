@@ -93,10 +93,8 @@ export const enOverview = {
   'overview.page.headerSummary': '{services} enabled · {tools}',
   'overview.page.contextPopoverTitle': 'Context Usage',
   'overview.page.contextPopoverCloseAria': 'Close context usage',
-  'overview.page.globalResidentHeader': 'Global Resident ({count})',
   'overview.page.globalResidentTooltipPrefix': 'Global resident est.',
   'overview.page.noTokenUsage': 'No usage',
-  'overview.page.projectOnDemandHeader': 'Project On-Demand',
   'overview.page.projectOnDemandTooltipPrefix': 'Project on-demand est.',
   'overview.page.zeroTokensCollapse': 'Hide {count} other items (~0k)',
   'overview.page.zeroTokensExpand': '{count} other items (~0k)',
@@ -147,4 +145,13 @@ export const enOverview = {
   'overview.page.addingBtn': 'Adding',
   'overview.page.addedBtn': 'Added',
   'overview.page.saveAndOpenProject': 'Save & Open Project',
+
+  'overview.tokens.unboundExcluded': 'Unbound excluded',
+  'overview.tokens.tier0Global': 'Global',
+  'overview.tokens.tier1Project': 'Project On-Demand',
+
+  'overview.summary.unboundCountOne': '{count} unbound',
+  'overview.summary.unboundCountOther': '{count} unbound',
+
+  'overview.servers.standby': 'Standby',
 } as const;

@@ -72,99 +72,131 @@ export function resetStyledDomNodes(
   tracker.hub = false;
 }
 
-export interface ProjectLayoutCache {
+export interface CanvasDevicePixelSize {
   width: number;
   height: number;
-  dpr: number;
-  hub: HubGeometry;
-  ringRadii: number[];
-  emptyInCurve: Point[] | null;
-  clientInCurves: Map<string, Point[]>;
-  serverOutCurves: Map<string, Point[]>;
+  cssWidth?: number;
+  cssHeight?: number;
 }
 
-/** Batch-read project canvas geometry and pre-sample edge curves */
-export function measureProjectCanvasLayout(params: {
-  vp: HTMLElement | null;
-  canvas: HTMLCanvasElement | null;
-  hubCircle: HTMLElement | null;
-  leftEmpty: HTMLElement | null;
-  clientCards: ReadonlyMap<string, HTMLElement>;
-  serverCards: ReadonlyMap<string, HTMLElement>;
-}): ProjectLayoutCache | null {
-  const { vp, canvas, hubCircle, leftEmpty, clientCards, serverCards } = params;
-  if ((typeof document !== 'undefined' && document.hidden) || !vp || !canvas || !hubCircle) {
-    return null;
-  }
-  const rect = vp.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) {
-    return null;
-  }
-
-  const rH = hubCircle.getBoundingClientRect();
-  const hub: HubGeometry = {
-    cx: rH.left + rH.width / 2 - rect.left,
-    cy: rH.top + rH.height / 2 - rect.top,
-    r: rH.width / 2,
-  };
-  const hL: Point = { x: hub.cx - hub.r, y: hub.cy };
-  const hR: Point = { x: hub.cx + hub.r, y: hub.cy };
-
-  const emptyRect = leftEmpty ? leftEmpty.getBoundingClientRect() : null;
-  const emptyInCurve =
-    emptyRect && emptyRect.width > 0 && emptyRect.height > 0
-      ? buildLinkCurve(
-          emptyRect.right - rect.left,
-          emptyRect.top + emptyRect.height / 2 - rect.top,
-          hL.x,
-          hL.y,
-        )
-      : null;
-
-  const clientInCurves = new Map<string, Point[]>();
-  clientCards.forEach((el, id) => {
-    const r = el.getBoundingClientRect();
-    if (r.width > 0 && r.height > 0) {
-      clientInCurves.set(
-        id,
-        buildLinkCurve(r.right - rect.left, r.top + r.height / 2 - rect.top, hL.x, hL.y),
-      );
-    }
-  });
-
-  const serverOutCurves = new Map<string, Point[]>();
-  serverCards.forEach((el, rawName) => {
-    const r = el.getBoundingClientRect();
-    if (r.width > 0 && r.height > 0) {
-      serverOutCurves.set(
-        rawName,
-        buildLinkCurve(hR.x, hR.y, r.left - rect.left, r.top + r.height / 2 - rect.top),
-      );
-    }
-  });
-
-  const dpr = window.devicePixelRatio || 1;
-  const targetW = Math.round(rect.width * dpr);
-  const targetH = Math.round(rect.height * dpr);
-  if (canvas.width !== targetW || canvas.height !== targetH) {
-    canvas.width = targetW;
-    canvas.height = targetH;
-  }
-
+/** Resolve exact physical backing-store dimensions and canvas-to-CSS scale factors */
+export function resolveCanvasBackingStore(
+  canvasRect: DOMRect,
+  devicePixelSize?: CanvasDevicePixelSize | null,
+): { pixelW: number; pixelH: number; dpr: number; scaleX: number; scaleY: number } {
+  const dpr =
+    typeof window !== 'undefined' && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+  const dp = devicePixelSize;
+  const validDp =
+    dp != null &&
+    dp.width > 0 &&
+    dp.height > 0 &&
+    (dp.cssWidth === undefined || Math.abs(dp.cssWidth - canvasRect.width) <= 1.5) &&
+    (dp.cssHeight === undefined || Math.abs(dp.cssHeight - canvasRect.height) <= 1.5);
+  const pixelW = Math.max(1, Math.round(validDp ? dp.width : canvasRect.width * dpr));
+  const pixelH = Math.max(1, Math.round(validDp ? dp.height : canvasRect.height * dpr));
   return {
-    width: rect.width,
-    height: rect.height,
+    pixelW,
+    pixelH,
     dpr,
-    hub,
-    ringRadii: computeConcentricRingRadii(
-      hub.r,
-      Math.min(hub.cy, rect.height - hub.cy),
-      Math.min(hub.cx, rect.width - hub.cx),
-      16,
-    ),
-    emptyInCurve,
-    clientInCurves,
-    serverOutCurves,
+    scaleX: pixelW / canvasRect.width,
+    scaleY: pixelH / canvasRect.height,
+  };
+}
+
+/** Observe canvas device-pixel box, DPR changes, and tab visibility with rAF coalescing */
+export function observeTopologyCanvasViewport(params: {
+  canvas: HTMLCanvasElement | null;
+  onDevicePixelSize: (size: CanvasDevicePixelSize | null) => void;
+  onRedraw: () => void;
+  onHidden: () => void;
+  onCleanup: () => void;
+}): () => void {
+  const { canvas, onDevicePixelSize, onRedraw, onHidden, onCleanup } = params;
+  let resizeRaf: number | null = null;
+  let ro: ResizeObserver | null = null;
+  let dprCleanup: (() => void) | null = null;
+  let usesDevicePixelBox = false;
+
+  const scheduleRedraw = () => {
+    if (resizeRaf !== null) return;
+    resizeRaf = window.requestAnimationFrame(() => {
+      resizeRaf = null;
+      onRedraw();
+    });
+  };
+
+  const attachDprListener = () => {
+    dprCleanup?.();
+    dprCleanup = null;
+    if (
+      usesDevicePixelBox ||
+      typeof window === 'undefined' ||
+      typeof window.matchMedia !== 'function'
+    ) {
+      return;
+    }
+    const currentDpr = window.devicePixelRatio || 1;
+    const mq = window.matchMedia(`(resolution: ${currentDpr}dppx)`);
+    const onDprChange = () => {
+      onDevicePixelSize(null);
+      attachDprListener();
+      scheduleRedraw();
+    };
+    mq.addEventListener('change', onDprChange);
+    dprCleanup = () => mq.removeEventListener('change', onDprChange);
+  };
+
+  if (canvas && typeof ResizeObserver !== 'undefined') {
+    ro = new ResizeObserver((entries) => {
+      const entry = entries[entries.length - 1];
+      const dpBox = entry?.devicePixelContentBoxSize?.[0];
+      if (dpBox && dpBox.inlineSize > 0 && dpBox.blockSize > 0) {
+        const contentBox = entry.contentBoxSize?.[0];
+        onDevicePixelSize({
+          width: dpBox.inlineSize,
+          height: dpBox.blockSize,
+          cssWidth: contentBox?.inlineSize,
+          cssHeight: contentBox?.blockSize,
+        });
+      } else {
+        onDevicePixelSize(null);
+        if (usesDevicePixelBox) {
+          usesDevicePixelBox = false;
+          attachDprListener();
+        }
+      }
+      scheduleRedraw();
+    });
+    try {
+      ro.observe(canvas, { box: 'device-pixel-content-box' });
+      usesDevicePixelBox = true;
+    } catch {
+      usesDevicePixelBox = false;
+      ro.observe(canvas);
+    }
+  }
+  attachDprListener();
+
+  const handleVisibility = () => {
+    if (document.hidden) {
+      onHidden();
+      return;
+    }
+    onRedraw();
+  };
+  document.addEventListener('visibilitychange', handleVisibility);
+
+  return () => {
+    document.removeEventListener('visibilitychange', handleVisibility);
+    dprCleanup?.();
+    dprCleanup = null;
+    ro?.disconnect();
+    if (resizeRaf !== null) {
+      window.cancelAnimationFrame(resizeRaf);
+      resizeRaf = null;
+    }
+    onCleanup();
   };
 }
 
@@ -180,6 +212,8 @@ export interface RouteTopologyLayoutCache {
   width: number;
   height: number;
   dpr: number;
+  scaleX: number;
+  scaleY: number;
   hub: HubGeometry;
   ringRadii: number[];
   emptyInCurve: Point[] | null;
@@ -190,9 +224,9 @@ export interface RouteTopologyLayoutCache {
   appliedLeftShift: number;
 }
 
-/** Measure global topology geometry strictly read-then-write, sync anchor styles, and cache curves */
+/** Measure global topology geometry strictly read-then-write using the canvas box as origin */
 export function measureRouteTopologyLayout(params: {
-  vp: HTMLElement | null;
+  vp?: HTMLElement | null;
   canvas: HTMLCanvasElement | null;
   hubAnchor: HTMLElement | null;
   hubCircle: HTMLElement | null;
@@ -207,9 +241,9 @@ export function measureRouteTopologyLayout(params: {
   groupCards: ReadonlyMap<string, HTMLElement>;
   groupWraps: ReadonlyMap<string, HTMLElement>;
   groupPorts: ReadonlyMap<string, HTMLElement>;
+  devicePixelSize?: CanvasDevicePixelSize | null;
 }): RouteTopologyLayoutCache | null {
   const {
-    vp,
     canvas,
     hubAnchor,
     hubCircle,
@@ -224,13 +258,14 @@ export function measureRouteTopologyLayout(params: {
     groupCards,
     groupWraps,
     groupPorts,
+    devicePixelSize,
   } = params;
-  if ((typeof document !== 'undefined' && document.hidden) || !vp || !canvas || !hubCircle) {
+  if ((typeof document !== 'undefined' && document.hidden) || !canvas || !hubCircle) {
     return null;
   }
 
   // Batch read phase: finish all geometric reads before writes to avoid layout thrashing
-  const rect = vp.getBoundingClientRect();
+  const rect = canvas.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) {
     return null;
   }
@@ -289,6 +324,7 @@ export function measureRouteTopologyLayout(params: {
       } else {
         const wrapEl = groupWraps.get(node.projectId);
         const wrapRect = wrapEl?.getBoundingClientRect();
+        const wrapClientTop = wrapEl?.clientTop ?? 0;
         for (const sKey of node.childKeys ?? []) {
           const cardEl = serverCards.get(sKey);
           if (!cardEl) continue;
@@ -299,7 +335,10 @@ export function measureRouteTopologyLayout(params: {
           rightPortYs.push(relY);
           const portEl = serverPorts.get(sKey);
           if (portEl && wrapRect) {
-            portTopWrites.push({ el: portEl, topPx: `${(centerY - wrapRect.top).toFixed(2)}px` });
+            portTopWrites.push({
+              el: portEl,
+              topPx: `${(centerY - wrapRect.top - wrapClientTop).toFixed(2)}px`,
+            });
           }
           serverTargets.set(sKey, readAnchorPoint(portEl, rS, relY));
         }
@@ -389,18 +428,18 @@ export function measureRouteTopologyLayout(params: {
     }
   }
 
-  const dpr = window.devicePixelRatio || 1;
-  const targetW = Math.round(rect.width * dpr);
-  const targetH = Math.round(rect.height * dpr);
-  if (canvas.width !== targetW || canvas.height !== targetH) {
-    canvas.width = targetW;
-    canvas.height = targetH;
+  const { pixelW, pixelH, dpr, scaleX, scaleY } = resolveCanvasBackingStore(rect, devicePixelSize);
+  if (canvas.width !== pixelW || canvas.height !== pixelH) {
+    canvas.width = pixelW;
+    canvas.height = pixelH;
   }
 
   return {
     width: rect.width,
     height: rect.height,
     dpr,
+    scaleX,
+    scaleY,
     hub,
     ringRadii: computeConcentricRingRadii(
       hub.r,

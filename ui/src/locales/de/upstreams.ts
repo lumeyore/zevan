@@ -56,6 +56,8 @@ export const deUpstreams: UpstreamsMessages = {
   'upstreams.runtime.idleSecs': 'Ruhezustand in ca. {secs}s',
   'upstreams.runtime.sessionTail': 'Sitzung ···{tail}',
   'upstreams.runtime.sharedInstance': 'Gemeinsame Instanz',
+  'upstreams.runtime.unboundHint': 'Nicht gebunden · nur manueller Test',
+  'upstreams.runtime.sharedAcrossProjects': 'Gemeinsame Einzelinstanz · {count} Projekte',
   'upstreams.runtime.globalSharedInstance': 'Globale gemeinsame Instanz',
   'upstreams.runtime.projectSharedInstance': 'Projekt-gemeinsame Instanz',
   'upstreams.runtime.clientSessionInstance': 'Client-Sitzungsinstanz',
@@ -351,4 +353,35 @@ export const deUpstreams: UpstreamsMessages = {
   'upstreams.page.confirmDisableDesc':
     'Beim Deaktivieren werden laufende Instanzen gestoppt und dieser Dienst aus den Tool-Katalogen verbundener Clients entfernt.',
   'upstreams.page.disablingBtn': 'Deaktiviert…',
+
+  'upstreams.projectScope.label': 'Geltungsbereich',
+  'upstreams.projectScope.tooltip':
+    'Nicht gebundene Dienste bleiben im Standby ohne Kontextkosten. Global gilt für alle automatisch gerouteten Sitzungen. Ausgewählte Projekte teilen eine Konfiguration und eine Laufzeitinstanz.',
+  'upstreams.projectScope.selectedProjects': 'Ausgewählte Projekte',
+  'upstreams.projectScope.selectAtLeastOne':
+    'Mindestens 1 Projekt auswählen oder zu „Nicht gebunden“ wechseln',
+  'upstreams.projectScope.noProjectsHint':
+    'Noch keine Projekte. Zuerst ein Projekt anlegen oder als „Nicht gebunden“ speichern.',
+  'upstreams.projectScope.selectedCountOne': '{count} ausgewählt',
+  'upstreams.projectScope.searchPlaceholder': 'Projekte filtern…',
+  'upstreams.projectScope.noMatchingProjects': 'Keine passenden Projekte',
+  'upstreams.projectScope.selectedCountOther': '{count} ausgewählt',
+  'upstreams.projectScope.globalHint': 'Dauerhaft in Auto-Routing-Sitzungen',
+  'upstreams.projectScope.unboundHint': 'Standby · ~0k',
+  'upstreams.projectScope.savedGlobal': '„{name}“ auf Global umgestellt',
+  'upstreams.projectScope.savedUnbound': '„{name}“ nach Nicht gebunden verschoben',
+  'upstreams.projectScope.savedProjects': 'Projekte für „{name}“ aktualisiert',
+
+  'upstreams.sidebar.groupSelected': 'Ausgewählte Projekte',
+  'upstreams.sidebar.groupUnbound': 'Nicht gebunden',
+  'upstreams.sidebar.unboundChip': 'Nicht gebunden ({count})',
+  'upstreams.sidebar.collapseGroup': 'Gruppe einklappen',
+  'upstreams.sidebar.expandGroup': 'Gruppe ausklappen',
+  'upstreams.sidebar.emptyGroup': 'Keine Dienste',
+  'upstreams.sidebar.footerUnbound': 'Nicht gebunden {count}',
+
+  'upstreams.deleteConfirm.boundProjectsOne':
+    'Derzeit an {count} Projekt gebunden ({projects}). Durch das Löschen wird der Dienst daraus entfernt.',
+  'upstreams.deleteConfirm.boundProjectsOther':
+    'Derzeit an {count} Projekte gebunden ({projects}). Durch das Löschen wird der Dienst aus allen entfernt.',
 };

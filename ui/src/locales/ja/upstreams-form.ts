@@ -294,9 +294,6 @@ export const jaUpstreamsForm: UpstreamsFormMessages = {
   'upstreamsForm.sheet.tabForm': 'フォーム設定',
   'upstreamsForm.sheet.tabJson': 'JSON 設定',
   'upstreamsForm.sheet.smartPaste': 'スマート貼り付け',
-  'upstreamsForm.sheet.scopeLabel': 'スコープ',
-  'upstreamsForm.sheet.scopeTip':
-    'グローバルは常に表示。プロジェクト単位は /gateway のディレクトリ自動判定または専用 URL で公開されます',
   'upstreamsForm.sheet.serviceNameLabel': 'サービス名',
   'upstreamsForm.sheet.serviceNameTipJson':
     'ツール名プレフィックス（名前__ツール名）、小文字英数字とハイフン（1〜16 文字）。空欄時は JSON 内の名前を使用',

@@ -3,7 +3,6 @@ import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TooltipProvider } from '@/components/motion/tooltip';
-import { UpstreamEndpointRuntimeBar } from '@/components/upstream-runtime-panel';
 import {
   resolveIdleSleepSec,
   UpstreamSheet,
@@ -15,7 +14,7 @@ import {
   TRANSPORT_OPTIONS,
   TransportSegmented,
 } from '@/components/upstream-sheet-fields';
-import type { UpstreamDetail } from '@/lib/api';
+import type { ProjectScope, UpstreamDetail } from '@/lib/api';
 import * as api from '@/lib/api';
 import { REDACTED_MASK } from '@/lib/redact';
 import { ThemeProvider } from '@/lib/theme';
@@ -35,6 +34,7 @@ vi.mock('@/components/confirm-dialog', () => ({
   ConfirmDialog: ({
     open,
     title,
+    description,
     cancelText = '取消',
     confirmText,
     onOpenChange,
@@ -42,6 +42,7 @@ vi.mock('@/components/confirm-dialog', () => ({
   }: {
     open: boolean;
     title: ReactNode;
+    description?: ReactNode;
     cancelText?: string;
     confirmText: string;
     onOpenChange: (next: boolean) => void;
@@ -52,6 +53,9 @@ vi.mock('@/components/confirm-dialog', () => ({
           'div',
           { 'data-testid': 'mock-confirm-dialog' },
           createElement('span', null, title),
+          description
+            ? createElement('div', { 'data-testid': 'mock-confirm-desc' }, description)
+            : null,
           createElement(
             'button',
             { type: 'button', onClick: () => onOpenChange(false) },
@@ -63,13 +67,21 @@ vi.mock('@/components/confirm-dialog', () => ({
 }));
 
 const Provider = TooltipProvider as ComponentType<{ delay?: number; children?: ReactNode }>;
+const byTestId = (root: MiniElement, id: string) =>
+  root.findFirst((el) => el.getAttribute('data-testid') === id);
 
 function makeEditDetail(
   transport: 'stdio' | 'http' | 'sse',
-  options?: { managedEnabled?: boolean; withSecrets?: boolean; title?: string },
+  options?: {
+    managedEnabled?: boolean;
+    withSecrets?: boolean;
+    title?: string;
+    projectScope?: ProjectScope;
+  },
 ): UpstreamDetail {
   const managedEnabled = options?.managedEnabled ?? false;
   const withSecrets = options?.withSecrets ?? false;
+  const projectScope: ProjectScope = options?.projectScope ?? { mode: 'all', projects: [] };
   const envMap: Record<string, string> = withSecrets ? { API_KEY: 'sk-real-123' } : {};
   const headersMap: Record<string, string> = withSecrets
     ? { Authorization: 'Bearer tok-real' }
@@ -127,13 +139,19 @@ function makeEditDetail(
     estimatedTokens: 0,
     originalEstimatedTokens: 0,
     failure: null,
-    definition: def,
-    redactedDefinition: redactedDef,
+    projectScope,
+    definition: { ...def, projectScope },
+    redactedDefinition: { ...redactedDef, projectScope },
     catalogFetchedAt: null,
     instructions: null,
     instances: [],
     tools: [],
-    whereUsed: { scope: 'global', configuredProjects: [], visibleAgents: [], actualCalls7d: [] },
+    whereUsed: {
+      scope: 'global',
+      configuredProjects: projectScope.projects,
+      visibleAgents: [],
+      actualCalls7d: [],
+    },
     recentErrors: [],
   };
 }
@@ -233,7 +251,11 @@ describe('upstream-sheet v2 drawer interactions & regression guards', () => {
     };
     const onOpenChange = vi.fn();
 
-    const renderSheet = (detail: UpstreamDetail | null, projects: string[] = []) =>
+    const renderSheet = (
+      detail: UpstreamDetail | null,
+      projects: Array<string | { id: string; name?: string; color?: string | null }> = [],
+      defaultProjectId?: string,
+    ) =>
       act(async () => {
         root.render(
           createElement(
@@ -246,6 +268,7 @@ describe('upstream-sheet v2 drawer interactions & regression guards', () => {
                 open: true,
                 onOpenChange,
                 detail,
+                defaultProjectId,
                 projects,
                 onSaved: () => {},
               }),
@@ -278,19 +301,19 @@ describe('upstream-sheet v2 drawer interactions & regression guards', () => {
     const { container, env, onOpenChange, renderSheet, unmount } = mockTokensAndMount();
     await renderSheet(null, ['alpha']);
 
-    // Header: unselected dashed icon slot, flush bottom-border tabs, smart-paste button; body: scope/name row and on-demand alias trigger
+    // Header: unselected dashed icon slot, smart-paste; body: single-track name row, default unassigned project scope, on-demand alias trigger
     expect(
       container.findFirst((el) => el.getAttribute('data-upstream-icon-empty') === 'true'),
     ).not.toBeNull();
+    expect(byTestId(container, 'smart-paste-btn')).not.toBeNull();
+    expect(byTestId(container, 'add-name-row')).not.toBeNull();
+    expect(byTestId(container, 'form-project-scope-section')).not.toBeNull();
     expect(
-      container.findFirst((el) => el.getAttribute('data-testid') === 'smart-paste-btn'),
-    ).not.toBeNull();
-    expect(
-      container.findFirst((el) => el.getAttribute('data-testid') === 'add-scope-name-row'),
-    ).not.toBeNull();
-    expect(
-      container.findFirst((el) => el.getAttribute('data-testid') === 'alias-field-row'),
-    ).toBeNull();
+      container
+        .findFirst((el) => el.getAttribute('data-project-scope-mode') === 'unassigned')
+        ?.getAttribute('aria-checked'),
+    ).toBe('true');
+    expect(byTestId(container, 'alias-field-row')).toBeNull();
     expect(container.findFirst((el) => el.getAttribute('placeholder') === 'my-mcp')).not.toBeNull();
     expect(
       container.findFirst((el) => el.getAttribute('placeholder') === 'npx -y @scope/mcp-server'),
@@ -303,9 +326,7 @@ describe('upstream-sheet v2 drawer interactions & regression guards', () => {
       closeBtn?.click();
     });
     expect(onOpenChange).toHaveBeenCalledWith(false);
-    expect(
-      container.findFirst((el) => el.getAttribute('data-testid') === 'mock-confirm-dialog'),
-    ).toBeNull();
+    expect(byTestId(container, 'mock-confirm-dialog')).toBeNull();
 
     // Switching empty form to JSON tab keeps a clean empty editor without generating example-server or url:"" error
     const jsonTab = container.findFirst(
@@ -432,12 +453,8 @@ describe('upstream-sheet v2 drawer interactions & regression guards', () => {
     expect(
       container.findFirst((el) => el.getAttribute('data-upstream-icon-empty') === 'true'),
     ).toBeNull();
-    expect(
-      container.findFirst((el) => el.getAttribute('data-testid') === 'smart-paste-btn'),
-    ).toBeNull();
-    expect(
-      container.findFirst((el) => el.getAttribute('data-testid') === 'add-scope-name-row'),
-    ).toBeNull();
+    expect(byTestId(container, 'smart-paste-btn')).toBeNull();
+    expect(byTestId(container, 'add-name-row')).toBeNull();
 
     // Transport segmented control stays visible in edit mode and command splits into argument chips automatically
     expect(
@@ -457,18 +474,12 @@ describe('upstream-sheet v2 drawer interactions & regression guards', () => {
     // Empty env in edit mode offers "+ Add env var" directly instead of locking to "(Not configured)"
     expect(container.textContent).toContain('添加环境变量');
     expect(container.textContent).not.toContain('(未配置)');
-    expect(
-      container.findFirst((el) => el.getAttribute('data-testid') === 'sheet-dirty-dot'),
-    ).toBeNull();
+    expect(byTestId(container, 'sheet-dirty-dot')).toBeNull();
 
     // Service with credentials and existing alias auto-expands alias and shows no false "modified draft" in JSON mode
     await renderSheet(makeEditDetail('http', { withSecrets: true, title: '演示服务' }));
-    expect(
-      container.findFirst((el) => el.getAttribute('data-testid') === 'alias-field-row'),
-    ).not.toBeNull();
-    expect(
-      container.findFirst((el) => el.getAttribute('data-testid') === 'sheet-dirty-dot'),
-    ).toBeNull();
+    expect(byTestId(container, 'alias-field-row')).not.toBeNull();
+    expect(byTestId(container, 'sheet-dirty-dot')).toBeNull();
 
     const jsonTab = container.findFirst(
       (el) => el.getAttribute('role') === 'tab' && el.textContent.includes('JSON 配置'),
@@ -476,58 +487,34 @@ describe('upstream-sheet v2 drawer interactions & regression guards', () => {
     act(() => {
       jsonTab?.click();
     });
-    const editToolbar = container.findFirst(
-      (el) => el.getAttribute('data-testid') === 'json-edit-toolbar',
-    );
+    const editToolbar = byTestId(container, 'json-edit-toolbar');
     expect(editToolbar?.textContent).toContain('显示明文编辑');
     expect(editToolbar?.textContent).toContain('复制');
     expect(container.textContent).not.toContain('当前展示已修改草稿的脱敏预览');
-    expect(
-      container.findFirst((el) => el.getAttribute('data-testid') === 'json-masked-status')
-        ?.textContent,
-    ).toContain('凭据已脱敏（只读）');
+    expect(byTestId(container, 'json-masked-status')?.textContent).toContain('凭据已脱敏（只读）');
+
+    // Delete dialog mentions bound project count and display names for multi-project services
+    await renderSheet(
+      makeEditDetail('stdio', { projectScope: { mode: 'selected', projects: ['alpha', 'beta'] } }),
+      [
+        { id: 'alpha', name: 'Alpha Studio' },
+        { id: 'beta', name: 'Beta' },
+      ],
+    );
+    const deleteBtn = container.findFirst(
+      (el) => el.tagName === 'BUTTON' && el.textContent.includes('删除服务'),
+    );
+    act(() => {
+      deleteBtn?.click();
+    });
+    const deleteDesc = container.findFirst(
+      (el) => el.getAttribute('data-testid') === 'mock-confirm-desc',
+    );
+    expect(deleteDesc?.textContent).toContain('2');
+    expect(deleteDesc?.textContent).toContain('Alpha Studio');
+    expect(deleteDesc?.textContent).toContain('Beta');
 
     await unmount();
-  });
-
-  it('prevents 实例策略 label from wrapping and renders Compose summary in runtime bar', () => {
-    const composeDetail = makeEditDetail('http', { managedEnabled: true });
-    composeDetail.definition.managed = {
-      enabled: true,
-      runtime: 'docker',
-      docker: {
-        mode: 'compose',
-        composeFiles: ['D:/Services/demo/compose.yml'],
-        composeProject: 'demo-stack',
-      },
-    };
-    composeDetail.lifecycle = makeLifecycle({
-      managed: true,
-      composeProject: 'demo-stack',
-      composeContainerCount: 3,
-      memoryBytes: 128 * 1024 * 1024,
-    });
-    const html = renderToStaticMarkup(
-      createElement(
-        Provider,
-        { delay: 0 },
-        createElement(UpstreamEndpointRuntimeBar, {
-          detail: composeDetail,
-          maskedEndpoint: 'http://127.0.0.1:18080/mcp',
-          plainEndpoint: 'http://127.0.0.1:18080/mcp',
-          endpointRevealed: false,
-          endpointCopied: false,
-          currentLifecycleBusy: null,
-          onToggleReveal: () => {},
-          onCopyEndpoint: () => {},
-          onLifecycleAction: () => {},
-        }),
-      ),
-    );
-    expect(html).toContain('shrink-0 whitespace-nowrap');
-    expect(html).toContain('实例策略');
-    expect(html).toContain('Docker Compose');
-    expect(html).toContain('Compose · demo-stack (3 容器)');
   });
 
   it('supports 3-way Docker mode switch to Compose and default 60s timeout suggestion', async () => {

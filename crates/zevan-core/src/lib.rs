@@ -9,8 +9,10 @@ pub(crate) mod docker;
 pub(crate) mod error;
 pub(crate) mod i18n;
 pub(crate) mod managed;
+pub(crate) mod mcp_auth;
 pub(crate) mod mcp_routing;
 pub(crate) mod mcp_server;
+pub(crate) mod mcp_session;
 pub(crate) mod naming;
 pub(crate) mod naming_prompt;
 pub(crate) mod process_memory;
@@ -21,6 +23,7 @@ pub(crate) mod sse_client;
 pub(crate) mod state;
 pub(crate) mod store;
 pub(crate) mod tool_overrides;
+pub(crate) mod tool_search;
 pub(crate) mod upstream;
 pub(crate) mod upstream_log;
 pub(crate) mod upstream_transport;
@@ -34,8 +37,9 @@ pub use crate::api::dto::UpstreamStatus;
 pub use crate::config::{
     AgentVisibilityRules, AppConfig, ConfigSnapshot, DataPaths, DockerManagedMode, EntryToken,
     GlobalManifest, ManagedDockerConfig, ManagedRuntimeKind, ManagedUpstreamConfig,
-    OverrideScopeType, ProjectManifest, ShareScope, SleepPolicy, ToolFilterRules,
-    ToolOverrideRecord, TransportKind, UpstreamDef, save_versioned_json, token_suffix,
+    OverrideScopeType, ProjectManifest, ProjectScope, ProjectScopeMode, ShareScope, SleepPolicy,
+    ToolFilterRules, ToolOverrideRecord, ToolsModeOverride, TransportKind, UpstreamDef,
+    save_versioned_json, token_suffix,
 };
 pub use crate::desktop::{
     UpstreamReadinessSummary, format_tray_status_summary, heal_autostart_if_needed,

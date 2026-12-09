@@ -26,7 +26,7 @@ function preserveDistGitkeep(): Plugin {
 const VALID_PHOSPHOR_WEIGHTS = new Set(['thin', 'light', 'regular', 'bold', 'fill', 'duotone']);
 const FALLBACK_PHOSPHOR_WEIGHTS = new Set(['regular']);
 // Allowed weights for icons passed across components (e.g. SidebarNavButton toggling active ? 'fill' : 'regular')
-const CROSS_FILE_ICON_WEIGHTS: Record<string, readonly string[]> = {
+export const CROSS_FILE_ICON_WEIGHTS: Record<string, readonly string[]> = {
   SquaresFour: ['regular', 'fill'],
   LinkSimpleHorizontal: ['regular', 'bold'],
   FolderSimple: ['regular', 'fill'],
@@ -117,7 +117,7 @@ function extractWeightsFromJsxAttrs(attrs: string): string[] {
 }
 
 /** Scan source files to build the exact set of Phosphor weights used per icon */
-function scanUsedPhosphorWeights(srcDir: string): Map<string, Set<string>> {
+export function scanUsedPhosphorWeights(srcDir: string): Map<string, Set<string>> {
   const result = new Map<string, Set<string>>();
   const addWeight = (iconName: string, weight: string) => {
     let set = result.get(iconName);

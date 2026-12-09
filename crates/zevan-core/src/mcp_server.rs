@@ -1,213 +1,55 @@
 //! MCP Streamable HTTP gateway entrypoint, authentication, and tool routing.
 
-use std::{
-    pin::Pin,
-    sync::Arc,
-    task::{Context, Poll},
-    time::Instant,
-};
+use std::{sync::Arc, time::Instant};
 
-use axum::{
-    body::Body,
-    extract::State,
-    http::{HeaderMap, Request, StatusCode, Uri},
-    middleware::Next,
-    response::{IntoResponse, Response},
-};
 use chrono::Utc;
-use futures::Stream;
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler,
     model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, ClientJsonRpcMessage,
-        ContentBlock, DiscoverResult, GetExtensions, GetPromptRequestParams, GetPromptResponse,
-        Implementation, InitializeRequestParams, InitializeResult, ListToolsResult,
-        PaginatedRequestParams, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse,
-        ResultType, ServerCapabilities, ServerConfig, ServerJsonRpcMessage, SubscriptionFilter,
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, DiscoverResult,
+        GetPromptRequestParams, GetPromptResponse, Implementation, InitializeRequestParams,
+        InitializeResult, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
+        ReadResourceRequestParams, ReadResourceResponse, ResultType, ServerCapabilities,
+        ServerConfig, SubscriptionFilter,
     },
     service::{NotificationContext, RequestContext, SubscriptionContext},
-    transport::streamable_http_server::{
-        StreamableHttpServerConfig, StreamableHttpService,
-        session::{
-            EventStore, RestoreOutcome, ServerSseMessage, SessionId, SessionManager,
-            local::{LocalSessionManager, LocalSessionManagerError, LocalSessionWorker},
-        },
-    },
+    transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService},
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    config::ConfigSnapshot,
-    error::ZevanError,
+    config::{ConfigSnapshot, ToolsModeOverride},
+    mcp_auth::{BoundTokenAgent, BoundTokenClientKind, MatchedTokenName, resolve_client_identity},
     mcp_routing::{
+        diagnose_blocked_tool, extract_tool_error_text, extract_upstream_hint,
         parse_scoped_prompt_name, parse_scoped_resource_uri, resolve_auto_call_target,
-        resolve_visible_upstream_for_session, validate_tool_target_in_snapshot,
+        resolve_upstream_runtime_target, resolve_visible_upstream_for_session,
+        validate_tool_target_in_snapshot,
     },
+    mcp_session::{CurrentSessionId, SubscriptionSessionGuard, TrackingSessionManager},
     naming::{
-        AUTO_CALL_TOOL, AUTO_USE_PROJECT_TOOL, SessionView, ToolTarget, build_auto_session_view,
-        build_session_view_for_context, diagnose_blocked_tool, format_auto_project_tools_summary,
+        AUTO_CALL_TOOL, AUTO_FIND_TOOLS, AUTO_USE_PROJECT_TOOL, FrozenProjectIndex, SessionView,
+        ToolTarget, build_session_view_with_options, format_auto_project_tools_summary,
     },
     redact::{prepare_payload_for_storage, redact_error_text},
     state::{
-        AutoProjectSwitchParams, GatewayEvent, GatewayState, SessionContext, SessionRegistration,
-        build_client_id, canonical_client_identity, notify_tool_list_changed,
+        AutoProjectSwitchParams, GatewayEvent, GatewayState, OnDemandProbeRequest, SessionContext,
+        SessionRegistration, build_client_id, canonical_client_identity, notify_tool_list_changed,
     },
     store::{CallStatus, OwnedCallRecord, PreparedPayload},
+    tool_search::{
+        CALL_TOOL_SUGGESTION_LIMIT, execute_find_tools, format_tool_suggestions_hint,
+        parse_tolerant_call_arguments, suggest_closest_tools,
+    },
     upstream::{CallUpstreamParams, PeerForwardTarget, UpstreamCallOutcome, build_instance_key},
+};
+
+pub(crate) use crate::mcp_auth::{
+    admin_auth_guard, extract_query_param, host_and_origin_guard, mcp_auth_guard, parse_listen_port,
 };
 
 /// Built-in upstream name attributed to gateway meta-tools.
 pub(crate) const BUILTIN_GATEWAY_UPSTREAM: &str = "zevan";
-
-/// Active session ID injected into `initialize` request extensions.
-#[derive(Debug, Clone)]
-pub(crate) struct CurrentSessionId(pub String);
-
-/// Matched entry token name recorded after authentication.
-#[derive(Debug, Clone)]
-pub(crate) struct MatchedTokenName(pub String);
-
-/// Explicit bound agent name configured on the matched entry token.
-#[derive(Debug, Clone)]
-pub(crate) struct BoundTokenAgent(pub String);
-
-/// Explicit preset client kind configured on the matched entry token.
-#[derive(Debug, Clone)]
-pub(crate) struct BoundTokenClientKind(pub String);
-
-/// Wraps `LocalSessionManager` to track session creation, activity, SSE disconnects, and DELETE closes.
-pub(crate) struct TrackingSessionManager {
-    inner: Arc<LocalSessionManager>,
-    state: Arc<GatewayState>,
-}
-
-impl TrackingSessionManager {
-    pub(crate) fn new(inner: Arc<LocalSessionManager>, state: Arc<GatewayState>) -> Self {
-        Self { inner, state }
-    }
-}
-
-struct StreamActivityGuard<S> {
-    inner: S,
-    state: Arc<GatewayState>,
-    session_id: String,
-}
-
-impl<S: Stream + Unpin> Stream for StreamActivityGuard<S> {
-    type Item = S::Item;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        Pin::new(&mut self.inner).poll_next(cx)
-    }
-}
-
-impl<S> Drop for StreamActivityGuard<S> {
-    fn drop(&mut self) {
-        self.state.on_stream_closed(&self.session_id);
-    }
-}
-
-impl SessionManager for TrackingSessionManager {
-    type Error = LocalSessionManagerError;
-    type Transport = rmcp::transport::WorkerTransport<LocalSessionWorker>;
-
-    async fn create_session(&self) -> Result<(SessionId, Self::Transport), Self::Error> {
-        self.inner.create_session().await
-    }
-
-    async fn initialize_session(
-        &self,
-        id: &SessionId,
-        mut message: ClientJsonRpcMessage,
-    ) -> Result<ServerJsonRpcMessage, Self::Error> {
-        if let ClientJsonRpcMessage::Request(ref mut req) = message {
-            req.request
-                .extensions_mut()
-                .insert(CurrentSessionId(id.to_string()));
-        }
-        self.inner.initialize_session(id, message).await
-    }
-
-    async fn has_session(&self, id: &SessionId) -> Result<bool, Self::Error> {
-        self.inner.has_session(id).await
-    }
-
-    async fn close_session(&self, id: &SessionId) -> Result<(), Self::Error> {
-        self.state.finalize_session(id.as_ref(), "closed");
-        self.inner.close_session(id).await
-    }
-
-    async fn create_stream(
-        &self,
-        id: &SessionId,
-        message: ClientJsonRpcMessage,
-    ) -> Result<impl Stream<Item = ServerSseMessage> + Send + Sync + 'static, Self::Error> {
-        self.state.touch_session(id.as_ref());
-        self.inner.create_stream(id, message).await
-    }
-
-    async fn accept_message(
-        &self,
-        id: &SessionId,
-        message: ClientJsonRpcMessage,
-    ) -> Result<(), Self::Error> {
-        self.state.touch_session(id.as_ref());
-        self.inner.accept_message(id, message).await
-    }
-
-    async fn create_standalone_stream(
-        &self,
-        id: &SessionId,
-    ) -> Result<impl Stream<Item = ServerSseMessage> + Send + Sync + 'static, Self::Error> {
-        let stream = self.inner.create_standalone_stream(id).await?;
-        let sid = id.to_string();
-        self.state.on_stream_opened(&sid);
-        Ok(StreamActivityGuard {
-            inner: stream,
-            state: self.state.clone(),
-            session_id: sid,
-        })
-    }
-
-    async fn resume(
-        &self,
-        id: &SessionId,
-        last_event_id: String,
-    ) -> Result<impl Stream<Item = ServerSseMessage> + Send + Sync + 'static, Self::Error> {
-        let stream = self.inner.resume(id, last_event_id).await?;
-        let sid = id.to_string();
-        self.state.on_stream_opened(&sid);
-        Ok(StreamActivityGuard {
-            inner: stream,
-            state: self.state.clone(),
-            session_id: sid,
-        })
-    }
-
-    async fn restore_session(
-        &self,
-        id: SessionId,
-    ) -> Result<RestoreOutcome<Self::Transport>, Self::Error> {
-        self.inner.restore_session(id).await
-    }
-
-    fn event_store(&self) -> Option<Arc<dyn EventStore>> {
-        self.inner.event_store()
-    }
-}
-
-/// Converges session offline state when `subscriptions/listen` exits or drops.
-struct SubscriptionSessionGuard {
-    state: Arc<GatewayState>,
-    session_id: String,
-}
-
-impl Drop for SubscriptionSessionGuard {
-    fn drop(&mut self) {
-        self.state
-            .finalize_session(&self.session_id, "subscription_closed");
-    }
-}
 
 /// MCP server handler serving connected clients.
 #[derive(Clone)]
@@ -257,7 +99,7 @@ impl ZevanMcpHandler {
     }
 
     /// Builds and activates a stateless inline tool view.
-    /// In `auto_mode`, prefers reusing an active session or inheriting the stream project.
+    /// In `auto_mode`, prefers reusing an active session or inheriting the active project.
     fn activate_inline_view(
         &self,
         snap: &ConfigSnapshot,
@@ -266,17 +108,24 @@ impl ZevanMcpHandler {
         let canonical_name =
             canonical_client_identity(scope.token_name.as_deref(), &scope.client_identity);
 
+        let mut inherited_project: Option<String> = None;
+        let mut inherited_frozen: Option<FrozenProjectIndex> = None;
         if scope.auto_mode
-            && let Some((existing_sid, active_project, existing_view)) =
+            && let Some((existing_sid, active_project, existing_override, existing_view)) =
                 self.state.find_active_auto_session(canonical_name)
         {
-            return (existing_sid, active_project, existing_view);
+            if existing_override == scope.tools_override {
+                return (existing_sid, active_project, existing_view);
+            }
+            inherited_project = active_project;
+            inherited_frozen = existing_view.auto_project_index.clone();
         }
 
         let effective_project = if scope.auto_mode {
             scope
                 .project
                 .clone()
+                .or(inherited_project)
                 .or_else(|| self.state.find_auto_stream_project(canonical_name))
         } else {
             scope.project.clone()
@@ -302,12 +151,14 @@ impl ZevanMcpHandler {
                 (!scope.raw_client_name.trim().is_empty())
                     .then_some(scope.raw_client_name.as_str()),
             );
-            Arc::new(build_session_view_for_context(
+            Arc::new(build_session_view_with_options(
                 snap,
                 &self.state.store,
                 effective_project.as_deref(),
                 &visibility_agent,
                 scope.auto_mode,
+                scope.tools_override,
+                inherited_frozen.as_ref(),
             ))
         };
         let reg = scope.to_registration(String::new(), effective_project.clone());
@@ -464,7 +315,7 @@ impl ZevanMcpHandler {
     }
 
     /// Updates the active project binding for an auto-routing session and its streams.
-    /// Asynchronously emits `notifications/tools/list_changed` when supported by the connection.
+    /// Preserves the session's frozen project index while structure is unchanged and emits `list_changed`.
     #[allow(clippy::too_many_arguments)]
     fn switch_auto_session_project(
         &self,
@@ -474,6 +325,8 @@ impl ZevanMcpHandler {
         token_name: Option<&str>,
         client_kind: Option<&str>,
         target_project: Option<String>,
+        tools_override: ToolsModeOverride,
+        prev_frozen: Option<&FrozenProjectIndex>,
         fallback_peer: &rmcp::Peer<RoleServer>,
     ) -> Arc<SessionView> {
         let visibility_agent = snap.config.data.resolve_client_visibility_id(
@@ -482,11 +335,14 @@ impl ZevanMcpHandler {
             token_name,
             Some(agent),
         );
-        let new_view = Arc::new(build_auto_session_view(
+        let new_view = Arc::new(build_session_view_with_options(
             snap,
             &self.state.store,
             target_project.as_deref(),
             &visibility_agent,
+            true,
+            tools_override,
+            prev_frozen,
         ));
         let probe_project = target_project.clone();
         let handles = self
@@ -497,6 +353,7 @@ impl ZevanMcpHandler {
                 token_name,
                 client_kind,
                 target_project,
+                tools_override,
                 new_view: new_view.clone(),
             });
 
@@ -516,17 +373,62 @@ impl ZevanMcpHandler {
         new_view
     }
 
+    fn resolve_session_visibility_agent(snap: &ConfigSnapshot, sess: &CallSessionMeta) -> String {
+        let client_hint = if sess.raw_client_name.trim().is_empty() {
+            sess.agent.as_str()
+        } else {
+            sess.raw_client_name.as_str()
+        };
+        snap.config.data.resolve_client_visibility_id(
+            sess.client_kind.as_deref(),
+            None,
+            sess.token_id.as_deref(),
+            Some(client_hint),
+        )
+    }
+
+    async fn probe_and_refresh_session_view(
+        &self,
+        sess: &mut CallSessionMeta,
+        visibility_agent: &str,
+        upstream_filter: Option<&str>,
+    ) -> Option<Arc<ConfigSnapshot>> {
+        let probed = self
+            .state
+            .ensure_scope_upstreams_probed(OnDemandProbeRequest {
+                project_id: sess.project.as_deref(),
+                auto_mode: sess.auto_mode,
+                visibility_agent: Some(visibility_agent),
+                upstream_filter,
+            })
+            .await;
+        if !probed {
+            return None;
+        }
+        let fresh_snap = self.state.current_snapshot();
+        let new_view = Arc::new(build_session_view_with_options(
+            &fresh_snap,
+            &self.state.store,
+            sess.project.as_deref(),
+            visibility_agent,
+            sess.auto_mode,
+            sess.tools_override,
+            sess.view.auto_project_index.as_ref(),
+        ));
+        if !(fresh_snap.config.data.freeze_session_tools && sess.has_pending_tool_update) {
+            self.state
+                .replace_session_view(&sess.session_id, new_view.clone());
+        }
+        sess.view = new_view;
+        Some(fresh_snap)
+    }
+
     /// Handles the auto-routing built-in meta-tool `zevan__use_project`.
-    #[allow(clippy::too_many_arguments)]
-    fn handle_auto_use_project(
+    async fn handle_auto_use_project(
         &self,
         snap: &ConfigSnapshot,
         started: Instant,
-        session_id: &str,
-        current_project: Option<&str>,
-        agent: &str,
-        token_name: Option<&str>,
-        client_kind: Option<&str>,
+        sess: &CallSessionMeta,
         arguments: Option<&rmcp::model::JsonObject>,
         peer: &rmcp::Peer<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
@@ -545,9 +447,9 @@ impl ZevanMcpHandler {
                         self.record_builtin_call(
                             snap,
                             started,
-                            session_id,
-                            current_project,
-                            agent,
+                            &sess.session_id,
+                            sess.project.as_deref(),
+                            &sess.agent,
                             AUTO_USE_PROJECT_TOOL,
                             CallStatus::ToolError,
                             Some(&err_msg),
@@ -566,9 +468,9 @@ impl ZevanMcpHandler {
                 self.record_builtin_call(
                     snap,
                     started,
-                    session_id,
-                    current_project,
-                    agent,
+                    &sess.session_id,
+                    sess.project.as_deref(),
+                    &sess.agent,
                     AUTO_USE_PROJECT_TOOL,
                     CallStatus::ToolError,
                     Some(err_msg),
@@ -579,23 +481,37 @@ impl ZevanMcpHandler {
             }
         };
 
+        let visibility_agent = Self::resolve_session_visibility_agent(snap, sess);
+        let _ = self
+            .state
+            .ensure_scope_upstreams_probed(OnDemandProbeRequest {
+                project_id: target_project.as_deref(),
+                auto_mode: true,
+                visibility_agent: Some(&visibility_agent),
+                upstream_filter: None,
+            })
+            .await;
+        let fresh_snap = self.state.current_snapshot();
         let new_view = self.switch_auto_session_project(
-            snap,
-            session_id,
-            agent,
-            token_name,
-            client_kind,
+            &fresh_snap,
+            &sess.session_id,
+            &sess.agent,
+            sess.token_id.as_deref(),
+            sess.client_kind.as_deref(),
             target_project.clone(),
+            sess.tools_override,
+            sess.view.auto_project_index.as_ref(),
             peer,
         );
-        let summary = format_auto_project_tools_summary(snap, &new_view, target_project.as_deref());
+        let summary =
+            format_auto_project_tools_summary(&fresh_snap, &new_view, target_project.as_deref());
         let res = CallToolResult::success(vec![ContentBlock::text(summary)]);
         self.record_builtin_call(
-            snap,
+            &fresh_snap,
             started,
-            session_id,
+            &sess.session_id,
             target_project.as_deref(),
-            agent,
+            &sess.agent,
             AUTO_USE_PROJECT_TOOL,
             CallStatus::Ok,
             None,
@@ -605,19 +521,48 @@ impl ZevanMcpHandler {
         Ok(Self::complete_tool_result(res))
     }
 
+    /// Handles `zevan__find_tools` on-demand tool discovery for auto and isolated sessions.
+    async fn handle_find_tools(
+        &self,
+        snap: &ConfigSnapshot,
+        started: Instant,
+        mut sess: CallSessionMeta,
+        arguments: Option<&rmcp::model::JsonObject>,
+    ) -> Result<CallToolResponse, McpError> {
+        let query = arguments
+            .and_then(|m| m.get("query"))
+            .and_then(serde_json::Value::as_str);
+        let server = arguments
+            .and_then(|m| m.get("server"))
+            .and_then(serde_json::Value::as_str);
+        let visibility_agent = Self::resolve_session_visibility_agent(snap, &sess);
+        let refreshed = self
+            .probe_and_refresh_session_view(&mut sess, &visibility_agent, server)
+            .await;
+        let active_snap = refreshed.as_deref().unwrap_or(snap);
+        let text = execute_find_tools(active_snap, &sess.view, query, server);
+        let res = CallToolResult::success(vec![ContentBlock::text(text)]);
+        self.record_builtin_call(
+            active_snap,
+            started,
+            &sess.session_id,
+            sess.project.as_deref(),
+            &sess.agent,
+            AUTO_FIND_TOOLS,
+            CallStatus::Ok,
+            None,
+            arguments,
+            Some(&res),
+        );
+        Ok(Self::complete_tool_result(res))
+    }
+
     /// Handles the built-in meta-tool `zevan__call_tool`, reusing filtering and forwarding paths.
-    #[allow(clippy::too_many_arguments)]
     async fn handle_auto_call_tool(
         &self,
         snap: &ConfigSnapshot,
         started: Instant,
-        session_id: String,
-        mut project_opt: Option<String>,
-        agent: String,
-        token_id: Option<String>,
-        client_kind: Option<String>,
-        raw_client_name: String,
-        mut view: Arc<SessionView>,
+        mut sess: CallSessionMeta,
         arguments: Option<rmcp::model::JsonObject>,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
@@ -634,9 +579,9 @@ impl ZevanMcpHandler {
             self.record_builtin_call(
                 snap,
                 started,
-                &session_id,
-                project_opt.as_deref(),
-                &agent,
+                &sess.session_id,
+                sess.project.as_deref(),
+                &sess.agent,
                 AUTO_CALL_TOOL,
                 CallStatus::ToolError,
                 Some(err_msg),
@@ -646,17 +591,20 @@ impl ZevanMcpHandler {
             return Ok(Self::complete_tool_result(res));
         };
 
-        if raw_tool == AUTO_USE_PROJECT_TOOL || raw_tool == AUTO_CALL_TOOL {
+        if matches!(
+            raw_tool,
+            AUTO_USE_PROJECT_TOOL | AUTO_FIND_TOOLS | AUTO_CALL_TOOL
+        ) {
             let err_msg = format!(
                 "Recursive call to built-in meta-tool `{raw_tool}` via `{AUTO_CALL_TOOL}` is not supported."
             );
             self.record_blocked_call(
                 snap,
                 started,
-                &session_id,
-                project_opt.as_deref(),
-                &agent,
-                token_id,
+                &sess.session_id,
+                sess.project.as_deref(),
+                &sess.agent,
+                sess.token_id,
                 BUILTIN_GATEWAY_UPSTREAM,
                 AUTO_CALL_TOOL,
                 &err_msg,
@@ -667,128 +615,16 @@ impl ZevanMcpHandler {
             ])));
         }
 
-        let target_arguments: Option<rmcp::model::JsonObject> = match args_map.get("arguments") {
-            None | Some(serde_json::Value::Null) => Some(serde_json::Map::new()),
-            Some(serde_json::Value::Object(obj)) => Some(obj.clone()),
-            Some(_) => {
-                let err_msg = "Parameter `arguments` must be a JSON object.";
-                let res = CallToolResult::error(vec![ContentBlock::text(err_msg)]);
-                self.record_builtin_call(
-                    snap,
-                    started,
-                    &session_id,
-                    project_opt.as_deref(),
-                    &agent,
-                    AUTO_CALL_TOOL,
-                    CallStatus::ToolError,
-                    Some(err_msg),
-                    Some(&args_map),
-                    Some(&res),
-                );
-                return Ok(Self::complete_tool_result(res));
-            }
-        };
-
-        // Synchronize project binding before CallStarted when project arg is provided
-        // Non-empty switches to target, empty resets to global, omitted or null leaves unchanged
-        if let Some(proj_val) = args_map.get("project")
-            && !proj_val.is_null()
-        {
-            let Some(raw_proj) = proj_val.as_str() else {
-                let err_msg = "Parameter `project` must be a project ID string or null.";
-                let res = CallToolResult::error(vec![ContentBlock::text(err_msg)]);
-                self.record_builtin_call(
-                    snap,
-                    started,
-                    &session_id,
-                    project_opt.as_deref(),
-                    &agent,
-                    AUTO_CALL_TOOL,
-                    CallStatus::ToolError,
-                    Some(err_msg),
-                    Some(&args_map),
-                    Some(&res),
-                );
-                return Ok(Self::complete_tool_result(res));
-            };
-            let trimmed_proj = raw_proj.trim();
-            if trimmed_proj.is_empty() {
-                if project_opt.is_some() {
-                    view = self.switch_auto_session_project(
-                        snap,
-                        &session_id,
-                        &agent,
-                        token_id.as_deref(),
-                        client_kind.as_deref(),
-                        None,
-                        &context.peer,
-                    );
-                    project_opt = None;
-                }
-            } else {
-                let Some((canonical, _)) = snap.find_project_case_insensitive(trimmed_proj) else {
-                    let hint = Self::available_projects_hint(snap);
-                    let err_msg = format!("Project `{trimmed_proj}` not found. {hint}");
-                    self.record_blocked_call(
-                        snap,
-                        started,
-                        &session_id,
-                        Some(trimmed_proj),
-                        &agent,
-                        token_id,
-                        BUILTIN_GATEWAY_UPSTREAM,
-                        AUTO_CALL_TOOL,
-                        &err_msg,
-                        Some(&args_map),
-                    );
-                    return Ok(Self::complete_tool_result(CallToolResult::error(vec![
-                        ContentBlock::text(err_msg),
-                    ])));
-                };
-                if project_opt.as_deref() != Some(canonical) {
-                    view = self.switch_auto_session_project(
-                        snap,
-                        &session_id,
-                        &agent,
-                        token_id.as_deref(),
-                        client_kind.as_deref(),
-                        Some(canonical.to_string()),
-                        &context.peer,
-                    );
-                    project_opt = Some(canonical.to_string());
-                }
-            }
-        }
-
-        let client_hint = if raw_client_name.trim().is_empty() {
-            agent.as_str()
-        } else {
-            raw_client_name.as_str()
-        };
-        let visibility_agent = snap.config.data.resolve_client_visibility_id(
-            client_kind.as_deref(),
-            None,
-            token_id.as_deref(),
-            Some(client_hint),
-        );
-
-        let target_opt = match resolve_auto_call_target(
-            snap,
-            &self.state.store,
-            &view,
-            project_opt.as_deref(),
-            &visibility_agent,
-            raw_tool,
-        ) {
-            Ok(target) => target,
+        let target_arguments = match parse_tolerant_call_arguments(args_map.get("arguments")) {
+            Ok(obj) => Some(obj),
             Err(err_msg) => {
                 let res = CallToolResult::error(vec![ContentBlock::text(err_msg.clone())]);
                 self.record_builtin_call(
                     snap,
                     started,
-                    &session_id,
-                    project_opt.as_deref(),
-                    &agent,
+                    &sess.session_id,
+                    sess.project.as_deref(),
+                    &sess.agent,
                     AUTO_CALL_TOOL,
                     CallStatus::ToolError,
                     Some(&err_msg),
@@ -799,12 +635,170 @@ impl ZevanMcpHandler {
             }
         };
 
+        // Handle optional `project` binding parameter (strictly rejected on isolated `/gateway?project=<id>`).
+        if let Some(proj_val) = args_map.get("project")
+            && !proj_val.is_null()
+        {
+            if !sess.auto_mode {
+                let err_msg = "Project switching is not permitted on an isolated /gateway?project=<id> endpoint.";
+                let res = CallToolResult::error(vec![ContentBlock::text(err_msg)]);
+                self.record_builtin_call(
+                    snap,
+                    started,
+                    &sess.session_id,
+                    sess.project.as_deref(),
+                    &sess.agent,
+                    AUTO_CALL_TOOL,
+                    CallStatus::ToolError,
+                    Some(err_msg),
+                    Some(&args_map),
+                    Some(&res),
+                );
+                return Ok(Self::complete_tool_result(res));
+            }
+            let Some(raw_proj) = proj_val.as_str() else {
+                let err_msg = "Parameter `project` must be a project ID string or null.";
+                let res = CallToolResult::error(vec![ContentBlock::text(err_msg)]);
+                self.record_builtin_call(
+                    snap,
+                    started,
+                    &sess.session_id,
+                    sess.project.as_deref(),
+                    &sess.agent,
+                    AUTO_CALL_TOOL,
+                    CallStatus::ToolError,
+                    Some(err_msg),
+                    Some(&args_map),
+                    Some(&res),
+                );
+                return Ok(Self::complete_tool_result(res));
+            };
+            let trimmed_proj = raw_proj.trim();
+            if trimmed_proj.is_empty() {
+                if sess.project.is_some() {
+                    sess.view = self.switch_auto_session_project(
+                        snap,
+                        &sess.session_id,
+                        &sess.agent,
+                        sess.token_id.as_deref(),
+                        sess.client_kind.as_deref(),
+                        None,
+                        sess.tools_override,
+                        sess.view.auto_project_index.as_ref(),
+                        &context.peer,
+                    );
+                    sess.project = None;
+                }
+            } else {
+                let Some((canonical, _)) = snap.find_project_case_insensitive(trimmed_proj) else {
+                    let hint = Self::available_projects_hint(snap);
+                    let err_msg = format!("Project `{trimmed_proj}` not found. {hint}");
+                    self.record_blocked_call(
+                        snap,
+                        started,
+                        &sess.session_id,
+                        Some(trimmed_proj),
+                        &sess.agent,
+                        sess.token_id,
+                        BUILTIN_GATEWAY_UPSTREAM,
+                        AUTO_CALL_TOOL,
+                        &err_msg,
+                        Some(&args_map),
+                    );
+                    return Ok(Self::complete_tool_result(CallToolResult::error(vec![
+                        ContentBlock::text(err_msg),
+                    ])));
+                };
+                if sess.project.as_deref() != Some(canonical) {
+                    sess.view = self.switch_auto_session_project(
+                        snap,
+                        &sess.session_id,
+                        &sess.agent,
+                        sess.token_id.as_deref(),
+                        sess.client_kind.as_deref(),
+                        Some(canonical.to_string()),
+                        sess.tools_override,
+                        sess.view.auto_project_index.as_ref(),
+                        &context.peer,
+                    );
+                    sess.project = Some(canonical.to_string());
+                }
+            }
+        }
+
+        let visibility_agent = Self::resolve_session_visibility_agent(snap, &sess);
+        let mut target_opt = match resolve_auto_call_target(
+            snap,
+            &self.state.store,
+            &sess.view,
+            sess.project.as_deref(),
+            sess.auto_mode,
+            &visibility_agent,
+            raw_tool,
+        ) {
+            Ok(target) => target,
+            Err(err_msg) => {
+                let res = CallToolResult::error(vec![ContentBlock::text(err_msg.clone())]);
+                self.record_builtin_call(
+                    snap,
+                    started,
+                    &sess.session_id,
+                    sess.project.as_deref(),
+                    &sess.agent,
+                    AUTO_CALL_TOOL,
+                    CallStatus::ToolError,
+                    Some(&err_msg),
+                    Some(&args_map),
+                    Some(&res),
+                );
+                return Ok(Self::complete_tool_result(res));
+            }
+        };
+        let mut refreshed_snap: Option<Arc<ConfigSnapshot>> = None;
+        if target_opt.is_none() {
+            let hint = extract_upstream_hint(raw_tool);
+            if let Some(fresh_snap) = self
+                .probe_and_refresh_session_view(&mut sess, &visibility_agent, hint.as_deref())
+                .await
+            {
+                target_opt = match resolve_auto_call_target(
+                    &fresh_snap,
+                    &self.state.store,
+                    &sess.view,
+                    sess.project.as_deref(),
+                    sess.auto_mode,
+                    &visibility_agent,
+                    raw_tool,
+                ) {
+                    Ok(target) => target,
+                    Err(err_msg) => {
+                        let res = CallToolResult::error(vec![ContentBlock::text(err_msg.clone())]);
+                        self.record_builtin_call(
+                            &fresh_snap,
+                            started,
+                            &sess.session_id,
+                            sess.project.as_deref(),
+                            &sess.agent,
+                            AUTO_CALL_TOOL,
+                            CallStatus::ToolError,
+                            Some(&err_msg),
+                            Some(&args_map),
+                            Some(&res),
+                        );
+                        return Ok(Self::complete_tool_result(res));
+                    }
+                };
+                refreshed_snap = Some(fresh_snap);
+            }
+        }
+        let snap = refreshed_snap.as_deref().unwrap_or(snap);
+
         let Some(target) = target_opt else {
             let diag = diagnose_blocked_tool(
                 snap,
                 &self.state.store,
-                project_opt.as_deref(),
-                true,
+                sess.project.as_deref(),
+                sess.auto_mode,
                 &visibility_agent,
                 raw_tool,
                 true,
@@ -812,20 +806,23 @@ impl ZevanMcpHandler {
             self.record_blocked_call(
                 snap,
                 started,
-                &session_id,
+                &sess.session_id,
                 diag.project.as_deref(),
-                &agent,
-                token_id,
+                &sess.agent,
+                sess.token_id,
                 &diag.upstream,
                 &diag.tool,
                 &diag.reason,
                 Some(&args_map),
             );
+            let suggestions =
+                suggest_closest_tools(snap, &sess.view, raw_tool, CALL_TOOL_SUGGESTION_LIMIT);
+            let hint = format_tool_suggestions_hint(&suggestions);
             let user_msg = if diag.reason.contains("was renamed to") {
                 diag.reason
             } else {
                 format!(
-                    "Tool `{raw_tool}` not found or not permitted (verify project activation and service/tool status)."
+                    "Tool `{raw_tool}` not found or not permitted (verify project activation and service/tool status).{hint}"
                 )
             };
             return Ok(Self::complete_tool_result(CallToolResult::error(vec![
@@ -833,32 +830,35 @@ impl ZevanMcpHandler {
             ])));
         };
 
-        // Synchronize active project before CallStarted when invoking an enabled project-scoped upstream
+        // Synchronize active project before CallStarted when invoking an enabled project-scoped upstream in auto mode.
         let t_proj = Some(target.defined_in.as_str());
-        if target.defined_in != "global"
-            && project_opt.as_deref() != t_proj
+        if sess.auto_mode
+            && target.defined_in != "global"
+            && sess.project.as_deref() != t_proj
             && validate_tool_target_in_snapshot(snap, &target, &visibility_agent).is_ok()
         {
             self.switch_auto_session_project(
                 snap,
-                &session_id,
-                &agent,
-                token_id.as_deref(),
-                client_kind.as_deref(),
+                &sess.session_id,
+                &sess.agent,
+                sess.token_id.as_deref(),
+                sess.client_kind.as_deref(),
                 Some(target.defined_in.clone()),
+                sess.tools_override,
+                sess.view.auto_project_index.as_ref(),
                 &context.peer,
             );
-            project_opt = Some(target.defined_in.clone());
+            sess.project = Some(target.defined_in.clone());
         }
 
         self.execute_upstream_tool_call(
             snap,
             started,
-            session_id,
-            project_opt,
-            agent,
+            sess.session_id,
+            sess.project,
+            sess.agent,
             &visibility_agent,
-            token_id,
+            sess.token_id,
             &target,
             target_arguments,
             context,
@@ -911,15 +911,16 @@ impl ZevanMcpHandler {
             }
         };
 
-        // Prefer the upstream's owning project for template expansion
-        // Fall back to the active session project when a global upstream references project template variables
-        let runtime_project = target_project.or(session_project.as_deref());
-        let project_root = runtime_project
-            .and_then(|pid| snap.projects.get(pid))
-            .map(|p| p.data.root.as_str());
+        // Resolve single-instance global runtime vs project-expanded STDIO/HTTP runtime.
+        let (runtime_scope, effective_share, runtime_project, project_root) =
+            resolve_upstream_runtime_target(
+                snap,
+                def,
+                target_project.or(session_project.as_deref()),
+            );
 
         let inst_key = build_instance_key(
-            def.effective_share(),
+            effective_share,
             &target.upstream,
             runtime_project,
             &session_id,
@@ -947,7 +948,7 @@ impl ZevanMcpHandler {
             .upstream_pool
             .call_tool(CallUpstreamParams {
                 key: inst_key,
-                defined_in: &target.defined_in,
+                defined_in: runtime_scope,
                 def,
                 project: runtime_project,
                 project_root,
@@ -1165,12 +1166,14 @@ impl ServerHandler for ZevanMcpHandler {
             scope.token_name.as_deref(),
             (!scope.raw_client_name.trim().is_empty()).then_some(scope.raw_client_name.as_str()),
         );
-        let view = build_session_view_for_context(
+        let view = build_session_view_with_options(
             &snap,
             &self.state.store,
             scope.project.as_deref(),
             &visibility_agent,
             scope.auto_mode,
+            scope.tools_override,
+            None,
         );
         let session_id = format!("sub-{}", uuid::Uuid::new_v4());
         let probe_project = scope.project.clone();
@@ -1226,12 +1229,14 @@ impl ServerHandler for ZevanMcpHandler {
             .or_else(|| extract_session_id_from_context(&context))
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
 
-        let view = build_session_view_for_context(
+        let view = build_session_view_with_options(
             &snap,
             &self.state.store,
             req_scope.project.as_deref(),
             &visibility_agent,
             req_scope.auto_mode,
+            req_scope.tools_override,
+            None,
         );
         let instructions = view.instructions.clone();
 
@@ -1242,7 +1247,8 @@ impl ServerHandler for ZevanMcpHandler {
             client_identity,
             req_scope.token_name,
             req_scope.client_kind,
-        );
+        )
+        .with_tools_override(req_scope.tools_override);
         self.state.register_persistent(
             SessionRegistration::new(session_id, sess_ctx, client_name, client_version),
             None,
@@ -1275,16 +1281,49 @@ impl ServerHandler for ZevanMcpHandler {
     ) -> Result<ListToolsResult, McpError> {
         let snap = self.state.current_snapshot();
         if let Some(sid) = extract_session_id_from_context(&context)
-            && let Some(view) = self.state.with_session_touched(&sid, |s| s.view.clone())
+            && let Some(mut sess) = self.state.with_session_touched(&sid, |s| CallSessionMeta {
+                session_id: sid.clone(),
+                project: s.project.clone(),
+                auto_mode: s.auto_mode,
+                tools_override: s.tools_override,
+                agent: s.agent.clone(),
+                token_id: s.token_name.clone(),
+                client_kind: s.client_kind.clone(),
+                raw_client_name: s.client_name.clone(),
+                has_pending_tool_update: s.has_pending_tool_update,
+                view: s.view.clone(),
+            })
         {
-            return Ok(ListToolsResult::with_all_items(view.tools.clone()));
+            if !(snap.config.data.freeze_session_tools && sess.has_pending_tool_update) {
+                let vis_agent = Self::resolve_session_visibility_agent(&snap, &sess);
+                let _ = self
+                    .probe_and_refresh_session_view(&mut sess, &vis_agent, None)
+                    .await;
+            }
+            return Ok(ListToolsResult::with_all_items(sess.view.tools.clone()));
         }
 
         // Handle stateless request without an active session
         let scope = extract_stateless_scope(&context);
         self.ensure_registered_project(&snap, scope.project.as_deref(), None)?;
-        let (_, _, view) = self.activate_inline_view(&snap, &scope);
-        Ok(ListToolsResult::with_all_items(view.tools.clone()))
+        let (sid, active_proj, view) = self.activate_inline_view(&snap, &scope);
+        let mut sess = CallSessionMeta {
+            session_id: sid,
+            project: active_proj,
+            auto_mode: scope.auto_mode,
+            tools_override: scope.tools_override,
+            agent: scope.client_identity,
+            token_id: scope.token_name,
+            client_kind: scope.client_kind,
+            raw_client_name: scope.raw_client_name,
+            has_pending_tool_update: false,
+            view,
+        };
+        let vis_agent = Self::resolve_session_visibility_agent(&snap, &sess);
+        let _ = self
+            .probe_and_refresh_session_view(&mut sess, &vis_agent, None)
+            .await;
+        Ok(ListToolsResult::with_all_items(sess.view.tools.clone()))
     }
 
     async fn read_resource(
@@ -1341,34 +1380,25 @@ impl ServerHandler for ZevanMcpHandler {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let started = Instant::now();
-        let snap = self.state.current_snapshot();
+        let mut snap = self.state.current_snapshot();
 
         // Resolve active session and tool view
         let req_sid = extract_session_id_from_context(&context);
         let found_session = req_sid.as_deref().and_then(|sid| {
-            self.state.with_session_touched(sid, |s| {
-                (
-                    sid.to_string(),
-                    s.project.clone(),
-                    s.auto_mode,
-                    s.agent.clone(),
-                    s.token_name.clone(),
-                    s.client_kind.clone(),
-                    s.client_name.clone(),
-                    s.view.clone(),
-                )
+            self.state.with_session_touched(sid, |s| CallSessionMeta {
+                session_id: sid.to_string(),
+                project: s.project.clone(),
+                auto_mode: s.auto_mode,
+                tools_override: s.tools_override,
+                agent: s.agent.clone(),
+                token_id: s.token_name.clone(),
+                client_kind: s.client_kind.clone(),
+                raw_client_name: s.client_name.clone(),
+                has_pending_tool_update: s.has_pending_tool_update,
+                view: s.view.clone(),
             })
         });
-        let (
-            session_id,
-            mut project_opt,
-            auto_mode,
-            agent,
-            token_id,
-            client_kind,
-            raw_client_name,
-            view,
-        ) = match found_session {
+        let mut sess = match found_session {
             Some(existing) => existing,
             None => {
                 let scope = extract_stateless_scope(&context);
@@ -1400,71 +1430,62 @@ impl ServerHandler for ZevanMcpHandler {
                     return Err(McpError::invalid_params(reason, None));
                 }
                 let (active_sid, active_proj, vw) = self.activate_inline_view(&snap, &scope);
-                (
-                    active_sid,
-                    active_proj,
-                    scope.auto_mode,
-                    scope.client_identity,
-                    scope.token_name,
-                    scope.client_kind,
-                    scope.raw_client_name,
-                    vw,
-                )
+                CallSessionMeta {
+                    session_id: active_sid,
+                    project: active_proj,
+                    auto_mode: scope.auto_mode,
+                    tools_override: scope.tools_override,
+                    agent: scope.client_identity,
+                    token_id: scope.token_name,
+                    client_kind: scope.client_kind,
+                    raw_client_name: scope.raw_client_name,
+                    has_pending_tool_update: false,
+                    view: vw,
+                }
             }
         };
 
         let exposed_name = request.name.as_ref();
-        if auto_mode {
-            if exposed_name == AUTO_USE_PROJECT_TOOL {
-                return self.handle_auto_use_project(
+        if exposed_name == AUTO_FIND_TOOLS && sess.view.on_demand {
+            return self
+                .handle_find_tools(&snap, started, sess, request.arguments.as_ref())
+                .await;
+        }
+        if sess.auto_mode && exposed_name == AUTO_USE_PROJECT_TOOL {
+            return self
+                .handle_auto_use_project(
                     &snap,
                     started,
-                    &session_id,
-                    project_opt.as_deref(),
-                    &agent,
-                    token_id.as_deref(),
-                    client_kind.as_deref(),
+                    &sess,
                     request.arguments.as_ref(),
                     &context.peer,
-                );
-            }
-            if exposed_name == AUTO_CALL_TOOL {
-                return self
-                    .handle_auto_call_tool(
-                        &snap,
-                        started,
-                        session_id,
-                        project_opt,
-                        agent,
-                        token_id,
-                        client_kind,
-                        raw_client_name,
-                        view,
-                        request.arguments,
-                        context,
-                    )
-                    .await;
-            }
+                )
+                .await;
+        }
+        if exposed_name == AUTO_CALL_TOOL && (sess.auto_mode || sess.view.on_demand) {
+            return self
+                .handle_auto_call_tool(&snap, started, sess, request.arguments, context)
+                .await;
         }
 
-        let client_hint = if raw_client_name.trim().is_empty() {
-            agent.as_str()
-        } else {
-            raw_client_name.as_str()
-        };
-        let visibility_agent = snap.config.data.resolve_client_visibility_id(
-            client_kind.as_deref(),
-            None,
-            token_id.as_deref(),
-            Some(client_hint),
-        );
-
-        let Some(target) = view.mapping.get(exposed_name).cloned() else {
+        let visibility_agent = Self::resolve_session_visibility_agent(&snap, &sess);
+        let mut target_opt = sess.view.mapping.get(exposed_name).cloned();
+        if target_opt.is_none() {
+            let hint = extract_upstream_hint(exposed_name);
+            if let Some(fresh_snap) = self
+                .probe_and_refresh_session_view(&mut sess, &visibility_agent, hint.as_deref())
+                .await
+            {
+                snap = fresh_snap;
+                target_opt = sess.view.mapping.get(exposed_name).cloned();
+            }
+        }
+        let Some(target) = target_opt else {
             let diag = diagnose_blocked_tool(
                 &snap,
                 &self.state.store,
-                project_opt.as_deref(),
-                auto_mode,
+                sess.project.as_deref(),
+                sess.auto_mode,
                 &visibility_agent,
                 exposed_name,
                 false,
@@ -1472,10 +1493,10 @@ impl ServerHandler for ZevanMcpHandler {
             self.record_blocked_call(
                 &snap,
                 started,
-                &session_id,
+                &sess.session_id,
                 diag.project.as_deref(),
-                &agent,
-                token_id,
+                &sess.agent,
+                sess.token_id,
                 &diag.upstream,
                 &diag.tool,
                 &diag.reason,
@@ -1491,31 +1512,33 @@ impl ServerHandler for ZevanMcpHandler {
 
         // In auto mode, synchronize project binding before CallStarted when directly calling an enabled project tool
         let t_proj = Some(target.defined_in.as_str());
-        if auto_mode
+        if sess.auto_mode
             && target.defined_in != "global"
-            && project_opt.as_deref() != t_proj
+            && sess.project.as_deref() != t_proj
             && validate_tool_target_in_snapshot(&snap, &target, &visibility_agent).is_ok()
         {
             self.switch_auto_session_project(
                 &snap,
-                &session_id,
-                &agent,
-                token_id.as_deref(),
-                client_kind.as_deref(),
+                &sess.session_id,
+                &sess.agent,
+                sess.token_id.as_deref(),
+                sess.client_kind.as_deref(),
                 Some(target.defined_in.clone()),
+                sess.tools_override,
+                sess.view.auto_project_index.as_ref(),
                 &context.peer,
             );
-            project_opt = Some(target.defined_in.clone());
+            sess.project = Some(target.defined_in.clone());
         }
 
         self.execute_upstream_tool_call(
             &snap,
             started,
-            session_id,
-            project_opt,
-            agent,
+            sess.session_id,
+            sess.project,
+            sess.agent,
             &visibility_agent,
-            token_id,
+            sess.token_id,
             &target,
             request.arguments,
             context,
@@ -1601,22 +1624,16 @@ impl ZevanMcpHandler {
             )
         })?;
 
-        let runtime_project = if defined_in == "global" {
+        let candidate_project = if defined_in == "global" {
             project_opt.as_deref()
         } else {
             Some(defined_in.as_str())
         };
-        let project_root = runtime_project
-            .and_then(|pid| snap.projects.get(pid))
-            .map(|p| p.data.root.as_str());
+        let (runtime_scope, effective_share, runtime_project, project_root) =
+            resolve_upstream_runtime_target(&snap, def, candidate_project);
         let target = PeerForwardTarget {
-            key: build_instance_key(
-                def.effective_share(),
-                upstream_name,
-                runtime_project,
-                &session_id,
-            ),
-            defined_in: &defined_in,
+            key: build_instance_key(effective_share, upstream_name, runtime_project, &session_id),
+            defined_in: runtime_scope,
             def,
             project: runtime_project,
             project_root,
@@ -1686,309 +1703,6 @@ pub(crate) fn build_mcp_service(
     )
 }
 
-/// Global Host and Origin security validation middleware.
-pub(crate) async fn host_and_origin_guard(
-    State(state): State<Arc<GatewayState>>,
-    req: Request<Body>,
-    next: Next,
-) -> Response {
-    let snap = state.current_snapshot();
-    let expected_port = state.effective_listen_port(&snap);
-
-    if let Err(detail) = verify_host_and_origin(req.headers(), req.uri(), expected_port) {
-        let _ = state.store.record_rejected("origin_or_host", &detail);
-        return ZevanError::Forbidden(detail).into_response();
-    }
-
-    next.run(req).await
-}
-
-/// Keeps `/gateway` streaming responses marked online while alive.
-/// Converges offline state immediately on drop when the stream or client TCP connection closes.
-struct GatewayStreamDropGuard<S> {
-    inner: S,
-    state: Arc<GatewayState>,
-    stream_id: String,
-    token_name: String,
-}
-
-impl<S: Stream + Unpin> Stream for GatewayStreamDropGuard<S> {
-    type Item = S::Item;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        Pin::new(&mut self.inner).poll_next(cx)
-    }
-}
-
-impl<S> Drop for GatewayStreamDropGuard<S> {
-    fn drop(&mut self) {
-        tracing::info!(
-            target: "zevan::gateway",
-            token = %self.token_name,
-            stream_id = %self.stream_id,
-            "gateway stream disconnected"
-        );
-        self.state
-            .unregister_gateway_stream(&self.stream_id, "stream_closed");
-    }
-}
-
-/// Entry-token authentication, redacted logging, and connection tracking middleware for `/gateway`.
-pub(crate) async fn mcp_auth_guard(
-    State(state): State<Arc<GatewayState>>,
-    mut req: Request<Body>,
-    next: Next,
-) -> Response {
-    let snap = state.current_snapshot();
-    let Some(token) = extract_bearer_token(req.headers()) else {
-        let _ = state
-            .store
-            .record_rejected("entry_token", "missing Authorization Bearer entry token");
-        return (
-            StatusCode::UNAUTHORIZED,
-            "Unauthorized: missing entry token",
-        )
-            .into_response();
-    };
-
-    let matched = find_matching_entry_token(&snap.config.data.entry_tokens, token);
-
-    let Some(entry) = matched else {
-        let _ = state
-            .store
-            .record_rejected("entry_token", "entry token mismatch");
-        return (
-            StatusCode::UNAUTHORIZED,
-            "Unauthorized: invalid entry token",
-        )
-            .into_response();
-    };
-
-    let token_name = entry.name.trim().to_string();
-    let bound_agent = entry
-        .agent
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-    let bound_client_kind = entry
-        .client_kind
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-
-    req.extensions_mut()
-        .insert(MatchedTokenName(token_name.clone()));
-    if let Some(ref agent) = bound_agent {
-        req.extensions_mut().insert(BoundTokenAgent(agent.clone()));
-    }
-    if let Some(ref client_kind) = bound_client_kind {
-        req.extensions_mut()
-            .insert(BoundTokenClientKind(client_kind.clone()));
-    }
-
-    let method = req.method().clone();
-    let project = extract_query_param(req.uri(), "project");
-    let req_session_id = req
-        .headers()
-        .get("mcp-session-id")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-    // Enable automatic project routing when no explicit project query param is given
-    let auto_mode = project.is_none();
-    let req_mcp_method = req
-        .headers()
-        .get("mcp-method")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-
-    let client_identity = resolve_client_identity(Some(&token_name), bound_agent.as_deref(), None);
-
-    let resp = next.run(req).await;
-    let status = resp.status();
-    let resp_session_id = resp
-        .headers()
-        .get("mcp-session-id")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-    let effective_session_id = resp_session_id.or(req_session_id);
-    let is_sse = resp
-        .headers()
-        .get(http::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
-    let is_long_stream = status.is_success()
-        && is_sse
-        && (method == http::Method::GET
-            || req_mcp_method
-                .as_deref()
-                .is_some_and(|m| m.eq_ignore_ascii_case("subscriptions/listen")));
-
-    // Log only a redacted connection summary; never log plaintext tokens
-    tracing::info!(
-        target: "zevan::gateway",
-        token = %token_name,
-        project = project.as_deref().unwrap_or("global"),
-        method = %method,
-        mcp_method = req_mcp_method.as_deref().unwrap_or("-"),
-        streaming = is_long_stream,
-        status = status.as_u16(),
-        "gateway request completed"
-    );
-
-    if !status.is_success() {
-        return resp;
-    }
-
-    if method == http::Method::DELETE {
-        let canonical = canonical_client_identity(Some(&token_name), &client_identity);
-        let cid = build_client_id(canonical, project.as_deref());
-        state.clear_recent_activity(&cid);
-        return resp;
-    }
-
-    // Return JSON-RPC error for unregistered projects without recording an online session or activity
-    if let Some(ref pid) = project
-        && !state.current_snapshot().projects.contains_key(pid)
-    {
-        return resp;
-    }
-
-    if is_long_stream {
-        let stream_id = format!("gw-stream-{}", uuid::Uuid::new_v4());
-        let probe_project = project.clone();
-        state.register_gateway_stream(
-            stream_id.clone(),
-            project,
-            auto_mode,
-            effective_session_id,
-            client_identity,
-            Some(token_name.clone()),
-            bound_client_kind,
-        );
-        if let Some(ref pid) = probe_project {
-            state.spawn_project_http_probes_if_needed(pid);
-        }
-        let state_for_guard = state.clone();
-        return resp.map(move |body| {
-            let guarded = GatewayStreamDropGuard {
-                inner: body.into_data_stream(),
-                state: state_for_guard,
-                stream_id,
-                token_name,
-            };
-            Body::from_stream(guarded)
-        });
-    }
-
-    let http_ctx = SessionContext::new(
-        project,
-        auto_mode,
-        client_identity,
-        Some(token_name),
-        bound_client_kind,
-    );
-    state.record_gateway_http_request(http_ctx, effective_session_id.as_deref());
-
-    resp
-}
-
-/// Admin-token authentication middleware for `/api/v1`, rejecting entry tokens.
-pub(crate) async fn admin_auth_guard(
-    State(state): State<Arc<GatewayState>>,
-    req: Request<Body>,
-    next: Next,
-) -> Response {
-    let snap = state.current_snapshot();
-    let Some(token) = extract_bearer_token(req.headers()) else {
-        let _ = state
-            .store
-            .record_rejected("admin_token", "missing admin token");
-        return ZevanError::Unauthorized("missing admin token".into()).into_response();
-    };
-
-    if !constant_time_token_eq(token, &snap.config.data.admin_token) {
-        let _ = state
-            .store
-            .record_rejected("admin_token", "admin token mismatch");
-        return ZevanError::Unauthorized("invalid admin token".into()).into_response();
-    }
-
-    next.run(req).await
-}
-
-pub(crate) fn parse_listen_port(listen: &str) -> u16 {
-    listen
-        .parse::<std::net::SocketAddr>()
-        .map(|a| a.port())
-        .unwrap_or(18765)
-}
-
-fn verify_host_and_origin(
-    headers: &HeaderMap,
-    uri: &Uri,
-    expected_port: u16,
-) -> Result<(), String> {
-    if let Some(host_val) = headers.get(http::header::HOST) {
-        let host_str = host_val
-            .to_str()
-            .map_err(|_| "invalid Host header encoding".to_string())?
-            .trim();
-        let allowed = host_str.eq_ignore_ascii_case(&format!("127.0.0.1:{expected_port}"))
-            || host_str.eq_ignore_ascii_case(&format!("localhost:{expected_port}"))
-            || host_str.eq_ignore_ascii_case("127.0.0.1")
-            || host_str.eq_ignore_ascii_case("localhost");
-        if !allowed {
-            return Err(format!("Rejected non-loopback Host header: {host_str}"));
-        }
-    } else if let Some(auth) = uri.authority() {
-        let h = auth.host();
-        if !h.eq_ignore_ascii_case("127.0.0.1") && !h.eq_ignore_ascii_case("localhost") {
-            return Err(format!("Rejected non-loopback Authority: {auth}"));
-        }
-    } else {
-        return Err("missing Host header".into());
-    }
-
-    if let Some(origin_val) = headers.get(http::header::ORIGIN) {
-        let origin_str = origin_val
-            .to_str()
-            .map_err(|_| "invalid Origin header encoding".to_string())?
-            .trim();
-        let expect_ip = format!("http://127.0.0.1:{expected_port}");
-        let expect_local = format!("http://localhost:{expected_port}");
-        // Allow Tauri WebView2 desktop shell origins.
-        let is_self = origin_str.eq_ignore_ascii_case(&expect_ip)
-            || origin_str.eq_ignore_ascii_case(&expect_local)
-            || origin_str.eq_ignore_ascii_case("http://tauri.localhost")
-            || origin_str.eq_ignore_ascii_case("https://tauri.localhost");
-        if !is_self {
-            return Err(format!(
-                "Rejected cross-origin Origin request: {origin_str}"
-            ));
-        }
-    }
-
-    Ok(())
-}
-
-fn extract_bearer_token(headers: &HeaderMap) -> Option<&str> {
-    let raw = headers.get(http::header::AUTHORIZATION)?.to_str().ok()?;
-    let trimmed = raw.trim();
-    if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
-        Some(trimmed[7..].trim())
-    } else {
-        None
-    }
-}
-
 fn extract_session_id_from_context(context: &RequestContext<RoleServer>) -> Option<String> {
     context
         .extensions
@@ -2000,40 +1714,27 @@ fn extract_session_id_from_context(context: &RequestContext<RoleServer>) -> Opti
         .map(String::from)
 }
 
-/// Resolves client identity by priority.
-/// Prefers bound agent or named token, then `clientInfo.name`,
-/// falling back to `"default"` when none are set.
-fn resolve_client_identity(
-    token_name: Option<&str>,
-    bound_agent: Option<&str>,
-    raw_client_name: Option<&str>,
-) -> String {
-    if let Some(bound) = bound_agent.map(str::trim).filter(|s| !s.is_empty()) {
-        return bound.to_string();
-    }
-    if let Some(name) = token_name
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
-    {
-        return name.to_string();
-    }
-    if let Some(client) = raw_client_name.map(str::trim).filter(|s| !s.is_empty()) {
-        return client.to_string();
-    }
-    "default".to_string()
+/// Session metadata captured for handling a tool invocation.
+struct CallSessionMeta {
+    session_id: String,
+    project: Option<String>,
+    auto_mode: bool,
+    tools_override: ToolsModeOverride,
+    agent: String,
+    token_id: Option<String>,
+    client_kind: Option<String>,
+    raw_client_name: String,
+    has_pending_tool_update: bool,
+    view: Arc<SessionView>,
 }
 
 /// Token and routing scope extracted from an incoming request.
 struct RequestTokenScope {
-    // Explicit project ID; enables strict single-project isolation when present
     project: Option<String>,
-    // Auto-routing flag: true when project is omitted, always false when specified
     auto_mode: bool,
-    // Matched token name
+    tools_override: ToolsModeOverride,
     token_name: Option<String>,
-    // Bound agent name
     bound_agent: Option<String>,
-    // Preset client kind
     client_kind: Option<String>,
 }
 
@@ -2042,6 +1743,7 @@ impl Default for RequestTokenScope {
         Self {
             project: None,
             auto_mode: true,
+            tools_override: ToolsModeOverride::Auto,
             token_name: None,
             bound_agent: None,
             client_kind: None,
@@ -2049,7 +1751,7 @@ impl Default for RequestTokenScope {
     }
 }
 
-/// Extracts request token extensions and project query parameters.
+/// Extracts request token extensions and project/tools query parameters.
 fn extract_request_token_scope(context: &RequestContext<RoleServer>) -> RequestTokenScope {
     context
         .extensions
@@ -2057,9 +1759,12 @@ fn extract_request_token_scope(context: &RequestContext<RoleServer>) -> RequestT
         .map(|parts| {
             let project = extract_query_param(&parts.uri, "project");
             let auto_mode = project.is_none();
+            let tools_override =
+                ToolsModeOverride::from_query(extract_query_param(&parts.uri, "tools").as_deref());
             RequestTokenScope {
                 project,
                 auto_mode,
+                tools_override,
                 token_name: parts
                     .extensions
                     .get::<MatchedTokenName>()
@@ -2080,6 +1785,7 @@ fn extract_request_token_scope(context: &RequestContext<RoleServer>) -> RequestT
 struct StatelessScope {
     project: Option<String>,
     auto_mode: bool,
+    tools_override: ToolsModeOverride,
     client_identity: String,
     token_name: Option<String>,
     bound_agent: Option<String>,
@@ -2097,7 +1803,8 @@ impl StatelessScope {
             self.client_identity.clone(),
             self.token_name.clone(),
             self.client_kind.clone(),
-        );
+        )
+        .with_tools_override(self.tools_override);
         SessionRegistration::new(
             id,
             ctx,
@@ -2127,99 +1834,12 @@ fn extract_stateless_scope(context: &RequestContext<RoleServer>) -> StatelessSco
     StatelessScope {
         project: req_scope.project,
         auto_mode: req_scope.auto_mode,
+        tools_override: req_scope.tools_override,
         client_identity,
         token_name: req_scope.token_name,
         bound_agent: req_scope.bound_agent,
         client_kind: req_scope.client_kind,
         raw_client_name,
         raw_client_version,
-    }
-}
-
-pub(crate) fn extract_query_param(uri: &Uri, key: &str) -> Option<String> {
-    let query = uri.query()?;
-    url::form_urlencoded::parse(query.as_bytes())
-        .find(|(k, _)| k == key)
-        .map(|(_, v)| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-}
-
-fn extract_tool_error_text(res: &CallToolResult) -> String {
-    let mut parts = Vec::new();
-    for item in &res.content {
-        if let Some(txt) = item.as_text() {
-            parts.push(txt.text.as_str());
-        }
-    }
-    if parts.is_empty() {
-        "tool returned isError=true".into()
-    } else {
-        parts.join("\n")
-    }
-}
-
-/// Compares two token strings in constant time.
-fn constant_time_token_eq(provided: &str, expected: &str) -> bool {
-    use subtle::ConstantTimeEq;
-    bool::from(provided.as_bytes().ct_eq(expected.as_bytes()))
-}
-
-/// Scans all configured entry tokens in constant time without early exit.
-fn find_matching_entry_token<'a>(
-    tokens: &'a [crate::config::EntryToken],
-    provided: &str,
-) -> Option<&'a crate::config::EntryToken> {
-    let mut matched = None;
-    for entry in tokens {
-        if constant_time_token_eq(provided, &entry.token) {
-            matched = Some(entry);
-        }
-    }
-    matched
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::EntryToken;
-
-    #[test]
-    fn constant_time_token_comparison_matches_valid_and_rejects_invalid() {
-        assert!(constant_time_token_eq(
-            "zv_adm_demo_1234",
-            "zv_adm_demo_1234"
-        ));
-        assert!(!constant_time_token_eq(
-            "zv_adm_demo_1235",
-            "zv_adm_demo_1234"
-        ));
-        assert!(!constant_time_token_eq("zv_adm_demo", "zv_adm_demo_1234"));
-        assert!(!constant_time_token_eq("", "zv_adm_demo_1234"));
-
-        let tokens = vec![
-            EntryToken {
-                name: "first".into(),
-                token: "zv_ent_first_1111".into(),
-                agent: None,
-                client_kind: None,
-                color: None,
-            },
-            EntryToken {
-                name: "second".into(),
-                token: "zv_ent_second_2222".into(),
-                agent: None,
-                client_kind: None,
-                color: None,
-            },
-        ];
-        assert_eq!(
-            find_matching_entry_token(&tokens, "zv_ent_first_1111").map(|t| t.name.as_str()),
-            Some("first")
-        );
-        assert_eq!(
-            find_matching_entry_token(&tokens, "zv_ent_second_2222").map(|t| t.name.as_str()),
-            Some("second")
-        );
-        assert!(find_matching_entry_token(&tokens, "zv_ent_wrong_3333").is_none());
     }
 }

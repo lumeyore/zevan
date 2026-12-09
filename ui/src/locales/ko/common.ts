@@ -4,6 +4,7 @@ export const koCommon: CommonMessages = {
   'app.windowTitle': 'Zevan · 로컬 MCP 게이트웨이',
 
   'common.global': '전역',
+  'common.unbound': '미바인딩',
   'common.close': '닫기',
   'common.closeDialog': '대화 상자 닫기',
   'common.cancel': '취소',
@@ -31,7 +32,7 @@ export const koCommon: CommonMessages = {
   'nav.projectsWithId': '프로젝트 · {projectId}',
   'nav.projectsTooltipAria': '프로젝트 관리 안내',
   'nav.projectsTooltip':
-    '디렉터리별로 프로젝트 전용 MCP를 분리합니다. /gateway는 자동 라우팅되며 ?project=<id>는 단일 프로젝트로 고정됩니다.',
+    '디렉터리별로 프로젝트 연결 MCP 서비스를 관리합니다. /gateway는 자동 라우팅되며 ?project=<id>는 단일 프로젝트로 고정됩니다.',
   'nav.upstreamAlertTip': '{count}개 오프라인 또는 이상',
   'nav.quickJump': '빠른 이동 ({shortcut})',
   'nav.quickJumpAria': '빠른 이동',
@@ -79,8 +80,6 @@ export const koCommon: CommonMessages = {
   'shell.dirtyNav.confirm': '폐기하고 이동',
   'shell.dirtyNav.cancel': '현재 페이지 유지',
 
-  'palette.placeholder': '페이지, MCP 서비스, 프로젝트 또는 빠른 작업 검색…',
-  'palette.empty': '일치하는 명령이나 리소스를 찾을 수 없습니다',
   'palette.group.nav': '탐색',
   'palette.group.projects': '프로젝트',
   'palette.group.upstreams': 'MCP 서비스',
@@ -88,8 +87,8 @@ export const koCommon: CommonMessages = {
   'palette.group.theme': '화면 테마',
   'palette.group.language': '인터페이스 언어',
   'palette.navPrefix': '이동: {title}',
-  'palette.projectExclusiveOne': '전용 서비스 {count}개',
-  'palette.projectExclusiveOther': '전용 서비스 {count}개',
+  'palette.projectExclusiveOne': '서비스 {count}개',
+  'palette.projectExclusiveOther': '서비스 {count}개',
   'palette.upstreamToolsOne': '도구 {count}개 · {tokens}',
   'palette.upstreamToolsOther': '도구 {count}개 · {tokens}',
   'palette.action.recheckOffline': '오프라인 서비스 재검사',

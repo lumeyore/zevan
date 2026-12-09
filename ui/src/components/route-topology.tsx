@@ -46,17 +46,21 @@ import {
   getTopologyWirePalette,
   IDLE_DASHED_WIRE_WIDTH,
   type Point,
-  renderTopologyFlights,
+  paintTopologyFlights,
+  prepareTopologyFlights,
   resolveTopologyWireStyle,
   stripClientScope,
   strokeTopologyWire,
   type TopologyWireStyle,
+  wireEdgeKey,
 } from '@/lib/route-ripples';
 import { useTheme } from '@/lib/theme';
 import { appToast } from '@/lib/toast';
 import {
+  type CanvasDevicePixelSize,
   createStyledDomTracker,
   measureRouteTopologyLayout,
+  observeTopologyCanvasViewport,
   pruneExpiredFlightJobs,
   type RouteTopologyLayoutCache,
   resetStyledDomNodes,
@@ -134,9 +138,61 @@ type TopologyHoverTarget =
   | { kind: 'project-group'; projectId: string }
   | null;
 
-/** Return scope list associated with a client */
-function resolveClientScopes(client: OverviewClientItem): OverviewClientScope[] {
-  return client.scopes;
+/** Bind or remove an element reference in a keyed Map */
+function bindRefMap<T extends HTMLElement>(map: Map<string, T>, key: string) {
+  return (el: T | null) => {
+    if (el) map.set(key, el);
+    else map.delete(key);
+  };
+}
+
+/** Match an online client by exact/stripped ID, token ID, or case-insensitive name */
+function findMatchingClient(
+  list: readonly OverviewClientItem[],
+  clientId?: string | null,
+  clientName?: string | null,
+  tokenId?: string | null,
+): OverviewClientItem | undefined {
+  if (clientId) {
+    const baseId = stripClientScope(clientId);
+    const byId = list.find((c) => c.id === clientId || c.id === baseId);
+    if (byId) return byId;
+  }
+  const lowerToken = tokenId?.toLowerCase();
+  const lowerName = clientName?.toLowerCase();
+  return list.find(
+    (c) =>
+      (lowerToken && c.tokenId?.toLowerCase() === lowerToken) ||
+      (lowerName && (c.name.toLowerCase() === lowerName || c.tokenId?.toLowerCase() === lowerName)),
+  );
+}
+
+/** Resolve active hover target against current visible clients, servers, and project groups */
+function resolveHoverSelection(
+  target: TopologyHoverTarget,
+  clients: readonly OverviewClientItem[],
+  servers: readonly OverviewServerItem[],
+  rightNodes: readonly RightTopologyNode[],
+) {
+  const hoveredClient =
+    target?.kind === 'client' ? (clients.find((c) => c.id === target.clientId) ?? null) : null;
+  const hoveredServer =
+    target?.kind === 'server'
+      ? (servers.find((s) => getServerKey(s) === target.serverKey) ?? null)
+      : null;
+  const hoveredGroup =
+    target?.kind === 'project-group'
+      ? (rightNodes.find(
+          (node): node is Extract<RightTopologyNode, { kind: 'project-group' }> =>
+            node.kind === 'project-group' && node.projectId === target.projectId,
+        ) ?? null)
+      : null;
+  return {
+    hoveredClient,
+    hoveredServer,
+    hoveredGroup,
+    hasHover: Boolean(hoveredClient || hoveredServer || hoveredGroup),
+  };
 }
 
 /** Check whether an upstream is reachable by a client across the union of its scopes */
@@ -202,7 +258,7 @@ export function RouteTopology({
   const projectGroupStatRefs = useRef<Map<string, HTMLSpanElement>>(new Map());
   const jobsRef = useRef<FlightJob[]>([]);
   const rafRef = useRef<number | null>(null);
-  const resizeRafRef = useRef<number | null>(null);
+  const devicePixelSizeRef = useRef<CanvasDevicePixelSize | null>(null);
   const transitionUntilRef = useRef<number>(0);
   const layoutCacheRef = useRef<RouteTopologyLayoutCache | null>(null);
   const appliedLeftShiftRef = useRef<number>(0);
@@ -215,9 +271,7 @@ export function RouteTopology({
   const wakingTimersRef = useRef<Record<string, number>>({});
   const projectNameMap = useMemo(() => {
     const map = new Map<string, string>();
-    for (const proj of projects) {
-      map.set(proj.id, proj.name || proj.id);
-    }
+    for (const proj of projects) map.set(proj.id, proj.name || proj.id);
     for (const srv of servers || []) {
       if (srv.scope !== 'global' && !map.has(srv.scope)) {
         map.set(srv.scope, srv.projectName || srv.scope);
@@ -227,9 +281,7 @@ export function RouteTopology({
   }, [projects, servers]);
   const projectColorMap = useMemo(() => {
     const map = new Map<string, string | null | undefined>();
-    for (const proj of projects) {
-      map.set(proj.id, proj.color);
-    }
+    for (const proj of projects) map.set(proj.id, proj.color);
     for (const srv of servers || []) {
       if (srv.scope !== 'global' && !map.has(srv.scope) && srv.projectColor !== undefined) {
         map.set(srv.scope, srv.projectColor);
@@ -258,18 +310,21 @@ export function RouteTopology({
     }
     const seen = new Map<string, OverviewServerItem>();
     for (const u of upstreams) {
-      const scopedId = `${u.scope}/${u.name}`;
-      const isGlobal = u.scope === 'global';
-      const projName = isGlobal ? undefined : projectNameMap.get(u.scope);
-      const projColor = isGlobal ? undefined : projectColorMap.get(u.scope);
-      if (!seen.has(scopedId) || u.enabled) {
+      const mode = u.projectScope?.mode ?? (u.scope === 'global' ? 'all' : 'selected');
+      if (mode === 'unassigned') continue;
+      const targetScopes =
+        mode === 'all' ? ['global'] : u.projectScope ? u.projectScope.projects : [u.scope];
+      for (const targetScope of targetScopes) {
+        const scopedId = `${targetScope}/${u.name}`;
+        const isGlobal = targetScope === 'global';
+        if (seen.has(scopedId) && !u.enabled) continue;
         seen.set(scopedId, {
           id: u.name,
           scopedId,
-          scope: u.scope,
-          projectId: isGlobal ? null : u.scope,
-          projectName: isGlobal ? null : projName || u.scope,
-          projectColor: isGlobal ? null : (projColor ?? null),
+          scope: targetScope,
+          projectId: isGlobal ? null : targetScope,
+          projectName: isGlobal ? null : projectNameMap.get(targetScope) || targetScope,
+          projectColor: isGlobal ? null : (projectColorMap.get(targetScope) ?? null),
           name: u.title || u.name,
           rawName: u.name,
           icon: u.icon ?? u.definition?.icon ?? null,
@@ -277,6 +332,7 @@ export function RouteTopology({
           enabled: u.enabled,
           managed: u.managed,
           sleepPolicy: u.sleepPolicy,
+          projectScope: u.projectScope,
           toolCount: u.exposedTools,
           estimatedTokens: u.estimatedTokens,
           lastTool: null,
@@ -299,13 +355,8 @@ export function RouteTopology({
     const projectList: OverviewServerItem[] = [];
     for (const srv of normalizedServers) {
       if (!srv.enabled) continue;
-      const covered = onlineClients.some((client) => isServerReachableByClient(client, srv));
-      if (!covered) continue;
-      if (srv.scope === 'global') {
-        globalList.push(srv);
-      } else {
-        projectList.push(srv);
-      }
+      if (!onlineClients.some((client) => isServerReachableByClient(client, srv))) continue;
+      (srv.scope === 'global' ? globalList : projectList).push(srv);
     }
     return [...globalList, ...projectList];
   }, [normalizedServers, onlineClients]);
@@ -383,9 +434,7 @@ export function RouteTopology({
   useEffect(() => {
     if (!hoverTarget) return;
     if (hoverTarget.kind === 'client') {
-      if (!visibleClients.some((c) => c.id === hoverTarget.clientId)) {
-        setHoverTarget(null);
-      }
+      if (!visibleClients.some((c) => c.id === hoverTarget.clientId)) setHoverTarget(null);
       return;
     }
     if (hoverTarget.kind === 'server') {
@@ -484,14 +533,7 @@ export function RouteTopology({
   // Match by clientId and aggregate ID first, then fall back to token or name
   const resolveClientVisual = useCallback(
     (clientId: string, clientName: string, tokenId?: string | null) => {
-      const list = clientsRef.current;
-      const baseId = stripClientScope(clientId);
-      const found =
-        list.find((c) => c.id === clientId || c.id === baseId) ||
-        (tokenId
-          ? list.find((c) => c.tokenId?.toLowerCase() === tokenId.toLowerCase())
-          : undefined) ||
-        list.find((c) => c.name.toLowerCase() === clientName.toLowerCase());
+      const found = findMatchingClient(clientsRef.current, clientId, clientName, tokenId);
       if (found) {
         return {
           id: found.id,
@@ -499,10 +541,11 @@ export function RouteTopology({
           colorHex: resolveTokenColorHex(found.color, found.name),
         };
       }
+      const lowerToken = tokenId?.toLowerCase();
+      const lowerName = clientName.toLowerCase();
       const tk = tokensRef.current.find(
         (t) =>
-          (tokenId && t.name.toLowerCase() === tokenId.toLowerCase()) ||
-          t.name.toLowerCase() === clientName.toLowerCase(),
+          (lowerToken && t.name.toLowerCase() === lowerToken) || t.name.toLowerCase() === lowerName,
       );
       return {
         id: clientId,
@@ -522,29 +565,17 @@ export function RouteTopology({
     ): string | null => {
       if (!serverId) return null;
       const list = serversRef.current;
+      const matchesName = (s: OverviewServerItem) => s.rawName === serverId || s.id === serverId;
       if (projectId) {
-        const projHit = list.find(
-          (s) => s.scope === projectId && (s.rawName === serverId || s.id === serverId),
-        );
+        const projHit = list.find((s) => s.scope === projectId && matchesName(s));
         if (projHit) return getServerKey(projHit);
       }
-      if (clientId) {
-        const baseId = stripClientScope(clientId);
-        const cli = clientsRef.current.find((c) => c.id === clientId || c.id === baseId);
-        if (cli) {
-          const reachableHit = list.find(
-            (s) =>
-              (s.rawName === serverId || s.id === serverId) && isServerReachableByClient(cli, s),
-          );
-          if (reachableHit) return getServerKey(reachableHit);
-        }
-      }
-      const globalHit = list.find(
-        (s) => s.scope === 'global' && (s.rawName === serverId || s.id === serverId),
-      );
-      if (globalHit) return getServerKey(globalHit);
-      const anyHit = list.find((s) => s.rawName === serverId || s.id === serverId);
-      return anyHit ? getServerKey(anyHit) : null;
+      const cli = clientId ? findMatchingClient(clientsRef.current, clientId) : undefined;
+      const hit =
+        (cli ? list.find((s) => matchesName(s) && isServerReachableByClient(cli, s)) : undefined) ??
+        list.find((s) => s.scope === 'global' && matchesName(s)) ??
+        list.find(matchesName);
+      return hit ? getServerKey(hit) : null;
     },
     [],
   );
@@ -568,16 +599,9 @@ export function RouteTopology({
         );
         if (!hasServer) return true;
       }
-      const baseCid = stripClientScope(clientId);
-      const matchedClient =
-        clientsRef.current.find((c) => c.id === clientId || c.id === baseCid) ||
-        (tokenId
-          ? clientsRef.current.find((c) => c.tokenId?.toLowerCase() === tokenId.toLowerCase())
-          : undefined) ||
-        clientsRef.current.find((c) => c.name.toLowerCase() === clientName.toLowerCase());
+      const matchedClient = findMatchingClient(clientsRef.current, clientId, clientName, tokenId);
       if (!matchedClient) return true;
-      const scopes = resolveClientScopes(matchedClient);
-      return !scopes.some((sc) => sc.scope === targetScope);
+      return !matchedClient.scopes.some((sc) => sc.scope === targetScope);
     },
     [],
   );
@@ -623,6 +647,7 @@ export function RouteTopology({
       groupCards: projectGroupRefs.current,
       groupWraps: projectGroupWrapRefs.current,
       groupPorts: projectGroupPortRefs.current,
+      devicePixelSize: devicePixelSizeRef.current,
     });
     layoutCacheRef.current = cache;
     if (cache) {
@@ -653,7 +678,7 @@ export function RouteTopology({
         return false;
       }
 
-      ctx.setTransform(layout.dpr, 0, 0, layout.dpr, 0, 0);
+      ctx.setTransform(layout.scaleX, 0, 0, layout.scaleY, 0, 0);
       ctx.clearRect(0, 0, layout.width, layout.height);
 
       const dark = isDarkRef.current;
@@ -668,23 +693,12 @@ export function RouteTopology({
 
       drawConcentricRings(ctx, hubGeom.cx, hubGeom.cy, ringCol, layout.ringRadii);
 
-      const currentHover = hoverTargetRef.current;
-      const hoveredClient =
-        currentHover?.kind === 'client'
-          ? activeClients.find((c) => c.id === currentHover.clientId) || null
-          : null;
-      const hoveredServer =
-        currentHover?.kind === 'server'
-          ? activeServers.find((s) => getServerKey(s) === currentHover.serverKey) || null
-          : null;
-      const hoveredGroup =
-        currentHover?.kind === 'project-group'
-          ? activeRightNodes.find(
-              (node): node is Extract<RightTopologyNode, { kind: 'project-group' }> =>
-                node.kind === 'project-group' && node.projectId === currentHover.projectId,
-            ) || null
-          : null;
-      const hasHover = Boolean(hoveredClient || hoveredServer || hoveredGroup);
+      const { hoveredClient, hoveredServer, hoveredGroup, hasHover } = resolveHoverSelection(
+        hoverTargetRef.current,
+        activeClients,
+        activeServers,
+        activeRightNodes,
+      );
 
       const styled = styledNodesRef.current;
       resetStyledDomNodes(styled, hubCircle);
@@ -700,6 +714,14 @@ export function RouteTopology({
         layout.clientInCurves.get(cid) ?? null;
 
       // Resolve right-side anchor based on group collapse state
+      const makeGroupAnchor = (pid: string): ServerAnchorRef => ({
+        card: projectGroupRefs.current.get(pid),
+        port: projectGroupPortRefs.current.get(pid),
+        chip: projectGroupChipRefs.current.get(pid),
+        stat: projectGroupStatRefs.current.get(pid),
+        grouped: true,
+        projectId: pid,
+      });
       const resolveServerAnchor = (
         sKey: string | null,
         fallbackProjectId?: string | null,
@@ -710,14 +732,7 @@ export function RouteTopology({
             ? fallbackProjectId
             : undefined);
         if (groupedPid && !expandedProjectsRef.current[groupedPid]) {
-          return {
-            card: projectGroupRefs.current.get(groupedPid),
-            port: projectGroupPortRefs.current.get(groupedPid),
-            chip: projectGroupChipRefs.current.get(groupedPid),
-            stat: projectGroupStatRefs.current.get(groupedPid),
-            grouped: true,
-            projectId: groupedPid,
-          };
+          return makeGroupAnchor(groupedPid);
         }
         const directCard = sKey ? serverCardRefs.current.get(sKey) : undefined;
         if (directCard) {
@@ -730,169 +745,10 @@ export function RouteTopology({
             serverKey: sKey ?? undefined,
           };
         }
-        if (groupedPid) {
-          return {
-            card: projectGroupRefs.current.get(groupedPid),
-            port: projectGroupPortRefs.current.get(groupedPid),
-            chip: projectGroupChipRefs.current.get(groupedPid),
-            stat: projectGroupStatRefs.current.get(groupedPid),
-            grouped: true,
-            projectId: groupedPid,
-          };
-        }
-        return { grouped: false };
+        return groupedPid ? makeGroupAnchor(groupedPid) : { grouped: false };
       };
 
-      const deferredHighlightWires: Array<{ pts: Point[]; style: TopologyWireStyle }> = [];
-
-      const drawWireLayered = (
-        pts: Point[] | null,
-        style: TopologyWireStyle,
-        isHighlight: boolean,
-      ) => {
-        if (!pts || pts.length < 2) return;
-        if (isHighlight) {
-          deferredHighlightWires.push({ pts, style });
-        } else {
-          strokeTopologyWire(ctx, pts, style);
-        }
-      };
-
-      const drawRightWire = (
-        pts: Point[] | null,
-        port: HTMLSpanElement | undefined,
-        highlighted: boolean,
-        available: boolean,
-        dashed: boolean,
-        col: string,
-      ) => {
-        const style = resolveTopologyWireStyle({
-          hasHover,
-          highlighted,
-          available,
-          dashed,
-          accentColor: col,
-          palette: wirePalette,
-        });
-        drawWireLayered(pts, style, hasHover && highlighted && available);
-        if (hasHover && highlighted && available) {
-          highlightPort(port, style.color);
-        }
-      };
-
-      // Draw resting edges and hover focus lines, using faint dashed guides when empty
-      if (activeClients.length === 0) {
-        strokeTopologyWire(ctx, layout.emptyInCurve, {
-          color: wirePalette.idle,
-          width: IDLE_DASHED_WIRE_WIDTH,
-          dashed: true,
-        });
-      } else {
-        for (const c of activeClients) {
-          const inPts = getClientInCurve(c.id);
-          if (!inPts) continue;
-          const highlighted = hoveredClient
-            ? hoveredClient.id === c.id
-            : hoveredServer
-              ? isServerReachableByClient(c, hoveredServer)
-              : hoveredGroup
-                ? hoveredGroup.servers.some((s) => isServerReachableByClient(c, s))
-                : false;
-          const col = resolveTokenColorHex(c.color, c.name);
-          const style = resolveTopologyWireStyle({
-            hasHover,
-            highlighted,
-            available: true,
-            dashed: false,
-            accentColor: col,
-            palette: wirePalette,
-          });
-          drawWireLayered(inPts, style, hasHover && highlighted);
-          if (hasHover && highlighted) {
-            highlightPort(clientPortRefs.current.get(c.id), style.color);
-          }
-        }
-      }
-
-      if (activeServers.length === 0 || activeRightNodes.length === 0) {
-        strokeTopologyWire(ctx, layout.emptyOutCurve, {
-          color: wirePalette.idle,
-          width: IDLE_DASHED_WIRE_WIDTH,
-          dashed: true,
-        });
-      } else {
-        for (const node of activeRightNodes) {
-          if (node.kind === 'single') {
-            const s = node.server;
-            const sKey = getServerKey(s);
-            const portEl = serverPortRefs.current.get(sKey);
-            const outPts = layout.serverOutCurves.get(sKey) ?? null;
-            const highlighted = hoveredClient
-              ? isServerReachableByClient(hoveredClient, s)
-              : hoveredServer
-                ? getServerKey(hoveredServer) === sKey
-                : false;
-            const available = hoveredClient
-              ? isServerReachableByClient(hoveredClient, s)
-              : s.enabled;
-            const dashed = hoveredClient ? !available : !s.enabled;
-            const col = resolveServerNodeColorHex(s);
-            drawRightWire(outPts, portEl, highlighted, available, dashed, col);
-          } else {
-            const isExpanded = Boolean(expandedProjectsRef.current[node.projectId]);
-            const projColor = resolveProjectColorHex(
-              projectColorMapRef.current.get(node.projectId) ?? node.projectColor,
-            );
-            if (!isExpanded) {
-              const portEl = projectGroupPortRefs.current.get(node.projectId);
-              const outPts = layout.groupOutCurves.get(node.projectId) ?? null;
-              const groupEnabled = node.servers.some((s) => s.enabled);
-              const highlighted = hoveredClient
-                ? node.servers.some((s) => isServerReachableByClient(hoveredClient, s))
-                : hoveredGroup
-                  ? hoveredGroup.projectId === node.projectId
-                  : hoveredServer
-                    ? hoveredServer.scope === node.projectId
-                    : false;
-              const available = hoveredClient
-                ? node.servers.some((s) => isServerReachableByClient(hoveredClient, s))
-                : groupEnabled;
-              const dashed = hoveredClient ? !available : !groupEnabled;
-              drawRightWire(outPts, portEl, highlighted, available, dashed, projColor);
-            } else {
-              for (const s of node.servers) {
-                const sKey = getServerKey(s);
-                const portEl = serverPortRefs.current.get(sKey);
-                const outPts = layout.serverOutCurves.get(sKey) ?? null;
-                if (!outPts) continue;
-                const highlighted = hoveredClient
-                  ? isServerReachableByClient(hoveredClient, s)
-                  : hoveredServer
-                    ? getServerKey(hoveredServer) === sKey
-                    : hoveredGroup
-                      ? hoveredGroup.projectId === node.projectId && s.enabled
-                      : false;
-                const available = hoveredClient
-                  ? isServerReachableByClient(hoveredClient, s)
-                  : s.enabled;
-                const dashed = hoveredClient ? !available : !s.enabled;
-                drawRightWire(outPts, portEl, highlighted, available, dashed, projColor);
-              }
-            }
-          }
-        }
-      }
-
-      // Paint hover-highlighted edges last on top so merged segments stay above faint gray lines
-      for (const item of deferredHighlightWires) {
-        strokeTopologyWire(ctx, item.pts, item.style);
-      }
-
-      if (jobsRef.current.length > 0) {
-        styled.hub = true;
-      }
-
-      renderTopologyFlights({
+      const preparedFlights = prepareTopologyFlights({
         ctx,
         now,
         jobs: jobsRef.current,
@@ -1054,6 +910,152 @@ export function RouteTopology({
           };
         },
       });
+
+      const deferredHighlightWires: Array<{ pts: Point[]; style: TopologyWireStyle }> = [];
+
+      const drawWireLayered = (
+        pts: Point[] | null,
+        style: TopologyWireStyle,
+        isHighlight: boolean,
+      ) => {
+        if (!pts || pts.length < 2) return;
+        const edgeKey = wireEdgeKey(pts);
+        if (edgeKey && preparedFlights.activeEdgeKeys.has(edgeKey)) return;
+        if (isHighlight) {
+          deferredHighlightWires.push({ pts, style });
+        } else {
+          strokeTopologyWire(ctx, pts, style);
+        }
+      };
+
+      const drawRightWire = (
+        pts: Point[] | null,
+        port: HTMLSpanElement | undefined,
+        highlighted: boolean,
+        available: boolean,
+        dashed: boolean,
+        col: string,
+      ) => {
+        const style = resolveTopologyWireStyle({
+          hasHover,
+          highlighted,
+          available,
+          dashed,
+          accentColor: col,
+          palette: wirePalette,
+        });
+        drawWireLayered(pts, style, hasHover && highlighted && available);
+        if (hasHover && highlighted && available) {
+          highlightPort(port, style.color);
+        }
+      };
+
+      // Draw resting edges and hover focus lines, skipping edges owned by active flights
+      if (activeClients.length === 0) {
+        drawWireLayered(
+          layout.emptyInCurve,
+          { color: wirePalette.idle, alpha: 1, width: IDLE_DASHED_WIRE_WIDTH, dashed: true },
+          false,
+        );
+      } else {
+        for (const c of activeClients) {
+          const inPts = getClientInCurve(c.id);
+          if (!inPts) continue;
+          const highlighted = hoveredClient
+            ? hoveredClient.id === c.id
+            : hoveredServer
+              ? isServerReachableByClient(c, hoveredServer)
+              : hoveredGroup
+                ? hoveredGroup.servers.some((s) => isServerReachableByClient(c, s))
+                : false;
+          const col = resolveTokenColorHex(c.color, c.name);
+          const style = resolveTopologyWireStyle({
+            hasHover,
+            highlighted,
+            available: true,
+            dashed: false,
+            accentColor: col,
+            palette: wirePalette,
+          });
+          drawWireLayered(inPts, style, hasHover && highlighted);
+          if (hasHover && highlighted) {
+            highlightPort(clientPortRefs.current.get(c.id), style.color);
+          }
+        }
+      }
+
+      const drawServerWire = (s: OverviewServerItem, col: string, groupProjectId?: string) => {
+        const sKey = getServerKey(s);
+        const outPts = layout.serverOutCurves.get(sKey) ?? null;
+        if (!outPts) return;
+        const highlighted = hoveredClient
+          ? isServerReachableByClient(hoveredClient, s)
+          : hoveredServer
+            ? getServerKey(hoveredServer) === sKey
+            : Boolean(groupProjectId && hoveredGroup?.projectId === groupProjectId && s.enabled);
+        const available = hoveredClient ? isServerReachableByClient(hoveredClient, s) : s.enabled;
+        drawRightWire(
+          outPts,
+          serverPortRefs.current.get(sKey),
+          highlighted,
+          available,
+          hoveredClient ? !available : !s.enabled,
+          col,
+        );
+      };
+
+      if (activeServers.length === 0 || activeRightNodes.length === 0) {
+        drawWireLayered(
+          layout.emptyOutCurve,
+          { color: wirePalette.idle, alpha: 1, width: IDLE_DASHED_WIRE_WIDTH, dashed: true },
+          false,
+        );
+      } else {
+        for (const node of activeRightNodes) {
+          if (node.kind === 'single') {
+            drawServerWire(node.server, resolveServerNodeColorHex(node.server));
+          } else {
+            const projColor = resolveProjectColorHex(
+              projectColorMapRef.current.get(node.projectId) ?? node.projectColor,
+            );
+            if (!expandedProjectsRef.current[node.projectId]) {
+              const groupEnabled = node.servers.some((s) => s.enabled);
+              const clientReachable = hoveredClient
+                ? node.servers.some((s) => isServerReachableByClient(hoveredClient, s))
+                : false;
+              const highlighted = hoveredClient
+                ? clientReachable
+                : hoveredGroup
+                  ? hoveredGroup.projectId === node.projectId
+                  : hoveredServer?.scope === node.projectId;
+              const available = hoveredClient ? clientReachable : groupEnabled;
+              drawRightWire(
+                layout.groupOutCurves.get(node.projectId) ?? null,
+                projectGroupPortRefs.current.get(node.projectId),
+                highlighted,
+                available,
+                hoveredClient ? !available : !groupEnabled,
+                projColor,
+              );
+            } else {
+              for (const s of node.servers) {
+                drawServerWire(s, projColor, node.projectId);
+              }
+            }
+          }
+        }
+      }
+
+      // Paint hover-highlighted edges last on top so merged segments stay above faint gray lines
+      for (const item of deferredHighlightWires) {
+        strokeTopologyWire(ctx, item.pts, item.style);
+      }
+
+      if (preparedFlights.hasActiveFlights) {
+        styled.hub = true;
+      }
+
+      paintTopologyFlights(preparedFlights);
       return true;
     },
     [measureLayout, resolveClientVisual, resolveServerKeyFromCall, resolveServerNodeColorHex, t],
@@ -1129,52 +1131,34 @@ export function RouteTopology({
   ]);
 
   useEffect(() => {
-    const vp = vpRef.current;
-    let ro: ResizeObserver | null = null;
-    if (vp && typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(() => {
-        if (resizeRafRef.current !== null) return;
-        resizeRafRef.current = window.requestAnimationFrame(() => {
-          resizeRafRef.current = null;
-          measureLayout();
-          const now = performance.now();
-          const painted = drawFrame(now);
-          if (painted && (jobsRef.current.length > 0 || now < transitionUntilRef.current)) {
-            ensureAnimationLoop();
-          }
-        });
-      });
-      ro.observe(vp);
-    }
-    const handleVisibility = () => {
-      const now = performance.now();
-      if (document.hidden) {
-        pruneExpiredFlightJobs(jobsRef.current, now, reducedRef.current);
-        if (rafRef.current !== null) {
-          window.cancelAnimationFrame(rafRef.current);
-          rafRef.current = null;
-        }
-        return;
-      }
+    const redraw = () => {
       measureLayout();
+      const now = performance.now();
       const painted = drawFrame(now);
       if (painted && (jobsRef.current.length > 0 || now < transitionUntilRef.current)) {
         ensureAnimationLoop();
       }
     };
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () => {
-      document.removeEventListener('visibilitychange', handleVisibility);
-      ro?.disconnect();
-      if (resizeRafRef.current !== null) {
-        window.cancelAnimationFrame(resizeRafRef.current);
-        resizeRafRef.current = null;
-      }
-      if (rafRef.current !== null) {
-        window.cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
-    };
+    return observeTopologyCanvasViewport({
+      canvas: canvasRef.current,
+      onDevicePixelSize: (size) => {
+        devicePixelSizeRef.current = size;
+      },
+      onRedraw: redraw,
+      onHidden: () => {
+        pruneExpiredFlightJobs(jobsRef.current, performance.now(), reducedRef.current);
+        if (rafRef.current !== null) {
+          window.cancelAnimationFrame(rafRef.current);
+          rafRef.current = null;
+        }
+      },
+      onCleanup: () => {
+        if (rafRef.current !== null) {
+          window.cancelAnimationFrame(rafRef.current);
+          rafRef.current = null;
+        }
+      },
+    });
   }, [measureLayout, drawFrame, ensureAnimationLoop]);
 
   // Enqueue a beam animation task
@@ -1332,10 +1316,7 @@ export function RouteTopology({
         return;
       }
       if (ev.type === 'call_finished') {
-        const baseId = stripClientScope(ev.clientId);
-        const matchedCli =
-          clientsRef.current.find((c) => c.id === ev.clientId || c.id === baseId) ||
-          clientsRef.current.find((c) => c.name.toLowerCase() === ev.clientName.toLowerCase());
+        const matchedCli = findMatchingClient(clientsRef.current, ev.clientId, ev.clientName);
         const matchedTok = tokensRef.current.find(
           (t) => t.name.toLowerCase() === ev.clientName.toLowerCase(),
         );
@@ -1449,26 +1430,8 @@ export function RouteTopology({
 
   /** Find an online client node on the canvas */
   const findVisibleClient = useCallback(
-    (clientId?: string | null, clientName?: string | null, tokenId?: string | null) => {
-      // Match exact client ID and aggregate ID stripped of project scope
-      if (clientId) {
-        const baseId = stripClientScope(clientId);
-        const byId = visibleClients.find((c) => c.id === clientId || c.id === baseId);
-        if (byId) return byId;
-      }
-      // Lowercased token name
-      const lowerToken = tokenId?.toLowerCase();
-      // Lowercased client name
-      const lowerName = clientName?.toLowerCase();
-      return (
-        visibleClients.find(
-          (c) =>
-            (lowerToken && c.tokenId?.toLowerCase() === lowerToken) ||
-            (lowerName && c.name.toLowerCase() === lowerName) ||
-            (lowerName && c.tokenId?.toLowerCase() === lowerName),
-        ) || null
-      );
-    },
+    (clientId?: string | null, clientName?: string | null, tokenId?: string | null) =>
+      findMatchingClient(visibleClients, clientId, clientName, tokenId) ?? null,
     [visibleClients],
   );
 
@@ -1482,19 +1445,16 @@ export function RouteTopology({
   /** Find the target service on canvas matching the latest call */
   const findVisibleServerForRecentCall = useCallback(
     (client: OverviewClientItem, call: RecentCallSummary): OverviewServerItem | null => {
-      const targetName = call.serverId;
-      if (call.projectId) {
-        const projHit = visibleServers.find(
-          (s) => s.scope === call.projectId && (s.rawName === targetName || s.id === targetName),
-        );
-        if (projHit) return projHit;
-      }
-      const reachableHit = visibleServers.find(
-        (s) =>
-          (s.rawName === targetName || s.id === targetName) && isServerReachableByClient(client, s),
+      const matchesName = (s: OverviewServerItem) =>
+        s.rawName === call.serverId || s.id === call.serverId;
+      return (
+        (call.projectId
+          ? visibleServers.find((s) => s.scope === call.projectId && matchesName(s))
+          : undefined) ??
+        visibleServers.find((s) => matchesName(s) && isServerReachableByClient(client, s)) ??
+        visibleServers.find(matchesName) ??
+        null
       );
-      if (reachableHit) return reachableHit;
-      return visibleServers.find((s) => s.rawName === targetName || s.id === targetName) || null;
     },
     [visibleServers],
   );
@@ -1593,23 +1553,26 @@ export function RouteTopology({
   // Total count of currently online clients
   const onlineCount = onlineClients.length;
 
-  const hoveredClientObj =
-    hoverTarget?.kind === 'client'
-      ? visibleClients.find((c) => c.id === hoverTarget.clientId) || null
-      : null;
-  const hoveredServerObj =
-    hoverTarget?.kind === 'server'
-      ? visibleServers.find((s) => getServerKey(s) === hoverTarget.serverKey) || null
-      : null;
-  const hoveredGroupObj =
-    hoverTarget?.kind === 'project-group'
-      ? rightNodes.find(
-          (node): node is Extract<RightTopologyNode, { kind: 'project-group' }> =>
-            node.kind === 'project-group' && node.projectId === hoverTarget.projectId,
-        ) || null
-      : null;
-  const hasAnyHover = Boolean(hoveredClientObj || hoveredServerObj || hoveredGroupObj);
+  const {
+    hoveredClient: hoveredClientObj,
+    hoveredServer: hoveredServerObj,
+    hoveredGroup: hoveredGroupObj,
+    hasHover: hasAnyHover,
+  } = resolveHoverSelection(hoverTarget, visibleClients, visibleServers, rightNodes);
+  const portDotTone = isDark
+    ? 'border-white/[0.19] bg-[#1b1d25]'
+    : 'border-[#111214]/[0.18] bg-white';
+  const cardSurfaceTone = isDark
+    ? 'border-white/[0.07] bg-[#1b1d25] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] hover:border-white/[0.14]'
+    : 'border-[#111214]/[0.07] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-[#111214]/[0.14]';
+  const dividerTone = isDark ? 'border-white/[0.085]' : 'border-[#111214]/[0.085]';
+  const chipTone = isDark ? 'bg-white/[0.07] text-[#b0b7c6]' : 'bg-[#f1f2f5] text-[#4b505c]';
+  const mutedStatTone = isDark ? 'text-[#757e91]' : 'text-[#7d8494]';
 
+  const projTagInlineStyle = (tone: ReturnType<typeof resolveProjectTagStyle> | null) =>
+    tone
+      ? { backgroundColor: tone.backgroundColor, borderColor: tone.borderColor, color: tone.color }
+      : undefined;
   const canReplayOrPreview =
     onlineCount > 0 && (Boolean(effectiveRecentCall) || visibleServers.length > 0);
 
@@ -1672,7 +1635,7 @@ export function RouteTopology({
                       ? hoveredGroupObj.servers.some((s) => isServerReachableByClient(client, s))
                       : true;
                 const dimmed = hasAnyHover && !clientMatchedHover;
-                const scopes = resolveClientScopes(client);
+                const scopes = client.scopes;
                 const visibleScopes = scopes.slice(0, 2);
                 const extraScopeCount = Math.max(0, scopes.length - visibleScopes.length);
                 const singleProjectId = scopes.length === 1 ? (scopes[0].projectId ?? null) : null;
@@ -1685,10 +1648,7 @@ export function RouteTopology({
                 return (
                   <div
                     key={client.id}
-                    ref={(el) => {
-                      if (el) clientCardRefs.current.set(client.id, el);
-                      else clientCardRefs.current.delete(client.id);
-                    }}
+                    ref={bindRefMap(clientCardRefs.current, client.id)}
                     onMouseEnter={() => setHoverTarget({ kind: 'client', clientId: client.id })}
                     onMouseLeave={() => setHoverTarget(null)}
                     onClick={() => {
@@ -1700,23 +1660,16 @@ export function RouteTopology({
                     }}
                     className={cn(
                       'relative w-full rounded-[10px] border px-[11px] pt-[9px] pb-[8px] transition-[border-color,box-shadow,opacity] duration-180 cursor-pointer',
-                      isDark
-                        ? 'border-white/[0.07] bg-[#1b1d25] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] hover:border-white/[0.14]'
-                        : 'border-[#111214]/[0.07] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-[#111214]/[0.14]',
+                      cardSurfaceTone,
                       dimmed && 'opacity-[0.28]',
                     )}
                   >
                     {/* Inner 6px connection port dot */}
                     <span
-                      ref={(el) => {
-                        if (el) clientPortRefs.current.set(client.id, el);
-                        else clientPortRefs.current.delete(client.id);
-                      }}
+                      ref={bindRefMap(clientPortRefs.current, client.id)}
                       className={cn(
                         'absolute top-1/2 right-[-3.5px] size-[6px] -translate-y-1/2 rounded-full border-[1.5px] transition-colors',
-                        isDark
-                          ? 'border-white/[0.19] bg-[#1b1d25]'
-                          : 'border-[#111214]/[0.18] bg-white',
+                        portDotTone,
                       )}
                     />
 
@@ -1759,15 +1712,7 @@ export function RouteTopology({
                                           ? 'border-white/[0.1] bg-white/[0.06] text-[#c7cdd9]'
                                           : 'border-[#111214]/[0.1] bg-[#f1f2f5] text-[#4b505c]'),
                                     )}
-                                    style={
-                                      projTone
-                                        ? {
-                                            backgroundColor: projTone.backgroundColor,
-                                            borderColor: projTone.borderColor,
-                                            color: projTone.color,
-                                          }
-                                        : undefined
-                                    }
+                                    style={projTagInlineStyle(projTone)}
                                   >
                                     {projTone && (
                                       <span
@@ -1816,22 +1761,19 @@ export function RouteTopology({
                     <div
                       className={cn(
                         'mt-[7px] flex min-h-[22px] items-center justify-between gap-1.5 border-t border-dashed pt-[5px] text-[0.625rem]',
-                        isDark ? 'border-white/[0.085]' : 'border-[#111214]/[0.085]',
+                        dividerTone,
                       )}
                     >
                       <span
                         className={cn(
                           'max-w-[132px] truncate rounded-[4px] px-[6px] py-[1px] font-mono text-[0.59375rem]',
-                          isDark ? 'bg-white/[0.07] text-[#b0b7c6]' : 'bg-[#f1f2f5] text-[#4b505c]',
+                          chipTone,
                         )}
                       >
                         {client.tokenSuffix || client.lastTool || 'default'}
                       </span>
                       <span
-                        ref={(el) => {
-                          if (el) clientStatRefs.current.set(client.id, el);
-                          else clientStatRefs.current.delete(client.id);
-                        }}
+                        ref={bindRefMap(clientStatRefs.current, client.id)}
                         title={
                           client.lastLatencyMs != null
                             ? formatDurationExactMs(client.lastLatencyMs)
@@ -1839,7 +1781,7 @@ export function RouteTopology({
                         }
                         className={cn(
                           'shrink-0 whitespace-nowrap text-[0.625rem] tabular-nums',
-                          isDark ? 'text-[#757e91]' : 'text-[#7d8494]',
+                          mutedStatTone,
                         )}
                       >
                         <FlightTextSlot>
@@ -1886,14 +1828,7 @@ export function RouteTopology({
             <div className="text-[0.78125rem] leading-[1.15] font-bold tracking-[-0.02em]">
               Zevan
             </div>
-            <div
-              className={cn(
-                'mt-[2px] font-mono text-[0.625rem]',
-                isDark ? 'text-[#757e91]' : 'text-[#7d8494]',
-              )}
-            >
-              /gateway
-            </div>
+            <div className={cn('mt-[2px] font-mono text-[0.625rem]', mutedStatTone)}>/gateway</div>
           </div>
         </div>
 
@@ -1942,7 +1877,9 @@ export function RouteTopology({
                     });
                 const statusMeta = getUpstreamStatusMeta(srv.status, srv.transport, srv.managed);
                 const isErrored = isTrueOfflineUpstream(srv);
-                const isWaking = Boolean(wakingServerKeys[sKey]) || srv.status === 'starting';
+                const isWaking =
+                  Boolean(wakingServerKeys[sKey] || wakingServerKeys[`global/${srv.rawName}`]) ||
+                  srv.status === 'starting';
                 const dotMeta = isWaking
                   ? getUpstreamStatusMeta('starting', srv.transport, srv.managed)
                   : statusMeta;
@@ -1955,13 +1892,10 @@ export function RouteTopology({
                 return (
                   <div
                     key={sKey}
-                    ref={(el) => {
-                      if (el) serverCardRefs.current.set(sKey, el);
-                      else serverCardRefs.current.delete(sKey);
-                    }}
+                    ref={bindRefMap(serverCardRefs.current, sKey)}
                     onMouseEnter={() => setHoverTarget({ kind: 'server', serverKey: sKey })}
                     onMouseLeave={() => setHoverTarget(null)}
-                    onClick={() => onOpenUpstream(srv.scope, srv.rawName)}
+                    onClick={() => onOpenUpstream('global', srv.rawName)}
                     className={cn(
                       'relative w-full border transition-[border-color,box-shadow,opacity] duration-180 cursor-pointer',
                       isGroupChild
@@ -1976,15 +1910,10 @@ export function RouteTopology({
                     {/* Standalone cards keep left 6px port dot; grouped cards mount ports along outer frame edge */}
                     {!isGroupChild && (
                       <span
-                        ref={(el) => {
-                          if (el) serverPortRefs.current.set(sKey, el);
-                          else serverPortRefs.current.delete(sKey);
-                        }}
+                        ref={bindRefMap(serverPortRefs.current, sKey)}
                         className={cn(
                           'absolute top-1/2 left-[-3.5px] size-[6px] -translate-y-1/2 rounded-full border-[1.5px] transition-colors',
-                          isDark
-                            ? 'border-white/[0.19] bg-[#1b1d25]'
-                            : 'border-[#111214]/[0.18] bg-white',
+                          portDotTone,
                         )}
                       />
                     )}
@@ -2019,22 +1948,14 @@ export function RouteTopology({
                           <div
                             className={cn(
                               'mt-[3px] flex items-center gap-[5px] text-[0.625rem] leading-[1.2] tabular-nums',
-                              isDark ? 'text-[#757e91]' : 'text-[#7d8494]',
+                              mutedStatTone,
                             )}
                           >
                             {!isGroupChild && !isGlobal && (
                               <span
                                 title={scopeTagText}
                                 className="inline-flex max-w-[104px] shrink-0 items-center gap-1 rounded-md border px-1.5 py-[1px] text-[0.59375rem] leading-[1.2] font-medium"
-                                style={
-                                  projTone
-                                    ? {
-                                        backgroundColor: projTone.backgroundColor,
-                                        borderColor: projTone.borderColor,
-                                        color: projTone.color,
-                                      }
-                                    : undefined
-                                }
+                                style={projTagInlineStyle(projTone)}
                               >
                                 {projTone && (
                                   <span
@@ -2061,29 +1982,20 @@ export function RouteTopology({
                         isGroupChild
                           ? 'mt-[6px] min-h-[20px] pt-[4px]'
                           : 'mt-[7px] min-h-[22px] pt-[5px]',
-                        isDark ? 'border-white/[0.085]' : 'border-[#111214]/[0.085]',
+                        dividerTone,
                       )}
                     >
                       <span
-                        ref={(el) => {
-                          if (el) serverChipRefs.current.set(sKey, el);
-                          else serverChipRefs.current.delete(sKey);
-                        }}
+                        ref={bindRefMap(serverChipRefs.current, sKey)}
                         className={cn(
                           'max-w-[132px] truncate rounded-[4px] border border-transparent px-[6px] py-[1px] font-mono text-[0.59375rem] transition-colors',
-                          srv.lastTool &&
-                            (isDark
-                              ? 'bg-white/[0.07] text-[#b0b7c6]'
-                              : 'bg-[#f1f2f5] text-[#4b505c]'),
+                          srv.lastTool && chipTone,
                         )}
                       >
                         <FlightTextSlot>{srv.lastTool ?? ''}</FlightTextSlot>
                       </span>
                       <span
-                        ref={(el) => {
-                          if (el) serverStatRefs.current.set(sKey, el);
-                          else serverStatRefs.current.delete(sKey);
-                        }}
+                        ref={bindRefMap(serverStatRefs.current, sKey)}
                         title={
                           isWaking
                             ? t('overview.topology.startingService')
@@ -2110,9 +2022,7 @@ export function RouteTopology({
                               ? isDark
                                 ? 'text-[#fb7185]'
                                 : 'text-[#e11d48]'
-                              : isDark
-                                ? 'text-[#757e91]'
-                                : 'text-[#7d8494]',
+                              : mutedStatTone,
                         )}
                       >
                         <FlightTextSlot baseClassName="inline-flex items-center gap-1">
@@ -2170,10 +2080,7 @@ export function RouteTopology({
                   return (
                     <div
                       key={`group-${node.projectId}`}
-                      ref={(el) => {
-                        if (el) projectGroupWrapRefs.current.set(node.projectId, el);
-                        else projectGroupWrapRefs.current.delete(node.projectId);
-                      }}
+                      ref={bindRefMap(projectGroupWrapRefs.current, node.projectId)}
                       data-hover-border={groupHoverBorder}
                       style={groupHoverBorder ? { borderColor: groupHoverBorder } : undefined}
                       className={cn(
@@ -2195,16 +2102,11 @@ export function RouteTopology({
                         return (
                           <span
                             key={`group-port-${sKey}`}
-                            ref={(el) => {
-                              if (el) serverPortRefs.current.set(sKey, el);
-                              else serverPortRefs.current.delete(sKey);
-                            }}
+                            ref={bindRefMap(serverPortRefs.current, sKey)}
                             style={{ top: '50%' }}
                             className={cn(
                               'pointer-events-none absolute left-[-3.5px] z-[6] size-[6px] -translate-y-1/2 rounded-full border-[1.5px] transition-colors',
-                              isDark
-                                ? 'border-white/[0.19] bg-[#1b1d25]'
-                                : 'border-[#111214]/[0.18] bg-white',
+                              portDotTone,
                               childDimmed && 'opacity-[0.35]',
                             )}
                           />
@@ -2291,22 +2193,10 @@ export function RouteTopology({
                     groupDimmed={groupDimmed}
                     isDark={isDark}
                     reducedMotion={reducedMotion}
-                    onCardRef={(el) => {
-                      if (el) projectGroupRefs.current.set(node.projectId, el);
-                      else projectGroupRefs.current.delete(node.projectId);
-                    }}
-                    onPortRef={(el) => {
-                      if (el) projectGroupPortRefs.current.set(node.projectId, el);
-                      else projectGroupPortRefs.current.delete(node.projectId);
-                    }}
-                    onChipRef={(el) => {
-                      if (el) projectGroupChipRefs.current.set(node.projectId, el);
-                      else projectGroupChipRefs.current.delete(node.projectId);
-                    }}
-                    onStatRef={(el) => {
-                      if (el) projectGroupStatRefs.current.set(node.projectId, el);
-                      else projectGroupStatRefs.current.delete(node.projectId);
-                    }}
+                    onCardRef={bindRefMap(projectGroupRefs.current, node.projectId)}
+                    onPortRef={bindRefMap(projectGroupPortRefs.current, node.projectId)}
+                    onChipRef={bindRefMap(projectGroupChipRefs.current, node.projectId)}
+                    onStatRef={bindRefMap(projectGroupStatRefs.current, node.projectId)}
                     onMouseEnter={() =>
                       setHoverTarget({ kind: 'project-group', projectId: node.projectId })
                     }

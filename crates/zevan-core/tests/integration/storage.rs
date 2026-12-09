@@ -3,7 +3,6 @@
 use std::{collections::BTreeMap, fs, net::SocketAddr, time::Duration};
 
 use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::post};
-use indexmap::IndexMap;
 use rmcp::model::CallToolRequestParams;
 use serde_json::{Value, json};
 use zevan_core::{
@@ -13,7 +12,7 @@ use zevan_core::{
 
 use crate::harness::{
     bind_ephemeral_listener, connect_agent, connect_recording_agent, start_counting_http_upstream,
-    start_mock_http_upstream, test_call_record_base,
+    start_mock_http_upstream, test_call_record_base, with_selected,
 };
 
 async fn start_mock_payload_http_upstream() -> SocketAddr {
@@ -157,28 +156,29 @@ async fn call_logs_filter_and_detail_payload_verification() {
             ..Default::default()
         },
     );
+    global_manifest.upstreams.insert(
+        "memory-demo".into(),
+        with_selected(
+            UpstreamDef {
+                title: Some("Memory Demo".into()),
+                transport: TransportKind::Http,
+                url: Some(format!("http://{up_addr}/mcp")),
+                share: Some(ShareScope::Project),
+                startup_timeout_sec: Some(15),
+                ..Default::default()
+            },
+            &["demo-app"],
+        ),
+    );
     fs::write(
         &paths.global_file,
         serde_json::to_vec_pretty(&global_manifest).unwrap(),
     )
     .unwrap();
 
-    let mut demo_proj_upstreams = IndexMap::new();
-    demo_proj_upstreams.insert(
-        "memory".into(),
-        UpstreamDef {
-            title: Some("Memory Demo".into()),
-            transport: TransportKind::Http,
-            url: Some(format!("http://{up_addr}/mcp")),
-            share: Some(ShareScope::Project),
-            startup_timeout_sec: Some(15),
-            ..Default::default()
-        },
-    );
     let demo_proj = ProjectManifest {
         name: "Demo Project".into(),
         root: temp_dir.path().to_string_lossy().replace('\\', "/"),
-        upstreams: demo_proj_upstreams,
         ..Default::default()
     };
     fs::write(
@@ -192,18 +192,18 @@ async fn call_logs_filter_and_detail_payload_verification() {
     let http_client = reqwest::Client::new();
 
     // Probe global and project upstream catalogs first
-    for scope in ["global", "demo-app"] {
+    for (scope, name) in [("global", "memory"), ("demo-app", "memory-demo")] {
         let probe: Value = http_client
             .post(format!("{base}/api/v1/upstreams/test"))
             .bearer_auth(admin_token)
-            .json(&json!({ "scope": scope, "name": "memory" }))
+            .json(&json!({ "scope": scope, "name": name }))
             .send()
             .await
             .unwrap()
             .json()
             .await
             .unwrap();
-        assert_eq!(probe["ok"], true, "probe {scope} failed: {probe}");
+        assert_eq!(probe["ok"], true, "probe {scope}/{name} failed: {probe}");
     }
 
     // Global ZCode session invokes a tool with sensitive arguments
@@ -240,7 +240,7 @@ async fn call_logs_filter_and_detail_payload_verification() {
     .expect("connect claude project");
     let _ = claude_proj
         .peer()
-        .call_tool(CallToolRequestParams::new("memory__fail_tool"))
+        .call_tool(CallToolRequestParams::new("memory-demo__fail_tool"))
         .await
         .expect("call fail_tool");
 
@@ -763,30 +763,31 @@ async fn backup_export_preview_and_import_e2e() {
             ..Default::default()
         },
     );
+    global_manifest.upstreams.insert(
+        "demo-keep".into(),
+        with_selected(
+            UpstreamDef {
+                transport: TransportKind::Http,
+                url: Some("http://127.0.0.1:19993/mcp".into()),
+                share: Some(ShareScope::Project),
+                startup_timeout_sec: Some(5),
+                enabled: false,
+                ..Default::default()
+            },
+            &["demo"],
+        ),
+    );
     fs::write(
         &paths.global_file,
         serde_json::to_vec_pretty(&global_manifest).unwrap(),
     )
     .unwrap();
 
-    let mut demo_ups = IndexMap::new();
-    demo_ups.insert(
-        "demo-keep".into(),
-        UpstreamDef {
-            transport: TransportKind::Http,
-            url: Some("http://127.0.0.1:19993/mcp".into()),
-            share: Some(ShareScope::Project),
-            startup_timeout_sec: Some(5),
-            enabled: false,
-            ..Default::default()
-        },
-    );
     fs::write(
         paths.project_file("demo"),
         serde_json::to_vec_pretty(&ProjectManifest {
             name: "Initial Demo".into(),
             root: "D:/Projects/demo".into(),
-            upstreams: demo_ups,
             ..Default::default()
         })
         .unwrap(),
@@ -836,7 +837,7 @@ async fn backup_export_preview_and_import_e2e() {
     assert!(!exp_redacted_text.contains("sig_004"));
 
     let exp_redacted: Value = serde_json::from_str(&exp_redacted_text).unwrap();
-    assert_eq!(exp_redacted["schemaVersion"], 1);
+    assert_eq!(exp_redacted["schemaVersion"], 2);
     assert_eq!(exp_redacted["redacted"], true);
     assert_eq!(
         exp_redacted["global"]["upstreams"]["exist-http"]["env"]["OPENAI_API_KEY"],
@@ -966,7 +967,7 @@ async fn backup_export_preview_and_import_e2e() {
     assert_eq!(prev_merge["global"]["skipped"], json!(["exist-http"]));
     assert_eq!(
         prev_merge["global"]["added"],
-        json!(["new-http", "off-http", "sentinel-cli"])
+        json!(["new-http", "off-http", "sentinel-cli", "demo-added"])
     );
     assert_eq!(prev_merge["projects"]["added"], json!(["alpha"]));
     assert_eq!(prev_merge["projects"]["skipped"], json!(["demo"]));
@@ -994,15 +995,11 @@ async fn backup_export_preview_and_import_e2e() {
             .exists()
     );
 
-    // Wait for asynchronous probing of newly added remote upstreams
+    // Wait for asynchronous probing of newly added remote upstreams before MCP tools/list
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let tools = watcher_client.peer().list_all_tools().await.unwrap();
-        if tools.iter().any(|t| t.name == "new-http__backup_ping")
-            && list_changed_counter.load(Ordering::SeqCst) > 0
-        {
-            break;
-        }
+    while active_hits.load(Ordering::SeqCst) == 0
+        || list_changed_counter.load(Ordering::SeqCst) == 0
+    {
         assert!(
             tokio::time::Instant::now() < deadline,
             "new-http auto probe or list_changed did not complete in time"
@@ -1065,21 +1062,17 @@ async fn backup_export_preview_and_import_e2e() {
         .json()
         .await
         .unwrap();
-    let up_keys: Vec<String> = ups_after["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|u| {
-            format!(
-                "{}/{}",
-                u["scope"].as_str().unwrap(),
-                u["name"].as_str().unwrap()
-            )
-        })
-        .collect();
-    assert!(up_keys.contains(&"global/keep-local".to_string()));
-    assert!(up_keys.contains(&"demo/demo-keep".to_string()));
-    assert!(up_keys.contains(&"demo/demo-added".to_string()));
+    let up_items = ups_after["items"].as_array().unwrap();
+    let find_up = |name: &str| up_items.iter().find(|u| u["name"] == name).unwrap();
+    assert_eq!(find_up("keep-local")["projectScope"]["mode"], "all");
+    assert_eq!(
+        find_up("demo-keep")["projectScope"]["projects"],
+        json!(["demo"])
+    );
+    assert_eq!(
+        find_up("demo-added")["projectScope"]["projects"],
+        json!(["demo"])
+    );
 
     let projs_after: Value = http_client
         .get(format!("{base}/api/v1/projects"))
@@ -1096,6 +1089,9 @@ async fn backup_export_preview_and_import_e2e() {
     assert!(proj_items.iter().any(|p| p["id"] == "untouched"));
     assert!(proj_items.iter().any(|p| p["id"] == "alpha"));
     assert!(!stdio_flag.exists());
+
+    let tools = watcher_client.peer().list_all_tools().await.unwrap();
+    assert!(tools.iter().any(|t| t.name == "new-http__backup_ping"));
 
     let _ = watcher_client.cancel().await;
     gw.shutdown().await;

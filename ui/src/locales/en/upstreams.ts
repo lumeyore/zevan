@@ -52,6 +52,8 @@ export const enUpstreams = {
   'upstreams.runtime.idleSecs': 'Sleeps in ~{secs}s',
   'upstreams.runtime.sessionTail': 'Session ···{tail}',
   'upstreams.runtime.sharedInstance': 'Shared instance',
+  'upstreams.runtime.unboundHint': 'Unbound · manual test only',
+  'upstreams.runtime.sharedAcrossProjects': 'Shared single instance · {count} projects',
   'upstreams.runtime.globalSharedInstance': 'Global shared instance',
   'upstreams.runtime.projectSharedInstance': 'Project shared instance',
   'upstreams.runtime.clientSessionInstance': 'Client session instance',
@@ -342,4 +344,34 @@ export const enUpstreams = {
   'upstreams.page.confirmDisableDesc':
     'Disabling stops running instances and removes this service from connected clients’ tool catalogs.',
   'upstreams.page.disablingBtn': 'Disabling…',
+
+  'upstreams.projectScope.label': 'Scope',
+  'upstreams.projectScope.tooltip':
+    'Unbound services stay in standby with zero context cost. Global applies to all auto-routed sessions. Selected projects share one config and single runtime instance.',
+  'upstreams.projectScope.selectedProjects': 'Selected projects',
+  'upstreams.projectScope.selectAtLeastOne': 'Select at least 1 project, or switch to "Unbound"',
+  'upstreams.projectScope.noProjectsHint':
+    'No projects yet. Create a project first or save as Unbound.',
+  'upstreams.projectScope.searchPlaceholder': 'Filter projects…',
+  'upstreams.projectScope.noMatchingProjects': 'No matching projects',
+  'upstreams.projectScope.selectedCountOne': '{count} selected',
+  'upstreams.projectScope.selectedCountOther': '{count} selected',
+  'upstreams.projectScope.globalHint': 'Resident in auto-routed sessions',
+  'upstreams.projectScope.unboundHint': 'Standby · ~0k',
+  'upstreams.projectScope.savedGlobal': 'Updated {name} to Global',
+  'upstreams.projectScope.savedUnbound': 'Moved {name} to Unbound',
+  'upstreams.projectScope.savedProjects': 'Updated projects for {name}',
+
+  'upstreams.sidebar.groupSelected': 'Selected projects',
+  'upstreams.sidebar.groupUnbound': 'Unbound',
+  'upstreams.sidebar.unboundChip': 'Unbound ({count})',
+  'upstreams.sidebar.collapseGroup': 'Collapse group',
+  'upstreams.sidebar.expandGroup': 'Expand group',
+  'upstreams.sidebar.emptyGroup': 'No services',
+  'upstreams.sidebar.footerUnbound': 'Unbound {count}',
+
+  'upstreams.deleteConfirm.boundProjectsOne':
+    'Currently bound to {count} project ({projects}). Deleting removes it from that project.',
+  'upstreams.deleteConfirm.boundProjectsOther':
+    'Currently bound to {count} projects ({projects}). Deleting removes it from all of them.',
 } as const;
