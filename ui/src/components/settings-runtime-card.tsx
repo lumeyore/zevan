@@ -1,6 +1,7 @@
 import type React from 'react';
 import { DesktopSwitch } from '@/components/desktop-switch';
 import { InfoTooltip } from '@/components/info-tooltip';
+import { PinToolsTrigger } from '@/components/pin-tool-controls';
 import { FieldError, Input, Label } from '@/components/ui/input';
 import { useI18n } from '@/lib/i18n';
 
@@ -47,7 +48,7 @@ export function SettingsCard({
   );
 }
 
-/** Render standard settings toggle row with description */
+/** Render standard settings toggle row with optional description */
 export function SettingsToggleRow({
   title,
   description,
@@ -56,7 +57,7 @@ export function SettingsToggleRow({
   onCheckedChange,
 }: {
   title: string;
-  description: string;
+  description?: string;
   checked: boolean;
   disabled?: boolean;
   onCheckedChange: (checked: boolean) => void;
@@ -65,7 +66,7 @@ export function SettingsToggleRow({
     <div className={SETTINGS_ROW_CLS}>
       <div className="min-w-0">
         <div className={SETTINGS_ROW_LABEL_CLS}>{title}</div>
-        <div className={SETTINGS_ROW_DESC_CLS}>{description}</div>
+        {description && <div className={SETTINGS_ROW_DESC_CLS}>{description}</div>}
       </div>
       <div className="shrink-0">
         <DesktopSwitch
@@ -86,11 +87,13 @@ export interface SettingsRuntimeCardProps {
   savedFreezeSessionTools: boolean;
   frozenPendingSessions: number;
   syncingTools: boolean;
+  globalPinnedCount?: number;
   onTextChange: (key: RuntimeFieldKey, value: string) => void;
   onRecordPayloadsChange: (checked: boolean) => void;
   onFreezeSessionToolsChange: (checked: boolean) => void;
   onOnDemandToolDiscoveryChange: (checked: boolean) => void;
   onSyncTools: () => void;
+  onGlobalPinsSaved?: () => void;
 }
 
 /** Render basic runtime settings card */
@@ -101,11 +104,13 @@ export function SettingsRuntimeCard({
   savedFreezeSessionTools,
   frozenPendingSessions,
   syncingTools,
+  globalPinnedCount = 0,
   onTextChange,
   onRecordPayloadsChange,
   onFreezeSessionToolsChange,
   onOnDemandToolDiscoveryChange,
   onSyncTools,
+  onGlobalPinsSaved,
 }: SettingsRuntimeCardProps) {
   const { t } = useI18n();
   return (
@@ -116,12 +121,11 @@ export function SettingsRuntimeCard({
       <div className={SETTINGS_START_ROW_CLS}>
         <div className="pt-1">
           <div className="flex items-center gap-1.5">
-            <Label required className={SETTINGS_ROW_LABEL_CLS}>
-              {t('settings.runtime.listenLabel')}
-            </Label>
+            <Label className={SETTINGS_ROW_LABEL_CLS}>{t('settings.runtime.listenLabel')}</Label>
             <InfoTooltip
               ariaLabel={t('settings.runtime.listenTooltipAria')}
               side="top"
+              align="start"
               content={t('settings.runtime.listenTooltip')}
             />
           </div>
@@ -143,12 +147,11 @@ export function SettingsRuntimeCard({
 
       <div className={SETTINGS_START_ROW_CLS}>
         <div className="flex items-center gap-1.5 pt-1.5">
-          <Label required className={SETTINGS_ROW_LABEL_CLS}>
-            {t('settings.runtime.retentionLabel')}
-          </Label>
+          <Label className={SETTINGS_ROW_LABEL_CLS}>{t('settings.runtime.retentionLabel')}</Label>
           <InfoTooltip
             ariaLabel={t('settings.runtime.retentionTooltipAria')}
             side="top"
+            align="start"
             content={t('settings.runtime.retentionTooltip')}
           />
         </div>
@@ -161,7 +164,7 @@ export function SettingsRuntimeCard({
               value={drafts.retentionDays}
               error={Boolean(errors.retentionDays)}
               onChange={(e) => onTextChange('retentionDays', e.target.value)}
-              className="w-24 text-right tabular-nums"
+              className="w-16 text-right tabular-nums"
             />
             <span className="min-w-[2rem] shrink-0 whitespace-nowrap text-left text-[0.75rem] text-ink-2">
               {t('time.daysUnit')}
@@ -179,6 +182,7 @@ export function SettingsRuntimeCard({
           <InfoTooltip
             ariaLabel={t('settings.runtime.recordPayloadsTooltipAria')}
             side="top"
+            align="start"
             content={t('settings.runtime.recordPayloadsTooltip')}
           />
         </div>
@@ -195,34 +199,26 @@ export function SettingsRuntimeCard({
           <InfoTooltip
             ariaLabel={t('settings.runtime.cacheProtectionTooltipAria')}
             side="top"
+            align="start"
             content={t('settings.runtime.cacheProtectionTooltip')}
           />
         </div>
         <div className="flex shrink-0 items-center gap-2.5">
-          {savedFreezeSessionTools &&
-            (frozenPendingSessions > 0 ? (
-              <button
-                type="button"
-                disabled={syncingTools}
-                onClick={onSyncTools}
-                className="inline-flex h-7 items-center gap-1.5 rounded-[6px] border border-border-strong bg-card px-2.5 text-[0.71875rem] font-medium text-foreground transition-colors hover:bg-card-subtle disabled:pointer-events-none disabled:opacity-55 cursor-pointer"
-              >
-                <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-amber-500" />
-                <span className="tabular-nums">
-                  {syncingTools
-                    ? t('settings.runtime.syncing')
-                    : t('settings.runtime.syncCount', { count: frozenPendingSessions })}
-                </span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled
-                className="inline-flex h-7 items-center rounded-[6px] border border-border bg-card-subtle px-2.5 text-[0.71875rem] font-medium text-ink-3 opacity-75 cursor-default"
-              >
-                {t('settings.runtime.synced')}
-              </button>
-            ))}
+          {savedFreezeSessionTools && (frozenPendingSessions > 0 || syncingTools) && (
+            <button
+              type="button"
+              disabled={syncingTools}
+              onClick={onSyncTools}
+              className="inline-flex h-7 items-center gap-1.5 rounded-[6px] border border-border-strong bg-card px-2.5 text-[0.71875rem] font-medium text-foreground transition-colors hover:bg-card-subtle disabled:pointer-events-none disabled:opacity-55 cursor-pointer"
+            >
+              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-amber-500" />
+              <span className="tabular-nums">
+                {syncingTools
+                  ? t('settings.runtime.syncing')
+                  : t('settings.runtime.syncCount', { count: frozenPendingSessions })}
+              </span>
+            </button>
+          )}
           <DesktopSwitch
             checked={drafts.freezeSessionTools}
             onCheckedChange={onFreezeSessionToolsChange}
@@ -239,14 +235,25 @@ export function SettingsRuntimeCard({
           <InfoTooltip
             ariaLabel={t('settings.basic.onDemandToolDiscoveryTooltipAria')}
             side="top"
+            align="start"
             content={t('settings.basic.onDemandToolDiscoveryTooltip')}
           />
         </div>
-        <DesktopSwitch
-          checked={drafts.onDemandToolDiscovery}
-          onCheckedChange={onOnDemandToolDiscoveryChange}
-          ariaLabel={t('settings.basic.onDemandToolDiscovery')}
-        />
+        <div className="flex shrink-0 items-center gap-2.5">
+          {drafts.onDemandToolDiscovery && (
+            <PinToolsTrigger
+              project={null}
+              pinnedCount={globalPinnedCount}
+              size="settings"
+              onSaved={() => onGlobalPinsSaved?.()}
+            />
+          )}
+          <DesktopSwitch
+            checked={drafts.onDemandToolDiscovery}
+            onCheckedChange={onOnDemandToolDiscoveryChange}
+            ariaLabel={t('settings.basic.onDemandToolDiscovery')}
+          />
+        </div>
       </div>
     </SettingsCard>
   );

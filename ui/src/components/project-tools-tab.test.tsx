@@ -64,7 +64,7 @@ const Provider = TooltipProvider as ComponentType<{ delay?: number; children?: R
 function ProjectLocaleReactivityProbe({
   onSnapshot,
 }: {
-  onSnapshot: (i18n: ReturnType<typeof useI18n>, summaryText: string) => void;
+  onSnapshot: (i18n: ReturnType<typeof useI18n>, readyCount: number) => void;
 }) {
   const i18n = useI18n();
   const ctrl = useProjectDetailController({
@@ -72,7 +72,7 @@ function ProjectLocaleReactivityProbe({
     refreshTrigger: 0,
     onSubscribeGatewayEvent: () => () => {},
   });
-  onSnapshot(i18n, ctrl.exclusiveSummary.text);
+  onSnapshot(i18n, ctrl.exclusiveSummary.readyCount);
   return (
     <ProjectIsolatedAccessDialog
       open
@@ -148,7 +148,7 @@ describe('ProjectToolsTab override, playground and schema parity', () => {
             agent: 'all',
             totalTools: 2,
             estimatedTokens: 740,
-            instructions: null,
+            instructions: 'Server instructions that should not render as a banner.',
             tools: SAMPLE_PREVIEW_TOOLS,
           },
           previewAgent: 'all',
@@ -179,9 +179,7 @@ describe('ProjectToolsTab override, playground and schema parity', () => {
           togglingToolKeys: {},
           totalEnabledTools: 2,
           totalEnabledPreviewTokens: 740,
-          knownProjectUpstreams: new Set(['docs', 'legacy']),
           exclusiveSummary: {
-            text: '1 项已就绪 · 1 项已停用',
             unprobedNames: [],
             enabledCount: 1,
             disabledCount: 1,
@@ -219,6 +217,10 @@ describe('ProjectToolsTab override, playground and schema parity', () => {
     expect(html).toContain('必填');
     expect(html).toContain('默认: &quot;overwrite&quot;');
     expect(html).toContain('无入参');
+    expect(html).toContain('~0.62k');
+    expect(html).not.toContain('注入给 AI 的服务说明');
+    expect(html).not.toContain('Server instructions that should not render as a banner.');
+    expect(html).not.toContain('>·</span><span class="truncate">docs</span>');
     expect(html).toMatch(/disabled=""[^>]*>.*测试/);
   });
 
@@ -381,7 +383,7 @@ describe('ProjectToolsTab override, playground and schema parity', () => {
       });
 
       const toolsTab = host.findFirst(
-        (el) => el.getAttribute('role') === 'tab' && el.textContent.includes('暴露工具'),
+        (el) => el.getAttribute('role') === 'tab' && el.textContent.includes('可用工具'),
       );
       await act(async () => {
         toolsTab?.click();
@@ -414,9 +416,9 @@ describe('ProjectToolsTab override, playground and schema parity', () => {
         testButtons[0].click();
         await Promise.resolve();
       });
-      expect(host.textContent).toContain('单工具试运行');
+      expect(host.textContent).toContain('工具测试');
       const playgroundInput = host.findFirst(
-        (el) => el.tagName === 'TEXTAREA' && el.getAttribute('aria-label') === '试运行入参 JSON',
+        (el) => el.tagName === 'TEXTAREA' && el.getAttribute('aria-label') === '测试入参 JSON',
       );
       expect(playgroundInput?.value).toContain('"path"');
 
@@ -429,7 +431,7 @@ describe('ProjectToolsTab override, playground and schema parity', () => {
         servicesTab?.click();
         await Promise.resolve();
       });
-      expect(host.textContent).not.toContain('单工具试运行');
+      expect(host.textContent).not.toContain('工具测试');
     } finally {
       await act(async () => {
         root.unmount();
@@ -437,7 +439,7 @@ describe('ProjectToolsTab override, playground and schema parity', () => {
     }
   });
 
-  it('re-translates exclusiveSummary and isolated access snippet immediately on locale switch', async () => {
+  it('re-translates isolated access snippet immediately on locale switch', async () => {
     const detail: ProjectDetail = {
       id: 'alpha',
       revision: 'rev-1',
@@ -511,16 +513,16 @@ describe('ProjectToolsTab override, playground and schema parity', () => {
     const root = createRoot(host as unknown as Element);
 
     let i18nApi!: ReturnType<typeof useI18n>;
-    let summaryText = '';
+    let readyCount = 0;
 
     try {
       await act(async () => {
         root.render(
           <LocaleProvider initialLocale="en" initialPreference="en" persist={false}>
             <ProjectLocaleReactivityProbe
-              onSnapshot={(nextI18n, nextText) => {
+              onSnapshot={(nextI18n, nextReadyCount) => {
                 i18nApi = nextI18n;
-                summaryText = nextText;
+                readyCount = nextReadyCount;
               }}
             />
           </LocaleProvider>,
@@ -529,9 +531,7 @@ describe('ProjectToolsTab override, playground and schema parity', () => {
         await Promise.resolve();
       });
 
-      expect(summaryText).toContain(
-        enBundle.messages['projects.services.summaryReadyOne'].replace('{count}', '1'),
-      );
+      expect(readyCount).toBe(1);
       expect(host.textContent).toContain(
         enBundle.messages['tokens.snippets.clientTitle'].replace('{client}', 'Claude Code'),
       );
@@ -540,9 +540,7 @@ describe('ProjectToolsTab override, playground and schema parity', () => {
         await i18nApi.setLanguage('zh-CN');
       });
 
-      expect(summaryText).toContain(
-        zhCnBundle.messages['projects.services.summaryReadyOther'].replace('{count}', '1'),
-      );
+      expect(readyCount).toBe(1);
       expect(host.textContent).toContain(
         zhCnBundle.messages['tokens.snippets.clientTitle'].replace('{client}', 'Claude Code'),
       );

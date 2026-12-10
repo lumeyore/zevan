@@ -641,18 +641,18 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
                                   >
                                     <div className="flex min-w-0 items-center gap-2">
                                       <span
-                                        className="truncate text-[0.8125rem] font-medium leading-none text-foreground"
+                                        className="truncate text-[0.8125rem] font-medium leading-normal text-foreground"
                                         style={{ fontFamily: defaultFontStack }}
                                       >
                                         {defaultFontLabel}
                                       </span>
-                                      <span className="shrink-0 rounded-[6px] bg-secondary px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none text-ink-2">
+                                      <span className="shrink-0 rounded-[6px] bg-secondary px-1.5 py-0.5 text-[0.6875rem] font-medium leading-snug text-ink-2">
                                         {t('common.defaultBadge')}
                                       </span>
                                     </div>
                                     <div className="flex shrink-0 items-center gap-2">
                                       <span
-                                        className="text-[0.75rem] leading-none text-ink-2"
+                                        className="text-[0.75rem] leading-normal text-ink-2"
                                         style={{ fontFamily: defaultFontStack }}
                                       >
                                         {t('settings.font.defaultPreview')}
@@ -692,10 +692,10 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
                                       highlighted ? 'bg-surface-hover' : 'hover:bg-surface-hover',
                                     )}
                                   >
-                                    <span className="min-w-0 truncate text-[0.78125rem] font-medium leading-none text-foreground">
+                                    <span className="min-w-0 truncate text-[0.78125rem] font-medium leading-normal text-foreground">
                                       {t('settings.font.useCustom', { family: item.family })}
                                     </span>
-                                    <span className="shrink-0 text-[0.6875rem] leading-none text-ink-3">
+                                    <span className="shrink-0 text-[0.6875rem] leading-normal text-ink-3">
                                       {t('settings.font.enterToApply')}
                                     </span>
                                   </button>
@@ -733,7 +733,7 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
                                   <div className="flex min-w-0 flex-1 items-baseline gap-2">
                                     <span
                                       className={cn(
-                                        'truncate text-[0.8125rem] font-medium leading-tight text-foreground',
+                                        'truncate text-[0.8125rem] font-medium leading-normal text-foreground',
                                         showEnglishSub && 'shrink-0 max-w-[65%]',
                                       )}
                                       style={{ fontFamily: previewStack }}
@@ -741,14 +741,14 @@ export function FontSelector({ value, onChange, className }: FontSelectorProps) 
                                       {option.label}
                                     </span>
                                     {showEnglishSub && (
-                                      <span className="min-w-0 truncate text-[0.6875rem] leading-tight text-ink-3">
+                                      <span className="min-w-0 truncate text-[0.6875rem] leading-normal text-ink-3">
                                         {option.family}
                                       </span>
                                     )}
                                   </div>
                                   <div className="flex shrink-0 items-center gap-2">
                                     <span
-                                      className="text-[0.75rem] leading-none text-ink-2"
+                                      className="text-[0.75rem] leading-normal text-ink-2"
                                       style={{ fontFamily: previewStack }}
                                     >
                                       {option.isCjk ? t('settings.font.cjkPreview') : 'Aa Bb 123'}

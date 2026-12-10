@@ -239,6 +239,7 @@ pub(super) async fn get_project_detail(
             note: pdoc.data.note.clone(),
             color: pdoc.data.color.clone(),
             disabled_tools: pdoc.data.disabled_tools.clone(),
+            pinned_tools: pdoc.data.pinned_tools.clone(),
             upstreams: redacted_upstreams,
         },
         services: bound_services,
@@ -271,6 +272,9 @@ pub(super) struct UpdateProjectPayload {
     color: Option<Option<String>>,
     #[cfg_attr(test, ts(optional = nullable))]
     disabled_tools: Option<Vec<String>>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pinned_tools: Option<Vec<String>>,
 }
 
 /// Updates or renames an existing project manifest, cascading `newId` into `global.json` `projectScope`.
@@ -317,6 +321,13 @@ pub(super) async fn update_project(
         Some(list) => dedup_trimmed_strings(&list),
         None => existing.data.disabled_tools.clone(),
     };
+    let pinned_tools = match payload.pinned_tools {
+        Some(list) => {
+            let canonical = crate::tool_search::canonicalize_pinned_tools(&list);
+            crate::tool_search::filter_project_pinned_tools(&snap, &id, &canonical)
+        }
+        None => existing.data.pinned_tools.clone(),
+    };
 
     let description = match payload.description {
         Some(next_desc) => next_desc,
@@ -340,6 +351,7 @@ pub(super) async fn update_project(
         note,
         color,
         disabled_tools,
+        pinned_tools,
     };
     validate_project_manifest(&target_id, &manifest)?;
     snap.ensure_writable()?;

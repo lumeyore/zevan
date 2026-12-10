@@ -6,12 +6,8 @@ import { CopyStateIcon } from '@/components/copy-state-icon';
 import { InfoTooltip } from '@/components/info-tooltip';
 import { CopyButton } from '@/components/motion/copy-button';
 import { Tooltip } from '@/components/motion/tooltip';
-import type { EntryTokenItem, OverviewResponse, UpstreamSummary } from '@/lib/api';
 import { EASE_OUT } from '@/lib/ease';
-import { formatTime, formatTokensK, normalizeVisibilityClientId } from '@/lib/format';
 import { useI18n } from '@/lib/i18n';
-import { formatPlural, translate } from '@/lib/locale-store';
-import { resolveUpstreamProjectScope } from '@/lib/project-scope';
 import { appToast, useCopyFeedback } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
@@ -19,62 +15,6 @@ import { cn } from '@/lib/utils';
 export function maskToken(token: string): string {
   if (token.length <= 12) return '••••••••••••';
   return `${token.slice(0, 7)}••••••••••••${token.slice(-4)}`;
-}
-
-/** Compute last active time and visible services summary for a single client token */
-export function resolveTokenActivitySummary(
-  entry: EntryTokenItem,
-  resolvedClientId: string | null,
-  overview: OverviewResponse | null | undefined,
-  upstreams: UpstreamSummary[] | undefined,
-): string | null {
-  const clients = overview?.activeClients ?? [];
-  const lowerName = entry.name.trim().toLowerCase();
-  const matched = clients.find(
-    (c) =>
-      (c.tokenId && c.tokenId === entry.id) ||
-      c.name.trim().toLowerCase() === lowerName ||
-      (resolvedClientId &&
-        c.clientKind &&
-        normalizeVisibilityClientId(c.clientKind) === resolvedClientId),
-  );
-  const enabledList = (upstreams ?? []).filter((u) => u.enabled);
-  const visible = matched?.accessibleServerKeys?.length
-    ? enabledList.filter((u) => {
-        if (matched.accessibleServerKeys.includes(`${u.scope}/${u.name}`)) return true;
-        const ps = resolveUpstreamProjectScope(u);
-        return (
-          ps.mode === 'selected' &&
-          ps.projects.some((pid) => matched.accessibleServerKeys.includes(`${pid}/${u.name}`))
-        );
-      })
-    : enabledList.filter((u) => {
-        if (u.scope !== 'global' || resolveUpstreamProjectScope(u).mode !== 'all') return false;
-        const only = u.agents?.only ?? [];
-        if (only.length === 0) return true;
-        return Boolean(
-          resolvedClientId && only.map(normalizeVisibilityClientId).includes(resolvedClientId),
-        );
-      });
-  const totalTok = visible.reduce((sum, u) => sum + (u.estimatedTokens ?? 0), 0);
-  const parts: string[] = [];
-  if (matched?.online) parts.push(translate('tokens.activity.online'));
-  else if (matched?.lastSeenAt) {
-    parts.push(translate('tokens.activity.lastActive', { time: formatTime(matched.lastSeenAt) }));
-  }
-  if (upstreams && upstreams.length > 0) {
-    parts.push(
-      formatPlural(
-        visible.length,
-        {
-          one: translate('tokens.activity.visibleServicesOne'),
-          other: translate('tokens.activity.visibleServicesOther'),
-        },
-        { tokens: formatTokensK(totalTok) },
-      ),
-    );
-  }
-  return parts.length > 0 ? parts.join(' · ') : null;
 }
 
 /** Render compact inline copy icon button. */

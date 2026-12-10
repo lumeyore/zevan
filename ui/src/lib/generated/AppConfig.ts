@@ -17,11 +17,11 @@ closeToTray: boolean, autoCheckUpdates: boolean,
  */
 freezeSessionTools: boolean, 
 /**
- * Enable gateway on-demand tool discovery across all clients when tool count exceeds threshold.
+ * Enable per-server on-demand tool folding when a service exceeds the per-service threshold.
  */
 onDemandToolDiscovery: boolean, 
 /**
- * Effective tool count threshold above which on-demand discovery activates.
+ * Per-service native tool exposure limit above which tools fold into a service proxy tool.
  */
 onDemandToolThreshold: number, 
 /**
@@ -31,4 +31,8 @@ language: UiLanguage,
 /**
  * Tool metadata override records.
  */
-toolOverrides?: Array<ToolOverrideRecord>, };
+toolOverrides?: Array<ToolOverrideRecord>, 
+/**
+ * Globally pinned tool IDs exposed directly when on-demand loading is enabled.
+ */
+pinnedTools?: Array<string>, };

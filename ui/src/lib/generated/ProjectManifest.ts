@@ -22,4 +22,8 @@ color?: string | null,
 /**
  * Project-level disabled tool list supporting `<upstream>::<tool>` or exposed names.
  */
-disabledTools?: Array<string>, };
+disabledTools?: Array<string>, 
+/**
+ * Project-level pinned tool IDs exposed directly when on-demand loading is enabled.
+ */
+pinnedTools?: Array<string>, };

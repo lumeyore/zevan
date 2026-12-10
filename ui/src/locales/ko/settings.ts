@@ -121,11 +121,9 @@ export const koSettings: SettingsMessages = {
     '켜면 진행 중인 대화의 도구 목록을 자동 갱신하지 않아 캐시 무효화를 줄입니다. 변경은 새 대화나 오른쪽 동기화 버튼으로 반영합니다.',
   'settings.runtime.syncing': '동기화 중…',
   'settings.runtime.syncCount': '동기화 ({count})',
-  'settings.runtime.synced': '동기화됨',
 
   'settings.loadFailed': '설정을 불러오지 못했습니다',
   'settings.desktop.title': '데스크톱 및 시작',
-  'settings.desktop.instantHint': '즉시 적용',
   'settings.desktop.closeToTrayTitle': '창을 닫을 때 시스템 트레이로 최소화',
   'settings.desktop.closeToTrayDesc': '백그라운드에서 게이트웨이를 유지하며 트레이에서 종료 가능',
   'settings.desktop.closeToTrayEnabledToast': '창 닫기 시 트레이 최소화를 켰습니다',
@@ -135,16 +133,12 @@ export const koSettings: SettingsMessages = {
   'settings.desktop.closeToTrayDisabledDesc': '창 닫기 버튼을 누르면 Zevan이 바로 종료됩니다',
   'settings.desktop.closeToTrayFailed': '트레이 최소화 설정 변경에 실패했습니다',
   'settings.desktop.autostartTitle': '로그인 시 자동 시작 (트레이 상주)',
-  'settings.desktop.autostartDesc': '시스템 로그인 후 백그라운드에서 조용히 실행',
-  'settings.desktop.autostartDescWithReason':
-    '시스템 로그인 후 백그라운드에서 조용히 실행 ({reason})',
   'settings.desktop.autostartEnabledToast': '자동 시작을 켰습니다',
   'settings.desktop.autostartDisabledToast': '자동 시작을 껐습니다',
   'settings.desktop.autostartEnabledDesc': '다음 로그인부터 시스템 트레이로 자동 시작됩니다',
   'settings.desktop.autostartFailed': '자동 시작 설정에 실패했습니다',
 
   'settings.backup.title': '설정 백업 및 마이그레이션',
-  'settings.backup.badge': '안전 이전',
   'settings.backup.exportTitle': '서비스 및 프로젝트 설정 내보내기 (토큰 제외)',
   'settings.backup.redactLabel': '민감 필드 마스킹 (환경 변수, 헤더, URL 인증 정보)',
   'settings.backup.exporting': '내보내는 중…',
@@ -154,7 +148,7 @@ export const koSettings: SettingsMessages = {
   'settings.backup.exportDescPlain':
     '{file} (평문 자격 증명이 포함되어 있으므로 안전하게 보관하세요)',
   'settings.backup.exportFailed': '설정 내보내기에 실패했습니다',
-  'settings.backup.importTitle': '설정 가져오기',
+  'settings.backup.importTitle': '백업 가져오기',
   'settings.backup.importDesc': '기존 항목을 지우지 않고 서비스와 프로젝트를 가져옵니다',
   'settings.backup.selectFileAria': '설정 백업 JSON 파일 선택',
   'settings.backup.previewing': '검사 중…',
@@ -219,7 +213,6 @@ export const koSettings: SettingsMessages = {
   'settings.about.installFailedTitle': '업데이트 설치 실패',
   'settings.about.openLinkFailedTitle': '외부 링크 열기 실패',
   'settings.about.autoCheckTitle': '시작 시 자동으로 업데이트 확인',
-  'settings.about.autoCheckDesc': '앱 실행 시 백그라운드에서 새 버전을 확인합니다',
   'settings.about.autoCheckEnabledToast': '시작 시 자동 업데이트 확인을 켰습니다',
   'settings.about.autoCheckDisabledToast': '시작 시 자동 업데이트 확인을 껐습니다',
   'settings.about.autoCheckFailed': '자동 업데이트 확인 설정 저장에 실패했습니다',
@@ -244,8 +237,8 @@ export const koSettings: SettingsMessages = {
   'settings.save.savedBtn': '저장됨',
   'settings.save.saveErrorBtn': '저장 실패',
 
-  'settings.basic.onDemandToolDiscovery': '온디맨드 도구 탐색',
-  'settings.basic.onDemandToolDiscoveryTooltipAria': '온디맨드 도구 탐색 안내',
+  'settings.basic.onDemandToolDiscovery': '도구 온디맨드 로딩',
+  'settings.basic.onDemandToolDiscoveryTooltipAria': '도구 온디맨드 로딩 안내',
   'settings.basic.onDemandToolDiscoveryTooltip':
-    '켜면 표시 가능한 도구가 10개를 초과할 때 zevan__find_tools와 zevan__call_tool로 자동 축약되어 온디맨드로 탐색합니다. 모든 도구를 직접 노출하려면 게이트웨이 URL 뒤에 ?tools=all을 추가하세요.',
+    '켜면 도구가 8개를 넘는 서비스는 하나의 항목으로 접히고 매개변수 스키마를 필요할 때 불러오며, 고정된 도구와 8개 이하인 서비스는 바로 사용할 수 있습니다. Claude Code, Codex, Antigravity, Cursor, Qoder, pi, OpenCode, Kiro CLI, Kimi, ZCode는 자체 도구 검색을 지원해 이 스위치와 관계없이 항상 모든 도구를 받습니다. 강제로 접으려면 주소 뒤에 ?tools=on-demand를 붙이세요.',
 };

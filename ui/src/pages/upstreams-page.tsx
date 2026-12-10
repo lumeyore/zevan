@@ -1,5 +1,5 @@
 import { Plus } from '@phosphor-icons/react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type MutableRefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import type { ButtonState } from '@/components/motion/button/stateful';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/motion/tabs';
@@ -22,6 +22,14 @@ import {
   UpstreamToolsPanel,
 } from '@/components/upstream-tools-panel';
 import {
+  type LatestUpstreamMeta,
+  resolveLiveServiceTokens,
+  type UpstreamDetailCache,
+  type UpstreamsListCache,
+  useUpstreamToolAutosave,
+  writeUpstreamDetailCache,
+} from '@/components/use-upstream-tool-autosave';
+import {
   cleanOrphanedOverrides,
   fetchUpstreamDetail,
   listProjects,
@@ -43,7 +51,6 @@ import {
   type UpstreamToolItem,
   updateUpstream,
 } from '@/lib/api';
-import { isFreezeSessionToolsEnabled } from '@/lib/cache-protection';
 import {
   formatConnectionError,
   formatDuration,
@@ -55,7 +62,7 @@ import { translate } from '@/lib/locale-store';
 import { readPageCache, writePageCache } from '@/lib/page-cache';
 import { useTheme } from '@/lib/theme';
 import { appToast, notifyRecheckOfflineResult, useCopyFeedback } from '@/lib/toast';
-import { areToolMapsEqual, buildCheckedMapFromDetail, buildToolFilterRules } from '@/lib/tool-trim';
+import { buildCheckedMapFromDetail } from '@/lib/tool-trim';
 import {
   aggregateRecheckOfflineResults,
   filterUpstreamsList,
@@ -70,13 +77,12 @@ import {
   type UpstreamScopeGroupMeta,
   type UpstreamSidebarTab,
 } from '@/lib/upstream-groups';
-import { resolveRuntimeStatusLabel, summarizeUpstreamHealthCounts } from '@/lib/upstream-health';
+import { resolveRuntimeStatusLabel } from '@/lib/upstream-health';
 import { cn } from '@/lib/utils';
-
-const TOOL_SAVE_DEBOUNCE_MS = 300;
 
 export {
   groupUpstreamsByScope,
+  resolveLiveServiceTokens,
   resolveRuntimeStatusLabel,
   resolveToolAnnotationBadges,
   type ToolAnnotationBadge,
@@ -84,47 +90,17 @@ export {
   type UpstreamScopeGroupMeta,
 };
 
-interface PendingToolSave {
-  key: string;
-  scope: string;
-  name: string;
-  revision: string;
-  baseDefinition: UpstreamDef;
-  allToolNames: string[];
-  toolMetricsByName: Record<string, { estimatedTokens: number; projectDisabled: boolean }>;
-  serverCheckedMap: Record<string, boolean>;
-  targetCheckedMap: Record<string, boolean>;
+function findUpstream(list: UpstreamSummary[], scope: string, name: string) {
+  return (
+    list.find((u) => u.scope === scope && u.name === name) ?? list.find((u) => u.name === name)
+  );
 }
 
-interface LatestUpstreamMeta {
-  revision: string;
-  definition: UpstreamDef;
-  serverCheckedMap: Record<string, boolean>;
-}
-
-interface UpstreamDetailCache {
-  detail: UpstreamDetail;
-  overrides: ServiceOverridesListResponse | null;
-}
-
-interface UpstreamsListCache {
-  items: UpstreamSummary[];
-  projects: Array<Pick<ProjectSummary, 'id' | 'name' | 'color'>>;
-}
-
-function writeUpstreamDetailCache(
-  key: string,
-  detail: UpstreamDetail,
-  overrides?: ServiceOverridesListResponse | null,
-): void {
-  const nextOverrides =
-    overrides !== undefined
-      ? overrides
-      : (readPageCache<UpstreamDetailCache>(`upstreams:detail:${key}`)?.overrides ?? null);
-  writePageCache<UpstreamDetailCache>(`upstreams:detail:${key}`, {
-    detail,
-    overrides: nextOverrides,
-  });
+function omitKey<T>(prev: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in prev)) return prev;
+  const next = { ...prev };
+  delete next[key];
+  return next;
 }
 
 interface UpstreamsPageProps {
@@ -162,35 +138,32 @@ export function UpstreamsPage({
     ? readPageCache<UpstreamDetailCache>(`upstreams:detail:${initialKey}`)
     : undefined;
 
-  const [items, setItems] = useState<UpstreamSummary[]>(() => initialItems);
+  const [items, setItems] = useState<UpstreamSummary[]>(initialItems);
   const [listLoaded, setListLoaded] = useState(
-    () => sharedUpstreams !== undefined || cachedList !== undefined,
+    sharedUpstreams !== undefined || cachedList !== undefined,
   );
   const [confirmDisableRunning, setConfirmDisableRunning] = useState(false);
   const [projectItems, setProjectItems] = useState<
     Array<Pick<ProjectSummary, 'id' | 'name' | 'color'>>
-  >(() => sharedProjects ?? cachedList?.projects ?? []);
+  >(sharedProjects ?? cachedList?.projects ?? []);
   const [scopeTab, setScopeTab] = useState<UpstreamSidebarTab>('all');
   const [selectedProjectChips, setSelectedProjectChips] = useState<string[]>([]);
   const [managedFilter, setManagedFilter] = useState<'all' | 'managed' | 'unmanaged'>('all');
   const [query, setQuery] = useState('');
 
-  const [selectedKey, setSelectedKey] = useState<string | null>(() => initialKey);
+  const [selectedKey, setSelectedKey] = useState<string | null>(initialKey);
   const [selectedRowKey, setSelectedRowKey] = useState<string | null>(null);
   const [selectedDetail, setSelectedDetail] = useState<UpstreamDetail | null>(
-    () => initialDetailEntry?.detail ?? null,
+    initialDetailEntry?.detail ?? null,
   );
   const [detailTab, setDetailTab] = useState<'tools' | 'instances' | 'logs'>('tools');
 
-  const [checkedTools, setCheckedTools] = useState<Record<string, boolean>>(() =>
-    initialDetailEntry ? buildCheckedMapFromDetail(initialDetailEntry.detail) : {},
-  );
   const [toolSearch, setToolSearch] = useState('');
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [playgroundTool, setPlaygroundTool] = useState<UpstreamToolItem | null>(null);
   const [overrideTool, setOverrideTool] = useState<UpstreamToolItem | null>(null);
   const [serviceOverrides, setServiceOverrides] = useState<ServiceOverridesListResponse | null>(
-    () => initialDetailEntry?.overrides ?? null,
+    initialDetailEntry?.overrides ?? null,
   );
   const [confirmCleanOrphanedOpen, setConfirmCleanOrphanedOpen] = useState(false);
   const [cleaningOrphaned, setCleaningOrphaned] = useState(false);
@@ -198,8 +171,6 @@ export function UpstreamsPage({
     Record<string, 'start' | 'sleep' | 'restart'>
   >({});
   const [stoppingInstanceKeys, setStoppingInstanceKeys] = useState<Record<string, boolean>>({});
-  const [toolSyncState, setToolSyncState] = useState<'idle' | 'saving' | 'saved'>('idle');
-  const [hasPendingToolSave, setHasPendingToolSave] = useState(false);
 
   const [testBtnState, setTestBtnState] = useState<ButtonState>('idle');
   const [recheckingOffline, setRecheckingOffline] = useState(false);
@@ -217,7 +188,6 @@ export function UpstreamsPage({
     reset: resetEndpointCopied,
   } = useCopyFeedback();
 
-  // Auto-save controller for tool toggles: binds snapshots and flushes serially
   const mountedRef = useRef(true);
   const selectedKeyRef = useRef<string | null>(initialKey);
   const recheckingOfflineRef = useRef(false);
@@ -231,14 +201,10 @@ export function UpstreamsPage({
   const testSeqRef = useRef(0);
   const editFetchSeqRef = useRef(0);
   const testBtnTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const pendingToolSaveRef = useRef<PendingToolSave | null>(null);
-  const toolDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const toolSaveChainRef = useRef<Promise<void>>(Promise.resolve());
-  const inFlightToolKeyRef = useRef<string | null>(null);
   const latestMetaByKeyRef = useRef<Map<string, LatestUpstreamMeta>>(new Map());
-  const toolSavedBannerTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const autoProbeTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const skipAutoReloadRef = useRef(0);
+  const reloadDetailRef = useRef<(scope: string, name: string) => Promise<void>>(async () => {});
   const sharedUpstreamsRef = useRef(sharedUpstreams);
   sharedUpstreamsRef.current = sharedUpstreams;
   const sharedProjectsRef = useRef(sharedProjects);
@@ -247,16 +213,26 @@ export function UpstreamsPage({
   onChangedRef.current = onChanged;
   const onClearFocusRef = useRef(onClearFocus);
   onClearFocusRef.current = onClearFocus;
+
+  const projects = useMemo(() => projectItems.map((p) => p.id), [projectItems]);
+  const projectMetaMap = useMemo(
+    () => new Map<string, UpstreamScopeGroupMeta>(projectItems.map((p) => [p.id, p])),
+    [projectItems],
+  );
   const sidebarFiltersRef = useRef({
     scopeTab,
     selectedProjectChips,
     managedFilter,
     query,
-    projectMetaMap: new Map<string, UpstreamScopeGroupMeta>() as ReadonlyMap<
-      string,
-      UpstreamScopeGroupMeta
-    >,
+    projectMetaMap: projectMetaMap as ReadonlyMap<string, UpstreamScopeGroupMeta>,
   });
+  sidebarFiltersRef.current = {
+    scopeTab,
+    selectedProjectChips,
+    managedFilter,
+    query,
+    projectMetaMap,
+  };
 
   const clearAutoProbeTimers = useCallback(() => {
     for (const timer of autoProbeTimersRef.current) {
@@ -271,9 +247,15 @@ export function UpstreamsPage({
     setSelectedKey(nextKey);
   }, []);
 
+  const resetScopeFilter = useCallback(() => {
+    setScopeTab('all');
+    setSelectedProjectChips([]);
+  }, []);
+
+  const activeDetailKey = selectedDetail ? `${selectedDetail.scope}/${selectedDetail.name}` : '';
+
   useEffect(() => {
-    void selectedDetail?.scope;
-    void selectedDetail?.name;
+    void activeDetailKey;
     resetEndpointCopied();
     setEndpointRevealed(false);
     setTestOutcome(null);
@@ -281,29 +263,26 @@ export function UpstreamsPage({
     setPlaygroundTool(null);
     setOverrideTool(null);
     setConfirmCleanOrphanedOpen(false);
-  }, [selectedDetail?.scope, selectedDetail?.name, resetEndpointCopied]);
+  }, [activeDetailKey, resetEndpointCopied]);
 
-  const handleCopyEndpoint = async (endpoint: string, revealed: boolean) => {
-    await copyEndpoint(
+  const handleCopyEndpoint = (endpoint: string, revealed: boolean) =>
+    copyEndpoint(
       endpoint,
-      revealed ? t('upstreams.page.copiedPlainEndpoint') : t('upstreams.page.copiedMaskedEndpoint'),
+      t(revealed ? 'upstreams.page.copiedPlainEndpoint' : 'upstreams.page.copiedMaskedEndpoint'),
     );
-  };
 
   const [sheetOpen, setSheetOpen] = useState(false);
   const [editingDetail, setEditingDetail] = useState<UpstreamDetail | null>(null);
 
   const loadList = useCallback(async (forceFetchAll = false): Promise<UpstreamSummary[] | null> => {
     const seq = ++listSeqRef.current;
-    const reuseUpstreams = !forceFetchAll && sharedUpstreamsRef.current !== undefined;
-    const reuseProjects = !forceFetchAll && sharedProjectsRef.current !== undefined;
     try {
       const [upRes, projRes] = await Promise.all([
-        reuseUpstreams
-          ? Promise.resolve({ items: sharedUpstreamsRef.current ?? [] })
+        !forceFetchAll && sharedUpstreamsRef.current !== undefined
+          ? { items: sharedUpstreamsRef.current }
           : listUpstreams(),
-        reuseProjects
-          ? Promise.resolve({ items: sharedProjectsRef.current ?? [] })
+        !forceFetchAll && sharedProjectsRef.current !== undefined
+          ? { items: sharedProjectsRef.current }
           : listProjects(),
       ]);
       if (!mountedRef.current || seq !== listSeqRef.current) return null;
@@ -323,42 +302,67 @@ export function UpstreamsPage({
     }
   }, []);
 
-  const loadDetail = useCallback(async (scope: string, name: string) => {
-    const key = `${scope}/${name}`;
-    if (selectedKeyRef.current !== key) return;
-    const seq = ++detailSeqRef.current;
-    try {
-      const [detail, overridesRes] = await Promise.all([
-        fetchUpstreamDetail(scope, name),
-        listServiceOverrides(scope, name).catch(() => null),
-      ]);
-      if (!mountedRef.current || seq !== detailSeqRef.current || selectedKeyRef.current !== key) {
-        return;
+  const autosaveRefs = useMemo(
+    () => ({
+      mounted: mountedRef,
+      selectedKey: selectedKeyRef,
+      latestMeta: latestMetaByKeyRef,
+      detailSeq: detailSeqRef,
+      skipReload: skipAutoReloadRef,
+      onChanged: onChangedRef,
+      reloadDetail: reloadDetailRef,
+    }),
+    [],
+  );
+
+  const toolSave = useUpstreamToolAutosave(
+    initialDetailEntry?.detail ?? null,
+    selectedDetail,
+    autosaveRefs,
+    loadList,
+    setItems,
+    setSelectedDetail,
+  );
+
+  const loadDetail = useCallback(
+    async (scope: string, name: string) => {
+      const key = `${scope}/${name}`;
+      if (selectedKeyRef.current !== key) return;
+      const seq = ++detailSeqRef.current;
+      try {
+        const [detail, overridesRes] = await Promise.all([
+          fetchUpstreamDetail(scope, name),
+          listServiceOverrides(scope, name).catch(() => null),
+        ]);
+        if (!mountedRef.current || seq !== detailSeqRef.current || selectedKeyRef.current !== key) {
+          return;
+        }
+        const serverMap = buildCheckedMapFromDetail(detail);
+        latestMetaByKeyRef.current.set(key, {
+          revision: detail.revision,
+          definition: detail.definition,
+          serverCheckedMap: serverMap,
+        });
+        writeUpstreamDetailCache(key, detail, overridesRes);
+        setSelectedDetail(detail);
+        setServiceOverrides(overridesRes);
+        // Preserve latest optimistic toggle state while upstream still has unflushed changes
+        if (!toolSave.hasLocalEdits(key)) {
+          toolSave.setCheckedTools(serverMap);
+        }
+      } catch (err: unknown) {
+        if (mountedRef.current && seq === detailSeqRef.current && selectedKeyRef.current === key) {
+          appToast.error(translate('upstreams.page.loadDetailFailed'), getErrorMessage(err));
+        }
       }
-      const serverMap = buildCheckedMapFromDetail(detail);
-      latestMetaByKeyRef.current.set(key, {
-        revision: detail.revision,
-        definition: detail.definition,
-        serverCheckedMap: serverMap,
-      });
-      writeUpstreamDetailCache(key, detail, overridesRes);
-      setSelectedDetail(detail);
-      setServiceOverrides(overridesRes);
-      // Preserve latest optimistic toggle state while upstream still has unflushed changes
-      const hasLocalEdits =
-        pendingToolSaveRef.current?.key === key || inFlightToolKeyRef.current === key;
-      if (!hasLocalEdits) {
-        setCheckedTools(serverMap);
-      }
-    } catch (err: unknown) {
-      if (mountedRef.current && seq === detailSeqRef.current && selectedKeyRef.current === key) {
-        appToast.error(translate('upstreams.page.loadDetailFailed'), getErrorMessage(err));
-      }
-    }
-  }, []);
+    },
+    [toolSave.hasLocalEdits, toolSave.setCheckedTools],
+  );
+  reloadDetailRef.current = loadDetail;
 
   const refreshAfterMutation = useCallback(
     async (scope?: string, name?: string) => {
+      skipAutoReloadRef.current = 0;
       if (onChangedRef.current) {
         onChangedRef.current();
         return;
@@ -371,182 +375,29 @@ export function UpstreamsPage({
     [loadDetail, loadList],
   );
 
-  /**
-   * Flush pending tool enablement changes to disk immediately
-   * - Writes back to the original upstream using snapshot-bound `scope`, `name`, and `revision`
-   * - Serializes via Promise chain and coalesces queued edits for the same upstream
-   */
-  const flushPendingToolSave = useCallback((): Promise<void> => {
-    clearTimeout(toolDebounceTimerRef.current);
-    toolDebounceTimerRef.current = undefined;
-
-    const job = pendingToolSaveRef.current;
-    if (!job) {
-      if (mountedRef.current) setHasPendingToolSave(false);
-      return toolSaveChainRef.current;
-    }
-    pendingToolSaveRef.current = null;
-    if (mountedRef.current) setHasPendingToolSave(false);
-
-    const run = async () => {
-      let targetMap = job.targetCheckedMap;
-      // Merge additional pending edits queued for the same upstream while flushing
-      if (pendingToolSaveRef.current?.key === job.key) {
-        clearTimeout(toolDebounceTimerRef.current);
-        toolDebounceTimerRef.current = undefined;
-        targetMap = pendingToolSaveRef.current.targetCheckedMap;
-        pendingToolSaveRef.current = null;
-        if (mountedRef.current) setHasPendingToolSave(false);
-      }
-
-      const latestMeta = latestMetaByKeyRef.current.get(job.key);
-      const effectiveRevision = latestMeta?.revision ?? job.revision;
-      const effectiveDef = latestMeta?.definition ?? job.baseDefinition;
-      const effectiveServerMap = latestMeta?.serverCheckedMap ?? job.serverCheckedMap;
-
-      if (areToolMapsEqual(job.allToolNames, effectiveServerMap, targetMap)) {
-        return;
-      }
-
-      const nextTools = buildToolFilterRules(
-        job.allToolNames,
-        targetMap,
-        effectiveDef.tools?.deny || [],
-      );
-      const nextDefinition: UpstreamDef = {
-        ...effectiveDef,
-        tools: nextTools,
-      };
-      const effectiveEnabledNames = job.allToolNames.filter(
-        (n) => Boolean(targetMap[n]) && !job.toolMetricsByName[n]?.projectDisabled,
-      );
-      const enabledCount = effectiveEnabledNames.length;
-      const nextEstimatedTokens = effectiveEnabledNames.reduce(
-        (sum, n) => sum + (job.toolMetricsByName[n]?.estimatedTokens ?? 0),
-        0,
-      );
-
-      inFlightToolKeyRef.current = job.key;
-      if (mountedRef.current && selectedKeyRef.current === job.key) {
-        clearTimeout(toolSavedBannerTimerRef.current);
-        setToolSyncState('saving');
-      }
-
-      try {
-        const res = await updateUpstream(job.scope, job.name, {
-          revision: effectiveRevision,
-          definition: nextDefinition,
-        });
-        const nextRevision = res?.revision || effectiveRevision;
-        latestMetaByKeyRef.current.set(job.key, {
-          revision: nextRevision,
-          definition: nextDefinition,
-          serverCheckedMap: targetMap,
-        });
-
-        if (mountedRef.current) {
-          setItems((prev) =>
-            prev.map((item) =>
-              `${item.scope}/${item.name}` === job.key
-                ? {
-                    ...item,
-                    exposedTools: enabledCount,
-                    estimatedTokens: nextEstimatedTokens,
-                    definition: { ...item.definition, tools: nextTools },
-                  }
-                : item,
-            ),
-          );
-          setSelectedDetail((prev) => {
-            if (!prev || `${prev.scope}/${prev.name}` !== job.key) return prev;
-            const nextDetail: UpstreamDetail = {
-              ...prev,
-              revision: nextRevision,
-              estimatedTokens: nextEstimatedTokens,
-              definition: nextDefinition,
-              redactedDefinition: { ...prev.redactedDefinition, tools: nextTools },
-              tools: prev.tools.map((t) => ({
-                ...t,
-                allowed: Boolean(targetMap[t.originalName]),
-              })),
-            };
-            writeUpstreamDetailCache(job.key, nextDetail);
-            return nextDetail;
-          });
-          if (selectedKeyRef.current === job.key) {
-            if (pendingToolSaveRef.current?.key === job.key) {
-              setToolSyncState('saving');
-            } else {
-              setToolSyncState('saved');
-              if (isFreezeSessionToolsEnabled()) {
-                appToast.toolMutationSuccess(translate('upstreams.page.toolsSavedToast'));
-              }
-              clearTimeout(toolSavedBannerTimerRef.current);
-              toolSavedBannerTimerRef.current = setTimeout(() => {
-                if (mountedRef.current) setToolSyncState('idle');
-              }, 1600);
-            }
-          }
-          // Refresh overview and sidebar stats without reloading this page
-          skipAutoReloadRef.current += 1;
-          onChangedRef.current?.();
-        }
-      } catch (err: unknown) {
-        appToast.error(translate('upstreams.page.toolsSaveFailed'), getErrorMessage(err));
-        if (mountedRef.current && selectedKeyRef.current === job.key) {
-          // Roll back local toggles and resync with server when no newer pending edits exist
-          if (pendingToolSaveRef.current?.key !== job.key) {
-            setCheckedTools(effectiveServerMap);
-            setToolSyncState('idle');
-            void loadDetail(job.scope, job.name);
-          }
-        }
-      } finally {
-        if (inFlightToolKeyRef.current === job.key) {
-          inFlightToolKeyRef.current = null;
-        }
-        if (mountedRef.current) {
-          setHasPendingToolSave(Boolean(pendingToolSaveRef.current));
-        }
-      }
-    };
-
-    toolSaveChainRef.current = toolSaveChainRef.current.then(run, run);
-    return toolSaveChainRef.current;
-  }, [loadDetail]);
-
   // Flush pending tool enablement edits before unmounting
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      clearTimeout(toolSavedBannerTimerRef.current);
       clearTimeout(testBtnTimerRef.current);
       clearAutoProbeTimers();
-      void flushPendingToolSave();
+      toolSave.cleanup();
     };
-  }, [flushPendingToolSave, clearAutoProbeTimers]);
+  }, [toolSave.cleanup, clearAutoProbeTimers]);
 
   const scheduleAutoProbeSync = useCallback(
     (scope: string, name: string) => {
       clearAutoProbeTimers();
-      const targetKey = `${scope}/${name}`;
       for (const delayMs of [900, 2600]) {
         const timer = setTimeout(() => {
           if (!mountedRef.current) return;
-          if (onChangedRef.current) {
-            onChangedRef.current();
-          } else {
-            void loadList(true);
-            if (selectedKeyRef.current === targetKey) {
-              void loadDetail(scope, name);
-            }
-          }
+          void refreshAfterMutation(scope, name);
         }, delayMs);
         autoProbeTimersRef.current.push(timer);
       }
     },
-    [clearAutoProbeTimers, loadDetail, loadList],
+    [clearAutoProbeTimers, refreshAfterMutation],
   );
 
   useEffect(() => {
@@ -558,31 +409,26 @@ export function UpstreamsPage({
     void loadList().then((list) => {
       if (!list) return;
       if (focusUpstream) {
-        void flushPendingToolSave();
-        const matched =
-          list.find((u) => u.scope === focusUpstream.scope && u.name === focusUpstream.name) ??
-          list.find((u) => u.name === focusUpstream.name);
+        void toolSave.flush();
+        const matched = findUpstream(list, focusUpstream.scope, focusUpstream.name);
         const targetScope = matched?.scope ?? 'global';
         const targetName = matched?.name ?? focusUpstream.name;
         const k = `${targetScope}/${targetName}`;
         if (matched) {
           const reset = resolveBlockingSidebarFilters(matched, sidebarFiltersRef.current);
-          if (reset.resetScope) {
-            setScopeTab('all');
-            setSelectedProjectChips([]);
-          }
+          if (reset.resetScope) resetScopeFilter();
           if (reset.resetManaged) setManagedFilter('all');
           if (reset.resetQuery) setQuery('');
         }
         setSelectedRowKey(null);
         selectKey(k);
-        setToolSyncState('idle');
+        toolSave.resetSync();
         void loadDetail(targetScope, targetName);
         onClearFocusRef.current?.();
         return;
       }
       if (list.length === 0) {
-        void flushPendingToolSave();
+        void toolSave.flush();
         selectKey(null);
         setSelectedDetail(null);
         return;
@@ -592,29 +438,22 @@ export function UpstreamsPage({
       const target = existing || list[0];
       const nextKey = `${target.scope}/${target.name}`;
       if (nextKey !== curSelected) {
-        void flushPendingToolSave();
-        setToolSyncState('idle');
+        void toolSave.flush();
+        toolSave.resetSync();
       }
       selectKey(nextKey);
       void loadDetail(target.scope, target.name);
     });
-  }, [refreshTrigger, focusUpstream, flushPendingToolSave, loadDetail, loadList, selectKey]);
-
-  const projects = useMemo(() => projectItems.map((p) => p.id), [projectItems]);
-  const projectMetaMap = useMemo(() => {
-    const map = new Map<string, UpstreamScopeGroupMeta>();
-    for (const p of projectItems) {
-      map.set(p.id, { name: p.name, color: p.color });
-    }
-    return map;
-  }, [projectItems]);
-  sidebarFiltersRef.current = {
-    scopeTab,
-    selectedProjectChips,
-    managedFilter,
-    query,
-    projectMetaMap,
-  };
+  }, [
+    refreshTrigger,
+    focusUpstream,
+    toolSave.flush,
+    loadDetail,
+    loadList,
+    resetScopeFilter,
+    toolSave.resetSync,
+    selectKey,
+  ]);
 
   // Drop deleted project IDs from selected chip filters while keeping the unbound sentinel chip
   useEffect(() => {
@@ -672,17 +511,18 @@ export function UpstreamsPage({
       return;
     }
     if (selectedKeyRef.current !== activeKey) {
-      void flushPendingToolSave();
+      void toolSave.flush();
       selectKey(activeKey);
-      setToolSyncState('idle');
+      toolSave.resetSync();
       void loadDetail(activeSummaryScope, activeSummaryName);
     }
   }, [
     activeSummaryScope,
     activeSummaryName,
     selectedDetail,
-    flushPendingToolSave,
+    toolSave.flush,
     loadDetail,
+    toolSave.resetSync,
     selectKey,
   ]);
 
@@ -690,49 +530,52 @@ export function UpstreamsPage({
     () => summarizeScopedOfflineUpstreams(items, scopeTab, selectedProjectChips),
     [items, scopeTab, selectedProjectChips],
   );
-  const healthSummary = useMemo(() => summarizeUpstreamHealthCounts(items), [items]);
+
+  const runGuarded = async <R,>(
+    busyRef: MutableRefObject<boolean>,
+    errKey: Parameters<typeof t>[0],
+    task: () => Promise<R>,
+    setBusy?: (v: boolean) => void,
+    rethrow = false,
+  ): Promise<R | undefined> => {
+    if (busyRef.current) return undefined;
+    busyRef.current = true;
+    setBusy?.(true);
+    try {
+      return await task();
+    } catch (err: unknown) {
+      if (mountedRef.current) appToast.error(t(errKey), getErrorMessage(err));
+      if (rethrow) throw err;
+      return undefined;
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy?.(false);
+    }
+  };
 
   const handleRecheckOffline = async () => {
-    const targetScopes = offlineScopeSummary.recheckScopes;
-    const dedupedTargets = offlineScopeSummary.dedupedTargets;
-    if (
-      recheckingOfflineRef.current ||
-      recheckingOffline ||
-      (targetScopes.length === 0 && !dedupedTargets?.length)
-    ) {
-      return;
-    }
-    recheckingOfflineRef.current = true;
-    setRecheckingOffline(true);
-    try {
-      await flushPendingToolSave();
-      if (!mountedRef.current) return;
-      const results = dedupedTargets?.length
-        ? await Promise.all(
-            dedupedTargets.map(async (target) => {
-              const res = await testUpstreamConnection({
-                scope: target.scope,
-                name: target.name,
-              });
-              return {
-                checked: 1,
-                recovered: res.ok ? 1 : 0,
-                stillFailed: res.ok ? 0 : 1,
-              };
-            }),
-          )
-        : await Promise.all(targetScopes.map((sc) => recheckOfflineUpstreams(sc)));
-      if (!mountedRef.current) return;
-      await refreshAfterMutation(selectedDetail?.scope, selectedDetail?.name);
-      notifyRecheckOfflineResult(aggregateRecheckOfflineResults(results));
-    } catch (err: unknown) {
-      if (mountedRef.current) {
-        appToast.error(t('upstreams.page.recheckOfflineFailed'), getErrorMessage(err));
-      }
-    } finally {
-      recheckingOfflineRef.current = false;
-      if (mountedRef.current) setRecheckingOffline(false);
-    }
+    const { recheckScopes, dedupedTargets } = offlineScopeSummary;
+    if (recheckingOffline || (!recheckScopes.length && !dedupedTargets?.length)) return;
+    await runGuarded(
+      recheckingOfflineRef,
+      'upstreams.page.recheckOfflineFailed',
+      async () => {
+        await toolSave.flush();
+        if (!mountedRef.current) return;
+        const results = dedupedTargets?.length
+          ? await Promise.all(
+              dedupedTargets.map(async ({ scope, name }) => {
+                const res = await testUpstreamConnection({ scope, name });
+                return { checked: 1, recovered: res.ok ? 1 : 0, stillFailed: res.ok ? 0 : 1 };
+              }),
+            )
+          : await Promise.all(recheckScopes.map((sc) => recheckOfflineUpstreams(sc)));
+        if (!mountedRef.current) return;
+        await refreshAfterMutation(selectedDetail?.scope, selectedDetail?.name);
+        notifyRecheckOfflineResult(aggregateRecheckOfflineResults(results));
+      },
+      setRecheckingOffline,
+    );
   };
 
   const handleSelectItem = (u: UpstreamSummary, groupKey: string) => {
@@ -740,17 +583,16 @@ export function UpstreamsPage({
     setSelectedRowKey(`${groupKey}/${u.name}`);
     if (k !== selectedKey) {
       // Flush pending tool enablement edits for the previous upstream before switching
-      void flushPendingToolSave();
-      clearTimeout(toolSavedBannerTimerRef.current);
-      setToolSyncState('idle');
+      void toolSave.flush();
+      toolSave.resetSync();
     }
     selectKey(k);
     setToolSearch('');
     const cached = readPageCache<UpstreamDetailCache>(`upstreams:detail:${k}`);
-    if (cached && pendingToolSaveRef.current?.key !== k && inFlightToolKeyRef.current !== k) {
+    if (cached && !toolSave.hasLocalEdits(k)) {
       setSelectedDetail(cached.detail);
       setServiceOverrides(cached.overrides);
-      setCheckedTools(buildCheckedMapFromDetail(cached.detail));
+      toolSave.setCheckedTools(buildCheckedMapFromDetail(cached.detail));
     }
     void loadDetail(u.scope, u.name);
   };
@@ -758,7 +600,7 @@ export function UpstreamsPage({
   const handleOpenEditFromContextMenu = async (scope: string, name: string) => {
     const seq = ++editFetchSeqRef.current;
     try {
-      await flushPendingToolSave();
+      await toolSave.flush();
       const d = await fetchUpstreamDetail(scope, name);
       if (!mountedRef.current || seq !== editFetchSeqRef.current) return;
       setEditingDetail(d);
@@ -771,7 +613,7 @@ export function UpstreamsPage({
   };
 
   const handleTest = async (scope: string, name: string) => {
-    await flushPendingToolSave();
+    await toolSave.flush();
     const targetKey = `${scope}/${name}`;
     const isTargetSelected = selectedKeyRef.current === targetKey;
     const seq = isTargetSelected ? ++testSeqRef.current : testSeqRef.current;
@@ -781,15 +623,16 @@ export function UpstreamsPage({
       setTestBtnState('loading');
       setTestOutcome(null);
     }
+    const isActiveTest = () => selectedKeyRef.current === targetKey && seq === testSeqRef.current;
     try {
       const res = await testUpstreamConnection({ scope, name });
       if (!mountedRef.current) return;
-      const stillSelected = selectedKeyRef.current === targetKey && seq === testSeqRef.current;
+      const stillSelected = isActiveTest();
       if (stillSelected) {
         setTestOutcome({ key: targetKey, result: res });
+        setTestBtnState(res.ok ? 'success' : 'error');
       }
       if (res.ok) {
-        if (stillSelected) setTestBtnState('success');
         appToast.success(
           t('upstreams.page.testPassedTitle', {
             name,
@@ -805,7 +648,6 @@ export function UpstreamsPage({
           ),
         );
       } else {
-        if (stillSelected) setTestBtnState('error');
         appToast.error(
           t('upstreams.page.testFailedTitle', { name }),
           formatConnectionError(res.error).summary,
@@ -814,9 +656,7 @@ export function UpstreamsPage({
       await refreshAfterMutation(scope, name);
     } catch (err: unknown) {
       if (!mountedRef.current) return;
-      if (selectedKeyRef.current === targetKey && seq === testSeqRef.current) {
-        setTestBtnState('error');
-      }
+      if (isActiveTest()) setTestBtnState('error');
       appToast.error(t('upstreams.page.testErrorToast'), getErrorMessage(err));
     } finally {
       if (mountedRef.current && isTargetSelected && seq === testSeqRef.current) {
@@ -835,6 +675,8 @@ export function UpstreamsPage({
     buildDef: (base: UpstreamDef) => UpstreamDef,
   ) => {
     const key = `${snapshotDetail.scope}/${snapshotDetail.name}`;
+    await toolSave.flush();
+    if (!mountedRef.current || selectedKeyRef.current !== key) return null;
     const latestMeta = latestMetaByKeyRef.current.get(key);
     const effectiveRevision = latestMeta?.revision ?? snapshotDetail.revision;
     const effectiveDef = latestMeta?.definition ?? snapshotDetail.definition;
@@ -849,303 +691,166 @@ export function UpstreamsPage({
       definition: nextDefinition,
       serverCheckedMap: latestMeta?.serverCheckedMap ?? buildCheckedMapFromDetail(snapshotDetail),
     });
-    return { res, nextRevision, nextDefinition };
+    return mountedRef.current ? { res, nextRevision, nextDefinition } : null;
   };
 
   const handleToggleEnabled = async (nextEnabled: boolean) => {
-    if (!selectedDetail || togglingEnabledRef.current) return;
+    if (!selectedDetail) return;
     const snapshotDetail = selectedDetail;
-    const targetScope = snapshotDetail.scope;
-    const targetName = snapshotDetail.name;
-    const key = `${targetScope}/${targetName}`;
-    togglingEnabledRef.current = true;
-    setTogglingEnabled(true);
-    try {
-      await flushPendingToolSave();
-      if (!mountedRef.current || selectedKeyRef.current !== key) return;
-      const { res, nextDefinition } = await commitUpstreamDefUpdate(snapshotDetail, (base) => ({
-        ...base,
-        enabled: nextEnabled,
-      }));
-      if (!mountedRef.current) return;
-      const isRemote = nextDefinition.transport === 'http' || nextDefinition.transport === 'sse';
-      const autoProbing = res?.autoProbing ?? (nextEnabled && isRemote);
-      if (autoProbing) {
-        appToast.toolMutationSuccess(t('upstreams.page.enabledProbing'));
-      } else {
+    const { scope: targetScope, name: targetName } = snapshotDetail;
+    await runGuarded(
+      togglingEnabledRef,
+      'upstreams.page.toggleFailed',
+      async () => {
+        const committed = await commitUpstreamDefUpdate(snapshotDetail, (base) => ({
+          ...base,
+          enabled: nextEnabled,
+        }));
+        if (!committed) return;
+        const { res, nextDefinition } = committed;
+        const isRemote = nextDefinition.transport === 'http' || nextDefinition.transport === 'sse';
+        const autoProbing = res?.autoProbing ?? (nextEnabled && isRemote);
         appToast.toolMutationSuccess(
-          nextEnabled ? t('upstreams.page.enabledToast') : t('upstreams.page.disabledToast'),
+          t(
+            autoProbing
+              ? 'upstreams.page.enabledProbing'
+              : nextEnabled
+                ? 'upstreams.page.enabledToast'
+                : 'upstreams.page.disabledToast',
+          ),
         );
-      }
-      await refreshAfterMutation(targetScope, targetName);
-      if (autoProbing) {
-        scheduleAutoProbeSync(targetScope, targetName);
-      }
-    } catch (err: unknown) {
-      if (mountedRef.current) {
-        appToast.error(t('upstreams.page.toggleFailed'), getErrorMessage(err));
-      }
-    } finally {
-      togglingEnabledRef.current = false;
-      if (mountedRef.current) {
-        setTogglingEnabled(false);
-      }
-    }
+        await refreshAfterMutation(targetScope, targetName);
+        if (autoProbing) scheduleAutoProbeSync(targetScope, targetName);
+      },
+      setTogglingEnabled,
+    );
   };
 
   // Reset active scope filter when a newly saved projectScope no longer matches it
   const reconcileScopeFilterForSaved = (nextScope?: ProjectScope) => {
     const { scopeTab: curTab, selectedProjectChips: curChips } = sidebarFiltersRef.current;
     if (nextScope && !matchesProjectScopeFilter(nextScope, curTab, curChips)) {
-      setScopeTab('all');
-      setSelectedProjectChips([]);
+      resetScopeFilter();
     }
     setSelectedRowKey(null);
   };
 
   // Save project scope rules for the selected service
   const handleSaveProjectScope = async (nextScope: ProjectScope): Promise<boolean> => {
-    if (!selectedDetail || savingProjectScopeRef.current) return false;
+    if (!selectedDetail) return false;
     const snapshotDetail = selectedDetail;
-    const targetScope = snapshotDetail.scope;
-    const targetName = snapshotDetail.name;
+    const { scope: targetScope, name: targetName } = snapshotDetail;
     const targetDisplayName = snapshotDetail.definition.title || targetName;
-    const key = `${targetScope}/${targetName}`;
-    savingProjectScopeRef.current = true;
-    try {
-      await flushPendingToolSave();
-      if (!mountedRef.current || selectedKeyRef.current !== key) return false;
-      const { res } = await commitUpstreamDefUpdate(snapshotDetail, (base) => ({
-        ...base,
-        projectScope: nextScope,
-      }));
-      if (!mountedRef.current) return false;
-      reconcileScopeFilterForSaved(nextScope);
-      const toastKey =
-        nextScope.mode === 'all'
-          ? 'upstreams.projectScope.savedGlobal'
-          : nextScope.mode === 'unassigned'
-            ? 'upstreams.projectScope.savedUnbound'
-            : 'upstreams.projectScope.savedProjects';
-      appToast.toolMutationSuccess(t(toastKey, { name: targetDisplayName }));
-      await refreshAfterMutation(targetScope, targetName);
-      if (res?.autoProbing) {
-        scheduleAutoProbeSync(targetScope, targetName);
-      }
-      return true;
-    } catch (err: unknown) {
-      if (mountedRef.current) {
-        appToast.error(t('upstreamsForm.actions.saveFailedToast'), getErrorMessage(err));
-      }
-      return false;
-    } finally {
-      savingProjectScopeRef.current = false;
-    }
+    return (
+      (await runGuarded(
+        savingProjectScopeRef,
+        'upstreamsForm.actions.saveFailedToast',
+        async () => {
+          const committed = await commitUpstreamDefUpdate(snapshotDetail, (base) => ({
+            ...base,
+            projectScope: nextScope,
+          }));
+          if (!committed) return false;
+          reconcileScopeFilterForSaved(nextScope);
+          const toastKey =
+            nextScope.mode === 'all'
+              ? 'upstreams.projectScope.savedGlobal'
+              : nextScope.mode === 'unassigned'
+                ? 'upstreams.projectScope.savedUnbound'
+                : 'upstreams.projectScope.savedProjects';
+          appToast.toolMutationSuccess(t(toastKey, { name: targetDisplayName }));
+          await refreshAfterMutation(targetScope, targetName);
+          if (committed.res?.autoProbing) scheduleAutoProbeSync(targetScope, targetName);
+          return true;
+        },
+      )) ?? false
+    );
   };
 
   // Save client visibility rules for the selected service
   const handleSaveVisibility = async (nextAgents: { only: string[] }) => {
-    if (!selectedDetail || savingVisibilityRef.current) return;
+    if (!selectedDetail) return;
     const snapshotDetail = selectedDetail;
-    const targetScope = snapshotDetail.scope;
-    const targetName = snapshotDetail.name;
-    const key = `${targetScope}/${targetName}`;
-    savingVisibilityRef.current = true;
-    try {
-      await flushPendingToolSave();
-      if (!mountedRef.current || selectedKeyRef.current !== key) return;
-      await commitUpstreamDefUpdate(snapshotDetail, (base) => ({ ...base, agents: nextAgents }));
-      if (!mountedRef.current) return;
-      const summary =
-        nextAgents.only.length > 0
-          ? plural(
-              nextAgents.only.length,
-              {
-                one: t('upstreams.visibility.onlyCountOne'),
-                other: t('upstreams.visibility.onlyCountOther'),
-              },
-              { count: nextAgents.only.length },
-            )
-          : t('upstreams.visibility.restoredAll');
-      appToast.toolMutationSuccess(t('upstreams.visibility.updatedToast'), summary);
-      await refreshAfterMutation(targetScope, targetName);
-    } catch (err: unknown) {
-      if (mountedRef.current) {
-        appToast.error(t('upstreams.visibility.updateFailedToast'), getErrorMessage(err));
-      }
-      throw err;
-    } finally {
-      savingVisibilityRef.current = false;
-    }
+    const { scope: targetScope, name: targetName } = snapshotDetail;
+    await runGuarded(
+      savingVisibilityRef,
+      'upstreams.visibility.updateFailedToast',
+      async () => {
+        const committed = await commitUpstreamDefUpdate(snapshotDetail, (base) => ({
+          ...base,
+          agents: nextAgents,
+        }));
+        if (!committed) return;
+        const summary =
+          nextAgents.only.length > 0
+            ? plural(
+                nextAgents.only.length,
+                {
+                  one: t('upstreams.visibility.onlyCountOne'),
+                  other: t('upstreams.visibility.onlyCountOther'),
+                },
+                { count: nextAgents.only.length },
+              )
+            : t('upstreams.visibility.restoredAll');
+        appToast.toolMutationSuccess(t('upstreams.visibility.updatedToast'), summary);
+        await refreshAfterMutation(targetScope, targetName);
+      },
+      undefined,
+      true,
+    );
   };
 
   // Persist service icon change from detail header
   const handleSaveIcon = async (nextIcon: string | undefined) => {
-    if (!selectedDetail || savingIconRef.current || savingIcon) return;
+    if (!selectedDetail || savingIcon) return;
     const snapshotDetail = selectedDetail;
-    const targetScope = snapshotDetail.scope;
-    const targetName = snapshotDetail.name;
+    const { scope: targetScope, name: targetName } = snapshotDetail;
     const key = `${targetScope}/${targetName}`;
-    savingIconRef.current = true;
-    setSavingIcon(true);
-    try {
-      await flushPendingToolSave();
-      if (!mountedRef.current || selectedKeyRef.current !== key) return;
-      const { nextRevision, nextDefinition } = await commitUpstreamDefUpdate(
-        snapshotDetail,
-        (base) => {
+    await runGuarded(
+      savingIconRef,
+      'upstreams.page.iconUpdateFailed',
+      async () => {
+        const committed = await commitUpstreamDefUpdate(snapshotDetail, (base) => {
           const def: UpstreamDef = { ...base, icon: nextIcon };
           if (!nextIcon) delete def.icon;
           return def;
-        },
-      );
-      if (!mountedRef.current) return;
-      setItems((prev) =>
-        prev.map((item) =>
-          `${item.scope}/${item.name}` === key
-            ? {
-                ...item,
-                icon: nextIcon ?? null,
-                definition: { ...item.definition, icon: nextIcon },
-              }
-            : item,
-        ),
-      );
-      setSelectedDetail((prev) => {
-        if (!prev || `${prev.scope}/${prev.name}` !== key) return prev;
-        const nextDetail: UpstreamDetail = {
-          ...prev,
-          revision: nextRevision,
-          definition: nextDefinition,
-          redactedDefinition: { ...prev.redactedDefinition, icon: nextIcon },
-        };
-        writeUpstreamDetailCache(key, nextDetail);
-        return nextDetail;
-      });
-      setIconPickerOpen(false);
-      const meta = resolveUpstreamIconMeta(nextIcon);
-      appToast.success(
-        nextIcon
-          ? t('upstreams.page.iconUpdated', { name: targetName, icon: meta.name })
-          : t('upstreams.page.iconReset', { name: targetName }),
-      );
-      skipAutoReloadRef.current += 1;
-      onChanged?.();
-    } catch (err: unknown) {
-      if (mountedRef.current) {
-        appToast.error(t('upstreams.page.iconUpdateFailed'), getErrorMessage(err));
-      }
-    } finally {
-      savingIconRef.current = false;
-      if (mountedRef.current) {
-        setSavingIcon(false);
-      }
-    }
-  };
-
-  const scheduleToolSave = useCallback(
-    (nextMap: Record<string, boolean>, immediate: boolean) => {
-      if (!selectedDetail) return;
-      const allToolNames = (selectedDetail.tools || []).map((t) => t.originalName);
-      if (allToolNames.length === 0) return;
-
-      const key = `${selectedDetail.scope}/${selectedDetail.name}`;
-      const latestMeta = latestMetaByKeyRef.current.get(key);
-      const serverCheckedMap =
-        pendingToolSaveRef.current?.key === key
-          ? pendingToolSaveRef.current.serverCheckedMap
-          : (latestMeta?.serverCheckedMap ?? buildCheckedMapFromDetail(selectedDetail));
-
-      clearTimeout(toolDebounceTimerRef.current);
-      toolDebounceTimerRef.current = undefined;
-
-      // Skip saving when state matches persisted config and no request is in flight
-      if (
-        inFlightToolKeyRef.current !== key &&
-        areToolMapsEqual(allToolNames, serverCheckedMap, nextMap)
-      ) {
-        pendingToolSaveRef.current = null;
-        setHasPendingToolSave(false);
-        setToolSyncState('idle');
-        return;
-      }
-
-      const toolMetricsByName: Record<
-        string,
-        { estimatedTokens: number; projectDisabled: boolean }
-      > = {};
-      for (const t of selectedDetail.tools || []) {
-        toolMetricsByName[t.originalName] = {
-          estimatedTokens: t.estimatedTokens ?? 0,
-          projectDisabled: Boolean(t.projectDisabled),
-        };
-      }
-
-      pendingToolSaveRef.current = {
-        key,
-        scope: selectedDetail.scope,
-        name: selectedDetail.name,
-        revision: latestMeta?.revision ?? selectedDetail.revision,
-        baseDefinition: latestMeta?.definition ?? selectedDetail.definition,
-        allToolNames,
-        toolMetricsByName,
-        serverCheckedMap,
-        targetCheckedMap: nextMap,
-      };
-      setHasPendingToolSave(true);
-
-      if (immediate) {
-        void flushPendingToolSave();
-        return;
-      }
-
-      toolDebounceTimerRef.current = setTimeout(() => {
-        toolDebounceTimerRef.current = undefined;
-        void flushPendingToolSave();
-      }, TOOL_SAVE_DEBOUNCE_MS);
-    },
-    [selectedDetail, flushPendingToolSave],
-  );
-
-  const handleToggleSingleTool = useCallback(
-    (toolName: string, nextChecked: boolean) => {
-      setCheckedTools((prev) => {
-        const nextMap = { ...prev, [toolName]: nextChecked };
-        scheduleToolSave(nextMap, false);
-        return nextMap;
-      });
-    },
-    [scheduleToolSave],
-  );
-
-  const handleBulkToggleTools = (enableAll: boolean) => {
-    if (!selectedDetail || selectedDetail.tools.length === 0) return;
-    const allToolNames = selectedDetail.tools.map((t) => t.originalName);
-    const nextMap: Record<string, boolean> = {};
-    for (const name of allToolNames) {
-      nextMap[name] = enableAll;
-    }
-    const key = `${selectedDetail.scope}/${selectedDetail.name}`;
-    const hasPendingForCurrent =
-      pendingToolSaveRef.current?.key === key || inFlightToolKeyRef.current === key;
-    if (areToolMapsEqual(allToolNames, checkedTools, nextMap) && !hasPendingForCurrent) {
-      return;
-    }
-    setCheckedTools(nextMap);
-    scheduleToolSave(nextMap, true);
-  };
-
-  const handleDisableSpecificTools = (toolNames: string[]) => {
-    if (!selectedDetail || toolNames.length === 0) return;
-    const disableSet = new Set(toolNames);
-    const nextMap: Record<string, boolean> = { ...checkedTools };
-    for (const t of selectedDetail.tools) {
-      if (disableSet.has(t.originalName)) {
-        nextMap[t.originalName] = false;
-      }
-    }
-    setCheckedTools(nextMap);
-    scheduleToolSave(nextMap, true);
+        });
+        if (!committed) return;
+        const { nextRevision, nextDefinition } = committed;
+        setItems((prev) =>
+          prev.map((item) =>
+            `${item.scope}/${item.name}` === key
+              ? {
+                  ...item,
+                  icon: nextIcon ?? null,
+                  definition: { ...item.definition, icon: nextIcon },
+                }
+              : item,
+          ),
+        );
+        setSelectedDetail((prev) => {
+          if (!prev || `${prev.scope}/${prev.name}` !== key) return prev;
+          const nextDetail: UpstreamDetail = {
+            ...prev,
+            revision: nextRevision,
+            definition: nextDefinition,
+            redactedDefinition: { ...prev.redactedDefinition, icon: nextIcon },
+          };
+          writeUpstreamDetailCache(key, nextDetail);
+          return nextDetail;
+        });
+        setIconPickerOpen(false);
+        const meta = resolveUpstreamIconMeta(nextIcon);
+        appToast.success(
+          nextIcon
+            ? t('upstreams.page.iconUpdated', { name: targetName, icon: meta.name })
+            : t('upstreams.page.iconReset', { name: targetName }),
+        );
+        skipAutoReloadRef.current += 1;
+        onChanged?.();
+      },
+      setSavingIcon,
+    );
   };
 
   const stopInstance = async (key: string) => {
@@ -1161,99 +866,80 @@ export function UpstreamsPage({
         appToast.error(t('upstreams.page.stopInstanceFailed'), getErrorMessage(err));
       }
     } finally {
-      if (mountedRef.current) {
-        setStoppingInstanceKeys((prev) => {
-          if (!prev[key]) return prev;
-          const next = { ...prev };
-          delete next[key];
-          return next;
-        });
-      }
+      if (mountedRef.current) setStoppingInstanceKeys((prev) => omitKey(prev, key));
     }
   };
 
   const handleLifecycleAction = async (action: 'start' | 'sleep' | 'restart') => {
     if (!selectedDetail) return;
-    const targetScope = selectedDetail.scope;
-    const targetName = selectedDetail.name;
+    const { scope: targetScope, name: targetName } = selectedDetail;
     const targetDisplayName = selectedDetail.definition.title || targetName;
     const serviceBusyKey = `${targetScope}::${targetName}`;
     if (lifecycleBusyKeysRef.current.has(serviceBusyKey)) return;
 
     lifecycleBusyKeysRef.current.add(serviceBusyKey);
     setLifecycleBusyMap((prev) => ({ ...prev, [serviceBusyKey]: action }));
+    const cfg =
+      action === 'start'
+        ? ([startUpstream, 'upstreams.page.startedService', 'upstreams.page.startFailed'] as const)
+        : action === 'sleep'
+          ? ([sleepUpstream, 'upstreams.page.sleptService', 'upstreams.page.sleepFailed'] as const)
+          : ([
+              restartUpstream,
+              'upstreams.page.restartedService',
+              'upstreams.page.restartFailed',
+            ] as const);
     try {
-      await flushPendingToolSave();
+      await toolSave.flush();
       if (!mountedRef.current) return;
-      if (action === 'start') {
-        await startUpstream(targetScope, targetName);
-        appToast.success(t('upstreams.page.startedService', { name: targetDisplayName }));
-      } else if (action === 'sleep') {
-        await sleepUpstream(targetScope, targetName);
-        appToast.success(t('upstreams.page.sleptService', { name: targetDisplayName }));
-      } else {
-        await restartUpstream(targetScope, targetName);
-        appToast.success(t('upstreams.page.restartedService', { name: targetDisplayName }));
-      }
+      await cfg[0](targetScope, targetName);
+      appToast.success(t(cfg[1], { name: targetDisplayName }));
       if (!mountedRef.current) return;
       await refreshAfterMutation(targetScope, targetName);
     } catch (err: unknown) {
       if (mountedRef.current) {
-        const failTitle =
-          action === 'start'
-            ? t('upstreams.page.startFailed')
-            : action === 'sleep'
-              ? t('upstreams.page.sleepFailed')
-              : t('upstreams.page.restartFailed');
-        appToast.error(failTitle, getErrorMessage(err));
+        appToast.error(t(cfg[2]), getErrorMessage(err));
       }
     } finally {
       lifecycleBusyKeysRef.current.delete(serviceBusyKey);
-      if (mountedRef.current) {
-        setLifecycleBusyMap((prev) => {
-          if (!(serviceBusyKey in prev)) return prev;
-          const next = { ...prev };
-          delete next[serviceBusyKey];
-          return next;
-        });
-      }
+      if (mountedRef.current) setLifecycleBusyMap((prev) => omitKey(prev, serviceBusyKey));
     }
   };
 
+  const cleaningOrphanedRef = useRef(false);
+
   const handleCleanOrphanedOverrides = async () => {
     if (!selectedDetail || cleaningOrphaned) return;
-    const targetScope = selectedDetail.scope;
-    const targetName = selectedDetail.name;
-    const key = `${targetScope}/${targetName}`;
-    setCleaningOrphaned(true);
-    try {
-      const res = await cleanOrphanedOverrides(targetScope, targetName, serviceOverrides?.revision);
-      if (!mountedRef.current) return;
-      setConfirmCleanOrphanedOpen(false);
-      appToast.success(
-        plural(
-          res.removed,
-          {
-            one: t('upstreams.page.cleanedOrphanedOne'),
-            other: t('upstreams.page.cleanedOrphanedOther'),
-          },
-          { count: res.removed },
-        ),
-      );
-      if (onChanged) {
-        onChanged();
-      } else if (selectedKeyRef.current === key) {
-        await loadDetail(targetScope, targetName);
-      }
-    } catch (err: unknown) {
-      if (mountedRef.current) {
-        appToast.error(t('upstreams.page.cleanOrphanedFailed'), getErrorMessage(err));
-      }
-    } finally {
-      if (mountedRef.current) {
-        setCleaningOrphaned(false);
-      }
-    }
+    const { scope: targetScope, name: targetName } = selectedDetail;
+    await runGuarded(
+      cleaningOrphanedRef,
+      'upstreams.page.cleanOrphanedFailed',
+      async () => {
+        const res = await cleanOrphanedOverrides(
+          targetScope,
+          targetName,
+          serviceOverrides?.revision,
+        );
+        if (!mountedRef.current) return;
+        setConfirmCleanOrphanedOpen(false);
+        appToast.success(
+          plural(
+            res.removed,
+            {
+              one: t('upstreams.page.cleanedOrphanedOne'),
+              other: t('upstreams.page.cleanedOrphanedOther'),
+            },
+            { count: res.removed },
+          ),
+        );
+        if (onChanged) {
+          onChanged();
+        } else if (selectedKeyRef.current === `${targetScope}/${targetName}`) {
+          await loadDetail(targetScope, targetName);
+        }
+      },
+      setCleaningOrphaned,
+    );
   };
 
   const toggleToolExpanded = useCallback((toolName: string) => {
@@ -1261,22 +947,18 @@ export function UpstreamsPage({
   }, []);
 
   const totalToolsCount = selectedDetail?.tools.length ?? 0;
-  const enabledToolsCount = useMemo(() => {
-    if (!selectedDetail?.tools.length) return 0;
-    return selectedDetail.tools.filter((t) => Boolean(checkedTools[t.originalName])).length;
-  }, [selectedDetail?.tools, checkedTools]);
+  const enabledToolsCount = useMemo(
+    () =>
+      (selectedDetail?.tools ?? []).filter((t) => Boolean(toolSave.checkedTools[t.originalName]))
+        .length,
+    [selectedDetail?.tools, toolSave.checkedTools],
+  );
 
-  // Sum estimated tokens of currently exposed tools live (deducting projectDisabled tools for project services)
-  const liveServiceTokens = useMemo(() => {
-    if (!selectedDetail) return 0;
-    if (!selectedDetail.tools.length) {
-      return selectedDetail.estimatedTokens ?? 0;
-    }
-    return selectedDetail.tools.reduce((sum, t) => {
-      if (!checkedTools[t.originalName] || t.projectDisabled) return sum;
-      return sum + (t.estimatedTokens ?? 0);
-    }, 0);
-  }, [selectedDetail, checkedTools]);
+  // Use backend exposed token count when local tool switches match persisted state
+  const liveServiceTokens = useMemo(
+    () => resolveLiveServiceTokens(selectedDetail, toolSave.checkedTools),
+    [selectedDetail, toolSave.checkedTools],
+  );
 
   const currentLifecycleBusy = selectedDetail
     ? (lifecycleBusyMap[`${selectedDetail.scope}::${selectedDetail.name}`] ?? null)
@@ -1293,6 +975,17 @@ export function UpstreamsPage({
     selectedProjectChips[0] !== UNBOUND_FILTER_CHIP
       ? selectedProjectChips[0]
       : undefined;
+
+  const isSelectedRunning = Boolean(
+    selectedDetail &&
+      (selectedDetail.instances.length > 0 ||
+        selectedDetail.status === 'running' ||
+        selectedDetail.status === 'starting'),
+  );
+  const openNewSheet = () => {
+    setEditingDetail(null);
+    setSheetOpen(true);
+  };
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
@@ -1313,13 +1006,7 @@ export function UpstreamsPage({
             <p className="mt-1.5 mb-5 text-pretty text-[0.78125rem] text-ink-2">
               {t('upstreams.page.emptyDesc')}
             </p>
-            <Button
-              size="sm"
-              onClick={() => {
-                setEditingDetail(null);
-                setSheetOpen(true);
-              }}
-            >
+            <Button size="sm" onClick={openNewSheet}>
               <Plus weight="bold" className="size-3.5" />
               {t('upstreams.page.addService')}
             </Button>
@@ -1344,7 +1031,6 @@ export function UpstreamsPage({
             query={query}
             offlineScopeSummary={offlineScopeSummary}
             recheckingOffline={recheckingOffline}
-            healthSummary={healthSummary}
             onScopeTabChange={(next) => {
               setScopeTab(next);
               setSelectedRowKey(null);
@@ -1360,16 +1046,12 @@ export function UpstreamsPage({
             onManagedFilterChange={setManagedFilter}
             onQueryChange={setQuery}
             onResetFilters={() => {
-              setScopeTab('all');
-              setSelectedProjectChips([]);
+              resetScopeFilter();
               setManagedFilter('all');
               setQuery('');
               setSelectedRowKey(null);
             }}
-            onAddService={() => {
-              setEditingDetail(null);
-              setSheetOpen(true);
-            }}
+            onAddService={openNewSheet}
             onRecheckOffline={() => void handleRecheckOffline()}
             onSelectItem={handleSelectItem}
             onEditItem={(scope, name) => void handleOpenEditFromContextMenu(scope, name)}
@@ -1403,8 +1085,8 @@ export function UpstreamsPage({
                     onTest={() => void handleTest(selectedDetail.scope, selectedDetail.name)}
                     onEdit={async () => {
                       const snapshotDetail = selectedDetail;
-                      const key = `${snapshotDetail.scope}/${snapshotDetail.name}`;
-                      await flushPendingToolSave();
+                      const key = activeDetailKey;
+                      await toolSave.flush();
                       if (!mountedRef.current || selectedKeyRef.current !== key) return;
                       const latestMeta = latestMetaByKeyRef.current.get(key);
                       setEditingDetail(
@@ -1419,11 +1101,7 @@ export function UpstreamsPage({
                       setSheetOpen(true);
                     }}
                     onToggleEnabled={(checked) => {
-                      const isCurrentlyRunning =
-                        selectedDetail.instances.length > 0 ||
-                        selectedDetail.status === 'running' ||
-                        selectedDetail.status === 'starting';
-                      if (!checked && isCurrentlyRunning) {
+                      if (!checked && isSelectedRunning) {
                         setConfirmDisableRunning(true);
                         return;
                       }
@@ -1478,26 +1156,27 @@ export function UpstreamsPage({
 
                     <TabsContent value="tools" className="mt-3">
                       <UpstreamToolsPanel
-                        tools={selectedDetail.tools}
-                        catalogFetchedAt={selectedDetail.catalogFetchedAt}
-                        checkedTools={checkedTools}
+                        detail={selectedDetail}
+                        checkedTools={toolSave.checkedTools}
                         expandedTools={expandedTools}
                         toolSearch={toolSearch}
-                        toolSyncState={toolSyncState}
-                        hasPendingToolSave={hasPendingToolSave}
+                        toolSyncState={toolSave.syncState}
+                        hasPendingToolSave={toolSave.hasPending}
                         serviceOverrides={serviceOverrides}
                         testingToolName={playgroundTool?.originalName ?? null}
-                        serviceDisabled={selectedDetail.definition.enabled === false}
                         onToolSearchChange={setToolSearch}
                         onToggleExpand={toggleToolExpanded}
                         onOpenOverride={setOverrideTool}
                         onOpenPlayground={setPlaygroundTool}
-                        onToggleTool={handleToggleSingleTool}
-                        onBulkToggleTools={handleBulkToggleTools}
-                        onDisableTools={handleDisableSpecificTools}
+                        onToggleTool={toolSave.toggleTool}
+                        onBulkToggleTools={toolSave.bulkToggle}
+                        onDisableTools={toolSave.disableTools}
                         onRequestCleanOrphaned={() => setConfirmCleanOrphanedOpen(true)}
                         onTestConnection={() =>
                           void handleTest(selectedDetail.scope, selectedDetail.name)
+                        }
+                        onPinnedChanged={() =>
+                          void refreshAfterMutation(selectedDetail.scope, selectedDetail.name)
                         }
                       />
                     </TabsContent>
@@ -1519,11 +1198,7 @@ export function UpstreamsPage({
                         scope={selectedDetail.scope}
                         name={selectedDetail.name}
                         active={detailTab === 'logs'}
-                        isRunning={
-                          selectedDetail.status === 'running' ||
-                          selectedDetail.status === 'starting' ||
-                          selectedDetail.instances.length > 0
-                        }
+                        isRunning={isSelectedRunning}
                       />
                     </TabsContent>
                   </Tabs>
@@ -1536,7 +1211,6 @@ export function UpstreamsPage({
               )}
             </div>
 
-            {/* Bottom-right non-blocking single-tool playground card */}
             {selectedDetail && filtered.length > 0 && (
               <ToolPlaygroundCard
                 open={playgroundTool !== null}
@@ -1549,27 +1223,19 @@ export function UpstreamsPage({
                 upstreamDisabled={selectedDetail.definition.enabled === false}
                 tool={playgroundTool}
                 isToolAllowed={
-                  playgroundTool ? Boolean(checkedTools[playgroundTool.originalName]) : true
+                  playgroundTool
+                    ? Boolean(toolSave.checkedTools[playgroundTool.originalName])
+                    : true
                 }
-                onAfterRun={() => {
-                  if (onChanged) {
-                    onChanged();
-                  } else {
-                    void loadList(true);
-                    if (
-                      selectedKeyRef.current === `${selectedDetail.scope}/${selectedDetail.name}`
-                    ) {
-                      void loadDetail(selectedDetail.scope, selectedDetail.name);
-                    }
-                  }
-                }}
+                onAfterRun={() =>
+                  void refreshAfterMutation(selectedDetail.scope, selectedDetail.name)
+                }
               />
             )}
           </div>
         </div>
       )}
 
-      {/* Right drawer: create or edit service config */}
       <UpstreamSheet
         open={sheetOpen}
         onOpenChange={setSheetOpen}
@@ -1581,9 +1247,7 @@ export function UpstreamsPage({
           const targetName = saved?.name ?? editingDetail?.name;
           if (targetScope && targetName) {
             reconcileScopeFilterForSaved(saved?.projectScope);
-            const nextKey = `${targetScope}/${targetName}`;
-            setSelectedKey(nextKey);
-            selectedKeyRef.current = nextKey;
+            selectKey(`${targetScope}/${targetName}`);
             if (saved?.autoProbing) {
               scheduleAutoProbeSync(targetScope, targetName);
             }
@@ -1594,18 +1258,12 @@ export function UpstreamsPage({
             void loadList(true).then((list) => {
               if (!list) return;
               const matched =
-                targetScope && targetName
-                  ? (list.find((u) => u.scope === targetScope && u.name === targetName) ??
-                    list.find((u) => u.name === targetName))
-                  : list[0];
+                targetScope && targetName ? findUpstream(list, targetScope, targetName) : list[0];
               if (matched) {
-                const nextKey = `${matched.scope}/${matched.name}`;
-                setSelectedKey(nextKey);
-                selectedKeyRef.current = nextKey;
+                selectKey(`${matched.scope}/${matched.name}`);
                 void loadDetail(matched.scope, matched.name);
               } else {
-                setSelectedKey(null);
-                selectedKeyRef.current = null;
+                selectKey(null);
                 setSelectedDetail(null);
               }
             });
@@ -1613,7 +1271,6 @@ export function UpstreamsPage({
         }}
       />
 
-      {/* Inline service icon picker dialog on detail page */}
       {selectedDetail && (
         <IconPickerDialog
           open={iconPickerOpen}
@@ -1625,7 +1282,6 @@ export function UpstreamsPage({
         />
       )}
 
-      {/* Centered single-tool customization dialog */}
       {selectedDetail && (
         <ToolOverrideDialog
           open={overrideTool !== null}
@@ -1635,16 +1291,7 @@ export function UpstreamsPage({
           scope={selectedDetail.scope}
           upstreamName={selectedDetail.name}
           tool={overrideTool}
-          onSaved={() => {
-            if (onChanged) {
-              onChanged();
-            } else {
-              void loadList(true);
-              if (selectedKeyRef.current === `${selectedDetail.scope}/${selectedDetail.name}`) {
-                void loadDetail(selectedDetail.scope, selectedDetail.name);
-              }
-            }
-          }}
+          onSaved={() => void refreshAfterMutation(selectedDetail.scope, selectedDetail.name)}
         />
       )}
 

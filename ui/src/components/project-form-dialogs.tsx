@@ -1,9 +1,5 @@
-import { CaretRight } from '@phosphor-icons/react';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { InfoTooltip } from '@/components/info-tooltip';
+import { useEffect, useRef, useState } from 'react';
 import { type ButtonState, StatefulButton } from '@/components/motion/button/stateful';
-import { CopyButton } from '@/components/motion/copy-button';
 import { ProjectRootInput } from '@/components/project-root-input';
 import { RouteColorPicker, RouteColorPreviewTag } from '@/components/route-color-picker';
 import { Button } from '@/components/ui/button';
@@ -16,15 +12,11 @@ import {
   DialogTitle,
 } from '@/components/ui/overlays';
 import { createProject, updateProject } from '@/lib/api';
-import { EASE_OUT } from '@/lib/ease';
 import { getErrorMessage, validateProjectId } from '@/lib/format';
 import { useI18n } from '@/lib/i18n';
-import { formatLocalizedNumber } from '@/lib/locale-core';
-import { formatPlural, getActiveLocale, translate } from '@/lib/locale-store';
 import { DEFAULT_ROUTE_COLOR_HEX, nextAvailableRouteColor } from '@/lib/palette';
 import { deriveProjectDefaultsFromPath } from '@/lib/project-path';
 import { appToast } from '@/lib/toast';
-import { cn } from '@/lib/utils';
 
 /** Derive default project ID and display name from selected directory unless manually edited */
 export function resolveProjectAutoFillOnPick(params: {
@@ -519,129 +511,5 @@ export function ProjectEditDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
-  );
-}
-
-/** Summarize merged service descriptions by known upstream titles, falling back to character count */
-function formatInstructionsSummary(
-  instructions: string,
-  knownUpstreams: ReadonlySet<string>,
-): string {
-  const trimmed = instructions.trim();
-  const lines = trimmed.replace(/\r\n/g, '\n').split('\n');
-  const matchedUpstreams = new Set<string>();
-
-  if (knownUpstreams.size > 0) {
-    for (let i = 0; i < lines.length; i += 1) {
-      const isSectionStart = i === 0 || lines[i - 1].trim() === '';
-      if (!isSectionStart || !lines[i].startsWith('## ')) continue;
-      const heading = lines[i].slice(3).trim();
-      if (knownUpstreams.has(heading)) {
-        matchedUpstreams.add(heading);
-      }
-    }
-  }
-
-  if (matchedUpstreams.size > 0) {
-    return formatPlural(matchedUpstreams.size, {
-      one: translate('projects.form.instructionsServicesOne'),
-      other: translate('projects.form.instructionsServicesOther'),
-    });
-  }
-
-  const charCount = Array.from(trimmed).length;
-  return formatPlural(
-    charCount,
-    {
-      one: translate('projects.form.instructionsCharsOne'),
-      other: translate('projects.form.instructionsCharsOther'),
-    },
-    { count: formatLocalizedNumber(charCount, getActiveLocale()) },
-  );
-}
-
-/** Collapsible server instructions card in tool preview, collapsed by default with copy button. */
-export function ProjectInstructionsCard({
-  instructions,
-  knownUpstreams,
-}: {
-  instructions: string;
-  knownUpstreams: ReadonlySet<string>;
-}) {
-  const { t, locale } = useI18n();
-  const reduce = useReducedMotion();
-  const [isOpen, setIsOpen] = useState(false);
-  const summaryLabel = useMemo(() => {
-    void locale;
-    return formatInstructionsSummary(instructions, knownUpstreams);
-  }, [instructions, knownUpstreams, locale]);
-
-  const toggleOpen = () => setIsOpen((prev) => !prev);
-
-  return (
-    <div className="overflow-hidden rounded-[10px] border border-border bg-card">
-      <div
-        role="button"
-        tabIndex={0}
-        aria-expanded={isOpen}
-        onClick={toggleOpen}
-        onKeyDown={(e) => {
-          if (e.target !== e.currentTarget) return;
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            toggleOpen();
-          }
-        }}
-        className="flex min-h-[3rem] w-full items-center justify-between gap-3 px-[14px] py-2.5 text-left transition-colors hover:bg-card-subtle/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/35 cursor-pointer select-none"
-      >
-        <div className="flex min-w-0 items-center gap-2">
-          <CaretRight
-            weight="bold"
-            className={cn(
-              'size-3.5 shrink-0 text-ink-3 transition-transform duration-150',
-              isOpen && 'rotate-90 text-foreground',
-            )}
-          />
-          <span className="truncate text-[0.8125rem] font-semibold text-foreground">
-            {t('projects.form.instructionsTitle')}
-          </span>
-          <InfoTooltip
-            ariaLabel={t('projects.form.instructionsTipAria')}
-            side="top"
-            stopPropagation
-            content={t('projects.form.instructionsTip')}
-          />
-          <span className="shrink-0 rounded-[6px] bg-secondary/80 px-2 py-0.5 text-[0.6875rem] font-medium tabular-nums text-ink-2">
-            {summaryLabel}
-          </span>
-        </div>
-
-        <CopyButton
-          value={instructions}
-          showLabel
-          labels={{ copy: t('common.copy'), copied: t('common.copied') }}
-          onClick={(e) => e.stopPropagation()}
-          onKeyDown={(e) => e.stopPropagation()}
-          onCopy={() => appToast.success(t('projects.form.instructionsCopied'))}
-          className="h-6 shrink-0 rounded-[6px] border-border px-2 text-[0.6875rem]"
-        />
-      </div>
-
-      <AnimatePresence initial={false}>
-        {isOpen && (
-          <motion.div
-            initial={reduce ? { opacity: 0 } : { opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={reduce ? { opacity: 0 } : { opacity: 0, height: 0 }}
-            transition={reduce ? { duration: 0 } : { duration: 0.16, ease: EASE_OUT }}
-            className="overflow-hidden border-t border-border bg-card-subtle"
-          >
-            <pre className="max-h-80 w-full max-w-full overflow-x-auto overflow-y-auto whitespace-pre-wrap break-words px-[14px] pt-3 pb-4 font-mono text-[0.71875rem] leading-relaxed text-foreground/90 select-text">
-              {instructions}
-            </pre>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
   );
 }

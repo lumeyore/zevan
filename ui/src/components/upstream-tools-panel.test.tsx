@@ -1,10 +1,11 @@
 import { type ComponentType, createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { TooltipProvider } from '@/components/motion/tooltip';
 import { UpstreamEndpointRuntimeBar } from '@/components/upstream-runtime-panel';
 import { UpstreamToolsPanel } from '@/components/upstream-tools-panel';
 import type { UpstreamDetail, UpstreamToolItem } from '@/lib/api';
+import { resetCacheProtectionState, updateCacheProtectionState } from '@/lib/cache-protection';
 
 const Provider = TooltipProvider as ComponentType<{ delay?: number; children?: ReactNode }>;
 
@@ -91,11 +92,11 @@ describe('UpstreamToolsPanel breathing layout and custom terminology', () => {
   it('omits truncated description, failure badges, and failed filter in collapsed rows', () => {
     const html = renderToolsPanel();
 
-    // Collapsed second row displays token count and 7-day call count without truncated description
+    // Collapsed second row displays token count and non-zero 7-day call count without truncated description
     expect(html).toContain('search_docs');
     expect(html).toContain('~3.6k');
     expect(html).toContain('7天 111 次');
-    expect(html).toContain('7天 0 次');
+    expect(html).not.toContain('7天 0 次');
     expect(html).not.toContain('Custom full description for searching workspace docs');
     expect(html).not.toContain('List all available tags in the workspace.');
 
@@ -146,8 +147,55 @@ describe('UpstreamToolsPanel breathing layout and custom terminology', () => {
   });
 });
 
-describe('UpstreamEndpointRuntimeBar flat layout', () => {
-  it('renders endpoint and policy info without nested bordered cards or orphan pipe dividers', () => {
+describe('UpstreamToolsPanel alwaysLoad exclusion from folding threshold and row pins', () => {
+  afterEach(() => {
+    resetCacheProtectionState();
+  });
+
+  function makeTool(idx: number, extra: Partial<UpstreamToolItem> = {}): UpstreamToolItem {
+    return {
+      ...SAMPLE_TOOLS[1],
+      originalName: `tool_${idx}`,
+      exposedName: `docs__tool_${idx}`,
+      effectiveName: `docs__tool_${idx}`,
+      ...extra,
+    };
+  }
+
+  it('does not fold 8 regular + 1 alwaysLoad tool, and skips PinToolRowButton on alwaysLoad tools when folded', () => {
+    updateCacheProtectionState({ onDemandToolDiscovery: true, onDemandToolThreshold: 8 });
+
+    const boundaryTools = [
+      ...Array.from({ length: 8 }, (_, i) => makeTool(i, { pinned: i === 0 })),
+      makeTool(8, { alwaysLoad: true, pinned: true }),
+    ];
+    const boundaryChecked = Object.fromEntries(boundaryTools.map((t) => [t.originalName, true]));
+    const boundaryHtml = renderToolsPanel({
+      upstreamName: 'docs',
+      projectScope: { mode: 'all', projects: [] },
+      tools: boundaryTools,
+      checkedTools: boundaryChecked,
+    });
+    expect(boundaryHtml).not.toContain('data-pin-state=');
+    expect(boundaryHtml).not.toContain('已置顶');
+
+    const foldedTools = [
+      ...Array.from({ length: 9 }, (_, i) => makeTool(i, { pinned: i === 0 })),
+      makeTool(9, { alwaysLoad: true, pinned: true }),
+    ];
+    const foldedChecked = Object.fromEntries(foldedTools.map((t) => [t.originalName, true]));
+    const foldedHtml = renderToolsPanel({
+      upstreamName: 'docs',
+      projectScope: { mode: 'all', projects: [] },
+      tools: foldedTools,
+      checkedTools: foldedChecked,
+    });
+    expect((foldedHtml.match(/data-pin-state="/g) ?? []).length).toBe(9);
+  });
+});
+
+describe('UpstreamEndpointRuntimeBar compact single-row strip', () => {
+  it('renders only endpoint and copy controls for unmanaged remote HTTP services', () => {
     const detail: UpstreamDetail = {
       serviceId: 'global/demo-http',
       scope: 'global',
@@ -216,13 +264,14 @@ describe('UpstreamEndpointRuntimeBar flat layout', () => {
       ),
     );
 
-    expect(html).toContain('连接端点');
-    expect(html).toContain('实例策略');
-    expect(html).toContain('HTTP 直连');
-    expect(html).toContain('30s');
+    expect(html).toContain('http://127.0.0.1:8080/mcp');
     expect(html).toContain('复制');
-    // Ensure wrapped orphan vertical dividers and double-framed boxes are removed
-    expect(html).not.toContain('h-3.5 w-px');
+    expect(html).not.toContain('连接端点');
+    expect(html).not.toContain('实例策略');
+    expect(html).not.toContain('HTTP 直连');
+    expect(html).not.toContain('超时时间');
+    expect(html).not.toContain('30s');
+    expect(html).not.toContain('启动');
     expect(html).not.toContain('rounded-[9px] border border-border bg-card');
   });
 });

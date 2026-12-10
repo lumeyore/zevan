@@ -300,6 +300,7 @@ impl ZevanStore {
             "UPDATE sessions SET project = ?2 WHERE project = ?1",
             params![old_id, new_id],
         )?;
+        super::rename_project_usage_daily_in_tx(&tx, old_id, new_id)?;
         tx.execute(
             "DELETE FROM rejected WHERE kind = 'unregistered_project' AND detail = ?1",
             params![new_id],

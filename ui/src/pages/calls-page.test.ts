@@ -485,7 +485,8 @@ describe('CallsPage handleEnterReplay annotations sequence guard', () => {
       await Promise.resolve();
     });
 
-    // Non-split time column uses rem width and truncation guard before selecting a row
+    // Toolbar omits redundant total count next to auto-refresh (pagination retains it)
+    expect(container.textContent).toContain('自动刷新清空日志');
     const rows = () => container.findAll((el) => el.tagName === 'TR');
     expect(container.findFirst((el) => el.tagName === 'TH')?.className).toContain('w-[9.5rem]');
     const firstTimeCell = rows()[1]?.findFirst((el) => el.tagName === 'TD');
@@ -501,7 +502,7 @@ describe('CallsPage handleEnterReplay annotations sequence guard', () => {
     expect(container.findFirst((el) => el.tagName === 'TH')?.className).toContain('w-[5rem]');
     const clickReplayEnter = () =>
       container
-        .findFirst((el) => el.tagName === 'BUTTON' && el.textContent.includes('重新请求'))
+        .findFirst((el) => el.tagName === 'BUTTON' && el.textContent.includes('重新调用'))
         ?.click();
     act(() => {
       clickReplayEnter();
@@ -575,7 +576,7 @@ describe('CallsPage handleEnterReplay annotations sequence guard', () => {
     // Clicking replay on record B must prompt write confirmation instead of executing directly since it is not read-only
     act(() => {
       container
-        .findFirst((el) => el.tagName === 'BUTTON' && el.textContent.includes('发起重新请求'))
+        .findFirst((el) => el.tagName === 'BUTTON' && el.textContent.includes('发起调用'))
         ?.click();
     });
     expect(callToolSpy).not.toHaveBeenCalled();

@@ -106,9 +106,31 @@ describe('OverviewPage project tag chips in Managed Services and Context Usage p
         estimatedTokens: 1800,
         projectScope: { mode: 'selected', projects: ['alpha', 'beta', 'gamma', 'delta'] },
       }),
+      makeUpstreamSummary({
+        name: 'svc-unbound',
+        title: 'Unbound Service',
+        enabled: true,
+        status: 'standby',
+        health: 'unprobed',
+        exposedTools: 0,
+        estimatedTokens: 0,
+        projectScope: { mode: 'unassigned', projects: [] },
+      }),
     ];
     const overview = makeEmptyOverview({
       projects,
+      onlineSessions: 3,
+      activeClients: [
+        {
+          id: 'client-1',
+          name: 'Claude Code',
+          color: '#3226B5',
+          scopes: [],
+          status: 'online',
+          online: true,
+          accessibleServerKeys: [],
+        },
+      ],
       tokenSummary: {
         globalEnabledTokens: 3200,
         projectEnabledTokens: 1800,
@@ -134,6 +156,26 @@ describe('OverviewPage project tag chips in Managed Services and Context Usage p
       );
       await Promise.resolve();
     });
+
+    // Top summary bar omits redundant unbound pill and clients/sessions summary
+    const topBar = host.findFirst((el) => el.tagName === 'SECTION');
+    expect(topBar?.textContent).not.toContain('1 unbound');
+    expect(topBar?.textContent).not.toContain('1 clients');
+    expect(topBar?.textContent).not.toContain('3 sessions');
+
+    // Unbound service row shows Unbound badge next to name and omits redundant right-side Standby text
+    const unboundRow = host.findFirst(
+      (el) => el.getAttribute('data-overview-service-row') === 'svc-unbound',
+    );
+    expect(unboundRow?.textContent).toContain('Unbound');
+    expect(unboundRow?.textContent).not.toContain('Standby');
+
+    // Managed Services card aligns scope headings with MCP Services (Global / Selected projects)
+    const selectedGroup = host.findFirst(
+      (el) => el.getAttribute('data-scope-group') === 'selected',
+    );
+    expect(selectedGroup?.textContent).toContain('Selected projects');
+    expect(selectedGroup?.textContent).not.toContain('On-Demand');
 
     // Managed Services card renders flush-left Line-2 project chips (max 3 + +1 overflow) on project-bound rows only
     const managedChipsRows = host.findAll((el) => el.hasAttribute('data-project-tag-chips'));
@@ -163,6 +205,8 @@ describe('OverviewPage project tag chips in Managed Services and Context Usage p
     });
     const popover = host.findFirst((el) => el.getAttribute('role') === 'dialog');
     expect(popover).not.toBeNull();
+    expect(popover?.textContent).toContain('Selected projects (1)');
+    expect(popover?.textContent).not.toContain('On-Demand');
     const popoverChipsRows =
       popover?.findAll((el) => el.hasAttribute('data-project-tag-chips')) ?? [];
     expect(popoverChipsRows).toHaveLength(1);

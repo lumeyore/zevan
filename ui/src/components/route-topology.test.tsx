@@ -363,6 +363,7 @@ describe('RouteTopology cold-start and real-time flight DOM reconciliation regre
     expect(container.textContent).toContain('cua-driver');
     expect(container.textContent).toContain('Alpha');
     expect(container.textContent).toContain('browser-tools');
+    expect(container.textContent).not.toContain('按需加载');
     expect(container.textContent).not.toContain('按需发现');
 
     const sharedCard = container.findFirst(

@@ -16,12 +16,17 @@ import {
   SelectValue,
 } from '@/components/motion/select';
 import { Tooltip } from '@/components/motion/tooltip';
-import { ProjectInstructionsCard } from '@/components/project-form-dialogs';
+import {
+  PinnedDirectBadge,
+  PinToolRowButton,
+  PinToolsTrigger,
+} from '@/components/pin-tool-controls';
 import { resolveToolAnnotationBadges, ToolSchemaParamsList } from '@/components/tool-schema-params';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { UpstreamIcon } from '@/components/upstream-icon';
 import type { PreviewToolItem, ViewPreview } from '@/lib/api';
+import { useCacheProtectionState } from '@/lib/cache-protection';
 import { EASE_OUT } from '@/lib/ease';
 import {
   formatOverrideSourceLabel,
@@ -30,11 +35,15 @@ import {
   TOOL_TOKEN_WARN_THRESHOLD,
 } from '@/lib/format';
 import { useI18n } from '@/lib/i18n';
+import { formatPinToolId, isToolAlwaysLoad } from '@/lib/pinned-tools-api';
 import type { GroupedPreviewToolSet, ProjectExclusiveServicesSummary } from '@/lib/project-helpers';
 import { cn } from '@/lib/utils';
 
 export interface ProjectToolsTabProps {
   projectId: string;
+  projectName?: string;
+  projectPinnedTools?: readonly string[];
+  pinningToolIds?: Readonly<Record<string, boolean>>;
   preview: ViewPreview | null;
   previewAgent: string;
   previewAgentOptions: Array<{ value: string; label: string }>;
@@ -45,7 +54,6 @@ export interface ProjectToolsTabProps {
   togglingToolKeys: Record<string, boolean>;
   totalEnabledTools: number;
   totalEnabledPreviewTokens: number;
-  knownProjectUpstreams: Set<string>;
   exclusiveSummary: ProjectExclusiveServicesSummary;
   projectUpstreamCount: number;
   hasEnabledUpstreams: boolean;
@@ -58,6 +66,8 @@ export interface ProjectToolsTabProps {
   onToggleGroup: (upstream: string) => void;
   onToggleExpandTool: (exposedName: string) => void;
   onToggleProjectTool: (toolKey: string, exposedName: string, nextEnabled: boolean) => void;
+  onTogglePinTool?: (toolId: string, originalName: string, nextPinned: boolean) => void;
+  onPinnedToolsSaved?: () => void;
   onOpenOverride?: (tool: PreviewToolItem) => void;
   onOpenPlayground?: (tool: PreviewToolItem) => void;
   onBatchTestUnprobed: (names: string[]) => void;
@@ -67,6 +77,9 @@ export interface ProjectToolsTabProps {
 /** Render the "Exposed Tools" tab in project detail view */
 export function ProjectToolsTab({
   projectId,
+  projectName,
+  projectPinnedTools,
+  pinningToolIds,
   preview,
   previewAgent,
   previewAgentOptions,
@@ -77,7 +90,6 @@ export function ProjectToolsTab({
   togglingToolKeys,
   totalEnabledTools,
   totalEnabledPreviewTokens,
-  knownProjectUpstreams,
   exclusiveSummary,
   projectUpstreamCount,
   hasEnabledUpstreams,
@@ -90,12 +102,25 @@ export function ProjectToolsTab({
   onToggleGroup,
   onToggleExpandTool,
   onToggleProjectTool,
+  onTogglePinTool,
+  onPinnedToolsSaved,
   onOpenOverride,
   onOpenPlayground,
   onBatchTestUnprobed,
   onOpenAddUpstream,
 }: ProjectToolsTabProps) {
   const { t: tr, plural } = useI18n();
+  const { onDemandToolDiscovery, onDemandToolThreshold } = useCacheProtectionState();
+  const effectiveFoldingActive = preview?.foldingActive ?? onDemandToolDiscovery;
+  const effectiveProjectPins = projectPinnedTools ?? preview?.pinnedTools ?? [];
+  const projectPinnedSet = new Set(effectiveProjectPins);
+  const previewTokensBase = formatTokensTooltip(
+    totalEnabledPreviewTokens,
+    tr('projects.tools.previewTokensPrefix'),
+  );
+  const previewTokensTitle = effectiveFoldingActive
+    ? `${previewTokensBase}\n${tr('contextTokens.onDemandHint')}`
+    : previewTokensBase;
   return (
     <>
       {((preview && preview.tools.length > 0) ||
@@ -112,10 +137,7 @@ export function ProjectToolsTab({
                   })}
                 </span>
                 <span
-                  title={formatTokensTooltip(
-                    totalEnabledPreviewTokens,
-                    tr('projects.tools.previewTokensPrefix'),
-                  )}
+                  title={previewTokensTitle}
                   className="rounded-[5px] border border-border bg-card-subtle px-2 py-0.5 font-mono text-[0.6875rem] font-medium tabular-nums text-ink-2"
                 >
                   {formatTokensK(totalEnabledPreviewTokens)}
@@ -125,6 +147,14 @@ export function ProjectToolsTab({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onDemandToolDiscovery && (
+              <PinToolsTrigger
+                project={projectId}
+                projectName={projectName}
+                pinnedCount={effectiveProjectPins.length}
+                onSaved={() => onPinnedToolsSaved?.()}
+              />
+            )}
             <Select value={previewAgent} onValueChange={onPreviewAgentChange}>
               <SelectTrigger
                 aria-label={tr('projects.tools.agentSelectAria')}
@@ -153,14 +183,6 @@ export function ProjectToolsTab({
             </div>
           </div>
         </div>
-      )}
-
-      {preview?.instructions?.trim() && (
-        <ProjectInstructionsCard
-          key={projectId}
-          instructions={preview.instructions}
-          knownUpstreams={knownProjectUpstreams}
-        />
       )}
 
       {groupedPreviewTools.length === 0 ? (
@@ -226,6 +248,9 @@ export function ProjectToolsTab({
         <div className="space-y-3">
           {groupedPreviewTools.map((group) => {
             const isOpen = !collapsedGroups[group.upstream];
+            const groupFoldable =
+              effectiveFoldingActive &&
+              (group.foldableToolCount ?? group.enabledCount) > onDemandToolThreshold;
             return (
               <div
                 key={group.upstream}
@@ -277,6 +302,11 @@ export function ProjectToolsTab({
                       <div className="divide-y divide-border">
                         {group.tools.map((t) => {
                           const toolKey = t.toolKey || `${t.upstream}::${t.originalName}`;
+                          const pinToolId = formatPinToolId(t.upstream, t.originalName);
+                          const projectPinned = projectPinnedSet.has(pinToolId);
+                          const globalPinnedOnly = Boolean(t.globalPinned && !projectPinned);
+                          const isPinned = Boolean(projectPinned || t.globalPinned || t.pinned);
+                          const showRowPin = groupFoldable && !isToolAlwaysLoad(t);
                           const scopedToolKey = `${t.definedIn}/${t.upstream}::${t.originalName}`;
                           const isEnabled = t.enabled !== false;
                           const isExpanded = Boolean(expandedPreviewTools[t.exposedName]);
@@ -358,6 +388,9 @@ export function ProjectToolsTab({
                                       <span className="truncate font-mono text-[0.78125rem] font-semibold text-foreground">
                                         {t.originalName}
                                       </span>
+                                      {showRowPin && isPinned && (
+                                        <PinnedDirectBadge globalOnly={globalPinnedOnly} />
+                                      )}
                                       {resolveToolAnnotationBadges(t.annotations).map((badge) => (
                                         <span
                                           key={badge.key}
@@ -399,10 +432,6 @@ export function ProjectToolsTab({
                                       >
                                         {formatTokensK(toolTokens)}
                                       </span>
-                                      <span aria-hidden="true" className="text-ink-3/60">
-                                        ·
-                                      </span>
-                                      <span className="truncate">{t.upstream}</span>
                                     </div>
                                   </div>
                                 </div>
@@ -411,6 +440,16 @@ export function ProjectToolsTab({
                                   onClick={(e) => e.stopPropagation()}
                                   onKeyDown={(e) => e.stopPropagation()}
                                 >
+                                  {showRowPin && onTogglePinTool && (
+                                    <PinToolRowButton
+                                      pinned={projectPinned}
+                                      globalPinnedOnly={globalPinnedOnly}
+                                      busy={Boolean(pinningToolIds?.[pinToolId])}
+                                      onClick={() =>
+                                        onTogglePinTool(pinToolId, t.originalName, !projectPinned)
+                                      }
+                                    />
+                                  )}
                                   <button
                                     type="button"
                                     title={

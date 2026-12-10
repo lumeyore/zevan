@@ -22,19 +22,19 @@ import {
 } from '@/lib/api';
 import { isFreezeSessionToolsEnabled } from '@/lib/cache-protection';
 import { getErrorMessage } from '@/lib/format';
-import { useI18n } from '@/lib/i18n';
 import { translate } from '@/lib/locale-store';
+import { togglePinnedToolList, updatePinnedTools } from '@/lib/pinned-tools-api';
 import {
   buildExclusiveServicesSummary,
   buildPreviewAgentOptions,
   buildProjectCanvasServers,
   countOfflineProjectRemotes,
   groupPreviewTools,
-  isProjectToolEnabled,
   isUpstreamBoundToProject,
   mergeProjectOnlineClients,
   type ProjectDetailTab,
   resolveDetailBoundServices,
+  summarizePreviewTokens,
 } from '@/lib/project-helpers';
 import { extractClientScopeProject } from '@/lib/route-ripples';
 import { createSerialWriteQueue } from '@/lib/serial-queue';
@@ -54,11 +54,11 @@ export function useProjectDetailController({
   onSubscribeGatewayEvent,
   onChanged,
 }: ProjectDetailControllerOptions) {
-  const { locale } = useI18n();
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const [detailTab, setDetailTab] = useState<ProjectDetailTab>('services');
   const [disabledTools, setDisabledTools] = useState<string[]>([]);
   const [togglingToolKeys, setTogglingToolKeys] = useState<Record<string, boolean>>({});
+  const [pinningToolIds, setPinningToolIds] = useState<Record<string, boolean>>({});
   const [detailError, setDetailError] = useState<string | null>(null);
 
   const [preview, setPreview] = useState<ViewPreview | null>(null);
@@ -117,6 +117,7 @@ export function useProjectDetailController({
   const disabledToolsRef = useRef<string[]>([]);
   disabledToolsRef.current = disabledTools;
   const pendingToolWritesByProjectRef = useRef<Map<string, number>>(new Map());
+  const inFlightPinIdsRef = useRef<Set<string>>(new Set());
 
   const enqueueProjectWrite = useMemo(
     () => createSerialWriteQueue(() => latestDetailRef.current),
@@ -156,6 +157,8 @@ export function useProjectDetailController({
     setDetailTab('services');
     setDetailError(null);
     setTogglingToolKeys({});
+    setPinningToolIds({});
+    inFlightPinIdsRef.current.clear();
     setPreviewAgent('all');
     setPreviewSearch('');
     setCollapsedGroups({});
@@ -529,6 +532,59 @@ export function useProjectDetailController({
     }
   };
 
+  const toggleProjectPinTool = async (
+    toolId: string,
+    originalName: string,
+    nextPinned: boolean,
+  ) => {
+    const targetId = activeProjectRef.current;
+    const inflightKey = `${targetId}::${toolId}`;
+    if (inFlightPinIdsRef.current.has(inflightKey)) return;
+    inFlightPinIdsRef.current.add(inflightKey);
+    setPinningToolIds((prev) => ({ ...prev, [toolId]: true }));
+    try {
+      await enqueueProjectWrite(async (latest) => {
+        if (latest.id !== targetId) return;
+        const currentPins = latest.manifest.pinnedTools ?? [];
+        const nextPins = togglePinnedToolList(currentPins, toolId, nextPinned);
+        const res = await updatePinnedTools({ project: targetId, pinnedTools: nextPins });
+        const freshDetail = await fetchProjectDetail(targetId).catch(() => null);
+        const updated: ProjectDetail = freshDetail ?? {
+          ...latest,
+          manifest: {
+            ...latest.manifest,
+            pinnedTools: res.pinnedTools,
+          },
+        };
+        if (mountedRef.current && activeProjectRef.current === targetId) {
+          latestDetailRef.current = updated;
+          setDetail(updated);
+          appToast.toolMutationSuccess(
+            translate(nextPinned ? 'pinTools.toast.pinned' : 'pinTools.toast.unpinned', {
+              tool: originalName,
+            }),
+          );
+          void loadDetail(targetId);
+          onChangedRef.current?.();
+        }
+      });
+    } catch (err: unknown) {
+      if (mountedRef.current && activeProjectRef.current === targetId) {
+        appToast.error(translate('pinTools.toast.saveFailed'), getErrorMessage(err));
+      }
+    } finally {
+      inFlightPinIdsRef.current.delete(inflightKey);
+      if (mountedRef.current && activeProjectRef.current === targetId) {
+        setPinningToolIds((prev) => {
+          if (!prev[toolId]) return prev;
+          const next = { ...prev };
+          delete next[toolId];
+          return next;
+        });
+      }
+    }
+  };
+
   const previewAgentOptions = useMemo(
     () => buildPreviewAgentOptions(registeredTokens, detail),
     [registeredTokens, detail],
@@ -571,9 +627,8 @@ export function useProjectDetailController({
         upstreamStatusMap,
         overviewSnapshot,
         projectId,
-        locale,
       }),
-    [detail, upstreamStatusMap, overviewSnapshot, projectId, locale],
+    [detail, upstreamStatusMap, overviewSnapshot, projectId],
   );
 
   const { otherProjectsCount, otherUpstreamsCount } = useMemo(() => {
@@ -610,28 +665,12 @@ export function useProjectDetailController({
     [boundServices],
   );
 
-  const knownProjectUpstreams = useMemo(() => {
-    const names = new Set<string>(boundServices.map((svc) => svc.name));
-    for (const key of Object.keys(detail?.manifest.upstreams || {})) {
-      names.add(key);
-    }
-    for (const tool of preview?.tools || []) {
-      if (tool.upstream) {
-        names.add(tool.upstream);
-      }
-    }
-    return names;
-  }, [boundServices, detail, preview]);
-
   const { totalEnabledTools, totalEnabledPreviewTokens } = useMemo(() => {
-    let count = 0;
-    let tokens = 0;
-    for (const t of preview?.tools || []) {
-      if (!isProjectToolEnabled(t, disabledTools)) continue;
-      count += 1;
-      tokens += t.estimatedTokens ?? 0;
-    }
-    return { totalEnabledTools: count, totalEnabledPreviewTokens: tokens };
+    const summary = summarizePreviewTokens(preview, disabledTools);
+    return {
+      totalEnabledTools: summary.totalEnabledTools,
+      totalEnabledPreviewTokens: summary.totalEstimatedTokens,
+    };
   }, [preview, disabledTools]);
 
   const offlineProjectRemoteCount = useMemo(
@@ -688,6 +727,7 @@ export function useProjectDetailController({
     playgroundTool: activePlaygroundTool,
     setPlaygroundTool,
     togglingToolKeys,
+    pinningToolIds,
     editDialogOpen,
     setEditDialogOpen,
     snippetOpen,
@@ -715,7 +755,6 @@ export function useProjectDetailController({
     otherProjectsCount,
     otherUpstreamsCount,
     effectiveLatestProjectCall,
-    knownProjectUpstreams,
     totalEnabledTools,
     totalEnabledPreviewTokens,
     offlineProjectRemoteCount,
@@ -723,6 +762,7 @@ export function useProjectDetailController({
     scheduleAutoProbeRefresh,
     handlePreviewAgentChange,
     toggleProjectTool,
+    toggleProjectPinTool,
     ...upstreamActions,
   };
 }

@@ -4,4 +4,4 @@ import type { UpstreamDef } from "./UpstreamDef";
 /**
  * Manifest view embedded in project detail responses.
  */
-export type ProjectManifestView = { name: string, root: string, description: string | null, note: string | null, color: string | null, disabledTools: Array<string>, upstreams: { [key in string]: UpstreamDef }, };
+export type ProjectManifestView = { name: string, root: string, description: string | null, note: string | null, color: string | null, disabledTools: Array<string>, pinnedTools?: Array<string>, upstreams: { [key in string]: UpstreamDef }, };

@@ -341,7 +341,7 @@ async fn agent_on_demand_auto_probe_covers_all_mcp_entry_points_without_pinning_
     )
     .await;
     assert!(
-        use_txt.contains("alpha-cold__alpha_op"),
+        use_txt.contains("### alpha-cold") && use_txt.contains("- alpha_op(query?):"),
         "expected cold alpha tool in use_project summary: {use_txt}"
     );
 
@@ -355,7 +355,7 @@ async fn agent_on_demand_auto_probe_covers_all_mcp_entry_points_without_pinning_
     assert_eq!(gamma_out, "called:gamma_op");
     let _ = cli.close().await;
 
-    // 5. `zevan__find_tools` on an isolated cold project with >10 tools auto-probes and returns schemas.
+    // 5. Service proxy `schema` on an isolated cold project with >8 tools auto-probes and returns schemas.
     let mut beta_cli = connect_agent(
         &format!("{}/gateway?project=beta&tools=on-demand", h.base_url),
         &h.entry_token,
@@ -365,13 +365,13 @@ async fn agent_on_demand_auto_probe_covers_all_mcp_entry_points_without_pinning_
     .unwrap();
     let found = call_tool_text(
         beta_cli.peer(),
-        "zevan__find_tools",
-        Some(json!({ "query": "beta_op_05" })),
+        "beta-cold",
+        Some(json!({ "action": "schema", "tools": ["beta_op_05"] })),
     )
     .await;
     assert!(
         found.contains("beta-cold__beta_op_05"),
-        "expected cold beta tool from find_tools: {found}"
+        "expected cold beta tool from proxy schema: {found}"
     );
     let _ = beta_cli.close().await;
 

@@ -70,7 +70,7 @@ export const frCommon: CommonMessages = {
   'shell.tokenDialog.title': 'Jeton d’authentification admin',
   'shell.tokenDialog.defaultDesc': 'Saisissez le jeton Admin Token issu de ~/.zevan/config.json.',
   'shell.tokenDialog.authRequired':
-    'Un jeton d’administration valide est requis pour accéder à la console du gateway.',
+    'Un jeton d’administration valide est requis pour ouvrir l’interface de gestion.',
   'shell.tokenDialog.saveAndConnect': 'Enregistrer et connecter',
   'shell.tokenDialog.tokenLabel': 'Jeton admin',
 
@@ -92,8 +92,8 @@ export const frCommon: CommonMessages = {
   'palette.projectExclusiveOther': '{count} services',
   'palette.upstreamToolsOne': '{count} outil · {tokens}',
   'palette.upstreamToolsOther': '{count} outils · {tokens}',
-  'palette.action.recheckOffline': 'Revérifier les services hors ligne',
-  'palette.action.recheckOfflineFailed': 'Échec de la revérification des services hors ligne',
+  'palette.action.recheckOffline': 'Reconnecter les services hors ligne',
+  'palette.action.recheckOfflineFailed': 'Échec de la reconnexion des services hors ligne',
   'palette.action.refresh': 'Actualiser l’état du gateway',
   'palette.hint.reload': 'Recharger',
   'palette.action.copyGatewayUrl': 'Copier l’URL du gateway',
@@ -187,7 +187,7 @@ export const frCommon: CommonMessages = {
   'palette.keywords.import': 'importer analyser configuration',
   'palette.keywords.calls': 'journaux appels historique',
   'palette.keywords.settings': 'paramètres port langue',
-  'palette.keywords.recheckOffline': 'revérifier hors ligne test',
+  'palette.keywords.recheckOffline': 'reconnecter revérifier hors ligne test',
   'palette.keywords.refresh': 'actualiser recharger',
   'palette.keywords.copyEntry': 'copier passerelle url adresse',
   'palette.keywords.toggleSidebar': 'barre latérale réduire déployer',
@@ -201,6 +201,8 @@ export const frCommon: CommonMessages = {
   'format.tokensDefaultPrefix': 'Est.',
   'format.tokensTooltip':
     '{prefix} {compact} ({exact}) ; varie légèrement selon le tokenizer du modèle',
+  'contextTokens.onDemandHint':
+    'Chargement à la demande activé : les outils épinglés et les services de ≤8 outils sont estimés nativement, tandis que les services plus grands sont estimés d’après leur catalogue d’entrée replié ; les clients avec recherche d’outils intégrée sont toujours estimés intégralement.',
   'format.sleepPolicy.alwaysOn': 'Toujours actif',
   'format.sleepPolicy.manual': 'Manuel',
   'format.sleepPolicy.onDemandNever': 'À la demande · Sans veille',
@@ -224,13 +226,15 @@ export const frCommon: CommonMessages = {
   'format.kv.invalidLineFormat': 'Ligne {line} invalide (JSON, Key: Value ou Key=Value requis)',
   'format.kv.invalidLineKey': 'Nom de clé invalide à la ligne {line}',
   'format.recheck.noneOffline': 'Aucun service HTTP/SSE hors ligne actuellement',
-  'format.recheck.recoveredTitle': '{checked} services hors ligne vérifiés, {recovered} rétablis',
-  'format.recheck.recoveredTitleOne': '{checked} service hors ligne vérifié, {recovered} rétabli',
+  'format.recheck.recoveredTitle':
+    'Reconnexion de {checked} services hors ligne : {recovered} rétablis',
+  'format.recheck.recoveredTitleOne':
+    'Reconnexion de {checked} service hors ligne : {recovered} rétabli',
   'format.recheck.stillFailedDesc': '{count} toujours injoignable(s)',
   'format.recheck.noneRecoveredTitle':
-    '{checked} services hors ligne vérifiés, toujours injoignables',
+    'Reconnexion de {checked} services hors ligne tentée, toujours injoignables',
   'format.recheck.noneRecoveredTitleOne':
-    '{checked} service hors ligne vérifié, toujours injoignable',
+    'Reconnexion de {checked} service hors ligne tentée, toujours injoignable',
   'format.validate.required': 'Veuillez saisir {label}',
   'format.validate.lengthRange': '{label} doit contenir entre 1 et 64 caractères',
   'format.validate.reservedName': '{label} ne peut pas utiliser le nom réservé {name}',
@@ -242,6 +246,37 @@ export const frCommon: CommonMessages = {
     'Le suffixe d’alias doit commencer par une lettre ASCII ou un chiffre',
   'format.validate.aliasChars':
     'Le suffixe d’alias n’autorise que lettres ASCII, chiffres, ., _ et -',
+  'pinTools.entryProject': 'Épingler les outils fréquents',
+  'pinTools.entryProjectCount': '{count} épinglés',
+  'pinTools.entryGlobal': 'Épingler les outils fréquents',
+  'pinTools.entryGlobalCount': '{count} épinglés',
+  'pinTools.directBadge': 'Épinglé',
+  'pinTools.rowPinTip': 'Épingler comme toujours visible (déplié)',
+  'pinTools.rowUnpinTip': 'Retirer l’épingle',
+  'pinTools.rowGlobalPinnedTip': 'Épinglé globalement ; gérer dans Paramètres ou Services MCP',
+  'pinTools.dialog.titleGlobal': 'Épingler les outils fréquents · Global',
+  'pinTools.dialog.titleProject': 'Épingler les outils fréquents · {name}',
+  'pinTools.dialog.subtitle':
+    'Recommande jusqu’à {maxPins} outils fréquents des 30 derniers jours. Les outils épinglés restent dépliés et ne changent pas en cours de session.',
+  'pinTools.dialog.loading': 'Analyse des appels sur 30 jours…',
+  'pinTools.dialog.loadFailed': 'Échec du chargement des recommandations',
+  'pinTools.dialog.empty':
+    'Aucun appel d’outil sur les 30 derniers jours. Vous pouvez toujours épingler des outils manuellement depuis la liste.',
+  'pinTools.bill.coverage': 'Couverture appels 30j',
+  'pinTools.bill.exposed': 'Outils visibles au départ',
+  'pinTools.bill.context': 'Contexte initial est.',
+  'pinTools.row.calls30dOne': '{count} appel',
+  'pinTools.row.calls30d': '{count} appels',
+  'pinTools.actions.clear': 'Tout effacer',
+  'pinTools.actions.unselectAll': 'Tout désélectionner',
+  'pinTools.actions.useRecommended': 'Appliquer sélection',
+  'pinTools.actions.save': 'Enregistrer les épingles ({count})',
+  'pinTools.actions.saving': 'Enregistrement…',
+  'pinTools.toast.saved': '{count} outils épinglés enregistrés',
+  'pinTools.toast.cleared': 'Outils épinglés effacés',
+  'pinTools.toast.pinned': '{tool} épinglé',
+  'pinTools.toast.unpinned': '{tool} désépinglé',
+  'pinTools.toast.saveFailed': 'Échec de mise à jour des outils épinglés',
 };
 
 export const frMotion: MotionLocaleMessages = {

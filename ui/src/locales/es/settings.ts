@@ -121,11 +121,9 @@ export const esSettings: SettingsMessages = {
     'Congela la lista de herramientas en sesiones activas para evitar fallos de caché de prefijo; los cambios aplican en nuevas sesiones o con Sincronizar.',
   'settings.runtime.syncing': 'Sincronizando…',
   'settings.runtime.syncCount': 'Sincronizar ({count})',
-  'settings.runtime.synced': 'Sincronizado',
 
   'settings.loadFailed': 'No se pudo cargar la configuración',
   'settings.desktop.title': 'Escritorio e inicio',
-  'settings.desktop.instantHint': 'Efecto inmediato',
   'settings.desktop.closeToTrayTitle': 'Minimizar a la bandeja al cerrar la ventana',
   'settings.desktop.closeToTrayDesc': 'Mantiene la pasarela en segundo plano; sal desde la bandeja',
   'settings.desktop.closeToTrayEnabledToast': 'Minimizar a la bandeja activado',
@@ -134,16 +132,12 @@ export const esSettings: SettingsMessages = {
   'settings.desktop.closeToTrayDisabledDesc': 'Al cerrar la ventana Zevan se cerrará por completo',
   'settings.desktop.closeToTrayFailed': 'No se pudo cambiar la opción de bandeja',
   'settings.desktop.autostartTitle': 'Iniciar al encender (silencioso en bandeja)',
-  'settings.desktop.autostartDesc': 'Se inicia silenciosamente en segundo plano al iniciar sesión',
-  'settings.desktop.autostartDescWithReason':
-    'Se inicia silenciosamente en segundo plano al iniciar sesión ({reason})',
   'settings.desktop.autostartEnabledToast': 'Inicio automático activado',
   'settings.desktop.autostartDisabledToast': 'Inicio automático desactivado',
   'settings.desktop.autostartEnabledDesc': 'Zevan se iniciará en la bandeja al iniciar sesión',
   'settings.desktop.autostartFailed': 'No se pudo configurar el inicio automático',
 
   'settings.backup.title': 'Respaldo y migración',
-  'settings.backup.badge': 'Transferencia segura',
   'settings.backup.exportTitle': 'Exportar servicios y proyectos (sin tokens)',
   'settings.backup.redactLabel':
     'Ocultar campos sensibles (variables env, cabeceras y credenciales URL)',
@@ -154,7 +148,7 @@ export const esSettings: SettingsMessages = {
   'settings.backup.exportDescPlain':
     '{file} (contiene secretos en texto plano; guárdalo con cuidado)',
   'settings.backup.exportFailed': 'Error al exportar el paquete',
-  'settings.backup.importTitle': 'Importar configuración',
+  'settings.backup.importTitle': 'Importar respaldo',
   'settings.backup.importDesc': 'Importa servicios y proyectos sin borrar los actuales',
   'settings.backup.selectFileAria': 'Seleccionar archivo JSON de respaldo',
   'settings.backup.previewing': 'Comprobando…',
@@ -221,7 +215,6 @@ export const esSettings: SettingsMessages = {
   'settings.about.installFailedTitle': 'Error al instalar actualización',
   'settings.about.openLinkFailedTitle': 'Error al abrir enlace externo',
   'settings.about.autoCheckTitle': 'Buscar actualizaciones automáticamente al iniciar',
-  'settings.about.autoCheckDesc': 'Busca nuevas versiones en segundo plano al abrir la app',
   'settings.about.autoCheckEnabledToast': 'Búsqueda automática de actualizaciones activada',
   'settings.about.autoCheckDisabledToast': 'Búsqueda automática de actualizaciones desactivada',
   'settings.about.autoCheckFailed': 'No se pudo guardar la opción de búsqueda automática',
@@ -246,9 +239,9 @@ export const esSettings: SettingsMessages = {
   'settings.save.savedBtn': 'Guardado',
   'settings.save.saveErrorBtn': 'Error',
 
-  'settings.basic.onDemandToolDiscovery': 'Descubrimiento de herramientas bajo demanda',
+  'settings.basic.onDemandToolDiscovery': 'Carga de herramientas bajo demanda',
   'settings.basic.onDemandToolDiscoveryTooltipAria':
-    'Acerca del descubrimiento de herramientas bajo demanda',
+    'Acerca de la carga de herramientas bajo demanda',
   'settings.basic.onDemandToolDiscoveryTooltip':
-    'Al activarse, los clientes con más de 10 herramientas visibles se agrupan automáticamente en zevan__find_tools y zevan__call_tool para su descubrimiento bajo demanda. Añade ?tools=all a una URL de pasarela para exponer todas las herramientas directamente.',
+    'Al activarlo, los servicios con más de 8 herramientas se agrupan en una sola entrada y cargan los esquemas de parámetros bajo demanda, mientras que las herramientas fijadas y los servicios de hasta 8 herramientas siguen disponibles directamente. Claude Code, Codex, Antigravity, Cursor, Qoder, pi, OpenCode, Kiro CLI, Kimi y ZCode buscan herramientas de forma nativa y siempre reciben todas sin importar este interruptor; añade ?tools=on-demand para forzar la agrupación.',
 };

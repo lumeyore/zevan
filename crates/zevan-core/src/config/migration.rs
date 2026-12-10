@@ -54,6 +54,25 @@ pub(super) fn migrate_config_v1_to_v2(raw: &mut Value) {
     }
 }
 
+/// Migrates a v2 `config.json` document to v3 in place by resetting `onDemandToolThreshold` to 8
+/// while preserving explicit v2 `onDemandToolDiscovery` values and defaulting v1 configs to `false`.
+pub(super) fn migrate_config_v2_to_v3(raw: &mut Value) {
+    let Some(obj) = raw.as_object_mut() else {
+        return;
+    };
+    let came_from_v1 = match obj.get("schemaVersion") {
+        None | Some(Value::Null) => true,
+        Some(v) => v.as_u64() == Some(1),
+    };
+    if came_from_v1 {
+        obj.insert("onDemandToolDiscovery".to_string(), Value::Bool(false));
+    } else {
+        obj.entry("onDemandToolDiscovery")
+            .or_insert(Value::Bool(false));
+    }
+    obj.insert("onDemandToolThreshold".to_string(), json!(8usize));
+}
+
 /// Migrates a v1 `global.json` document to v2 in place by defaulting missing `projectScope` to `all`.
 pub(super) fn migrate_global_v1_to_v2(raw: &mut Value) {
     let Some(upstreams) = raw
@@ -804,9 +823,9 @@ mod tests {
         .unwrap();
 
         let snap = ConfigSnapshot::load_or_init(&paths).unwrap();
-        assert_eq!(snap.config.data.schema_version, 2);
-        assert!(snap.config.data.on_demand_tool_discovery);
-        assert_eq!(snap.config.data.on_demand_tool_threshold, 10);
+        assert_eq!(snap.config.data.schema_version, 3);
+        assert!(!snap.config.data.on_demand_tool_discovery);
+        assert_eq!(snap.config.data.on_demand_tool_threshold, 8);
         assert_eq!(snap.global.data.schema_version, 2);
         assert_eq!(snap.global.data.upstreams.len(), 4);
 
@@ -1143,5 +1162,128 @@ mod tests {
             raw["global"]["upstreams"]["svc-a"]["projectScope"]["mode"],
             "all"
         );
+    }
+
+    #[test]
+    fn migrate_config_v2_to_v3_table_covers_fresh_v2_v1_and_newer_schema_guard() {
+        // Case 1: Fresh default config starts at v3 with discovery OFF and threshold 8.
+        let fresh = AppConfig::generate_default();
+        assert_eq!(fresh.schema_version, 3);
+        assert!(!fresh.on_demand_tool_discovery);
+        assert_eq!(fresh.on_demand_tool_threshold, 8);
+
+        struct Case {
+            label: &'static str,
+            schema_version: u32,
+            raw_on_demand: Option<bool>,
+            raw_threshold: Option<usize>,
+            expect_on_demand: bool,
+        }
+        let cases = [
+            Case {
+                label: "v2 with onDemand=true preserves true and resets threshold to 8",
+                schema_version: 2,
+                raw_on_demand: Some(true),
+                raw_threshold: Some(25),
+                expect_on_demand: true,
+            },
+            Case {
+                label: "v2 with onDemand=false stays false and resets threshold to 8",
+                schema_version: 2,
+                raw_on_demand: Some(false),
+                raw_threshold: Some(25),
+                expect_on_demand: false,
+            },
+            Case {
+                label: "v1 without onDemand field migrates v1->v2->v3 and defaults to false",
+                schema_version: 1,
+                raw_on_demand: None,
+                raw_threshold: None,
+                expect_on_demand: false,
+            },
+        ];
+
+        for c in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let paths = DataPaths::from_root(dir.path().to_path_buf());
+            paths.ensure_dirs().unwrap();
+
+            let mut raw_cfg = serde_json::to_value(AppConfig::generate_default()).unwrap();
+            let obj = raw_cfg.as_object_mut().unwrap();
+            obj.insert("schemaVersion".into(), json!(c.schema_version));
+            match c.raw_on_demand {
+                Some(flag) => {
+                    obj.insert("onDemandToolDiscovery".into(), json!(flag));
+                }
+                None => {
+                    obj.remove("onDemandToolDiscovery");
+                }
+            }
+            match c.raw_threshold {
+                Some(thr) => {
+                    obj.insert("onDemandToolThreshold".into(), json!(thr));
+                }
+                None => {
+                    obj.remove("onDemandToolThreshold");
+                }
+            }
+            fs::write(
+                &paths.config_file,
+                serde_json::to_vec_pretty(&raw_cfg).unwrap(),
+            )
+            .unwrap();
+            fs::write(
+                &paths.global_file,
+                serde_json::to_vec_pretty(&json!({
+                    "schemaVersion": c.schema_version.min(2),
+                    "upstreams": {}
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+
+            let snap = ConfigSnapshot::load_or_init(&paths).unwrap();
+            assert_eq!(snap.config.data.schema_version, 3, "case `{}`", c.label);
+            assert_eq!(
+                snap.config.data.on_demand_tool_discovery, c.expect_on_demand,
+                "case `{}`",
+                c.label
+            );
+            assert_eq!(
+                snap.config.data.on_demand_tool_threshold, 8,
+                "case `{}`",
+                c.label
+            );
+
+            let disk_cfg: Value =
+                serde_json::from_str(&fs::read_to_string(&paths.config_file).unwrap()).unwrap();
+            assert_eq!(disk_cfg["schemaVersion"], 3, "case `{}`", c.label);
+            assert_eq!(
+                disk_cfg["onDemandToolDiscovery"], c.expect_on_demand,
+                "case `{}`",
+                c.label
+            );
+            assert_eq!(disk_cfg["onDemandToolThreshold"], 8, "case `{}`", c.label);
+        }
+
+        // Newer schemaVersion (4) must remain untouched on disk and trigger read-only guard.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let mut v4_cfg = serde_json::to_value(AppConfig::generate_default()).unwrap();
+        v4_cfg["schemaVersion"] = json!(4);
+        v4_cfg["onDemandToolThreshold"] = json!(15);
+        let v4_bytes = serde_json::to_vec_pretty(&v4_cfg).unwrap();
+        fs::write(&paths.config_file, &v4_bytes).unwrap();
+        fs::write(&paths.global_file, br#"{"schemaVersion":2,"upstreams":{}}"#).unwrap();
+
+        let newer_snap = ConfigSnapshot::load_or_init(&paths).unwrap();
+        assert_eq!(newer_snap.config.data.schema_version, 4);
+        assert_eq!(newer_snap.config.data.on_demand_tool_threshold, 15);
+        assert!(matches!(
+            newer_snap.ensure_writable(),
+            Err(ZevanError::ConfigNewerVersion(_))
+        ));
+        assert_eq!(fs::read(&paths.config_file).unwrap(), v4_bytes);
     }
 }

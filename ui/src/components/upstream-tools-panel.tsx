@@ -10,11 +10,16 @@ import {
   X,
 } from '@phosphor-icons/react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { memo, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { DesktopSwitch } from '@/components/desktop-switch';
 import { InfoTooltip } from '@/components/info-tooltip';
 import { Tooltip } from '@/components/motion/tooltip';
+import {
+  PinnedDirectBadge,
+  PinToolRowButton,
+  useGlobalPinToggle,
+} from '@/components/pin-tool-controls';
 import {
   resolveToolAnnotationBadges,
   type ToolAnnotationBadge,
@@ -22,7 +27,13 @@ import {
 } from '@/components/tool-schema-params';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import type { ServiceOverridesListResponse, UpstreamToolItem } from '@/lib/api';
+import type {
+  ProjectScope,
+  ServiceOverridesListResponse,
+  UpstreamDetail,
+  UpstreamToolItem,
+} from '@/lib/api';
+import { useCacheProtectionState } from '@/lib/cache-protection';
 import {
   formatOverrideSourceLabel,
   formatTokensK,
@@ -31,6 +42,7 @@ import {
 } from '@/lib/format';
 import { useI18n } from '@/lib/i18n';
 import { translate } from '@/lib/locale-store';
+import { formatPinToolId, isToolAlwaysLoad } from '@/lib/pinned-tools-api';
 import {
   countToolFilterBuckets,
   evaluateZeroCallTrimEligibility,
@@ -48,10 +60,13 @@ interface UpstreamToolRowProps {
   isExpanded: boolean;
   isTesting: boolean;
   serviceDisabled: boolean;
+  showPinState?: boolean;
+  pinBusy?: boolean;
   onToggleExpand: (toolName: string) => void;
   onOpenOverride: (tool: UpstreamToolItem) => void;
   onOpenPlayground: (tool: UpstreamToolItem) => void;
   onToggleTool: (toolName: string, checked: boolean) => void;
+  onTogglePin?: (toolName: string, nextPinned: boolean) => void;
 }
 
 /** Render a single tool row with expandable description and input schema */
@@ -61,10 +76,13 @@ const UpstreamToolRow = memo(function UpstreamToolRow({
   isExpanded,
   isTesting,
   serviceDisabled,
+  showPinState = false,
+  pinBusy = false,
   onToggleExpand,
   onOpenOverride,
   onOpenPlayground,
   onToggleTool,
+  onTogglePin,
 }: UpstreamToolRowProps) {
   const { t, plural } = useI18n();
   const isProjectDisabled = Boolean(tool.projectDisabled);
@@ -134,6 +152,7 @@ const UpstreamToolRow = memo(function UpstreamToolRow({
               <span className="truncate font-mono text-[0.78125rem] font-semibold text-foreground">
                 {tool.originalName}
               </span>
+              {showPinState && tool.pinned && <PinnedDirectBadge />}
               {isProjectDisabled && (
                 <span
                   title={t('upstreams.tools.projectDisabledTip')}
@@ -173,19 +192,23 @@ const UpstreamToolRow = memo(function UpstreamToolRow({
               >
                 {formatTokensK(toolTokens)}
               </span>
-              <span aria-hidden="true" className="text-ink-3/60">
-                ·
-              </span>
-              <span>
-                {plural(
-                  tool.calls7d,
-                  {
-                    one: t('upstreams.tools.calls7dOne'),
-                    other: t('upstreams.tools.calls7dOther'),
-                  },
-                  { count: tool.calls7d },
-                )}
-              </span>
+              {tool.calls7d > 0 && (
+                <>
+                  <span aria-hidden="true" className="text-ink-3/60">
+                    ·
+                  </span>
+                  <span>
+                    {plural(
+                      tool.calls7d,
+                      {
+                        one: t('upstreams.tools.calls7dOne'),
+                        other: t('upstreams.tools.calls7dOther'),
+                      },
+                      { count: tool.calls7d },
+                    )}
+                  </span>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -194,6 +217,13 @@ const UpstreamToolRow = memo(function UpstreamToolRow({
           onClick={(e) => e.stopPropagation()}
           onKeyDown={(e) => e.stopPropagation()}
         >
+          {showPinState && onTogglePin && (
+            <PinToolRowButton
+              pinned={Boolean(tool.pinned)}
+              busy={pinBusy}
+              onClick={() => onTogglePin(tool.originalName, !tool.pinned)}
+            />
+          )}
           <button
             type="button"
             title={
@@ -259,7 +289,13 @@ const UpstreamToolRow = memo(function UpstreamToolRow({
 });
 
 export interface UpstreamToolsPanelProps {
-  tools: UpstreamToolItem[];
+  detail?: Pick<
+    UpstreamDetail,
+    'name' | 'projectScope' | 'tools' | 'catalogFetchedAt' | 'definition'
+  >;
+  upstreamName?: string;
+  projectScope?: ProjectScope;
+  tools?: UpstreamToolItem[];
   catalogFetchedAt?: number | null;
   checkedTools: Record<string, boolean>;
   expandedTools: Record<string, boolean>;
@@ -268,7 +304,7 @@ export interface UpstreamToolsPanelProps {
   hasPendingToolSave: boolean;
   serviceOverrides: ServiceOverridesListResponse | null;
   testingToolName: string | null;
-  serviceDisabled: boolean;
+  serviceDisabled?: boolean;
   onToolSearchChange: (value: string) => void;
   onToggleExpand: (toolName: string) => void;
   onOpenOverride: (tool: UpstreamToolItem) => void;
@@ -278,6 +314,7 @@ export interface UpstreamToolsPanelProps {
   onDisableTools: (toolNames: string[]) => void;
   onRequestCleanOrphaned: () => void;
   onTestConnection: () => void;
+  onPinnedChanged?: () => void;
 }
 
 /** Resolve localized sort mode label */
@@ -297,8 +334,11 @@ const TOOL_VIRTUALIZE_THRESHOLD = 50;
 
 /** Render service detail tool filters, trimming controls, and virtualized tool list */
 export function UpstreamToolsPanel({
-  tools,
-  catalogFetchedAt,
+  detail,
+  upstreamName: upstreamNameProp,
+  projectScope: projectScopeProp,
+  tools: toolsProp,
+  catalogFetchedAt: catalogFetchedAtProp,
   checkedTools,
   expandedTools,
   toolSearch,
@@ -306,7 +346,7 @@ export function UpstreamToolsPanel({
   hasPendingToolSave,
   serviceOverrides,
   testingToolName,
-  serviceDisabled,
+  serviceDisabled: serviceDisabledProp,
   onToolSearchChange,
   onToggleExpand,
   onOpenOverride,
@@ -316,8 +356,35 @@ export function UpstreamToolsPanel({
   onDisableTools,
   onRequestCleanOrphaned,
   onTestConnection,
+  onPinnedChanged,
 }: UpstreamToolsPanelProps) {
+  const upstreamName = upstreamNameProp ?? detail?.name;
+  const projectScope = projectScopeProp ?? detail?.projectScope;
+  const tools = toolsProp ?? detail?.tools ?? [];
+  const catalogFetchedAt = catalogFetchedAtProp ?? detail?.catalogFetchedAt;
+  const serviceDisabled = serviceDisabledProp ?? detail?.definition.enabled === false;
   const { t, plural } = useI18n();
+  const { onDemandToolDiscovery, onDemandToolThreshold } = useCacheProtectionState();
+  const { pinningTools, toggleGlobalPin } = useGlobalPinToggle(onPinnedChanged);
+  const foldableToolsCount = useMemo(
+    () =>
+      tools.filter((tool) => Boolean(checkedTools[tool.originalName]) && !isToolAlwaysLoad(tool))
+        .length,
+    [tools, checkedTools],
+  );
+  const canShowGlobalPins =
+    Boolean(upstreamName) &&
+    onDemandToolDiscovery &&
+    projectScope?.mode === 'all' &&
+    foldableToolsCount > onDemandToolThreshold;
+  const handleTogglePin = useCallback(
+    (toolName: string, nextPinned: boolean) => {
+      if (!upstreamName) return;
+      void toggleGlobalPin(upstreamName, toolName, nextPinned);
+    },
+    [upstreamName, toggleGlobalPin],
+  );
+  const rowOnTogglePin = canShowGlobalPins ? handleTogglePin : undefined;
   const [filterMode, setFilterMode] = useState<ToolFilterMode>('all');
   const [sortMode, setSortMode] = useState<ToolSortMode>('default');
   const [confirmTrimOpen, setConfirmTrimOpen] = useState(false);
@@ -382,92 +449,90 @@ export function UpstreamToolsPanel({
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <div className="relative min-w-[9.5rem] w-40 @2xl:w-48">
-            <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-ink-3" />
-            <Input
-              value={toolSearch}
-              onChange={(e) => onToolSearchChange(e.target.value)}
-              placeholder={t('upstreams.tools.searchPlaceholder')}
-              aria-label={t('upstreams.tools.searchAria')}
-              className={cn('h-7.5 w-full bg-card pl-7.5 text-[0.75rem]', toolSearch && 'pr-7')}
-            />
-            {toolSearch && (
-              <button
-                type="button"
-                aria-label={t('upstreams.tools.clearSearchAria')}
-                onClick={() => onToolSearchChange('')}
-                className="absolute right-1.5 top-1.5 inline-flex size-4.5 items-center justify-center rounded-[5px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-[7px]"
-              >
-                <X className="size-3" />
-              </button>
-            )}
-          </div>
-
-          <div
-            role="tablist"
-            aria-label={t('upstreams.tools.filterAria')}
-            className="inline-flex shrink-0 items-center gap-0.5 rounded-[7px] border border-border bg-card p-0.5 text-[0.6875rem]"
-          >
-            {(
-              [
-                { value: 'all', label: t('upstreams.tools.filterAll'), count: buckets.all },
-                { value: 'heavy', label: t('upstreams.tools.filterHeavy'), count: buckets.heavy },
-                {
-                  value: 'unused',
-                  label: t('upstreams.tools.filterUnused'),
-                  count: buckets.unused,
-                },
-              ] as const
-            ).map((seg) => {
-              const active = filterMode === seg.value;
-              return (
-                <button
-                  key={seg.value}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setFilterMode(seg.value)}
-                  className={cn(
-                    'rounded-[5px] border px-2 py-0.5 tabular-nums transition-colors cursor-pointer',
-                    active
-                      ? 'border-border/70 bg-card-subtle font-semibold text-foreground shadow-[var(--nav-shadow)] dark:border-white/[0.12] dark:bg-[#242730] dark:text-[#f4f5f7]'
-                      : 'border-transparent text-ink-2 hover:text-foreground',
-                  )}
-                >
-                  {seg.label}
-                  {seg.value !== 'all' && seg.count > 0 && (
-                    <span className="ml-1 text-ink-3">{seg.count}</span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setSortMode((prev) => NEXT_SORT_MODE[prev])}
-            className={cn(
-              'inline-flex h-7 shrink-0 items-center rounded-[7px] border px-2 text-[0.6875rem] font-medium transition-colors cursor-pointer',
-              sortMode !== 'default'
-                ? 'border-border-strong bg-card text-foreground'
-                : 'border-border bg-card text-ink-2 hover:border-border-strong hover:text-foreground',
-            )}
-          >
-            {getSortLabel(sortMode)}
-          </button>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <div className="relative min-w-[116px] max-w-[204px] flex-1">
+          <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-ink-3" />
+          <Input
+            value={toolSearch}
+            onChange={(e) => onToolSearchChange(e.target.value)}
+            placeholder={t('upstreams.tools.searchPlaceholder')}
+            aria-label={t('upstreams.tools.searchAria')}
+            className={cn('h-7.5 w-full bg-card pl-7.5 text-[0.75rem]', toolSearch && 'pr-7')}
+          />
+          {toolSearch && (
+            <button
+              type="button"
+              aria-label={t('upstreams.tools.clearSearchAria')}
+              onClick={() => onToolSearchChange('')}
+              className="absolute right-1.5 top-1.5 inline-flex size-4.5 items-center justify-center rounded-[5px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-[7px]"
+            >
+              <X className="size-3" />
+            </button>
+          )}
         </div>
 
-        <div className="ml-auto flex shrink-0 flex-wrap items-center gap-1.5">
+        <div
+          role="tablist"
+          aria-label={t('upstreams.tools.filterAria')}
+          className="inline-flex shrink-0 items-center gap-0.5 rounded-[7px] border border-border bg-card p-0.5 text-[0.6875rem]"
+        >
+          {(
+            [
+              { value: 'all', label: t('upstreams.tools.filterAll'), count: buckets.all },
+              { value: 'heavy', label: t('upstreams.tools.filterHeavy'), count: buckets.heavy },
+              {
+                value: 'unused',
+                label: t('upstreams.tools.filterUnused'),
+                count: buckets.unused,
+              },
+            ] as const
+          ).map((seg) => {
+            const active = filterMode === seg.value;
+            return (
+              <button
+                key={seg.value}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setFilterMode(seg.value)}
+                className={cn(
+                  'whitespace-nowrap rounded-[5px] border px-1.5 py-0.5 tabular-nums transition-colors cursor-pointer',
+                  active
+                    ? 'border-border/70 bg-card-subtle font-semibold text-foreground shadow-[var(--nav-shadow)] dark:border-white/[0.12] dark:bg-[#242730] dark:text-[#f4f5f7]'
+                    : 'border-transparent text-ink-2 hover:text-foreground',
+                )}
+              >
+                {seg.label}
+                {seg.value !== 'all' && seg.count > 0 && (
+                  <span className="ml-1 text-ink-3">{seg.count}</span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setSortMode((prev) => NEXT_SORT_MODE[prev])}
+          className={cn(
+            'inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-[7px] border px-1.5 text-[0.6875rem] font-medium transition-colors cursor-pointer',
+            sortMode !== 'default'
+              ? 'border-border-strong bg-card text-foreground'
+              : 'border-border bg-card text-ink-2 hover:border-border-strong hover:text-foreground',
+          )}
+        >
+          {getSortLabel(sortMode)}
+        </button>
+
+        <div className="ml-auto flex shrink-0 flex-wrap items-center gap-1">
           {toolSyncState === 'saving' && (
-            <span className="inline-flex items-center gap-1 rounded-[6px] border border-border bg-card px-2 py-0.5 text-[0.6875rem] font-medium text-ink-2">
+            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-[6px] border border-border bg-card px-2 py-0.5 text-[0.6875rem] font-medium text-ink-2">
               <ArrowsClockwise className="size-3 animate-spin" />
               {t('upstreams.tools.syncing')}
             </span>
           )}
           {toolSyncState === 'saved' && (
-            <span className="inline-flex items-center gap-1 rounded-[6px] bg-status-soft px-2 py-0.5 text-[0.6875rem] font-medium text-status-ink">
+            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-[6px] bg-status-soft px-2 py-0.5 text-[0.6875rem] font-medium text-status-ink">
               <Check weight="bold" className="size-3" />
               {t('upstreams.tools.autoSaved')}
             </span>
@@ -478,7 +543,7 @@ export function UpstreamToolsPanel({
               variant="outline"
               size="xs"
               onClick={() => setConfirmTrimOpen(true)}
-              className="h-7 rounded-[6px] px-2 text-[0.6875rem]"
+              className="h-7 whitespace-nowrap rounded-[6px] px-1.5 text-[0.6875rem] tabular-nums"
             >
               {t('upstreams.tools.disableUnused', { count: zeroCallTrim.zeroCallTools.length })}
             </Button>
@@ -491,7 +556,7 @@ export function UpstreamToolsPanel({
                   variant="outline"
                   size="xs"
                   disabled
-                  className="h-7 rounded-[6px] px-2 text-[0.6875rem]"
+                  className="h-7 whitespace-nowrap rounded-[6px] px-1.5 text-[0.6875rem] tabular-nums"
                 >
                   {t('upstreams.tools.disableUnused', { count: zeroCallTrim.zeroCallTools.length })}
                 </Button>
@@ -510,7 +575,7 @@ export function UpstreamToolsPanel({
             size="xs"
             disabled={enabledToolsCount === totalToolsCount && !hasPendingToolSave}
             onClick={() => onBulkToggleTools(true)}
-            className="h-7 rounded-[6px] px-2 text-[0.6875rem]"
+            className="h-7 whitespace-nowrap rounded-[6px] px-1.5 text-[0.6875rem]"
           >
             {t('upstreams.tools.enableAll')}
           </Button>
@@ -520,7 +585,7 @@ export function UpstreamToolsPanel({
             size="xs"
             disabled={enabledToolsCount === 0 && !hasPendingToolSave}
             onClick={() => onBulkToggleTools(false)}
-            className="h-7 rounded-[6px] px-2 text-[0.6875rem]"
+            className="h-7 whitespace-nowrap rounded-[6px] px-1.5 text-[0.6875rem]"
           >
             {t('upstreams.tools.disableAll')}
           </Button>
@@ -597,10 +662,15 @@ export function UpstreamToolsPanel({
                       isExpanded={Boolean(expandedTools[t.originalName])}
                       isTesting={testingToolName === t.originalName}
                       serviceDisabled={serviceDisabled}
+                      showPinState={canShowGlobalPins && !isToolAlwaysLoad(t)}
+                      pinBusy={Boolean(
+                        upstreamName && pinningTools[formatPinToolId(upstreamName, t.originalName)],
+                      )}
                       onToggleExpand={onToggleExpand}
                       onOpenOverride={onOpenOverride}
                       onOpenPlayground={onOpenPlayground}
                       onToggleTool={onToggleTool}
+                      onTogglePin={rowOnTogglePin}
                     />
                   </div>
                 );
@@ -617,10 +687,15 @@ export function UpstreamToolsPanel({
                 isExpanded={Boolean(expandedTools[t.originalName])}
                 isTesting={testingToolName === t.originalName}
                 serviceDisabled={serviceDisabled}
+                showPinState={canShowGlobalPins && !isToolAlwaysLoad(t)}
+                pinBusy={Boolean(
+                  upstreamName && pinningTools[formatPinToolId(upstreamName, t.originalName)],
+                )}
                 onToggleExpand={onToggleExpand}
                 onOpenOverride={onOpenOverride}
                 onOpenPlayground={onOpenPlayground}
                 onToggleTool={onToggleTool}
+                onTogglePin={rowOnTogglePin}
               />
             ))}
           </div>

@@ -162,7 +162,7 @@ export function UpstreamIconPickerPanel({
                 )}
               >
                 <UpstreamIconGlyph icon={item.id} className="size-[18px]" />
-                <span className="max-w-full truncate text-[0.625rem] leading-tight">{label}</span>
+                <span className="max-w-full truncate text-[0.625rem] leading-snug">{label}</span>
               </button>
             );
           })

@@ -16,7 +16,7 @@ Automated gates already cover repo hygiene, English comments, pooled `reqwest::C
   - After upstream/project mutations, check side-effect parity with peer handlers (`reload_from_disk`, backoff reset, async re-probe, `unregistered_project` cleanup).
 - **Gateway Core (`crates/zevan-core/src/`)**:
   - `host_and_origin_guard` (`crates/zevan-core/src/mcp_auth.rs`) port checks must prefer `effective_listen_port` so runtime port edits do not cause `403` lockout before restart.
-  - `zevan__find_tools` (`crates/zevan-core/src/tool_search/`) and `zevan__use_project` must respect the ~10 KB client-folding budget, pagination guardrails, and exact-match fast path without leaking display-only fields.
+  - Service proxy tools (`crates/zevan-core/src/mcp_proxy/`, `crates/zevan-core/src/tool_search/`) and `zevan__use_project` must produce deterministic directories, re-verify live visibility before exposing schemas, and never leak display-only fields.
   - `stdio` and managed child processes must attach Windows `JobObject` + `CREATE_NO_WINDOW` or Unix `ProcessGroup::leader()`, paired with `KillOnDrop` to reap `npx`/`uvx` grandchildren.
   - Async remote and first-request on-demand probe write-backs (`crates/zevan-core/src/state/probe_scheduler/on_demand.rs`) must verify `AutoProbeTokenTable` sequence and `catalog_fp` so stale probes never overwrite newer config.
   - Preserve `is_visible_to_agent` (`only` denies `unknown`, `exclude` allows `unknown`) and `is_tool_allowed` (`allow` before `deny`).

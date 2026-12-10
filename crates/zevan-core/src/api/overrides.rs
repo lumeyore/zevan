@@ -11,9 +11,7 @@ use chrono::Utc;
 use serde::Deserialize;
 
 use crate::{
-    config::{
-        AppConfig, OverrideScopeType, ToolOverrideRecord, canonical_service_id, matches_service_id,
-    },
+    config::{OverrideScopeType, ToolOverrideRecord, canonical_service_id, matches_service_id},
     error::ZevanResult,
     naming::format_exposed_tool_name,
     state::{GatewayEvent, GatewayState, load_catalog_by_keys},
@@ -21,7 +19,7 @@ use crate::{
     tool_overrides::{
         ResolvedToolOverride, delete_tool_override_records, estimate_text_tokens,
         is_override_orphaned, remove_orphaned_overrides, resolve_tool_override_with_schema_tokens,
-        upsert_tool_override_record, validate_tool_override_conflicts,
+        upsert_tool_override_record, validate_tool_override_conflicts_with_reserved,
     },
 };
 
@@ -116,19 +114,27 @@ async fn load_upstream_catalog(
 
 /// Validates candidate override naming conflicts for a single service.
 fn validate_service_override_conflicts(
-    cfg: &AppConfig,
+    snap: &crate::config::ConfigSnapshot,
     scope: &str,
     name: &str,
     catalog: Option<&CachedCatalog>,
     candidate_overrides: &[ToolOverrideRecord],
 ) -> ZevanResult<()> {
     let catalog_tools = catalog.map(|c| c.entry.tools.as_slice()).unwrap_or(&[]);
-    validate_tool_override_conflicts(
+    let proxy_names: Vec<&str> = snap
+        .global
+        .data
+        .upstreams
+        .keys()
+        .map(String::as_str)
+        .collect();
+    validate_tool_override_conflicts_with_reserved(
         candidate_overrides,
         scope,
         name,
         catalog_tools,
-        cfg.tool_name_budget,
+        snap.config.data.tool_name_budget,
+        &proxy_names,
     )
 }
 
@@ -282,7 +288,7 @@ pub(super) async fn upsert_tool_override(
     )?;
 
     validate_service_override_conflicts(
-        &cfg,
+        &snap,
         &scope,
         &name,
         catalog.as_deref(),
@@ -339,7 +345,7 @@ pub(super) async fn delete_tool_override(
     );
     let revision = if removed > 0 {
         validate_service_override_conflicts(
-            &cfg,
+            &snap,
             &scope,
             &name,
             catalog.as_deref(),
@@ -419,14 +425,9 @@ pub(super) async fn preview_tool_override(
     let delta_from_upstream = after_effective.estimated_tokens as isize
         - after_effective.original_estimated_tokens as isize;
 
-    let conflict_err = validate_service_override_conflicts(
-        &snap.config.data,
-        &scope,
-        &name,
-        catalog.as_deref(),
-        &candidate,
-    )
-    .err();
+    let conflict_err =
+        validate_service_override_conflicts(&snap, &scope, &name, catalog.as_deref(), &candidate)
+            .err();
 
     Ok(Json(PreviewToolOverrideResponse {
         valid: conflict_err.is_none(),

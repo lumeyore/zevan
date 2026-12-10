@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, type Plugin, transformWithEsbuild } from 'vite';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -15,10 +15,17 @@ function preserveDistGitkeep(): Plugin {
   return {
     name: 'preserve-dist-gitkeep',
     apply: 'build',
-    closeBundle() {
+    async closeBundle() {
       const distDir = path.resolve(__dirname, 'dist');
       mkdirSync(distDir, { recursive: true });
       writeFileSync(path.join(distDir, '.gitkeep'), '', 'utf8');
+      const bootPath = path.join(distDir, 'theme-boot.js');
+      try {
+        const res = await transformWithEsbuild(readFileSync(bootPath, 'utf8'), bootPath, {
+          minify: true,
+        });
+        writeFileSync(bootPath, res.code, 'utf8');
+      } catch {}
     },
   };
 }
@@ -256,6 +263,7 @@ export default defineConfig({
     },
   },
   build: {
+    target: 'es2022',
     outDir: 'dist',
     emptyOutDir: true,
     sourcemap: false,

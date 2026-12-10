@@ -16,7 +16,6 @@ export const zhCNImport: ImportMessages = {
   'import.apply.duplicateTargets': '存在重复的「作用域 / 服务名称」，请修改名称或取消勾选后再导入',
 
   'import.card.scanTitle': '扫描本机配置',
-  'import.card.readOnly': '只读',
   'import.card.includeUserAria': '包含用户级配置文件',
   'import.card.includeUserLabel': '包含用户级配置',
   'import.card.scanning': '扫描中',
@@ -24,6 +23,8 @@ export const zhCNImport: ImportMessages = {
   'import.card.extraDirs': '附加项目目录',
   'import.card.extraDirsPlaceholder': '每行一个项目路径，如 D:/Projects/my-app',
   'import.card.supportedClients': '支持自动识别的客户端配置',
+  'import.card.supportedClientsSummary':
+    '支持自动识别 Claude Code、Cursor、Codex 等 {count} 款客户端',
 
   'import.filter.clientTabsAria': '按来源客户端筛选',
   'import.filter.allCount': '全部 ({count})',

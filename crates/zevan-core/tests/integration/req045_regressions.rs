@@ -337,9 +337,11 @@ async fn req045_on_demand_meta_tools_serialized_json_footprint_is_compact() {
         ),
     );
 
+    let mut cfg = AppConfig::generate_default();
+    cfg.on_demand_tool_discovery = true;
     let h = TestGatewayHarness::start_custom(
         temp_dir,
-        AppConfig::generate_default(),
+        cfg,
         global,
         vec![
             ("alpha", project_manifest("Alpha", &r1)),
@@ -363,7 +365,7 @@ async fn req045_on_demand_meta_tools_serialized_json_footprint_is_compact() {
         h.assert_probe_ok("global", svc).await;
     }
 
-    let mut cli = connect_agent(&h.gateway_url(None), &h.entry_token, "antigravity")
+    let mut cli = connect_agent(&h.gateway_url(None), &h.entry_token, "windsurf")
         .await
         .unwrap();
     let tools = cli.peer().list_all_tools().await.unwrap();
@@ -372,8 +374,9 @@ async fn req045_on_demand_meta_tools_serialized_json_footprint_is_compact() {
         names,
         vec![
             "zevan__use_project",
-            "zevan__find_tools",
-            "zevan__call_tool"
+            "zevan__call_tool",
+            "code-hub",
+            "docs-hub",
         ]
     );
     let total_bytes: usize = tools
@@ -381,8 +384,8 @@ async fn req045_on_demand_meta_tools_serialized_json_footprint_is_compact() {
         .map(|tool| serde_json::to_vec(tool).unwrap().len())
         .sum();
     assert!(
-        total_bytes <= 5120,
-        "on-demand meta-tools JSON footprint must stay compact (<= 5120 bytes), got {total_bytes}"
+        total_bytes <= 10_240,
+        "per-server folded tools JSON footprint must stay compact (<= 10240 bytes), got {total_bytes}"
     );
 
     let _ = cli.close().await;
@@ -549,16 +552,19 @@ async fn req045_unmounted_project_upstream_is_never_probed_on_auto_gateway() {
     )
     .await;
 
-    let mut cli = connect_agent(&h.gateway_url(None), &h.entry_token, "codex")
+    let mut cli = connect_agent(&h.gateway_url(None), &h.entry_token, "windsurf")
         .await
         .unwrap();
-    // Populate global service catalog so on-demand discovery (threshold=0) activates `zevan__find_tools`.
+    // Populate global service catalog so on-demand folding (threshold=0) exposes proxy `glob-svc`.
     let listed = list_tool_names(cli.peer()).await;
-    assert!(listed.contains(&"zevan__find_tools".to_string()));
+    assert_eq!(
+        listed,
+        vec!["zevan__use_project", "zevan__call_tool", "glob-svc"]
+    );
     let _ = call_tool_result(
         cli.peer(),
-        "zevan__find_tools",
-        Some(serde_json::json!({ "server": "alpha-svc" })),
+        "zevan__call_tool",
+        Some(serde_json::json!({ "action": "schema", "tool": "alpha-svc__alpha_op" })),
     )
     .await;
     let _ = call_tool_result(

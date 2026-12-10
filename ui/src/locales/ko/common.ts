@@ -69,7 +69,7 @@ export const koCommon: CommonMessages = {
 
   'shell.tokenDialog.title': '관리 콘솔 인증 토큰',
   'shell.tokenDialog.defaultDesc': '~/.zevan/config.json의 Admin Token을 입력해 주세요.',
-  'shell.tokenDialog.authRequired': '게이트웨이 콘솔에 접근하려면 유효한 관리 토큰이 필요합니다.',
+  'shell.tokenDialog.authRequired': '관리 화면을 열려면 유효한 관리 토큰이 필요합니다.',
   'shell.tokenDialog.saveAndConnect': '저장 및 연결',
   'shell.tokenDialog.tokenLabel': '관리 토큰',
 
@@ -91,8 +91,8 @@ export const koCommon: CommonMessages = {
   'palette.projectExclusiveOther': '서비스 {count}개',
   'palette.upstreamToolsOne': '도구 {count}개 · {tokens}',
   'palette.upstreamToolsOther': '도구 {count}개 · {tokens}',
-  'palette.action.recheckOffline': '오프라인 서비스 재검사',
-  'palette.action.recheckOfflineFailed': '오프라인 서비스 재검사 실패',
+  'palette.action.recheckOffline': '오프라인 서비스 다시 연결',
+  'palette.action.recheckOfflineFailed': '오프라인 서비스 다시 연결 실패',
   'palette.action.refresh': '게이트웨이 상태 새로고침',
   'palette.hint.reload': '새로고침',
   'palette.action.copyGatewayUrl': '게이트웨이 주소 복사',
@@ -184,7 +184,7 @@ export const koCommon: CommonMessages = {
   'palette.keywords.import': '가져오기 스캔 설정',
   'palette.keywords.calls': '로그 호출 기록',
   'palette.keywords.settings': '설정 포트 언어 테마',
-  'palette.keywords.recheckOffline': '재확인 오프라인 점검',
+  'palette.keywords.recheckOffline': '재연결 다시 연결 재확인 오프라인 점검',
   'palette.keywords.refresh': '새로고침 동기화',
   'palette.keywords.copyEntry': '복사 게이트웨이 주소',
   'palette.keywords.toggleSidebar': '사이드바 접기 펼치기',
@@ -198,6 +198,8 @@ export const koCommon: CommonMessages = {
   'format.tokensDefaultPrefix': '추정',
   'format.tokensTooltip':
     '{prefix} {compact} ({exact}), 실제 사용량은 모델 토크나이저에 따라 달라질 수 있습니다',
+  'contextTokens.onDemandHint':
+    '온디맨드 로딩 켜짐: 고정된 도구와 도구가 ≤8개인 서비스는 네이티브 도구로, 그 외 8개를 초과하는 서비스는 축약 진입 카탈로그로 추산합니다. 자체 도구 검색을 지원하는 클라이언트는 항상 전체 네이티브 도구 기준으로 추산합니다.',
   'format.sleepPolicy.alwaysOn': '상시 실행',
   'format.sleepPolicy.manual': '수동 제어',
   'format.sleepPolicy.onDemandNever': '온디맨드 · 자동 절전 안 함',
@@ -222,12 +224,15 @@ export const koCommon: CommonMessages = {
     '{line}행 형식이 잘못되었습니다 (JSON, Key: Value 또는 Key=Value 지원)',
   'format.kv.invalidLineKey': '{line}행의 키 이름이 잘못되었습니다',
   'format.recheck.noneOffline': '현재 오프라인 HTTP/SSE 서비스가 없습니다',
-  'format.recheck.recoveredTitle': '오프라인 서비스 {checked}개 재확인 완료, {recovered}개 복구됨',
+  'format.recheck.recoveredTitle':
+    '오프라인 서비스 {checked}개 다시 연결 완료, {recovered}개 복구됨',
   'format.recheck.recoveredTitleOne':
-    '오프라인 서비스 {checked}개 재확인 완료, {recovered}개 복구됨',
+    '오프라인 서비스 {checked}개 다시 연결 완료, {recovered}개 복구됨',
   'format.recheck.stillFailedDesc': '{count}개는 아직 연결되지 않았습니다',
-  'format.recheck.noneRecoveredTitle': '오프라인 서비스 {checked}개 재확인 완료, 아직 연결 불가',
-  'format.recheck.noneRecoveredTitleOne': '오프라인 서비스 {checked}개 재확인 완료, 아직 연결 불가',
+  'format.recheck.noneRecoveredTitle':
+    '오프라인 서비스 {checked}개 다시 연결 시도 완료, 아직 연결 불가',
+  'format.recheck.noneRecoveredTitleOne':
+    '오프라인 서비스 {checked}개 다시 연결 시도 완료, 아직 연결 불가',
   'format.validate.required': '{label}을(를) 입력하세요',
   'format.validate.lengthRange': '{label}은(는) 1~64자 사이여야 합니다',
   'format.validate.reservedName': '{label}에 예약어 {name}은(는) 사용할 수 없습니다',
@@ -236,6 +241,37 @@ export const koCommon: CommonMessages = {
   'format.validate.aliasLength': '도구 별칭 접미사는 1~64자 사이여야 합니다',
   'format.validate.aliasStart': '도구 별칭 접미사는 영문자 또는 숫자로 시작해야 합니다',
   'format.validate.aliasChars': '도구 별칭 접미사에는 영문자, 숫자, ., _, -만 사용할 수 있습니다',
+  'pinTools.entryProject': '자주 쓰는 도구 고정',
+  'pinTools.entryProjectCount': '{count}개 고정',
+  'pinTools.entryGlobal': '자주 쓰는 도구 고정',
+  'pinTools.entryGlobalCount': '{count}개 고정',
+  'pinTools.directBadge': '고정',
+  'pinTools.rowPinTip': '항상 표시(펼침)로 고정',
+  'pinTools.rowUnpinTip': '고정 해제',
+  'pinTools.rowGlobalPinnedTip': '전역 고정됨 · 설정 또는 MCP 서비스에서 관리',
+  'pinTools.dialog.titleGlobal': '자주 쓰는 도구 고정 · 전역',
+  'pinTools.dialog.titleProject': '자주 쓰는 도구 고정 · {name}',
+  'pinTools.dialog.subtitle':
+    '최근 30일간 자주 사용한 도구를 최대 {maxPins}개 추천합니다. 고정한 도구는 접히지 않으며 세션 중 변경되지 않습니다.',
+  'pinTools.dialog.loading': '최근 30일 호출 기록 분석 중…',
+  'pinTools.dialog.loadFailed': '고정 추천을 불러오지 못했습니다',
+  'pinTools.dialog.empty':
+    '최근 30일간 도구 호출 기록이 없습니다. 도구 목록에서 핀 버튼을 눌러 수동으로 고정할 수 있습니다.',
+  'pinTools.bill.coverage': '30일 호출 커버리지',
+  'pinTools.bill.exposed': '초기 표시 도구',
+  'pinTools.bill.context': '예상 초기 컨텍스트',
+  'pinTools.row.calls30dOne': '{count}회',
+  'pinTools.row.calls30d': '{count}회',
+  'pinTools.actions.clear': '고정 비우기',
+  'pinTools.actions.unselectAll': '선택 모두 해제',
+  'pinTools.actions.useRecommended': '추천 선택 적용',
+  'pinTools.actions.save': '고정 저장 ({count})',
+  'pinTools.actions.saving': '저장 중…',
+  'pinTools.toast.saved': '고정 도구 {count}개를 저장했습니다',
+  'pinTools.toast.cleared': '고정 도구를 모두 비웠습니다',
+  'pinTools.toast.pinned': '{tool} 고정됨',
+  'pinTools.toast.unpinned': '{tool} 고정 해제됨',
+  'pinTools.toast.saveFailed': '고정 도구 업데이트 실패',
 };
 
 export const koMotion: MotionLocaleMessages = {

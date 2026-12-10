@@ -6,7 +6,7 @@ export const zhTWTokens: TokensMessages = {
 
   'tokens.lazyRule.snippet': `## Zevan 自動專案路由規則
 - 當目前工作區對應 Zevan 已登記專案，且任務涉及該專案的專屬工具或上下文時，先呼叫 \`zevan__use_project\`（傳入目標 \`project\` ID）掛載對應專案；純常規程式碼讀寫或日常問答無需提前掛載。
-- 若用戶端將 MCP 工具折疊為延遲載入（Lazy），請先搜尋並呼叫 \`zevan__use_project\`，或直接透過 \`zevan__call_tool\` 按需執行目標工具。`,
+- 若用戶端將 MCP 工具摺疊為延遲載入（Lazy），請先搜尋並呼叫 \`zevan__use_project\`，或直接透過 \`zevan__call_tool\` 按需執行目標工具。`,
   'tokens.lazyRule.title': '用戶端全域規則片段',
   'tokens.lazyRule.tipAria': '用戶端全域規則片段說明',
   'tokens.lazyRule.tip':
@@ -23,8 +23,6 @@ export const zhTWTokens: TokensMessages = {
 
   'tokens.row.switchColorTip': '點擊切換路由色標',
   'tokens.row.switchColorAria': '切換 {name} 路由色標',
-  'tokens.row.badgeDefault': '預設',
-  'tokens.row.badgeTag': '標示',
   'tokens.row.moreActionsAria': '更多操作',
   'tokens.row.menuViewSnippet': '檢視設定片段',
   'tokens.row.menuSnapshots': '設定快照與還原',
@@ -79,10 +77,10 @@ export const zhTWTokens: TokensMessages = {
   'tokens.page.generateBtn': '產生權杖',
   'tokens.page.emptyTitle': '尚未建立用戶端接入權杖',
   'tokens.page.emptyDesc': '為 AI 用戶端建立獨立接入權杖',
-  'tokens.page.hideToken': '隱藏 Token',
-  'tokens.page.showToken': '顯示 Token',
-  'tokens.page.copyBearerTip': '複製 Bearer Token',
-  'tokens.page.copiedBearerToast': '已複製 {name} Bearer Token',
+  'tokens.page.hideToken': '隱藏權杖',
+  'tokens.page.showToken': '顯示權杖',
+  'tokens.page.copyBearerTip': '複製權杖',
+  'tokens.page.copiedBearerToast': '已複製 {name} 權杖',
   'tokens.page.snippetBtn': '設定片段',
   'tokens.page.reconnectBtn': '重新接入',
   'tokens.page.oneClickBtn': '一鍵接入',
@@ -170,8 +168,8 @@ export const zhTWTokens: TokensMessages = {
   'tokens.snapshots.bothEmpty': '目標檔案與快照均為空內容',
   'tokens.snapshots.collapseUnchangedOne': '收合 {count} 行未變更上下文',
   'tokens.snapshots.collapseUnchangedOther': '收合 {count} 行未變更上下文',
-  'tokens.snapshots.expandUnchangedOne': '⋯ 已折疊 {count} 行未變更內容（點擊展開） ⋯',
-  'tokens.snapshots.expandUnchangedOther': '⋯ 已折疊 {count} 行未變更內容（點擊展開） ⋯',
+  'tokens.snapshots.expandUnchangedOne': '⋯ 已摺疊 {count} 行未變更內容（點擊展開） ⋯',
+  'tokens.snapshots.expandUnchangedOther': '⋯ 已摺疊 {count} 行未變更內容（點擊展開） ⋯',
   'tokens.snapshots.notExistedTitle': '接入前該檔案不存在',
   'tokens.snapshots.notExistedDesc': '此快照記錄了「首次建立前」狀態，不含原始檔案內容',
   'tokens.snapshots.footerNote': '清理快照僅刪除歷史備份，不影響目前生效設定',

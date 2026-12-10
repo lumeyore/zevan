@@ -20,16 +20,16 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     config::{ConfigSnapshot, ToolsModeOverride},
     mcp_auth::{BoundTokenAgent, BoundTokenClientKind, MatchedTokenName, resolve_client_identity},
+    mcp_proxy::GatewayErrorCategory,
     mcp_routing::{
-        diagnose_blocked_tool, extract_tool_error_text, extract_upstream_hint,
-        parse_scoped_prompt_name, parse_scoped_resource_uri, resolve_auto_call_target,
-        resolve_upstream_runtime_target, resolve_visible_upstream_for_session,
-        validate_tool_target_in_snapshot,
+        diagnose_blocked_tool_async, extract_tool_error_text, extract_upstream_hint,
+        parse_scoped_prompt_name, parse_scoped_resource_uri, resolve_upstream_runtime_target,
+        resolve_visible_upstream_for_session, validate_tool_target_in_snapshot,
     },
     mcp_session::{CurrentSessionId, SubscriptionSessionGuard, TrackingSessionManager},
     naming::{
-        AUTO_CALL_TOOL, AUTO_FIND_TOOLS, AUTO_USE_PROJECT_TOOL, FrozenProjectIndex, SessionView,
-        ToolTarget, build_session_view_with_options, format_auto_project_tools_summary,
+        AUTO_CALL_TOOL, AUTO_USE_PROJECT_TOOL, FrozenProjectIndex, SessionView, ToolTarget,
+        build_session_view_with_options,
     },
     redact::{prepare_payload_for_storage, redact_error_text},
     state::{
@@ -37,10 +37,7 @@ use crate::{
         SessionRegistration, build_client_id, canonical_client_identity, notify_tool_list_changed,
     },
     store::{CallStatus, OwnedCallRecord, PreparedPayload},
-    tool_search::{
-        CALL_TOOL_SUGGESTION_LIMIT, execute_find_tools, format_tool_suggestions_hint,
-        parse_tolerant_call_arguments, suggest_closest_tools,
-    },
+    tool_search::format_auto_project_tools_summary_async,
     upstream::{CallUpstreamParams, PeerForwardTarget, UpstreamCallOutcome, build_instance_key},
 };
 
@@ -54,7 +51,7 @@ pub(crate) const BUILTIN_GATEWAY_UPSTREAM: &str = "zevan";
 /// MCP server handler serving connected clients.
 #[derive(Clone)]
 pub(crate) struct ZevanMcpHandler {
-    state: Arc<GatewayState>,
+    pub(crate) state: Arc<GatewayState>,
 }
 
 impl ZevanMcpHandler {
@@ -202,7 +199,7 @@ impl ZevanMcpHandler {
 
     /// Persists a policy-blocked call record and broadcasts the event.
     #[allow(clippy::too_many_arguments)]
-    fn record_blocked_call(
+    pub(crate) fn record_blocked_call(
         &self,
         snap: &ConfigSnapshot,
         started: Instant,
@@ -254,7 +251,7 @@ impl ZevanMcpHandler {
 
     /// Persists a call record for a built-in gateway meta-tool.
     #[allow(clippy::too_many_arguments)]
-    fn record_builtin_call(
+    pub(crate) fn record_builtin_call(
         &self,
         snap: &ConfigSnapshot,
         started: Instant,
@@ -299,13 +296,13 @@ impl ZevanMcpHandler {
     }
 
     /// Normalizes a built-in meta-tool response and fills `ResultType::COMPLETE`.
-    fn complete_tool_result(mut res: CallToolResult) -> CallToolResponse {
+    pub(crate) fn complete_tool_result(mut res: CallToolResult) -> CallToolResponse {
         res.result_type.get_or_insert(ResultType::COMPLETE);
         CallToolResponse::Complete(res)
     }
 
     /// Formats a hint listing currently available registered projects.
-    fn available_projects_hint(snap: &ConfigSnapshot) -> String {
+    pub(crate) fn available_projects_hint(snap: &ConfigSnapshot) -> String {
         if snap.projects.is_empty() {
             "No registered projects.".to_string()
         } else {
@@ -317,11 +314,12 @@ impl ZevanMcpHandler {
     /// Updates the active project binding for an auto-routing session and its streams.
     /// Preserves the session's frozen project index while structure is unchanged and emits `list_changed`.
     #[allow(clippy::too_many_arguments)]
-    fn switch_auto_session_project(
+    pub(crate) fn switch_auto_session_project(
         &self,
         snap: &ConfigSnapshot,
         session_id: &str,
         agent: &str,
+        raw_client_name: &str,
         token_name: Option<&str>,
         client_kind: Option<&str>,
         target_project: Option<String>,
@@ -329,11 +327,11 @@ impl ZevanMcpHandler {
         prev_frozen: Option<&FrozenProjectIndex>,
         fallback_peer: &rmcp::Peer<RoleServer>,
     ) -> Arc<SessionView> {
-        let visibility_agent = snap.config.data.resolve_client_visibility_id(
+        let visibility_agent = snap.config.data.resolve_session_visibility_id(
             client_kind,
-            None,
             token_name,
-            Some(agent),
+            raw_client_name,
+            agent,
         );
         let new_view = Arc::new(build_session_view_with_options(
             snap,
@@ -350,6 +348,7 @@ impl ZevanMcpHandler {
             .set_auto_session_project(AutoProjectSwitchParams {
                 session_id,
                 agent,
+                raw_client_name,
                 token_name,
                 client_kind,
                 target_project,
@@ -362,32 +361,27 @@ impl ZevanMcpHandler {
         } else {
             self.state.notify_offline_recheck();
         }
-
-        let peers = if handles.peers.is_empty() {
-            vec![fallback_peer.clone()]
-        } else {
-            handles.peers
-        };
+        let mut peers = handles.peers;
+        if peers.is_empty() {
+            peers.push(fallback_peer.clone());
+        }
         notify_tool_list_changed(peers, handles.subscription_sinks);
-
         new_view
     }
 
-    fn resolve_session_visibility_agent(snap: &ConfigSnapshot, sess: &CallSessionMeta) -> String {
-        let client_hint = if sess.raw_client_name.trim().is_empty() {
-            sess.agent.as_str()
-        } else {
-            sess.raw_client_name.as_str()
-        };
-        snap.config.data.resolve_client_visibility_id(
+    pub(crate) fn resolve_session_visibility_agent(
+        snap: &ConfigSnapshot,
+        sess: &CallSessionMeta,
+    ) -> String {
+        snap.config.data.resolve_session_visibility_id(
             sess.client_kind.as_deref(),
-            None,
             sess.token_id.as_deref(),
-            Some(client_hint),
+            &sess.raw_client_name,
+            &sess.agent,
         )
     }
 
-    async fn probe_and_refresh_session_view(
+    pub(crate) async fn probe_and_refresh_session_view(
         &self,
         sess: &mut CallSessionMeta,
         visibility_agent: &str,
@@ -432,6 +426,22 @@ impl ZevanMcpHandler {
         arguments: Option<&rmcp::model::JsonObject>,
         peer: &rmcp::Peer<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        let fail = |category: GatewayErrorCategory, msg: String| {
+            let res = CallToolResult::error(vec![ContentBlock::text(category.format(&msg))]);
+            self.record_builtin_call(
+                snap,
+                started,
+                &sess.session_id,
+                sess.project.as_deref(),
+                &sess.agent,
+                AUTO_USE_PROJECT_TOOL,
+                CallStatus::ToolError,
+                Some(&msg),
+                arguments,
+                Some(&res),
+            );
+            Ok(Self::complete_tool_result(res))
+        };
         let raw_project_val = arguments.and_then(|m| m.get("project"));
         let target_project = match raw_project_val {
             None | Some(serde_json::Value::Null) => None,
@@ -442,42 +452,20 @@ impl ZevanMcpHandler {
                 } else {
                     let Some((canonical, _)) = snap.find_project_case_insensitive(trimmed) else {
                         let hint = Self::available_projects_hint(snap);
-                        let err_msg = format!("Project `{trimmed}` not found. {hint}");
-                        let res = CallToolResult::error(vec![ContentBlock::text(err_msg.clone())]);
-                        self.record_builtin_call(
-                            snap,
-                            started,
-                            &sess.session_id,
-                            sess.project.as_deref(),
-                            &sess.agent,
-                            AUTO_USE_PROJECT_TOOL,
-                            CallStatus::ToolError,
-                            Some(&err_msg),
-                            arguments,
-                            Some(&res),
+                        return fail(
+                            GatewayErrorCategory::Routing,
+                            format!("Project `{trimmed}` not found. {hint}"),
                         );
-                        return Ok(Self::complete_tool_result(res));
                     };
                     Some(canonical.to_string())
                 }
             }
             Some(_) => {
-                let err_msg =
-                    "Parameter `project` must be a project ID string, null, or empty string.";
-                let res = CallToolResult::error(vec![ContentBlock::text(err_msg)]);
-                self.record_builtin_call(
-                    snap,
-                    started,
-                    &sess.session_id,
-                    sess.project.as_deref(),
-                    &sess.agent,
-                    AUTO_USE_PROJECT_TOOL,
-                    CallStatus::ToolError,
-                    Some(err_msg),
-                    arguments,
-                    Some(&res),
+                return fail(
+                    GatewayErrorCategory::Validation,
+                    "Parameter `project` must be a project ID string, null, or empty string."
+                        .to_string(),
                 );
-                return Ok(Self::complete_tool_result(res));
             }
         };
 
@@ -496,6 +484,7 @@ impl ZevanMcpHandler {
             &fresh_snap,
             &sess.session_id,
             &sess.agent,
+            &sess.raw_client_name,
             sess.token_id.as_deref(),
             sess.client_kind.as_deref(),
             target_project.clone(),
@@ -503,8 +492,13 @@ impl ZevanMcpHandler {
             sess.view.auto_project_index.as_ref(),
             peer,
         );
-        let summary =
-            format_auto_project_tools_summary(&fresh_snap, &new_view, target_project.as_deref());
+        let summary = format_auto_project_tools_summary_async(
+            Arc::clone(&fresh_snap),
+            Arc::clone(&self.state.store),
+            new_view,
+            target_project.clone(),
+        )
+        .await;
         let res = CallToolResult::success(vec![ContentBlock::text(summary)]);
         self.record_builtin_call(
             &fresh_snap,
@@ -521,354 +515,9 @@ impl ZevanMcpHandler {
         Ok(Self::complete_tool_result(res))
     }
 
-    /// Handles `zevan__find_tools` on-demand tool discovery for auto and isolated sessions.
-    async fn handle_find_tools(
-        &self,
-        snap: &ConfigSnapshot,
-        started: Instant,
-        mut sess: CallSessionMeta,
-        arguments: Option<&rmcp::model::JsonObject>,
-    ) -> Result<CallToolResponse, McpError> {
-        let query = arguments
-            .and_then(|m| m.get("query"))
-            .and_then(serde_json::Value::as_str);
-        let server = arguments
-            .and_then(|m| m.get("server"))
-            .and_then(serde_json::Value::as_str);
-        let visibility_agent = Self::resolve_session_visibility_agent(snap, &sess);
-        let refreshed = self
-            .probe_and_refresh_session_view(&mut sess, &visibility_agent, server)
-            .await;
-        let active_snap = refreshed.as_deref().unwrap_or(snap);
-        let text = execute_find_tools(active_snap, &sess.view, query, server);
-        let res = CallToolResult::success(vec![ContentBlock::text(text)]);
-        self.record_builtin_call(
-            active_snap,
-            started,
-            &sess.session_id,
-            sess.project.as_deref(),
-            &sess.agent,
-            AUTO_FIND_TOOLS,
-            CallStatus::Ok,
-            None,
-            arguments,
-            Some(&res),
-        );
-        Ok(Self::complete_tool_result(res))
-    }
-
-    /// Handles the built-in meta-tool `zevan__call_tool`, reusing filtering and forwarding paths.
-    async fn handle_auto_call_tool(
-        &self,
-        snap: &ConfigSnapshot,
-        started: Instant,
-        mut sess: CallSessionMeta,
-        arguments: Option<rmcp::model::JsonObject>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, McpError> {
-        let args_map = arguments.unwrap_or_default();
-
-        let Some(raw_tool) = args_map
-            .get("tool")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            let err_msg = "Missing required parameter `tool` (target tool name).";
-            let res = CallToolResult::error(vec![ContentBlock::text(err_msg)]);
-            self.record_builtin_call(
-                snap,
-                started,
-                &sess.session_id,
-                sess.project.as_deref(),
-                &sess.agent,
-                AUTO_CALL_TOOL,
-                CallStatus::ToolError,
-                Some(err_msg),
-                Some(&args_map),
-                Some(&res),
-            );
-            return Ok(Self::complete_tool_result(res));
-        };
-
-        if matches!(
-            raw_tool,
-            AUTO_USE_PROJECT_TOOL | AUTO_FIND_TOOLS | AUTO_CALL_TOOL
-        ) {
-            let err_msg = format!(
-                "Recursive call to built-in meta-tool `{raw_tool}` via `{AUTO_CALL_TOOL}` is not supported."
-            );
-            self.record_blocked_call(
-                snap,
-                started,
-                &sess.session_id,
-                sess.project.as_deref(),
-                &sess.agent,
-                sess.token_id,
-                BUILTIN_GATEWAY_UPSTREAM,
-                AUTO_CALL_TOOL,
-                &err_msg,
-                Some(&args_map),
-            );
-            return Ok(Self::complete_tool_result(CallToolResult::error(vec![
-                ContentBlock::text(err_msg),
-            ])));
-        }
-
-        let target_arguments = match parse_tolerant_call_arguments(args_map.get("arguments")) {
-            Ok(obj) => Some(obj),
-            Err(err_msg) => {
-                let res = CallToolResult::error(vec![ContentBlock::text(err_msg.clone())]);
-                self.record_builtin_call(
-                    snap,
-                    started,
-                    &sess.session_id,
-                    sess.project.as_deref(),
-                    &sess.agent,
-                    AUTO_CALL_TOOL,
-                    CallStatus::ToolError,
-                    Some(&err_msg),
-                    Some(&args_map),
-                    Some(&res),
-                );
-                return Ok(Self::complete_tool_result(res));
-            }
-        };
-
-        // Handle optional `project` binding parameter (strictly rejected on isolated `/gateway?project=<id>`).
-        if let Some(proj_val) = args_map.get("project")
-            && !proj_val.is_null()
-        {
-            if !sess.auto_mode {
-                let err_msg = "Project switching is not permitted on an isolated /gateway?project=<id> endpoint.";
-                let res = CallToolResult::error(vec![ContentBlock::text(err_msg)]);
-                self.record_builtin_call(
-                    snap,
-                    started,
-                    &sess.session_id,
-                    sess.project.as_deref(),
-                    &sess.agent,
-                    AUTO_CALL_TOOL,
-                    CallStatus::ToolError,
-                    Some(err_msg),
-                    Some(&args_map),
-                    Some(&res),
-                );
-                return Ok(Self::complete_tool_result(res));
-            }
-            let Some(raw_proj) = proj_val.as_str() else {
-                let err_msg = "Parameter `project` must be a project ID string or null.";
-                let res = CallToolResult::error(vec![ContentBlock::text(err_msg)]);
-                self.record_builtin_call(
-                    snap,
-                    started,
-                    &sess.session_id,
-                    sess.project.as_deref(),
-                    &sess.agent,
-                    AUTO_CALL_TOOL,
-                    CallStatus::ToolError,
-                    Some(err_msg),
-                    Some(&args_map),
-                    Some(&res),
-                );
-                return Ok(Self::complete_tool_result(res));
-            };
-            let trimmed_proj = raw_proj.trim();
-            if trimmed_proj.is_empty() {
-                if sess.project.is_some() {
-                    sess.view = self.switch_auto_session_project(
-                        snap,
-                        &sess.session_id,
-                        &sess.agent,
-                        sess.token_id.as_deref(),
-                        sess.client_kind.as_deref(),
-                        None,
-                        sess.tools_override,
-                        sess.view.auto_project_index.as_ref(),
-                        &context.peer,
-                    );
-                    sess.project = None;
-                }
-            } else {
-                let Some((canonical, _)) = snap.find_project_case_insensitive(trimmed_proj) else {
-                    let hint = Self::available_projects_hint(snap);
-                    let err_msg = format!("Project `{trimmed_proj}` not found. {hint}");
-                    self.record_blocked_call(
-                        snap,
-                        started,
-                        &sess.session_id,
-                        Some(trimmed_proj),
-                        &sess.agent,
-                        sess.token_id,
-                        BUILTIN_GATEWAY_UPSTREAM,
-                        AUTO_CALL_TOOL,
-                        &err_msg,
-                        Some(&args_map),
-                    );
-                    return Ok(Self::complete_tool_result(CallToolResult::error(vec![
-                        ContentBlock::text(err_msg),
-                    ])));
-                };
-                if sess.project.as_deref() != Some(canonical) {
-                    sess.view = self.switch_auto_session_project(
-                        snap,
-                        &sess.session_id,
-                        &sess.agent,
-                        sess.token_id.as_deref(),
-                        sess.client_kind.as_deref(),
-                        Some(canonical.to_string()),
-                        sess.tools_override,
-                        sess.view.auto_project_index.as_ref(),
-                        &context.peer,
-                    );
-                    sess.project = Some(canonical.to_string());
-                }
-            }
-        }
-
-        let visibility_agent = Self::resolve_session_visibility_agent(snap, &sess);
-        let mut target_opt = match resolve_auto_call_target(
-            snap,
-            &self.state.store,
-            &sess.view,
-            sess.project.as_deref(),
-            sess.auto_mode,
-            &visibility_agent,
-            raw_tool,
-        ) {
-            Ok(target) => target,
-            Err(err_msg) => {
-                let res = CallToolResult::error(vec![ContentBlock::text(err_msg.clone())]);
-                self.record_builtin_call(
-                    snap,
-                    started,
-                    &sess.session_id,
-                    sess.project.as_deref(),
-                    &sess.agent,
-                    AUTO_CALL_TOOL,
-                    CallStatus::ToolError,
-                    Some(&err_msg),
-                    Some(&args_map),
-                    Some(&res),
-                );
-                return Ok(Self::complete_tool_result(res));
-            }
-        };
-        let mut refreshed_snap: Option<Arc<ConfigSnapshot>> = None;
-        if target_opt.is_none() {
-            let hint = extract_upstream_hint(raw_tool);
-            if let Some(fresh_snap) = self
-                .probe_and_refresh_session_view(&mut sess, &visibility_agent, hint.as_deref())
-                .await
-            {
-                target_opt = match resolve_auto_call_target(
-                    &fresh_snap,
-                    &self.state.store,
-                    &sess.view,
-                    sess.project.as_deref(),
-                    sess.auto_mode,
-                    &visibility_agent,
-                    raw_tool,
-                ) {
-                    Ok(target) => target,
-                    Err(err_msg) => {
-                        let res = CallToolResult::error(vec![ContentBlock::text(err_msg.clone())]);
-                        self.record_builtin_call(
-                            &fresh_snap,
-                            started,
-                            &sess.session_id,
-                            sess.project.as_deref(),
-                            &sess.agent,
-                            AUTO_CALL_TOOL,
-                            CallStatus::ToolError,
-                            Some(&err_msg),
-                            Some(&args_map),
-                            Some(&res),
-                        );
-                        return Ok(Self::complete_tool_result(res));
-                    }
-                };
-                refreshed_snap = Some(fresh_snap);
-            }
-        }
-        let snap = refreshed_snap.as_deref().unwrap_or(snap);
-
-        let Some(target) = target_opt else {
-            let diag = diagnose_blocked_tool(
-                snap,
-                &self.state.store,
-                sess.project.as_deref(),
-                sess.auto_mode,
-                &visibility_agent,
-                raw_tool,
-                true,
-            );
-            self.record_blocked_call(
-                snap,
-                started,
-                &sess.session_id,
-                diag.project.as_deref(),
-                &sess.agent,
-                sess.token_id,
-                &diag.upstream,
-                &diag.tool,
-                &diag.reason,
-                Some(&args_map),
-            );
-            let suggestions =
-                suggest_closest_tools(snap, &sess.view, raw_tool, CALL_TOOL_SUGGESTION_LIMIT);
-            let hint = format_tool_suggestions_hint(&suggestions);
-            let user_msg = if diag.reason.contains("was renamed to") {
-                diag.reason
-            } else {
-                format!(
-                    "Tool `{raw_tool}` not found or not permitted (verify project activation and service/tool status).{hint}"
-                )
-            };
-            return Ok(Self::complete_tool_result(CallToolResult::error(vec![
-                ContentBlock::text(user_msg),
-            ])));
-        };
-
-        // Synchronize active project before CallStarted when invoking an enabled project-scoped upstream in auto mode.
-        let t_proj = Some(target.defined_in.as_str());
-        if sess.auto_mode
-            && target.defined_in != "global"
-            && sess.project.as_deref() != t_proj
-            && validate_tool_target_in_snapshot(snap, &target, &visibility_agent).is_ok()
-        {
-            self.switch_auto_session_project(
-                snap,
-                &sess.session_id,
-                &sess.agent,
-                sess.token_id.as_deref(),
-                sess.client_kind.as_deref(),
-                Some(target.defined_in.clone()),
-                sess.tools_override,
-                sess.view.auto_project_index.as_ref(),
-                &context.peer,
-            );
-            sess.project = Some(target.defined_in.clone());
-        }
-
-        self.execute_upstream_tool_call(
-            snap,
-            started,
-            sess.session_id,
-            sess.project,
-            sess.agent,
-            &visibility_agent,
-            sess.token_id,
-            &target,
-            target_arguments,
-            context,
-        )
-        .await
-    }
-
     /// Executes an upstream tool call with live safety checks, timeout, result normalization, and audit logging.
     #[allow(clippy::too_many_arguments)]
-    async fn execute_upstream_tool_call(
+    pub(crate) async fn execute_upstream_tool_call(
         &self,
         snap: &ConfigSnapshot,
         started: Instant,
@@ -892,7 +541,7 @@ impl ZevanMcpHandler {
 
         let def = match validate_tool_target_in_snapshot(snap, target, visibility_agent) {
             Ok(def) => def,
-            Err(reason) => {
+            Err((category, reason)) => {
                 self.record_blocked_call(
                     snap,
                     started,
@@ -906,7 +555,7 @@ impl ZevanMcpHandler {
                     arguments.as_ref(),
                 );
                 return Ok(Self::complete_tool_result(CallToolResult::error(vec![
-                    ContentBlock::text(reason),
+                    ContentBlock::text(category.format(&reason)),
                 ])));
             }
         };
@@ -1016,7 +665,7 @@ impl ZevanMcpHandler {
                     None,
                 );
                 Ok(Self::complete_tool_result(CallToolResult::error(vec![
-                    ContentBlock::text(safe_err),
+                    ContentBlock::text(GatewayErrorCategory::Upstream.format(&safe_err)),
                 ])))
             }
             UpstreamCallOutcome::Cancelled => {
@@ -1446,11 +1095,6 @@ impl ServerHandler for ZevanMcpHandler {
         };
 
         let exposed_name = request.name.as_ref();
-        if exposed_name == AUTO_FIND_TOOLS && sess.view.on_demand {
-            return self
-                .handle_find_tools(&snap, started, sess, request.arguments.as_ref())
-                .await;
-        }
         if sess.auto_mode && exposed_name == AUTO_USE_PROJECT_TOOL {
             return self
                 .handle_auto_use_project(
@@ -1462,26 +1106,56 @@ impl ServerHandler for ZevanMcpHandler {
                 )
                 .await;
         }
-        if exposed_name == AUTO_CALL_TOOL && (sess.auto_mode || sess.view.on_demand) {
+        if sess.auto_mode && exposed_name == AUTO_CALL_TOOL {
             return self
                 .handle_auto_call_tool(&snap, started, sess, request.arguments, context)
+                .await;
+        }
+        if sess.view.proxy_upstreams.contains(exposed_name) {
+            return self
+                .handle_service_proxy_tool(
+                    &snap,
+                    started,
+                    sess,
+                    exposed_name,
+                    request.arguments,
+                    context,
+                )
                 .await;
         }
 
         let visibility_agent = Self::resolve_session_visibility_agent(&snap, &sess);
         let mut target_opt = sess.view.mapping.get(exposed_name).cloned();
         if target_opt.is_none() {
-            let hint = extract_upstream_hint(exposed_name);
+            let hint = extract_upstream_hint(exposed_name).or_else(|| {
+                snap.global
+                    .data
+                    .upstreams
+                    .contains_key(exposed_name)
+                    .then(|| exposed_name.to_string())
+            });
             if let Some(fresh_snap) = self
                 .probe_and_refresh_session_view(&mut sess, &visibility_agent, hint.as_deref())
                 .await
             {
                 snap = fresh_snap;
+                if sess.view.proxy_upstreams.contains(exposed_name) {
+                    return self
+                        .handle_service_proxy_tool(
+                            &snap,
+                            started,
+                            sess,
+                            exposed_name,
+                            request.arguments,
+                            context,
+                        )
+                        .await;
+                }
                 target_opt = sess.view.mapping.get(exposed_name).cloned();
             }
         }
         let Some(target) = target_opt else {
-            let diag = diagnose_blocked_tool(
+            let diag = diagnose_blocked_tool_async(
                 &snap,
                 &self.state.store,
                 sess.project.as_deref(),
@@ -1489,7 +1163,8 @@ impl ServerHandler for ZevanMcpHandler {
                 &visibility_agent,
                 exposed_name,
                 false,
-            );
+            )
+            .await;
             self.record_blocked_call(
                 &snap,
                 started,
@@ -1521,6 +1196,7 @@ impl ServerHandler for ZevanMcpHandler {
                 &snap,
                 &sess.session_id,
                 &sess.agent,
+                &sess.raw_client_name,
                 sess.token_id.as_deref(),
                 sess.client_kind.as_deref(),
                 Some(target.defined_in.clone()),
@@ -1715,17 +1391,17 @@ fn extract_session_id_from_context(context: &RequestContext<RoleServer>) -> Opti
 }
 
 /// Session metadata captured for handling a tool invocation.
-struct CallSessionMeta {
-    session_id: String,
-    project: Option<String>,
-    auto_mode: bool,
-    tools_override: ToolsModeOverride,
-    agent: String,
-    token_id: Option<String>,
-    client_kind: Option<String>,
-    raw_client_name: String,
-    has_pending_tool_update: bool,
-    view: Arc<SessionView>,
+pub(crate) struct CallSessionMeta {
+    pub(crate) session_id: String,
+    pub(crate) project: Option<String>,
+    pub(crate) auto_mode: bool,
+    pub(crate) tools_override: ToolsModeOverride,
+    pub(crate) agent: String,
+    pub(crate) token_id: Option<String>,
+    pub(crate) client_kind: Option<String>,
+    pub(crate) raw_client_name: String,
+    pub(crate) has_pending_tool_update: bool,
+    pub(crate) view: Arc<SessionView>,
 }
 
 /// Token and routing scope extracted from an incoming request.

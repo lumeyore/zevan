@@ -39,20 +39,51 @@ impl ToolsModeOverride {
     }
 }
 
-/// Decides whether gateway on-demand tool discovery should fold tools for this session view.
-/// Applies uniformly across all MCP clients based on explicit query override and threshold settings.
-pub(crate) fn should_use_on_demand_discovery(
+/// Canonical preset client IDs with built-in on-demand MCP tool search enabled by default.
+pub(crate) const NATIVE_TOOL_SEARCH_CLIENTS: &[&str] = &[
+    "claude-code",
+    "codex",
+    "antigravity",
+    "cursor",
+    "qoder",
+    "pi",
+    "opencode",
+    "kiro-cli",
+    "kimi",
+    "zcode",
+];
+
+/// Returns whether a client ID or alias natively supports on-demand MCP tool search.
+pub(crate) fn client_supports_native_tool_search(client_id: &str) -> bool {
+    resolve_preset_client_id(client_id)
+        .is_some_and(|canonical| NATIVE_TOOL_SEARCH_CLIENTS.contains(&canonical))
+}
+
+/// Returns whether per-server on-demand folding is active for this session view.
+pub(crate) fn is_on_demand_discovery_enabled(
     cfg: &AppConfig,
-    effective_tool_count: usize,
     tools_override: ToolsModeOverride,
+    client_id: Option<&str>,
 ) -> bool {
     match tools_override {
         ToolsModeOverride::OnDemand => true,
         ToolsModeOverride::All => false,
         ToolsModeOverride::Auto => {
-            cfg.on_demand_tool_discovery && effective_tool_count > cfg.on_demand_tool_threshold
+            cfg.on_demand_tool_discovery
+                && !client_id.is_some_and(client_supports_native_tool_search)
         }
     }
+}
+
+/// Decides whether a single service's remaining (non-`alwaysLoad`) visible tools should fold into a proxy tool.
+pub(crate) fn should_fold_service_tools(
+    cfg: &AppConfig,
+    remaining_tool_count: usize,
+    tools_override: ToolsModeOverride,
+    client_id: Option<&str>,
+) -> bool {
+    is_on_demand_discovery_enabled(cfg, tools_override, client_id)
+        && remaining_tool_count > cfg.on_demand_tool_threshold
 }
 
 /// Built-in canonical preset client identifiers.
@@ -562,62 +593,67 @@ mod tests {
     #[test]
     fn universal_on_demand_discovery_threshold_and_overrides() {
         let mut cfg = AppConfig::generate_default();
-        assert!(cfg.on_demand_tool_discovery);
-        assert_eq!(cfg.on_demand_tool_threshold, 10);
+        assert!(!cfg.on_demand_tool_discovery);
+        assert_eq!(cfg.on_demand_tool_threshold, 8);
 
-        // Threshold boundary: <= 10 stays unfolded, > 10 folds uniformly.
-        assert!(!should_use_on_demand_discovery(
+        // Default config keeps Auto folding OFF while honoring explicit `?tools=on-demand`
+        assert!(!is_on_demand_discovery_enabled(
             &cfg,
-            0,
-            ToolsModeOverride::Auto
+            ToolsModeOverride::Auto,
+            None
         ));
-        assert!(!should_use_on_demand_discovery(
+        assert!(is_on_demand_discovery_enabled(
             &cfg,
-            10,
-            ToolsModeOverride::Auto
+            ToolsModeOverride::OnDemand,
+            None
         ));
-        assert!(should_use_on_demand_discovery(
+        assert!(!is_on_demand_discovery_enabled(
             &cfg,
-            11,
-            ToolsModeOverride::Auto
+            ToolsModeOverride::All,
+            None
         ));
-        assert!(should_use_on_demand_discovery(
+        assert!(!should_fold_service_tools(
             &cfg,
             50,
-            ToolsModeOverride::Auto
+            ToolsModeOverride::Auto,
+            None
         ));
-
-        // Explicit query overrides always take precedence over threshold and config toggle.
-        assert!(should_use_on_demand_discovery(
+        assert!(!should_fold_service_tools(
             &cfg,
-            0,
-            ToolsModeOverride::OnDemand
+            8,
+            ToolsModeOverride::OnDemand,
+            None
         ));
-        assert!(!should_use_on_demand_discovery(
+        assert!(should_fold_service_tools(
             &cfg,
-            50,
-            ToolsModeOverride::All
+            9,
+            ToolsModeOverride::OnDemand,
+            None
         ));
-
-        // Disabling `onDemandToolDiscovery` turns off Auto folding while preserving `?tools=on-demand`.
-        cfg.on_demand_tool_discovery = false;
-        assert!(!should_use_on_demand_discovery(
+        assert!(!should_fold_service_tools(
             &cfg,
             50,
-            ToolsModeOverride::Auto
-        ));
-        assert!(should_use_on_demand_discovery(
-            &cfg,
-            2,
-            ToolsModeOverride::OnDemand
-        ));
-        assert!(!should_use_on_demand_discovery(
-            &cfg,
-            50,
-            ToolsModeOverride::All
+            ToolsModeOverride::All,
+            None
         ));
 
-        // Query parameter parser handles all documented values.
+        // Enabling `onDemandToolDiscovery` applies per-service threshold: <= 8 stays native, > 8 folds
+        cfg.on_demand_tool_discovery = true;
+        for (count, expected) in [(0, false), (8, false), (9, true), (50, true)] {
+            assert_eq!(
+                should_fold_service_tools(&cfg, count, ToolsModeOverride::Auto, None),
+                expected,
+                "auto mode mismatch for count={count}"
+            );
+        }
+        assert!(!should_fold_service_tools(
+            &cfg,
+            50,
+            ToolsModeOverride::All,
+            None
+        ));
+
+        // Query parameter parser handles all documented values
         assert_eq!(
             ToolsModeOverride::from_query(Some("on-demand")),
             ToolsModeOverride::OnDemand
@@ -630,5 +666,132 @@ mod tests {
             ToolsModeOverride::from_query(Some("unknown")),
             ToolsModeOverride::Auto
         );
+    }
+
+    #[test]
+    fn native_tool_search_clients_exempt_in_auto_mode_and_honor_explicit_override() {
+        assert_eq!(NATIVE_TOOL_SEARCH_CLIENTS.len(), 10);
+        for &cid in NATIVE_TOOL_SEARCH_CLIENTS {
+            assert!(
+                PRESET_CLIENT_IDS.contains(&cid),
+                "native-search client `{cid}` must be a canonical preset"
+            );
+        }
+
+        let native_inputs = [
+            "claude-code",
+            "codex",
+            "antigravity",
+            "cursor",
+            "qoder",
+            "pi",
+            "opencode",
+            "kiro-cli",
+            "kimi",
+            "zcode",
+            "Claude Code",
+            "codex-mcp-client",
+            "antigravity-cli",
+            "agy",
+            "pi-mcp-adapter",
+            "kimi-cli",
+        ];
+        let non_exempt_inputs = [
+            "vscode",
+            "codebuddy",
+            "workbuddy",
+            "windsurf",
+            "trae",
+            "gemini-cli",
+            "dsh",
+            "cline",
+            "zed",
+            "unknown",
+            "custom-agent",
+        ];
+
+        let mut cfg_on = AppConfig::generate_default();
+        cfg_on.on_demand_tool_discovery = true;
+        let cfg_off = AppConfig::generate_default();
+
+        for cid in native_inputs {
+            assert!(
+                client_supports_native_tool_search(cid),
+                "expected native: {cid}"
+            );
+            assert!(!is_on_demand_discovery_enabled(
+                &cfg_on,
+                ToolsModeOverride::Auto,
+                Some(cid)
+            ));
+            assert!(!should_fold_service_tools(
+                &cfg_on,
+                20,
+                ToolsModeOverride::Auto,
+                Some(cid)
+            ));
+            assert!(!is_on_demand_discovery_enabled(
+                &cfg_off,
+                ToolsModeOverride::Auto,
+                Some(cid)
+            ));
+            assert!(is_on_demand_discovery_enabled(
+                &cfg_on,
+                ToolsModeOverride::OnDemand,
+                Some(cid)
+            ));
+            assert!(should_fold_service_tools(
+                &cfg_on,
+                20,
+                ToolsModeOverride::OnDemand,
+                Some(cid)
+            ));
+            assert!(should_fold_service_tools(
+                &cfg_off,
+                20,
+                ToolsModeOverride::OnDemand,
+                Some(cid)
+            ));
+            assert!(!is_on_demand_discovery_enabled(
+                &cfg_on,
+                ToolsModeOverride::All,
+                Some(cid)
+            ));
+        }
+
+        for cid in non_exempt_inputs {
+            assert!(
+                !client_supports_native_tool_search(cid),
+                "expected non-exempt: {cid}"
+            );
+            assert!(is_on_demand_discovery_enabled(
+                &cfg_on,
+                ToolsModeOverride::Auto,
+                Some(cid)
+            ));
+            assert!(should_fold_service_tools(
+                &cfg_on,
+                9,
+                ToolsModeOverride::Auto,
+                Some(cid)
+            ));
+            assert!(!should_fold_service_tools(
+                &cfg_on,
+                8,
+                ToolsModeOverride::Auto,
+                Some(cid)
+            ));
+            assert!(!is_on_demand_discovery_enabled(
+                &cfg_off,
+                ToolsModeOverride::Auto,
+                Some(cid)
+            ));
+            assert!(should_fold_service_tools(
+                &cfg_off,
+                9,
+                ToolsModeOverride::OnDemand,
+                Some(cid)
+            ));
+        }
     }
 }

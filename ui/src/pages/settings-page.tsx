@@ -153,41 +153,26 @@ export function SettingsPage({
     () => data?.config.freezeSessionTools ?? false,
   );
   const [onDemandToolDiscoveryDraft, setOnDemandToolDiscoveryDraft] = useState(
-    () => data?.config.onDemandToolDiscovery ?? true,
+    () => data?.config.onDemandToolDiscovery ?? false,
   );
   const [syncingTools, setSyncingTools] = useState(false);
   const cacheProtection = useCacheProtectionState();
   const [runtimeErrors, setRuntimeErrors] = useState<RuntimeFieldErrors>(EMPTY_RUNTIME_ERRORS);
 
-  // Redact secrets checkbox state for export
   const [redactOnExport, setRedactOnExport] = useState(true);
-  // Export in-progress flag
   const [exportingBackup, setExportingBackup] = useState(false);
-  // Import confirmation dialog open state
   const [importDialogOpen, setImportDialogOpen] = useState(false);
-  // Filename pending import
   const [pendingFileName, setPendingFileName] = useState('');
-  // Parsed backup bundle pending import
   const [pendingBackup, setPendingBackup] = useState<unknown>(null);
-  // Active import merge mode
   const [importMode, setImportMode] = useState<BackupMode>('merge');
-  // Active import diff preview result
   const [previewResult, setPreviewResult] = useState<BackupPreviewResult | null>(null);
-  // Import preflight loading flag
   const [previewLoading, setPreviewLoading] = useState(false);
-  // Import submission pending flag
   const [importingBackup, setImportingBackup] = useState(false);
-  // Backup file input element ref
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  // Component mounted flag ref
   const mountedRef = useRef(true);
-  // Monotonic sequence for settings fetch requests
   const settingsSeqRef = useRef(0);
-  // Monotonic sequence for import preflight requests
   const previewSeqRef = useRef(0);
-  // Timer ref for resetting saved status badge
   const saveResetTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  // Ref to latest persisted settings snapshot
   const latestDataRef = useRef<SettingsResponse | null>(data);
   // Ref to current live form draft
   const runtimeDrafts: RuntimeDraftValues = {
@@ -215,12 +200,12 @@ export function SettingsPage({
     setRetentionDaysDraft(String(nextCfg.callLogRetentionDays));
     setRecordPayloadsDraft(nextCfg.recordCallPayloads);
     setFreezeSessionToolsDraft(nextCfg.freezeSessionTools);
-    setOnDemandToolDiscoveryDraft(nextCfg.onDemandToolDiscovery ?? true);
+    setOnDemandToolDiscoveryDraft(nextCfg.onDemandToolDiscovery ?? false);
     setRuntimeErrors(EMPTY_RUNTIME_ERRORS);
   }, []);
 
   const loadSettings = useCallback(
-    async (options?: { forceResetDrafts?: boolean }) => {
+    async (options?: { forceResetDrafts?: boolean; preserveDrafts?: boolean }) => {
       const seq = ++settingsSeqRef.current;
       try {
         const res = await getSettings();
@@ -228,24 +213,18 @@ export function SettingsPage({
         const prevCfg = latestDataRef.current?.config;
         const hasDirtyDraft =
           !options?.forceResetDrafts &&
-          prevCfg !== undefined &&
-          countDirtyRuntimeFields(runtimeDraftsRef.current, prevCfg) > 0;
+          (options?.preserveDrafts ||
+            (prevCfg !== undefined &&
+              countDirtyRuntimeFields(runtimeDraftsRef.current, prevCfg) > 0));
 
         latestDataRef.current = res;
         writePageCache('settings:data', res);
-        updateCacheProtectionState({
-          freezeSessionTools: res.freezeSessionTools,
-          frozenPendingSessions: res.frozenPendingSessions,
-        });
+        updateCacheProtectionState(res);
         setLoadError(null);
         setData(res);
         setCfg(res.config);
-        if (!hasDirtyDraft) {
-          resetRuntimeDrafts(res.config);
-        }
-        if (res.autostart) {
-          setAutostart(res.autostart);
-        }
+        if (!hasDirtyDraft) resetRuntimeDrafts(res.config);
+        if (res.autostart) setAutostart(res.autostart);
       } catch (err: unknown) {
         if (!mountedRef.current || seq !== settingsSeqRef.current) return;
         const msg = getErrorMessage(err);
@@ -363,10 +342,7 @@ export function SettingsPage({
       () => latestDataRef.current,
     );
     latestDataRef.current = updated;
-    updateCacheProtectionState({
-      freezeSessionTools: updated.freezeSessionTools,
-      frozenPendingSessions: updated.frozenPendingSessions,
-    });
+    updateCacheProtectionState(updated);
     if (mountedRef.current) {
       setData(updated);
       setCfg(updated.config);
@@ -784,20 +760,21 @@ export function SettingsPage({
         savedFreezeSessionTools={cfg.freezeSessionTools}
         frozenPendingSessions={frozenPendingSessions}
         syncingTools={syncingTools}
+        globalPinnedCount={cfg.pinnedTools?.length ?? 0}
         onTextChange={handleRuntimeTextChange}
         onRecordPayloadsChange={setRecordPayloadsDraft}
         onFreezeSessionToolsChange={setFreezeSessionToolsDraft}
         onOnDemandToolDiscoveryChange={setOnDemandToolDiscoveryDraft}
         onSyncTools={() => void handleSyncSessionTools()}
+        onGlobalPinsSaved={() => {
+          latestDataRef.current = null;
+          void loadSettings({ preserveDrafts: true });
+          onSaved();
+        }}
       />
 
       {/* Desktop persistence & startup card */}
-      <SettingsCard
-        title={t('settings.desktop.title')}
-        right={
-          <span className="text-[0.6875rem] text-ink-3">{t('settings.desktop.instantHint')}</span>
-        }
-      >
+      <SettingsCard title={t('settings.desktop.title')}>
         <SettingsToggleRow
           title={t('settings.desktop.closeToTrayTitle')}
           description={t('settings.desktop.closeToTrayDesc')}
@@ -807,11 +784,7 @@ export function SettingsPage({
         />
         <SettingsToggleRow
           title={t('settings.desktop.autostartTitle')}
-          description={
-            !autostart.supported && autostart.reason
-              ? t('settings.desktop.autostartDescWithReason', { reason: autostart.reason })
-              : t('settings.desktop.autostartDesc')
-          }
+          description={!autostart.supported && autostart.reason ? autostart.reason : undefined}
           checked={autostart.enabled}
           disabled={!autostart.supported || savingAutostart}
           onCheckedChange={(checked) => void handleToggleAutostart(checked)}
@@ -819,10 +792,7 @@ export function SettingsPage({
       </SettingsCard>
 
       {/* Config backup & migration card */}
-      <SettingsCard
-        title={t('settings.backup.title')}
-        right={<span className="text-[0.6875rem] text-ink-3">{t('settings.backup.badge')}</span>}
-      >
+      <SettingsCard title={t('settings.backup.title')}>
         <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3">
           <div className="min-w-0 space-y-1.5">
             <div className={SETTINGS_ROW_LABEL_CLS}>{t('settings.backup.exportTitle')}</div>
@@ -1147,7 +1117,6 @@ export function SettingsPage({
         {inTauri && (
           <SettingsToggleRow
             title={t('settings.about.autoCheckTitle')}
-            description={t('settings.about.autoCheckDesc')}
             checked={autoCheckUpdatesEnabled}
             disabled={savingAutoCheck}
             onCheckedChange={(checked) => void handleToggleAutoCheckUpdates(checked)}

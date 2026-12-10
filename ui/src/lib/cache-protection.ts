@@ -15,16 +15,24 @@ export function getCacheProtectionFooterHint(locale?: ResolvedLanguage): string 
   return translateForLocale(CACHE_PROTECTION_FOOTER_HINT_KEY, undefined, locale);
 }
 
+export const DEFAULT_ON_DEMAND_TOOL_THRESHOLD = 8;
+
 export interface CacheProtectionState {
   // Whether prefix cache protection is saved as enabled
   freezeSessionTools: boolean;
   // Number of online sessions with pending tool sync changes
   frozenPendingSessions: number;
+  // Whether on-demand tool discovery is saved as enabled
+  onDemandToolDiscovery: boolean;
+  // Per-service native tool limit above which tools fold into a service proxy tool
+  onDemandToolThreshold: number;
 }
 
 const DEFAULT_STATE: CacheProtectionState = {
   freezeSessionTools: false,
   frozenPendingSessions: 0,
+  onDemandToolDiscovery: false,
+  onDemandToolThreshold: DEFAULT_ON_DEMAND_TOOL_THRESHOLD,
 };
 
 let currentState: CacheProtectionState = { ...DEFAULT_STATE };
@@ -40,19 +48,36 @@ export function isFreezeSessionToolsEnabled(): boolean {
   return currentState.freezeSessionTools;
 }
 
-/** Partially update shared prefix cache protection state and notify subscribers */
-export function updateCacheProtectionState(patch: Partial<CacheProtectionState>): void {
+/** Partially update shared runtime flag state and notify subscribers */
+export function updateCacheProtectionState(
+  patch: Partial<CacheProtectionState> & {
+    config?: { onDemandToolDiscovery?: boolean; onDemandToolThreshold?: number };
+  },
+): void {
   const nextFreeze = patch.freezeSessionTools ?? currentState.freezeSessionTools;
   const nextPending = patch.frozenPendingSessions ?? currentState.frozenPendingSessions;
+  const nextOnDemand =
+    patch.onDemandToolDiscovery ??
+    patch.config?.onDemandToolDiscovery ??
+    currentState.onDemandToolDiscovery;
+  const rawThreshold = patch.onDemandToolThreshold ?? patch.config?.onDemandToolThreshold;
+  const nextThreshold =
+    typeof rawThreshold === 'number' && Number.isFinite(rawThreshold) && rawThreshold >= 0
+      ? Math.floor(rawThreshold)
+      : currentState.onDemandToolThreshold;
   if (
     nextFreeze === currentState.freezeSessionTools &&
-    nextPending === currentState.frozenPendingSessions
+    nextPending === currentState.frozenPendingSessions &&
+    nextOnDemand === currentState.onDemandToolDiscovery &&
+    nextThreshold === currentState.onDemandToolThreshold
   ) {
     return;
   }
   currentState = {
     freezeSessionTools: nextFreeze,
     frozenPendingSessions: Math.max(0, nextPending),
+    onDemandToolDiscovery: nextOnDemand,
+    onDemandToolThreshold: nextThreshold,
   };
   for (const listener of listeners) {
     listener();

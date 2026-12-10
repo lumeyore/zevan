@@ -19,7 +19,6 @@ export const deImport: ImportMessages = {
     'Doppelte Kombination „Bereich / Dienstname“ erkannt; bitte umbenennen oder abwählen',
 
   'import.card.scanTitle': 'Lokale Konfigurationen scannen',
-  'import.card.readOnly': 'Schreibgeschützt',
   'import.card.includeUserAria': 'Benutzer-Konfigurationsdateien einbeziehen',
   'import.card.includeUserLabel': 'Benutzerkonfiguration einbeziehen',
   'import.card.scanning': 'Scanne',
@@ -27,6 +26,8 @@ export const deImport: ImportMessages = {
   'import.card.extraDirs': 'Zusätzliche Projektverzeichnisse',
   'import.card.extraDirsPlaceholder': 'Ein Projektpfad pro Zeile, z. B. D:/Projects/my-app',
   'import.card.supportedClients': 'Automatisch erkannte Client-Konfigurationen',
+  'import.card.supportedClientsSummary':
+    'Erkennt {count} Clients automatisch, darunter Claude Code, Cursor und Codex',
 
   'import.filter.clientTabsAria': 'Nach Quell-Client filtern',
   'import.filter.allCount': 'Alle ({count})',

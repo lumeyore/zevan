@@ -25,7 +25,7 @@ export function countDirtyRuntimeFields(drafts: RuntimeDraftValues, cfg: AppConf
     Number(drafts.retentionDays !== String(cfg.callLogRetentionDays)) +
     Number(drafts.recordPayloads !== cfg.recordCallPayloads) +
     Number(drafts.freezeSessionTools !== cfg.freezeSessionTools) +
-    Number(drafts.onDemandToolDiscovery !== (cfg.onDemandToolDiscovery ?? true))
+    Number(drafts.onDemandToolDiscovery !== (cfg.onDemandToolDiscovery ?? false))
   );
 }
 

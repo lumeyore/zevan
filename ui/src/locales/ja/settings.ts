@@ -121,11 +121,9 @@ export const jaSettings: SettingsMessages = {
     '有効にすると進行中の会話でツール一覧を自動更新せずキャッシュ失効を抑えます。変更は新しい会話か右側の「同期」で反映します。',
   'settings.runtime.syncing': '同期中…',
   'settings.runtime.syncCount': '同期 ({count})',
-  'settings.runtime.synced': '同期済み',
 
   'settings.loadFailed': '設定の読み込みに失敗しました',
   'settings.desktop.title': 'デスクトップと起動',
-  'settings.desktop.instantHint': '即時反映',
   'settings.desktop.closeToTrayTitle': 'ウィンドウを閉じる時にシステムトレイへ最小化',
   'settings.desktop.closeToTrayDesc': 'バックグラウンドでゲートウェイを維持し、トレイから終了可能',
   'settings.desktop.closeToTrayEnabledToast': 'トレイへの最小化を有効にしました',
@@ -134,16 +132,12 @@ export const jaSettings: SettingsMessages = {
   'settings.desktop.closeToTrayDisabledDesc': '閉じるボタンで Zevan を終了します',
   'settings.desktop.closeToTrayFailed': 'トレイ最小化設定の変更に失敗しました',
   'settings.desktop.autostartTitle': 'ログイン時に自動起動（トレイに常駐）',
-  'settings.desktop.autostartDesc': 'サインイン後にバックグラウンドで静かに起動',
-  'settings.desktop.autostartDescWithReason':
-    'サインイン後にバックグラウンドで静かに起動（{reason}）',
   'settings.desktop.autostartEnabledToast': '自動起動を有効にしました',
   'settings.desktop.autostartDisabledToast': '自動起動を無効にしました',
   'settings.desktop.autostartEnabledDesc': '次回ログイン時からシステムトレイで静かに起動します',
   'settings.desktop.autostartFailed': '自動起動の設定に失敗しました',
 
   'settings.backup.title': '設定のバックアップと移行',
-  'settings.backup.badge': '安全な移行',
   'settings.backup.exportTitle': 'サービスとプロジェクト設定をエクスポート（トークン除外）',
   'settings.backup.redactLabel': '機密項目をマスク（環境変数・ヘッダー・URL 認証情報）',
   'settings.backup.exporting': 'エクスポート中…',
@@ -152,7 +146,7 @@ export const jaSettings: SettingsMessages = {
   'settings.backup.exportDescRedacted': '{file}（機密項目をマスク済み）',
   'settings.backup.exportDescPlain': '{file}（平文の認証情報を含むため厳重に保管してください）',
   'settings.backup.exportFailed': '設定バンドルのエクスポートに失敗しました',
-  'settings.backup.importTitle': '設定のインポート',
+  'settings.backup.importTitle': 'バックアップをインポート',
   'settings.backup.importDesc': '既存の項目を削除せずサービスとプロジェクトを取り込みます',
   'settings.backup.selectFileAria': 'バックアップ JSON ファイルを選択',
   'settings.backup.previewing': '検証中…',
@@ -219,7 +213,6 @@ export const jaSettings: SettingsMessages = {
   'settings.about.installFailedTitle': '更新のインストールに失敗しました',
   'settings.about.openLinkFailedTitle': '外部リンクを開けませんでした',
   'settings.about.autoCheckTitle': '起動時に更新を自動確認',
-  'settings.about.autoCheckDesc': '起動時にバックグラウンドで新バージョンを確認します',
   'settings.about.autoCheckEnabledToast': '起動時の自動更新確認を有効にしました',
   'settings.about.autoCheckDisabledToast': '起動時の自動更新確認を無効にしました',
   'settings.about.autoCheckFailed': '自動更新確認設定の保存に失敗しました',
@@ -244,8 +237,8 @@ export const jaSettings: SettingsMessages = {
   'settings.save.savedBtn': '保存済み',
   'settings.save.saveErrorBtn': '保存失敗',
 
-  'settings.basic.onDemandToolDiscovery': 'ツールのオンデマンド検出',
-  'settings.basic.onDemandToolDiscoveryTooltipAria': 'ツールのオンデマンド検出について',
+  'settings.basic.onDemandToolDiscovery': 'ツールのオンデマンド読み込み',
+  'settings.basic.onDemandToolDiscoveryTooltipAria': 'ツールのオンデマンド読み込みについて',
   'settings.basic.onDemandToolDiscoveryTooltip':
-    '有効にすると、表示可能なツールが 10 件を超える場合に zevan__find_tools と zevan__call_tool へ自動集約し、オンデマンドで検出します。すべてのツールを直接公開するには、ゲートウェイ URL に ?tools=all を追加してください。',
+    '有効にすると、ツールが 8 件を超えるサービスは 1 つの入口に折りたたまれ、パラメータ定義をオンデマンドで読み込みます。固定済みツールと 8 件以下のサービスはそのまま直接利用できます。Claude Code、Codex、Antigravity、Cursor、Qoder、pi、OpenCode、Kiro CLI、Kimi、ZCode はネイティブのツール検索を備えており、この設定にかかわらず常に全ツールを受け取ります。強制的に折りたたむには URL に ?tools=on-demand を付けてください。',
 };

@@ -122,30 +122,67 @@ export function ProjectServicesTab({
     );
   }
 
+  const anomalyBadges: Array<{ key: string; label: string; isOffline?: boolean }> = [];
+  if (exclusiveSummary.offlineCount > 0) {
+    anomalyBadges.push({
+      key: 'offline',
+      label: plural(exclusiveSummary.offlineCount, {
+        one: t('projects.services.summaryOfflineOne'),
+        other: t('projects.services.summaryOfflineOther'),
+      }),
+      isOffline: true,
+    });
+  }
+  if (exclusiveSummary.unprobedNames.length > 0) {
+    anomalyBadges.push({
+      key: 'unprobed',
+      label: plural(exclusiveSummary.unprobedNames.length, {
+        one: t('projects.services.summaryUnprobedOne'),
+        other: t('projects.services.summaryUnprobedOther'),
+      }),
+    });
+  }
+  if (exclusiveSummary.disabledCount > 0) {
+    anomalyBadges.push({
+      key: 'disabled',
+      label: plural(exclusiveSummary.disabledCount, {
+        one: t('projects.services.summaryDisabledOne'),
+        other: t('projects.services.summaryDisabledOther'),
+      }),
+    });
+  }
+
   return (
     <div className="space-y-3">
-      {/* Minimal summary and action toolbar */}
+      {/* Minimal token estimate, anomaly pills, and action toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5 text-[0.75rem] tabular-nums text-ink-2">
-          <span className="font-medium text-foreground">
-            {plural(services.length, {
-              one: t('projects.servicesTab.summaryOne'),
-              other: t('projects.servicesTab.summaryOther'),
-            })}
+          <span className="inline-flex items-center gap-1">
+            <span
+              title={formatTokensTooltip(exclusiveSummary.totalTokens)}
+              className="font-mono font-medium text-ink-2"
+            >
+              {formatTokensK(exclusiveSummary.totalTokens)}
+            </span>
+            <InfoTooltip
+              ariaLabel={t('projects.servicesTab.summaryTooltipAria')}
+              side="top"
+              content={t('projects.servicesTab.summaryTooltip')}
+            />
           </span>
-          {exclusiveSummary.text && (
-            <>
-              <span aria-hidden="true" className="text-ink-3/60">
-                ·
-              </span>
-              <span className="text-ink-3">{exclusiveSummary.text}</span>
-            </>
-          )}
-          <InfoTooltip
-            ariaLabel={t('projects.servicesTab.summaryTooltipAria')}
-            side="top"
-            content={t('projects.servicesTab.summaryTooltip')}
-          />
+          {anomalyBadges.map((badge) => (
+            <span
+              key={badge.key}
+              className={cn(
+                'inline-flex items-center rounded-[5px] border px-1.5 py-[1px] text-[0.6875rem] font-medium',
+                badge.isOffline
+                  ? 'border-orange-500/30 bg-orange-500/10 text-[#ea580c] dark:text-orange-400'
+                  : 'border-border bg-card-subtle text-ink-3',
+              )}
+            >
+              {badge.label}
+            </span>
+          ))}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {(exclusiveSummary.unprobedNames.length > 0 || batchTestingUnprobed) && (

@@ -541,4 +541,33 @@ describe('ProjectScopeEditor & ProjectScopePopover vertical multi-select list', 
       process.off('unhandledRejection', onUnhandled);
     }
   });
+
+  it('uses safe line-height and tooltip titles on segmented scope buttons so CJK fallback glyphs do not clip vertically', async () => {
+    const { host, root } = mountDom();
+
+    await act(async () => {
+      root.render(
+        <LocaleProvider initialLocale="zh-CN" initialPreference="zh-CN" persist={false}>
+          <ProjectScopeEditor
+            mode="all"
+            selectedProjects={[]}
+            projects={[]}
+            onModeChange={() => {}}
+            onToggleProject={() => {}}
+          />
+        </LocaleProvider>,
+      );
+      await Promise.resolve();
+    });
+
+    const radios = host.findAll((el) => el.getAttribute('role') === 'radio');
+    expect(radios).toHaveLength(3);
+    for (const radio of radios) {
+      const cls = radio.getAttribute('class') ?? '';
+      expect(cls).toContain('leading-normal');
+      expect(cls).toContain('min-w-0');
+      expect(cls).not.toContain('leading-none');
+      expect(radio.getAttribute('title')).toBe(radio.textContent.trim());
+    }
+  });
 });

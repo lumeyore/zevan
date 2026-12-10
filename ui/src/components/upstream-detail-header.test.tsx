@@ -114,7 +114,6 @@ describe('UpstreamDetailHeader 2-tier layout and UpstreamSidebarList auto-scroll
             query: '',
             offlineScopeSummary: { offlineCount: 0, recheckableRemoteCount: 0, recheckScopes: [] },
             recheckingOffline: false,
-            healthSummary: { running: 0, ready: 2, unprobed: 0, offline: 0, disabled: 0 },
             onScopeTabChange: () => {},
             onToggleProjectChip: () => {},
             onClearProjectChips: () => {},

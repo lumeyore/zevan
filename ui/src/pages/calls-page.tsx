@@ -9,6 +9,7 @@ import {
 } from '@phosphor-icons/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CallAuditInspector } from '@/components/call-audit-inspector';
+import { ClearCallsConfirmDialog } from '@/components/clear-calls-confirm-dialog';
 import { ClientAvatar, PRESET_CLIENT_OPTIONS } from '@/components/client-icon';
 import { REDACTED_MARKER } from '@/components/code-snippet';
 import { ConfirmDialog } from '@/components/confirm-dialog';
@@ -98,7 +99,7 @@ function renderCallUpstreamLabel(upstream: string | null | undefined, builtinLab
   if (!clean) return <span className="text-[0.75rem] text-ink-3">—</span>;
   if (isBuiltinGatewayUpstream(clean)) {
     return (
-      <span className="inline-flex max-w-full items-center truncate rounded-[6px] border border-indigo-500/25 bg-indigo-500/10 px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none text-indigo-700 dark:border-indigo-400/25 dark:bg-indigo-500/15 dark:text-indigo-300 select-none">
+      <span className="inline-flex max-w-full items-center truncate rounded-[6px] border border-indigo-500/25 bg-indigo-500/10 px-1.5 py-0.5 text-[0.6875rem] font-medium leading-snug text-indigo-700 dark:border-indigo-400/25 dark:bg-indigo-500/15 dark:text-indigo-300 select-none">
         {builtinLabel}
       </span>
     );
@@ -676,11 +677,11 @@ export function CallsPage({
     void fetchCalls({ clients: next, page: 1 });
   };
 
-  const handleConfirmClear = async () => {
+  const handleConfirmClear = async (options?: { resetUsageStats?: boolean }) => {
     if (clearing) return;
     setClearing(true);
     try {
-      const res = await clearCallLogs();
+      const res = await clearCallLogs(options);
       clearPageCache('calls:');
       setClearDialogOpen(false);
       closeCallInspector();
@@ -1076,12 +1077,6 @@ export function CallsPage({
             )}
 
             <span className="h-3.5 w-px bg-border" aria-hidden="true" />
-            <span className="text-[0.71875rem] tabular-nums text-ink-3">
-              {plural(total, {
-                one: t('calls.filter.totalRecordsOne'),
-                other: t('calls.filter.totalRecordsOther'),
-              })}
-            </span>
             <Button
               variant="destructive"
               size="sm"
@@ -1108,7 +1103,7 @@ export function CallsPage({
             <table
               className={cn(
                 'w-full table-fixed border-collapse text-left',
-                !isSplitInspectorActive && 'min-w-[780px]',
+                !isSplitInspectorActive && 'min-w-[820px]',
               )}
             >
               <thead>
@@ -1121,16 +1116,16 @@ export function CallsPage({
                       ],
                       [
                         t('calls.table.colProject'),
-                        cn('px-2', isSplitInspectorActive ? 'w-[68px]' : 'w-[92px]'),
+                        cn('px-2', isSplitInspectorActive ? 'w-[64px]' : 'w-[78px]'),
                       ],
                       [
                         isSplitInspectorActive
                           ? t('calls.table.colClientShort')
                           : t('calls.table.colClient'),
-                        cn('px-2', isSplitInspectorActive ? 'w-[48px]' : 'w-[140px]'),
+                        cn('px-2', isSplitInspectorActive ? 'w-[44px]' : 'w-[116px]'),
                       ],
                       ...(!isSplitInspectorActive
-                        ? [[t('calls.table.colService'), 'w-[112px] px-2'] as const]
+                        ? [[t('calls.table.colService'), 'w-[98px] px-2'] as const]
                         : []),
                       [
                         isSplitInspectorActive
@@ -1140,12 +1135,12 @@ export function CallsPage({
                       ],
                       [
                         t('calls.table.colDuration'),
-                        cn('w-[84px] text-right', isSplitInspectorActive ? 'pl-2 pr-2.5' : 'px-2'),
+                        cn('w-[70px] text-right', isSplitInspectorActive ? 'pl-2 pr-2.5' : 'px-2'),
                       ],
                       ...(!isSplitInspectorActive
                         ? ([
-                            [t('calls.table.colStatus'), 'w-[132px] px-2'],
-                            [t('calls.table.colError'), 'w-[16%] pl-2 pr-2.5'],
+                            [t('calls.table.colStatus'), 'w-[102px] px-2'],
+                            [t('calls.table.colError'), 'w-[10%] pl-2 pr-2.5'],
                           ] as const)
                         : []),
                     ] as const
@@ -1301,7 +1296,7 @@ export function CallsPage({
                         </td>
 
                         {!isSplitInspectorActive && (
-                          <td className="px-2 py-2 align-middle">
+                          <td title={c.upstream || undefined} className="px-2 py-2 align-middle">
                             <div className="flex min-w-0 items-center">
                               {renderCallUpstreamLabel(c.upstream, t('common.builtinGateway'))}
                             </div>
@@ -1497,13 +1492,9 @@ export function CallsPage({
         </div>
       </AppDrawer>
 
-      <ConfirmDialog
+      <ClearCallsConfirmDialog
         open={clearDialogOpen}
         onOpenChange={setClearDialogOpen}
-        title={t('calls.confirm.clearTitle')}
-        description={t('calls.confirm.clearDesc')}
-        confirmText={t('calls.confirm.clearConfirm')}
-        busyText={t('calls.confirm.clearBusy')}
         busy={clearing}
         onConfirm={handleConfirmClear}
       />

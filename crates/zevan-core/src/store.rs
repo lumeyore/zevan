@@ -23,13 +23,18 @@ use crate::error::{ZevanError, ZevanResult};
 mod calls;
 mod catalog_canon;
 mod catalog_migration;
+mod usage_daily;
 use calls::{
     CallAuditQueue, CompiledCallWhere, collect_normalized_terms, map_call_record_row,
     query_status_counts, resolve_total_from_status_counts,
 };
 pub(crate) use calls::{CallFilter, CallPage, CallStatusCounts, OwnedCallRecord};
-pub(crate) use catalog_canon::{canonicalize_tool_in_place, canonicalize_tools};
+pub(crate) use catalog_canon::*;
 pub(crate) use catalog_migration::{CatalogMigrationSpec, LegacyCatalogSource};
+use usage_daily::{
+    MIGRATION_V4, UPSERT_USAGE_DAILY_SQL, USAGE_DAILY_RETENTION_DAYS, is_countable_tool_usage,
+    record_usage_daily_on_conn, rename_project_usage_daily_in_tx, utc_day_string,
+};
 
 const MAX_ERROR_BYTES: usize = 1024;
 pub(crate) const MAX_CALL_PAYLOAD_BYTES: usize = 32 * 1024;
@@ -37,7 +42,7 @@ pub(crate) const DEFAULT_CALL_PAGE_SIZE: usize = 20;
 pub(crate) const MAX_CALL_PAGE_SIZE: usize = 100;
 /// Maximum total bind parameters permitted in a single call log query.
 pub(crate) const MAX_CALL_FILTER_BIND_PARAMS: usize = 500;
-pub(crate) const CURRENT_DB_VERSION: usize = 3;
+pub(crate) const CURRENT_DB_VERSION: usize = 4;
 pub(crate) const REJECTED_DETAIL_MAX_BYTES: usize = 128;
 pub(crate) const REJECTED_AGGREGATOR_MAX_KEYS: usize = 256;
 pub(crate) const REJECTED_OVERFLOW_DETAIL: &str = "other";
@@ -114,6 +119,7 @@ const DB_MIGRATIONS: &[M<'static>] = &[
     M::up(MIGRATION_V1),
     M::up(MIGRATION_V2),
     M::up(MIGRATION_V3),
+    M::up(MIGRATION_V4),
 ];
 
 const _: () = assert!(DB_MIGRATIONS.len() == CURRENT_DB_VERSION);
@@ -949,6 +955,7 @@ impl ZevanStore {
                  )
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             )?;
+            let mut usage_stmt = tx.prepare(UPSERT_USAGE_DAILY_SQL)?;
             for rec in &batch {
                 stmt.execute(params![
                     rec.ts,
@@ -967,6 +974,10 @@ impl ZevanStore {
                     i64::from(rec.request_truncated),
                     i64::from(rec.response_truncated),
                 ])?;
+                if is_countable_tool_usage(rec.status, &rec.upstream, &rec.tool) {
+                    let day = utc_day_string(rec.ts);
+                    usage_stmt.execute(params![rec.project, rec.upstream, rec.tool, day])?;
+                }
             }
         }
         tx.commit()?;
@@ -1011,6 +1022,9 @@ impl ZevanStore {
                 i64::from(rec.response_truncated),
             ],
         )?;
+        if is_countable_tool_usage(rec.status, rec.upstream, rec.tool) {
+            record_usage_daily_on_conn(&conn, rec.project, rec.upstream, rec.tool, now)?;
+        }
         Ok(())
     }
 
@@ -1431,6 +1445,7 @@ impl ZevanStore {
         let cutoff = Utc::now().timestamp().saturating_sub(retention_secs);
         let removed_calls = self.prune_table_in_batches("calls", cutoff)?;
         let _ = self.prune_table_in_batches("rejected", cutoff);
+        let _ = self.prune_old_usage_daily(USAGE_DAILY_RETENTION_DAYS);
         Ok(removed_calls)
     }
 
@@ -1460,21 +1475,6 @@ impl ZevanStore {
             }
         }
         Ok(total_deleted)
-    }
-
-    /// Clears all historical call audit records and returns the number of deleted rows.
-    /// Leaves configuration, sessions, tool catalogs, and rejected records untouched.
-    pub fn clear_all_calls(&self) -> ZevanResult<u64> {
-        if self.write_conn.is_none() {
-            return Err(self.read_only_err());
-        }
-        let dropped = self.call_audit_queue.clear() as u64;
-        let Some(ref lock) = self.write_conn else {
-            unreachable!();
-        };
-        let conn = lock.lock();
-        let deleted = conn.execute("DELETE FROM calls", [])?;
-        Ok(deleted as u64 + dropped)
     }
 }
 
@@ -2723,7 +2723,7 @@ mod tests {
         }
 
         let store = ZevanStore::open(&db_path).unwrap();
-        assert_eq!(store.db_schema_version(), 3);
+        assert_eq!(store.db_schema_version(), CURRENT_DB_VERSION as u32);
         let calls = store.query_calls(&CallFilter::default()).unwrap();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].session_id, "s-v2");

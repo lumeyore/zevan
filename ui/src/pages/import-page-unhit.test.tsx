@@ -78,6 +78,17 @@ async function renderAndScan(locale: ResolvedLanguage) {
     await Promise.resolve();
   });
 
+  // Before scanning, Read-only badge and 19-chip card are omitted in favor of a single summary line
+  if (locale === 'zh-CN') {
+    expect(host.textContent).not.toContain('只读');
+    expect(host.textContent).toContain('支持自动识别 Claude Code、Cursor、Codex 等');
+    expect(host.textContent).not.toContain('支持自动识别的客户端配置');
+  } else if (locale === 'en') {
+    expect(host.textContent).not.toContain('Read-only');
+    expect(host.textContent).toContain('including Claude Code, Cursor, and Codex');
+    expect(host.textContent).not.toContain('Auto-detected client configs');
+  }
+
   const scanBtn = host.findFirst(
     (el) =>
       el.tagName === 'BUTTON' &&

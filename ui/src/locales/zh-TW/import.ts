@@ -16,7 +16,6 @@ export const zhTWImport: ImportMessages = {
   'import.apply.duplicateTargets': '存在重複的「作用域 / 服務名稱」，請修改名稱或取消勾選後再匯入',
 
   'import.card.scanTitle': '掃描本機設定',
-  'import.card.readOnly': '唯讀',
   'import.card.includeUserAria': '包含使用者級設定檔',
   'import.card.includeUserLabel': '包含使用者級設定',
   'import.card.scanning': '掃描中',
@@ -24,6 +23,8 @@ export const zhTWImport: ImportMessages = {
   'import.card.extraDirs': '附加專案目錄',
   'import.card.extraDirsPlaceholder': '每行一個專案路徑，如 D:/Projects/my-app',
   'import.card.supportedClients': '支援自動識別的用戶端設定',
+  'import.card.supportedClientsSummary':
+    '支援自動識別 Claude Code、Cursor、Codex 等 {count} 款用戶端',
 
   'import.filter.clientTabsAria': '依來源用戶端篩選',
   'import.filter.allCount': '全部 ({count})',

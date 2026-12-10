@@ -25,6 +25,7 @@ export interface OverviewContextUsagePopoverProps {
   maxGlobalTokens: number;
   maxProjectTokens: number;
   projectMetaMap: OverviewProjectMetaMap;
+  onDemandToolDiscovery?: boolean;
   formatUnboundCount: (count: number) => string;
   onOpenUpstream: (scope: string, name: string) => void;
 }
@@ -42,6 +43,7 @@ export function OverviewContextUsagePopover({
   maxGlobalTokens,
   maxProjectTokens,
   projectMetaMap,
+  onDemandToolDiscovery = false,
   formatUnboundCount,
   onOpenUpstream,
 }: OverviewContextUsagePopoverProps) {
@@ -277,6 +279,12 @@ export function OverviewContextUsagePopover({
                   </div>
                 )}
               </div>
+            )}
+
+            {onDemandToolDiscovery && (
+              <p className="mt-2.5 border-t border-border pt-2 text-[0.6875rem] leading-relaxed text-ink-3">
+                {t('contextTokens.onDemandHint')}
+              </p>
             )}
           </motion.div>
         )}

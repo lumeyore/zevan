@@ -25,15 +25,12 @@ import {
   formatDuration,
   formatDurationExactMs,
   formatManagedRuntimeLabel,
-  formatMemoryBytes,
-  formatShareScope,
   formatSleepPolicyLabel,
   formatTime,
 } from '@/lib/format';
 import { useI18n } from '@/lib/i18n';
 import { translate } from '@/lib/locale-store';
 import { resolveUpstreamProjectScope } from '@/lib/project-scope';
-import { getUpstreamStatusMeta } from '@/lib/upstream-health';
 import { cn } from '@/lib/utils';
 
 /** Format idle auto-sleep countdown label */
@@ -190,7 +187,7 @@ export interface UpstreamEndpointRuntimeBarProps {
   onLifecycleAction: (action: 'start' | 'sleep' | 'restart') => void;
 }
 
-/** Render two-column endpoint and runtime card in service detail view */
+/** Render compact single-row endpoint and runtime control strip in service detail view */
 export function UpstreamEndpointRuntimeBar({
   detail,
   maskedEndpoint,
@@ -202,77 +199,27 @@ export function UpstreamEndpointRuntimeBar({
   onCopyEndpoint,
   onLifecycleAction,
 }: UpstreamEndpointRuntimeBarProps) {
-  const { t, plural } = useI18n();
+  const { t } = useI18n();
   const hasSecretMask = plainEndpoint !== maskedEndpoint || /••••|\*{4}/.test(maskedEndpoint);
   const effectiveRevealed = hasSecretMask && endpointRevealed;
   const currentEndpoint = effectiveRevealed ? plainEndpoint : maskedEndpoint;
 
   const def = detail.definition;
-  const lc = detail.lifecycle;
   const isManagedHttp = def.transport !== 'stdio' && Boolean(def.managed?.enabled);
-  const isDockerCompose =
-    isManagedHttp && def.managed?.runtime === 'docker' && def.managed.docker?.mode === 'compose';
-  const composeProject = isDockerCompose
-    ? lc?.composeProject?.trim() || def.managed?.docker?.composeProject?.trim() || null
-    : null;
-  const composeSummary = isDockerCompose
-    ? composeProject
-      ? lc?.composeContainerCount != null && lc.composeContainerCount > 0
-        ? plural(
-            lc.composeContainerCount,
-            {
-              one: t('upstreams.runtime.composeWithCountOne'),
-              other: t('upstreams.runtime.composeWithCountOther'),
-            },
-            { project: composeProject, count: lc.composeContainerCount },
-          )
-        : `Compose · ${composeProject}`
-      : 'Compose'
-    : null;
   const isStdio = def.transport === 'stdio';
   const hasRuntimeControl = isManagedHttp || isStdio;
   const isDisabled = def.enabled === false;
-  const activeCount = detail.instances.length;
   const isRunning =
-    !isDisabled && (activeCount > 0 || detail.status === 'running' || detail.status === 'starting');
-  const effectiveStatus = isDisabled
-    ? 'disabled'
-    : detail.status === 'starting'
-      ? 'starting'
-      : isRunning
-        ? 'running'
-        : detail.status;
-  const runtimeStatusMeta = getUpstreamStatusMeta(effectiveStatus, def.transport, isManagedHttp);
-  const runningInstanceCount = Math.max(1, activeCount);
-  const runtimeLabel =
-    effectiveStatus === 'running'
-      ? plural(
-          runningInstanceCount,
-          {
-            one: t('upstreams.runtime.runningInstancesOne'),
-            other: t('upstreams.runtime.runningInstancesOther'),
-          },
-          { status: runtimeStatusMeta.label, count: runningInstanceCount },
-        )
-      : runtimeStatusMeta.label;
+    !isDisabled &&
+    (detail.instances.length > 0 || detail.status === 'running' || detail.status === 'starting');
   const sleepLabel = formatSleepPolicyLabel(def.sleepPolicy, def.idleSleepSec);
-  const memLabel = lc?.memoryBytes != null ? formatMemoryBytes(lc.memoryBytes) : null;
-  const projectScope = resolveUpstreamProjectScope(detail);
-  const scopeRuntimeHint =
-    projectScope.mode === 'unassigned'
-      ? t('upstreams.runtime.unboundHint')
-      : projectScope.mode === 'selected' && projectScope.projects.length >= 2
-        ? t('upstreams.runtime.sharedAcrossProjects', { count: projectScope.projects.length })
-        : null;
+  const isUnbound = resolveUpstreamProjectScope(detail).mode === 'unassigned';
 
   return (
-    <div className="grid min-w-0 grid-cols-1 gap-x-6 gap-y-3 border-y border-border/80 py-3 @[36rem]:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
-      <div className="flex min-w-0 flex-col gap-1.5">
-        <div className="text-[0.6875rem] font-medium leading-none text-ink-3">
-          {t('upstreams.runtime.endpointLabel')}
-        </div>
+    <div className="min-w-0 border-y border-border/80 py-2.5">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-2">
         {currentEndpoint ? (
-          <div className="group/ep flex h-8 w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-[7px] bg-card-subtle/75 px-2.5 transition-colors hover:bg-card-subtle">
+          <div className="group/ep flex h-8 min-w-[min(100%,14rem)] flex-1 items-center gap-1.5 overflow-hidden rounded-[7px] bg-card-subtle/75 px-2.5 transition-colors hover:bg-card-subtle">
             <Tooltip
               content={
                 <span className="block max-w-[460px] break-all whitespace-normal font-mono text-[0.71875rem]">
@@ -332,153 +279,73 @@ export function UpstreamEndpointRuntimeBar({
             </button>
           </div>
         ) : (
-          <div className="flex h-8 items-center rounded-[7px] bg-card-subtle/50 px-2.5 font-mono text-[0.75rem] text-ink-3">
+          <div className="flex h-8 min-w-[min(100%,14rem)] flex-1 items-center rounded-[7px] bg-card-subtle/50 px-2.5 font-mono text-[0.75rem] text-ink-3">
             —
+          </div>
+        )}
+
+        {hasRuntimeControl && (
+          <div className="flex shrink-0 items-center gap-1.5">
+            <span className="shrink-0 whitespace-nowrap rounded-[5px] bg-secondary px-1.5 py-[2px] text-[0.65625rem] font-medium text-ink-2">
+              {sleepLabel}
+            </span>
+            {!isRunning ? (
+              <button
+                type="button"
+                disabled={isDisabled || currentLifecycleBusy !== null}
+                onClick={() => onLifecycleAction('start')}
+                className="inline-flex h-7 items-center gap-1 rounded-[6px] border border-border bg-card-subtle px-2 text-[0.6875rem] font-medium text-ink-2 transition-colors hover:border-border-strong hover:text-foreground disabled:opacity-45 cursor-pointer"
+              >
+                <Play weight="fill" className="size-2.5 translate-x-[0.5px]" />
+                <span>
+                  {currentLifecycleBusy === 'start'
+                    ? t('upstreams.runtime.starting')
+                    : t('upstreams.runtime.start')}
+                </span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={currentLifecycleBusy !== null}
+                  onClick={() => onLifecycleAction('sleep')}
+                  className="inline-flex h-7 items-center gap-1 rounded-[6px] border border-border bg-card-subtle px-2 text-[0.6875rem] font-medium text-ink-2 transition-colors hover:border-border-strong hover:text-foreground disabled:opacity-45 cursor-pointer"
+                >
+                  <Moon className="size-3" />
+                  <span>
+                    {currentLifecycleBusy === 'sleep'
+                      ? t('upstreams.runtime.sleeping')
+                      : t('upstreams.runtime.sleep')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isDisabled || currentLifecycleBusy !== null}
+                  onClick={() => onLifecycleAction('restart')}
+                  className="inline-flex h-7 items-center gap-1 rounded-[6px] border border-border bg-card-subtle px-2 text-[0.6875rem] font-medium text-ink-2 transition-colors hover:border-border-strong hover:text-foreground disabled:opacity-45 cursor-pointer"
+                >
+                  <ArrowsClockwise
+                    className={cn('size-3', currentLifecycleBusy === 'restart' && 'animate-spin')}
+                  />
+                  <span>
+                    {currentLifecycleBusy === 'restart'
+                      ? t('upstreams.runtime.restarting')
+                      : t('upstreams.runtime.restart')}
+                  </span>
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>
 
-      <div className="flex min-w-0 flex-col gap-1.5 @[36rem]:border-l @[36rem]:border-border/80 @[36rem]:pl-5">
-        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-          <span className="shrink-0 whitespace-nowrap text-[0.6875rem] font-medium leading-none text-ink-3">
-            {t('upstreams.runtime.instancePolicy')}
-          </span>
-          {hasRuntimeControl && (
-            <div className="flex shrink-0 items-center gap-1.5">
-              <span className="inline-flex items-center gap-1 text-[0.6875rem] font-medium text-ink-2 tabular-nums">
-                <span
-                  className={cn('size-[6px] shrink-0 rounded-full', runtimeStatusMeta.dotClass)}
-                />
-                <span>{runtimeLabel}</span>
-              </span>
-              {!isRunning ? (
-                <button
-                  type="button"
-                  disabled={isDisabled || currentLifecycleBusy !== null}
-                  onClick={() => onLifecycleAction('start')}
-                  className="inline-flex h-5 items-center gap-1 rounded-[5px] border border-border bg-card-subtle px-1.5 text-[0.65625rem] font-medium text-ink-2 transition-colors hover:border-border-strong hover:text-foreground disabled:opacity-45 cursor-pointer"
-                >
-                  <Play weight="fill" className="size-2.5 translate-x-[0.5px]" />
-                  <span>
-                    {currentLifecycleBusy === 'start'
-                      ? t('upstreams.runtime.starting')
-                      : t('upstreams.runtime.start')}
-                  </span>
-                </button>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    disabled={currentLifecycleBusy !== null}
-                    onClick={() => onLifecycleAction('sleep')}
-                    className="inline-flex h-5 items-center gap-1 rounded-[5px] border border-border bg-card-subtle px-1.5 text-[0.65625rem] font-medium text-ink-2 transition-colors hover:border-border-strong hover:text-foreground disabled:opacity-45 cursor-pointer"
-                  >
-                    <Moon className="size-2.5" />
-                    <span>
-                      {currentLifecycleBusy === 'sleep'
-                        ? t('upstreams.runtime.sleeping')
-                        : t('upstreams.runtime.sleep')}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isDisabled || currentLifecycleBusy !== null}
-                    onClick={() => onLifecycleAction('restart')}
-                    className="inline-flex h-5 items-center gap-1 rounded-[5px] border border-border bg-card-subtle px-1.5 text-[0.65625rem] font-medium text-ink-2 transition-colors hover:border-border-strong hover:text-foreground disabled:opacity-45 cursor-pointer"
-                  >
-                    <ArrowsClockwise
-                      className={cn(
-                        'size-2.5',
-                        currentLifecycleBusy === 'restart' && 'animate-spin',
-                      )}
-                    />
-                    <span>
-                      {currentLifecycleBusy === 'restart'
-                        ? t('upstreams.runtime.restarting')
-                        : t('upstreams.runtime.restart')}
-                    </span>
-                  </button>
-                </>
-              )}
-            </div>
-          )}
-        </div>
-
-        <div className="flex min-h-8 flex-wrap items-center gap-x-4 gap-y-1.5 py-0.5">
-          <div className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-            <span className="text-[0.6875rem] text-ink-3">
-              {def.transport === 'stdio'
-                ? t('upstreams.runtime.sharePolicy')
-                : t('upstreams.runtime.connectionMode')}
-            </span>
-            <span className="inline-flex h-6 items-center rounded-[6px] border border-border bg-card-subtle/70 px-2 text-[0.71875rem] font-medium text-foreground">
-              {isManagedHttp && def.managed
-                ? isDockerCompose
-                  ? 'Docker Compose'
-                  : formatManagedRuntimeLabel(def.managed.runtime)
-                : def.transport === 'stdio'
-                  ? formatShareScope(def.share)
-                  : def.transport === 'sse'
-                    ? t('upstreams.runtime.sseConnection')
-                    : t('upstreams.runtime.httpConnection')}
-            </span>
-          </div>
-          <div className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-            <span className="text-[0.6875rem] text-ink-3">{t('upstreams.runtime.timeout')}</span>
-            <span className="font-mono text-[0.75rem] font-medium tabular-nums text-foreground">
-              {def.startupTimeoutSec ?? 3000}s
-            </span>
-          </div>
-          {hasRuntimeControl && (
-            <>
-              <span className="shrink-0 whitespace-nowrap rounded-[5px] bg-secondary px-1.5 py-[1px] text-[0.65625rem] font-medium text-ink-2">
-                {sleepLabel}
-              </span>
-              {lc?.pid != null && (
-                <span className="shrink-0 whitespace-nowrap font-mono text-[0.6875rem] tabular-nums text-ink-3">
-                  PID {lc.pid}
-                </span>
-              )}
-              {composeSummary ? (
-                <span className="max-w-[12rem] truncate font-mono text-[0.6875rem] text-ink-3">
-                  {composeSummary}
-                </span>
-              ) : (
-                lc?.containerName && (
-                  <span className="max-w-[8.5rem] truncate font-mono text-[0.6875rem] text-ink-3">
-                    {lc.containerName}
-                  </span>
-                )
-              )}
-              {memLabel && (
-                <span className="shrink-0 whitespace-nowrap font-mono text-[0.6875rem] tabular-nums text-ink-3">
-                  {memLabel}
-                </span>
-              )}
-              {lc && lc.restartCount > 0 && (
-                <span className="shrink-0 whitespace-nowrap text-[0.6875rem] tabular-nums text-amber-700 dark:text-amber-300">
-                  {plural(
-                    lc.restartCount,
-                    {
-                      one: t('upstreams.runtime.restartsOne'),
-                      other: t('upstreams.runtime.restartsOther'),
-                    },
-                    { count: lc.restartCount },
-                  )}
-                </span>
-              )}
-            </>
-          )}
-        </div>
-      </div>
-
-      {scopeRuntimeHint && (
+      {isUnbound && (
         <div
           data-testid="runtime-scope-hint"
-          className="col-span-full flex items-center gap-1.5 border-t border-border/60 pt-2 text-[0.6875rem] text-ink-3"
+          className="mt-2 flex items-center gap-1.5 text-[0.6875rem] text-ink-3"
         >
           <Info className="size-3.5 shrink-0 text-ink-3" />
-          <span className="min-w-0 leading-snug">{scopeRuntimeHint}</span>
+          <span className="min-w-0 leading-snug">{t('upstreams.runtime.unboundHint')}</span>
         </div>
       )}
     </div>

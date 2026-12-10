@@ -461,6 +461,13 @@ pub struct ProjectManifest {
     /// Project-level disabled tool list supporting `<upstream>::<tool>` or exposed names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_tools: Vec<String>,
+    /// Project-level pinned tool IDs exposed directly when on-demand loading is enabled.
+    #[serde(
+        default,
+        deserialize_with = "crate::tool_search::deserialize_pinned_tools",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub pinned_tools: Vec<String>,
 }
 
 impl Default for ProjectManifest {
@@ -473,6 +480,7 @@ impl Default for ProjectManifest {
             note: None,
             color: None,
             disabled_tools: Vec::new(),
+            pinned_tools: Vec::new(),
         }
     }
 }

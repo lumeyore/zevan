@@ -344,6 +344,9 @@ export function ProjectDetailSection({
           <TabsContent value="tools" className="mt-0 space-y-4 px-6 py-5">
             <ProjectToolsTab
               projectId={projectId}
+              projectName={displayProjectName}
+              projectPinnedTools={detail.manifest.pinnedTools ?? ctrl.preview?.pinnedTools ?? []}
+              pinningToolIds={ctrl.pinningToolIds}
               preview={ctrl.preview}
               previewAgent={ctrl.previewAgent}
               previewAgentOptions={ctrl.previewAgentOptions}
@@ -354,7 +357,6 @@ export function ProjectDetailSection({
               togglingToolKeys={ctrl.togglingToolKeys}
               totalEnabledTools={ctrl.totalEnabledTools}
               totalEnabledPreviewTokens={ctrl.totalEnabledPreviewTokens}
-              knownProjectUpstreams={ctrl.knownProjectUpstreams}
               exclusiveSummary={ctrl.exclusiveSummary}
               projectUpstreamCount={boundServices.length}
               hasEnabledUpstreams={hasEnabledUpstreams}
@@ -379,6 +381,13 @@ export function ProjectDetailSection({
               onToggleProjectTool={(toolKey, exposedName, checked) =>
                 void ctrl.toggleProjectTool(toolKey, exposedName, checked)
               }
+              onTogglePinTool={(toolId, originalName, nextPinned) =>
+                void ctrl.toggleProjectPinTool(toolId, originalName, nextPinned)
+              }
+              onPinnedToolsSaved={() => {
+                void ctrl.loadDetail();
+                onChanged?.();
+              }}
               onOpenOverride={ctrl.setOverrideTool}
               onOpenPlayground={ctrl.setPlaygroundTool}
               onBatchTestUnprobed={(names) => void ctrl.handleBatchTestUnprobed(names)}

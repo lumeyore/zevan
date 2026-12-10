@@ -16,6 +16,7 @@ path = "src/bin/zevan.rs"
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
+boon.workspace = true
 chrono.workspace = true
 dirs.workspace = true
 futures.workspace = true

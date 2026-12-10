@@ -76,16 +76,11 @@ pub(super) fn collect_recompute_inputs(
         } else {
             sess.project.clone()
         };
-        let client_hint = if sess.client_name.trim().is_empty() {
-            sess.agent.as_str()
-        } else {
-            sess.client_name.as_str()
-        };
-        let visibility_agent = snap.config.data.resolve_client_visibility_id(
+        let visibility_agent = snap.config.data.resolve_session_visibility_id(
             sess.client_kind.as_deref(),
-            None,
             sess.token_name.as_deref(),
-            Some(client_hint),
+            &sess.client_name,
+            &sess.agent,
         );
         list.push(SessionRecomputeInput {
             session_id: sess.id.clone(),

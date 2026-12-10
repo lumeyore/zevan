@@ -35,7 +35,6 @@ import {
   InlineCopyIconButton,
   LazyRoutingRuleSection,
   maskToken,
-  resolveTokenActivitySummary,
 } from '@/components/token-page-sections';
 import {
   InlineColorBadgePicker,
@@ -67,12 +66,10 @@ import {
   fetchClientSnapshots,
   fetchClientsStatus,
   fetchTokens,
-  type OverviewResponse,
   type PreviewClientResult,
   previewClientSetup,
   rotateToken,
   type TokensResponse,
-  type UpstreamSummary,
   updateEntryToken,
 } from '@/lib/api';
 import { buildClientMcpSnippet } from '@/lib/client-snippets';
@@ -852,13 +849,9 @@ function ClientApplyDialog({
 
 export function TokensPage({
   refreshTrigger,
-  overview,
-  upstreams,
   onSaved,
 }: {
   refreshTrigger: number;
-  overview?: OverviewResponse | null;
-  upstreams?: UpstreamSummary[];
   onSaved: () => void;
 }) {
   const { t } = useI18n();
@@ -1278,14 +1271,9 @@ export function TokensPage({
       {/* Client entry token list card */}
       <section className="rounded-[10px] border border-border bg-card">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
-          <div className="flex items-center gap-2">
-            <span className="text-[0.8125rem] font-semibold text-foreground">
-              {t('tokens.page.cardTitle')}
-            </span>
-            <span className="rounded-[5px] bg-secondary px-1.5 py-[1px] text-[0.6875rem] font-medium tabular-nums text-ink-2">
-              {data.entryTokens.length}
-            </span>
-          </div>
+          <span className="text-[0.8125rem] font-semibold text-foreground">
+            {t('tokens.page.cardTitle')}
+          </span>
           <div className="flex items-center gap-1.5">
             <Button
               type="button"
@@ -1299,11 +1287,6 @@ export function TokensPage({
             >
               <ClockCounterClockwise className="size-3.5" />
               <span>{t('tokens.page.snapshotsBtn')}</span>
-              {snapshots.length > 0 && (
-                <span className="rounded-[5px] bg-secondary px-1 py-[0.5px] text-[0.625rem] tabular-nums text-ink-2">
-                  {snapshots.length}
-                </span>
-              )}
             </Button>
             <Button size="xs" onClick={handleOpenCreateModal} className="rounded-[7px] px-2.5">
               <Plus weight="bold" className="size-3.5" />
@@ -1343,12 +1326,6 @@ export function TokensPage({
                 : null;
               const supportsApply = Boolean(resolvedClientId && setupStatus?.supported);
               const isConnected = Boolean(supportsApply && setupStatus?.zevanConfigured);
-              const activitySummary = resolveTokenActivitySummary(
-                entry,
-                resolvedClientId,
-                overview,
-                upstreams,
-              );
 
               return (
                 <div
@@ -1371,8 +1348,6 @@ export function TokensPage({
                         </span>
                         <InlineColorBadgePicker
                           entry={entry}
-                          isDefault={isDefault}
-                          isDark={isDark}
                           dotHex={dotHex}
                           disabled={savingColorFor === entry.id}
                           open={pickerOpen}
@@ -1389,49 +1364,42 @@ export function TokensPage({
                         )}
                       </div>
 
-                      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                        <div className="flex min-w-0 items-center gap-1">
-                          <code className="min-w-0 truncate font-mono text-[0.71875rem] text-ink-2">
-                            {isRevealed ? entry.token : maskToken(entry.token)}
-                          </code>
-                          <Tooltip
-                            content={
+                      <div className="flex min-w-0 items-center gap-1">
+                        <code className="min-w-0 truncate font-mono text-[0.71875rem] text-ink-2">
+                          {isRevealed ? entry.token : maskToken(entry.token)}
+                        </code>
+                        <Tooltip
+                          content={
+                            isRevealed ? t('tokens.page.hideToken') : t('tokens.page.showToken')
+                          }
+                          side="top"
+                          sideOffset={5}
+                        >
+                          <button
+                            type="button"
+                            aria-label={
                               isRevealed ? t('tokens.page.hideToken') : t('tokens.page.showToken')
                             }
-                            side="top"
-                            sideOffset={5}
+                            onClick={() =>
+                              setRevealed((prev) => ({
+                                ...prev,
+                                [entry.name]: !prev[entry.name],
+                              }))
+                            }
+                            className="relative grid size-6 shrink-0 place-items-center rounded-[6px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-y-1 after:-inset-x-0.5"
                           >
-                            <button
-                              type="button"
-                              aria-label={
-                                isRevealed ? t('tokens.page.hideToken') : t('tokens.page.showToken')
-                              }
-                              onClick={() =>
-                                setRevealed((prev) => ({
-                                  ...prev,
-                                  [entry.name]: !prev[entry.name],
-                                }))
-                              }
-                              className="relative grid size-6 shrink-0 place-items-center rounded-[6px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-y-1 after:-inset-x-0.5"
-                            >
-                              {isRevealed ? (
-                                <EyeSlash className="size-3.5" />
-                              ) : (
-                                <Eye className="size-3.5" />
-                              )}
-                            </button>
-                          </Tooltip>
-                          <InlineCopyIconButton
-                            value={`Bearer ${entry.token}`}
-                            tip={t('tokens.page.copyBearerTip')}
-                            toastText={t('tokens.page.copiedBearerToast', { name: entry.name })}
-                          />
-                        </div>
-                        {activitySummary && (
-                          <span className="truncate text-[0.6875rem] tabular-nums text-ink-3">
-                            {activitySummary}
-                          </span>
-                        )}
+                            {isRevealed ? (
+                              <EyeSlash className="size-3.5" />
+                            ) : (
+                              <Eye className="size-3.5" />
+                            )}
+                          </button>
+                        </Tooltip>
+                        <InlineCopyIconButton
+                          value={`Bearer ${entry.token}`}
+                          tip={t('tokens.page.copyBearerTip')}
+                          toastText={t('tokens.page.copiedBearerToast', { name: entry.name })}
+                        />
                       </div>
                     </div>
                   </div>

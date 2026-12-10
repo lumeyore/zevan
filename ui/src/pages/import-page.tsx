@@ -9,7 +9,7 @@ import {
   XCircle,
 } from '@phosphor-icons/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ClientIcon, PRESET_CLIENT_OPTIONS } from '@/components/client-icon';
+import { PRESET_CLIENT_OPTIONS } from '@/components/client-icon';
 import { DesktopSwitch } from '@/components/desktop-switch';
 import { ImportDiffPanel } from '@/components/import-diff-panel';
 import { InfoTooltip } from '@/components/info-tooltip';
@@ -21,7 +21,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/motion/select';
-import { Tooltip } from '@/components/motion/tooltip';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/controls';
@@ -589,12 +588,9 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
       {/* Scan settings card */}
       <section className="space-y-3 rounded-[11px] border border-border bg-card-subtle p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <h2 className="text-[0.875rem] font-semibold text-foreground">
-              {t('import.card.scanTitle')}
-            </h2>
-            <Badge variant="secondary">{t('import.card.readOnly')}</Badge>
-          </div>
+          <h2 className="text-[0.875rem] font-semibold text-foreground">
+            {t('import.card.scanTitle')}
+          </h2>
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-1.5 text-[0.75rem] select-none">
               <DesktopSwitch
@@ -663,21 +659,9 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
       </section>
 
       {!scanRes && (
-        <section className="rounded-[11px] border border-border bg-card px-4 py-4">
-          <div className="mb-2.5 text-[0.75rem] font-medium text-ink-2">
-            {t('import.card.supportedClients')}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {PRESET_CLIENT_OPTIONS.map((client) => (
-              <Tooltip key={client.id} content={client.name} side="top" sideOffset={5}>
-                <span className="inline-flex items-center gap-1.5 rounded-[7px] border border-border bg-card-subtle/70 px-2 py-1 text-[0.71875rem] text-ink-2">
-                  <ClientIcon id={client.id} className="size-3.5 shrink-0" />
-                  <span>{client.name}</span>
-                </span>
-              </Tooltip>
-            ))}
-          </div>
-        </section>
+        <p className="px-1 text-[0.75rem] tabular-nums text-ink-3">
+          {t('import.card.supportedClientsSummary', { count: PRESET_CLIENT_OPTIONS.length })}
+        </p>
       )}
 
       {scanRes && (
@@ -931,19 +915,19 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
                             </span>
                           )}
 
-                          <span className="shrink-0 rounded-[5px] border border-border bg-card-subtle px-1.5 py-[1px] font-mono text-[0.625rem] leading-none font-medium uppercase text-ink-2">
+                          <span className="shrink-0 rounded-[5px] border border-border bg-card-subtle px-1.5 py-[1px] font-mono text-[0.625rem] leading-snug font-medium uppercase text-ink-2">
                             {c.transport}
                           </span>
 
                           {isGlobalScope ? (
-                            <span className="shrink-0 rounded-[5px] bg-secondary px-1.5 py-[1px] text-[0.65625rem] leading-none font-medium text-ink-2">
+                            <span className="shrink-0 rounded-[5px] bg-secondary px-1.5 py-[1px] text-[0.65625rem] leading-snug font-medium text-ink-2">
                               {t('common.global')}
                             </span>
                           ) : (
                             projectTagStyle && (
                               <span
                                 title={resolvedScope}
-                                className="inline-flex max-w-[10rem] shrink-0 items-center gap-1 rounded-[5px] border px-1.5 py-[1px] font-mono text-[0.65625rem] leading-none font-medium"
+                                className="inline-flex max-w-[10rem] shrink-0 items-center gap-1 rounded-[5px] border px-1.5 py-[1px] font-mono text-[0.65625rem] leading-snug font-medium"
                                 style={{
                                   backgroundColor: projectTagStyle.backgroundColor,
                                   borderColor: projectTagStyle.borderColor,
@@ -960,7 +944,7 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
                           )}
 
                           {isManagedDisabled && (
-                            <span className="shrink-0 rounded-[5px] border border-border bg-secondary px-1.5 py-[1px] text-[0.65625rem] leading-none font-medium text-ink-2">
+                            <span className="shrink-0 rounded-[5px] border border-border bg-secondary px-1.5 py-[1px] text-[0.65625rem] leading-snug font-medium text-ink-2">
                               {t('import.row.managedBadge')}
                             </span>
                           )}

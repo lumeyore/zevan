@@ -121,11 +121,9 @@ export const frSettings: SettingsMessages = {
     'Gèle la liste d’outils des conversations en cours pour limiter les invalidations de cache ; les changements s’appliquent aux nouvelles sessions ou via Synchroniser.',
   'settings.runtime.syncing': 'Synchro…',
   'settings.runtime.syncCount': 'Synchroniser ({count})',
-  'settings.runtime.synced': 'Synchronisé',
 
   'settings.loadFailed': 'Échec du chargement des paramètres',
   'settings.desktop.title': 'Bureau et démarrage',
-  'settings.desktop.instantHint': 'Effet immédiat',
   'settings.desktop.closeToTrayTitle': 'Réduire dans la zone de notification à la fermeture',
   'settings.desktop.closeToTrayDesc':
     'Maintient la passerelle active ; quittez depuis la zone de notification',
@@ -137,9 +135,6 @@ export const frSettings: SettingsMessages = {
   'settings.desktop.closeToTrayFailed':
     'Impossible de modifier la réduction en zone de notification',
   'settings.desktop.autostartTitle': 'Lancer à l’ouverture de session (silencieux)',
-  'settings.desktop.autostartDesc': 'Démarre silencieusement en arrière-plan après connexion',
-  'settings.desktop.autostartDescWithReason':
-    'Démarre silencieusement en arrière-plan après connexion ({reason})',
   'settings.desktop.autostartEnabledToast': 'Démarrage automatique activé',
   'settings.desktop.autostartDisabledToast': 'Démarrage automatique désactivé',
   'settings.desktop.autostartEnabledDesc':
@@ -147,7 +142,6 @@ export const frSettings: SettingsMessages = {
   'settings.desktop.autostartFailed': 'Échec de la configuration du démarrage automatique',
 
   'settings.backup.title': 'Sauvegarde et migration',
-  'settings.backup.badge': 'Transfert sûr',
   'settings.backup.exportTitle': 'Exporter services et projets (sans jetons de passerelle)',
   'settings.backup.redactLabel': 'Masquer les champs sensibles (env, en-têtes et identifiants URL)',
   'settings.backup.exporting': 'Export…',
@@ -157,7 +151,7 @@ export const frSettings: SettingsMessages = {
   'settings.backup.exportDescPlain':
     '{file} (contient des secrets en clair ; conservez-le en lieu sûr)',
   'settings.backup.exportFailed': 'Échec de l’export du paquet',
-  'settings.backup.importTitle': 'Importer une configuration',
+  'settings.backup.importTitle': 'Importer une sauvegarde',
   'settings.backup.importDesc': 'Importe services et projets sans supprimer l’existant',
   'settings.backup.selectFileAria': 'Sélectionner un fichier JSON de sauvegarde',
   'settings.backup.previewing': 'Vérification…',
@@ -224,7 +218,6 @@ export const frSettings: SettingsMessages = {
   'settings.about.installFailedTitle': 'Échec de l’installation',
   'settings.about.openLinkFailedTitle': 'Impossible d’ouvrir le lien externe',
   'settings.about.autoCheckTitle': 'Vérifier automatiquement au démarrage',
-  'settings.about.autoCheckDesc': 'Recherche discrètement les nouvelles versions au lancement',
   'settings.about.autoCheckEnabledToast': 'Vérification automatique activée',
   'settings.about.autoCheckDisabledToast': 'Vérification automatique désactivée',
   'settings.about.autoCheckFailed': 'Impossible d’enregistrer la vérification automatique',
@@ -249,9 +242,9 @@ export const frSettings: SettingsMessages = {
   'settings.save.savedBtn': 'Enregistré',
   'settings.save.saveErrorBtn': 'Échec',
 
-  'settings.basic.onDemandToolDiscovery': 'Découverte d’outils à la demande',
+  'settings.basic.onDemandToolDiscovery': 'Chargement des outils à la demande',
   'settings.basic.onDemandToolDiscoveryTooltipAria':
-    'À propos de la découverte d’outils à la demande',
+    'À propos du chargement des outils à la demande',
   'settings.basic.onDemandToolDiscoveryTooltip':
-    'Lorsque activé, les clients disposant de plus de 10 outils visibles les regroupent automatiquement dans zevan__find_tools et zevan__call_tool pour une découverte à la demande. Ajoutez ?tools=all à une URL de passerelle pour exposer directement tous les outils.',
+    'Une fois activé, les services de plus de 8 outils se replient en une seule entrée et chargent les schémas de paramètres à la demande, tandis que les outils épinglés et les services de 8 outils ou moins restent directement accessibles. Claude Code, Codex, Antigravity, Cursor, Qoder, pi, OpenCode, Kiro CLI, Kimi et ZCode recherchent les outils nativement et reçoivent toujours tous les outils quel que soit ce réglage ; ajoutez ?tools=on-demand pour forcer le repliement.',
 };

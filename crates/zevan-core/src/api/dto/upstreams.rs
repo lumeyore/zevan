@@ -88,6 +88,12 @@ pub(crate) struct UpstreamToolItem {
     pub calls_7d: i64,
     #[cfg_attr(test, ts(type = "number"))]
     pub failed_7d: i64,
+    #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub always_load: bool,
 }
 
 /// Upstream usage locations and 7-day call breakdown.

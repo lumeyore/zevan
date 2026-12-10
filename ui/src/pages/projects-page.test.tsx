@@ -92,23 +92,23 @@ describe('projects-page v3 pure helpers', () => {
       { name: 'cache', enabled: true, health: 'unprobed', toolCount: 0, estimatedTokens: 0 },
       { name: 'legacy', enabled: false, health: 'disabled', toolCount: 0, estimatedTokens: 0 },
     ]);
-    expect(unprobedMix.text).toBe('3 项待连接 · 1 项已停用');
     expect(unprobedMix.unprobedNames).toEqual(['db', 'docs', 'cache']);
     expect(unprobedMix.disabledCount).toBe(1);
+    expect(unprobedMix.enabledCount).toBe(3);
 
     const readyMix = summarizeProjectExclusiveServices([
       { name: 'db', enabled: true, health: 'ready', toolCount: 12, estimatedTokens: 6400 },
-      { name: 'docs', enabled: true, health: 'ready', toolCount: 30, estimatedTokens: 12000 },
+      { name: 'docs', enabled: true, health: 'running', toolCount: 30, estimatedTokens: 12000 },
     ]);
-    expect(readyMix.text).toBe('2 项已就绪 · 42 工具 · ~18.4k');
-    expect(readyMix.unprobedNames).toEqual([]);
+    expect(readyMix.totalTools).toBe(42);
+    expect(readyMix.totalTokens).toBe(18400);
   });
 
   it.each([
-    [{ totalTools: 0, enabledTools: 0, unprobedCount: 2 }, '暴露工具 · 待连接'],
-    [{ totalTools: 0, enabledTools: 0, unprobedCount: 0 }, '暴露工具 (0)'],
-    [{ totalTools: 18, enabledTools: 18, unprobedCount: 0 }, '暴露工具 (18)'],
-    [{ totalTools: 18, enabledTools: 12, unprobedCount: 0 }, '暴露工具 (12/18)'],
+    [{ totalTools: 0, enabledTools: 0, unprobedCount: 2 }, '可用工具 · 待连接'],
+    [{ totalTools: 0, enabledTools: 0, unprobedCount: 0 }, '可用工具 (0)'],
+    [{ totalTools: 18, enabledTools: 18, unprobedCount: 0 }, '可用工具 (18)'],
+    [{ totalTools: 18, enabledTools: 12, unprobedCount: 0 }, '可用工具 (12/18)'],
   ])('formats tools tab label %o -> %s', (input, expected) => {
     expect(formatProjectToolsTabLabel(input)).toBe(expected);
   });
@@ -535,20 +535,16 @@ describe('ProjectsPage interactive v3 flows', () => {
     });
     await render();
 
-    for (const expected of [
-      'Alpha Studio',
-      'D:/Workspaces/alpha',
-      '项目服务 (2)',
-      '共用 2 项目',
-      '关联已有服务',
-      '新建服务',
-      '实时路由',
-      '暴露工具 · 待连接',
-      '1 项待连接 · 1 项已停用',
-    ]) {
-      expect(host.textContent).toContain(expected);
+    for (const s of ['Alpha Studio', 'D:/Workspaces/alpha', '项目服务 (2)', '共用 2 项目']) {
+      expect(host.textContent).toContain(s);
     }
-    expect(host.textContent).not.toContain('专属服务 (2)');
+    for (const s of ['关联已有服务', '新建服务', '实时路由', '可用工具 · 待连接']) {
+      expect(host.textContent).toContain(s);
+    }
+    for (const s of ['~0k', '1 项待连接', '1 项已停用']) {
+      expect(host.textContent).toContain(s);
+    }
+    expect(host.textContent).not.toMatch(/专属服务 \(2\)|共 2 个项目服务/);
 
     const clickAct = (label: string, includes = false) =>
       act(async () => {
@@ -581,7 +577,7 @@ describe('ProjectsPage interactive v3 flows', () => {
 
     for (const [tabLabel, expectedText] of [
       ['实时路由', '等待会话命中此项目'],
-      ['暴露工具', '项服务待连接，连接后可查看暴露工具'],
+      ['可用工具', '项服务待连接，连接后可查看可用工具'],
     ] as const) {
       await act(async () => {
         host

@@ -4,10 +4,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TooltipProvider } from '@/components/motion/tooltip';
 import type { ProjectScope, UpstreamDetail, UpstreamSummary } from '@/lib/api';
 import * as api from '@/lib/api';
+import { resetCacheProtectionState, updateCacheProtectionState } from '@/lib/cache-protection';
 import { LocaleProvider } from '@/lib/i18n';
-import { clearPageCache } from '@/lib/page-cache';
+import { clearPageCache, readPageCache } from '@/lib/page-cache';
 import { ThemeProvider } from '@/lib/theme';
-import { UpstreamsPage } from '@/pages/upstreams-page';
+import { resolveLiveServiceTokens, UpstreamsPage } from '@/pages/upstreams-page';
 import { makeLifecycle, makeProjectSummary, makeUpstreamSummary } from '@/test-utils/fixtures';
 import { installMiniDom, type MiniElement } from '@/test-utils/mini-dom';
 
@@ -70,6 +71,7 @@ describe('UpstreamsPage scope reconciliation and focusUpstream filter clearing',
 
   afterEach(() => {
     clearPageCache();
+    resetCacheProtectionState();
     vi.restoreAllMocks();
     teardown?.();
     teardown = null;
@@ -261,5 +263,287 @@ describe('UpstreamsPage scope reconciliation and focusUpstream filter clearing',
       (host.findFirst((el) => el.tagName === 'INPUT') as unknown as { value?: string })?.value ??
         '',
     ).toBe('');
+  });
+
+  it('shows folded backend estimatedTokens in header without false warn and syncs authoritative tokens after tool toggle save', async () => {
+    vi.useFakeTimers();
+    try {
+      const { host, root } = mountPage();
+      let disabledToolName: string | null = null;
+
+      const buildTools = () =>
+        Array.from({ length: 10 }, (_, idx) => {
+          const name = `tool_${idx}`;
+          const exposedName = `svc-folded__${name}`;
+          return {
+            originalName: name,
+            exposedName,
+            effectiveName: exposedName,
+            aliasSuffix: null,
+            description: `Tool ${idx}`,
+            effectiveDescription: `Tool ${idx}`,
+            overrideSource: 'upstream' as const,
+            aliasSource: 'upstream' as const,
+            descriptionSource: 'upstream' as const,
+            inputSchema: {},
+            estimatedTokens: 1500,
+            originalEstimatedTokens: 1500,
+            allowed: name !== disabledToolName,
+            projectDisabled: false,
+            calls7d: 0,
+            failed7d: 0,
+          };
+        });
+
+      const buildFoldedDetail = (revision: string, estimatedTokens: number): UpstreamDetail => ({
+        ...makeDetail('svc-folded', { mode: 'all', projects: [] }),
+        revision,
+        estimatedTokens,
+        originalEstimatedTokens: 15000,
+        tools: buildTools(),
+      });
+
+      const detailSnapshots = [buildFoldedDetail('rev-1', 600), buildFoldedDetail('rev-2', 550)];
+      let detailFetchCount = 0;
+
+      vi.spyOn(api, 'listUpstreams').mockResolvedValue({
+        globalRevision: 'rev-1',
+        items: [
+          makeUpstreamSummary({
+            name: 'svc-folded',
+            status: 'running',
+            health: 'ready',
+            exposedTools: 10,
+            totalTools: 10,
+            estimatedTokens: 600,
+            originalEstimatedTokens: 15000,
+            projectScope: { mode: 'all', projects: [] },
+          }),
+        ],
+      });
+      vi.spyOn(api, 'listProjects').mockResolvedValue({ items: [] });
+      vi.spyOn(api, 'listServiceOverrides').mockResolvedValue({
+        revision: 'rev-1',
+        serviceId: 'global/svc-folded',
+        orphanedCount: 0,
+        items: [],
+      });
+      vi.spyOn(api, 'fetchUpstreamDetail').mockImplementation(async () => {
+        const idx = Math.min(detailFetchCount, detailSnapshots.length - 1);
+        detailFetchCount += 1;
+        return detailSnapshots[idx];
+      });
+      const updateSpy = vi.spyOn(api, 'updateUpstream').mockImplementation(async () => {
+        disabledToolName = 'tool_0';
+        detailSnapshots[1] = buildFoldedDetail('rev-2', 550);
+        return { ok: true, revision: 'rev-2', autoProbing: false };
+      });
+
+      // Pure helper returns backend folded value when unchanged and local sum only during unsaved toggle
+      expect(
+        resolveLiveServiceTokens(
+          detailSnapshots[0],
+          Object.fromEntries(detailSnapshots[0].tools.map((t) => [t.originalName, t.allowed])),
+        ),
+      ).toBe(600);
+      expect(
+        resolveLiveServiceTokens(detailSnapshots[0], {
+          ...Object.fromEntries(detailSnapshots[0].tools.map((t) => [t.originalName, t.allowed])),
+          tool_0: false,
+        }),
+      ).toBe(13500);
+
+      await act(async () => {
+        root.render(
+          <LocaleProvider initialLocale="en" initialPreference="en" persist={false}>
+            <ThemeProvider>
+              <Provider delay={0}>
+                <UpstreamsPage refreshTrigger={0} />
+              </Provider>
+            </ThemeProvider>
+          </LocaleProvider>,
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // Header displays folded ~0.60k instead of raw ~15k and must not trigger amber warning
+      const row2 = host.findFirst(
+        (el) => el.getAttribute('data-testid') === 'upstream-detail-header-row2',
+      );
+      expect(row2?.textContent).toContain('~0.60k');
+      expect(row2?.textContent).not.toContain('~15k');
+      expect(
+        row2?.findFirst((el) => (el.getAttribute('class') ?? '').includes('text-amber-700')),
+      ).toBeNull();
+
+      // Toggle tool_0 off and flush the 300ms debounced save
+      const toolSwitch = host.findFirst(
+        (el) =>
+          el.getAttribute('role') === 'switch' &&
+          (el.getAttribute('aria-label') ?? '').includes('tool_0'),
+      );
+      expect(toolSwitch).not.toBeNull();
+      await act(async () => {
+        toolSwitch?.click();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(350);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+      expect(detailFetchCount).toBeGreaterThanOrEqual(2);
+
+      // Detail header, sidebar row, and detail cache all reflect backend folded 550 (~0.55k), never raw 13500
+      expect(row2?.textContent).toContain('~0.55k');
+      expect(row2?.textContent).not.toContain('~13.5k');
+      const sidebarRow = host.findFirst(
+        (el) => el.getAttribute('data-row-key') === 'global/svc-folded',
+      );
+      expect(sidebarRow?.textContent).toContain('~0.55k');
+      expect(sidebarRow?.textContent).not.toContain('~13.5k');
+      const cachedDetail = readPageCache<{ detail: UpstreamDetail }>(
+        'upstreams:detail:global/svc-folded',
+      );
+      expect(cachedDetail?.detail.estimatedTokens).toBe(550);
+      const cachedList = readPageCache<{ items: UpstreamSummary[] }>('upstreams:list');
+      expect(cachedList?.items[0]?.estimatedTokens).toBe(550);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows MCP Services row pin buttons only when on-demand is ON, service is global, and enabled tools exceed threshold', async () => {
+    const buildToolList = (upstream: string, count: number) =>
+      Array.from({ length: count }, (_, idx) => ({
+        originalName: `tool_${idx}`,
+        exposedName: `${upstream}__tool_${idx}`,
+        effectiveName: `${upstream}__tool_${idx}`,
+        aliasSuffix: null,
+        description: `Tool ${idx}`,
+        effectiveDescription: `Tool ${idx}`,
+        overrideSource: 'upstream' as const,
+        aliasSource: 'upstream' as const,
+        descriptionSource: 'upstream' as const,
+        inputSchema: {},
+        estimatedTokens: 150,
+        originalEstimatedTokens: 150,
+        allowed: true,
+        projectDisabled: false,
+        calls7d: 0,
+        failed7d: 0,
+        pinned: idx === 0,
+      }));
+
+    const cases: Array<{
+      name: string;
+      scope: ProjectScope;
+      toolCount: number;
+      onDemand: boolean;
+      expectPins: boolean;
+    }> = [
+      {
+        name: 'svc-off',
+        scope: { mode: 'all', projects: [] },
+        toolCount: 10,
+        onDemand: false,
+        expectPins: false,
+      },
+      {
+        name: 'svc-proj',
+        scope: { mode: 'selected', projects: ['proj-1'] },
+        toolCount: 10,
+        onDemand: true,
+        expectPins: false,
+      },
+      {
+        name: 'svc-unbound',
+        scope: { mode: 'unassigned', projects: [] },
+        toolCount: 10,
+        onDemand: true,
+        expectPins: false,
+      },
+      {
+        name: 'svc-small',
+        scope: { mode: 'all', projects: [] },
+        toolCount: 8,
+        onDemand: true,
+        expectPins: false,
+      },
+      {
+        name: 'svc-global-foldable',
+        scope: { mode: 'all', projects: [] },
+        toolCount: 9,
+        onDemand: true,
+        expectPins: true,
+      },
+    ];
+
+    for (const tc of cases) {
+      clearPageCache();
+      resetCacheProtectionState();
+      updateCacheProtectionState({
+        onDemandToolDiscovery: tc.onDemand,
+        onDemandToolThreshold: 8,
+      });
+
+      const { host, root } = mountPage();
+      vi.spyOn(api, 'listUpstreams').mockResolvedValue({
+        globalRevision: 'rev-1',
+        items: [
+          makeUpstreamSummary({
+            name: tc.name,
+            exposedTools: tc.toolCount,
+            totalTools: tc.toolCount,
+            projectScope: tc.scope,
+          }),
+        ],
+      });
+      vi.spyOn(api, 'listProjects').mockResolvedValue({
+        items: [makeProjectSummary({ id: 'proj-1', name: 'Project One' })],
+      });
+      vi.spyOn(api, 'listServiceOverrides').mockResolvedValue({
+        revision: 'rev-1',
+        serviceId: `global/${tc.name}`,
+        orphanedCount: 0,
+        items: [],
+      });
+      vi.spyOn(api, 'fetchUpstreamDetail').mockResolvedValue({
+        ...makeDetail(tc.name, tc.scope),
+        tools: buildToolList(tc.name, tc.toolCount),
+      });
+
+      await act(async () => {
+        root.render(
+          <LocaleProvider initialLocale="en" initialPreference="en" persist={false}>
+            <ThemeProvider>
+              <Provider delay={0}>
+                <UpstreamsPage refreshTrigger={0} />
+              </Provider>
+            </ThemeProvider>
+          </LocaleProvider>,
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const pinControl = host.findFirst((el) => el.getAttribute('data-pin-state') !== null);
+      if (tc.expectPins) {
+        expect(pinControl, tc.name).not.toBeNull();
+      } else {
+        expect(pinControl, tc.name).toBeNull();
+      }
+
+      teardown?.();
+      teardown = null;
+      vi.restoreAllMocks();
+    }
   });
 });

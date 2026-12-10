@@ -322,13 +322,9 @@ function AppShell() {
   }, []);
 
   // Subscribe to desktop updater results to light up the footer version dot
-  useEffect(() => {
-    return subscribeAppUpdateCheck((res) => {
-      setUpdateInfo(res);
-    });
-  }, []);
+  useEffect(() => subscribeAppUpdateCheck(setUpdateInfo), []);
 
-  // Sync authoritative language from config.json on startup and trigger silent desktop update check.
+  // Sync authoritative language and runtime thresholds from config.json on startup and trigger silent desktop update check.
   useEffect(() => {
     if (!isAuthenticated) return;
     let cancelled = false;
@@ -336,6 +332,7 @@ function AppShell() {
     void getSettings()
       .then((res) => {
         if (cancelled) return;
+        updateCacheProtectionState(res);
         if (
           getLocalIntentEpoch() === intentEpoch &&
           isUiLanguage(res.config?.language) &&
@@ -953,8 +950,6 @@ function AppShell() {
                         {tab === 'tokens' &&
                           tokensEntry.render({
                             refreshTrigger: dataVersion,
-                            overview,
-                            upstreams: upstreamsIndex,
                             onSaved: triggerLocalRefresh,
                           })}
                         {tab === 'import' &&

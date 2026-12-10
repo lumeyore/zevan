@@ -81,13 +81,12 @@ describe('ProjectServicesTab summary tooltip, action spacing, and remove Confirm
               { id: 'beta', name: 'Beta', color: '#3B82F6' },
             ],
             exclusiveSummary: {
-              text: '2 项已就绪',
               enabledCount: 2,
               disabledCount: 0,
               readyCount: 2,
               offlineCount: 0,
-              totalTools: 0,
-              totalTokens: 0,
+              totalTools: 12,
+              totalTokens: 5100,
               unprobedNames: [],
             },
             upstreamStatusMap: { docs: sharedSvc, 'svc-query': soleSvc },
@@ -109,8 +108,10 @@ describe('ProjectServicesTab summary tooltip, action spacing, and remove Confirm
       await Promise.resolve();
     });
 
-    // Summary bar shows short count + InfoTooltip instead of long inline prose
-    expect(host.textContent).toContain('共 2 个项目服务');
+    // Summary bar shows only token estimate + InfoTooltip when all services are healthy
+    expect(host.textContent).toContain('~5.1k');
+    expect(host.textContent).not.toContain('共 2 个项目服务');
+    expect(host.textContent).not.toContain('2 项已就绪');
     expect(host.findFirst((el) => el.getAttribute('aria-label') === '项目服务说明')).not.toBeNull();
 
     // Row actions use gap-2.5 spacing

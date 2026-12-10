@@ -153,7 +153,7 @@ describe('overview-clients-card helpers', () => {
     );
 
     // All three card titles keep font-semibold
-    for (const heading of ['托管服务', '项目管理', '已接入客户端']) {
+    for (const heading of ['MCP 服务', '项目管理', '已接入客户端']) {
       expect(pageHtml).toMatch(new RegExp(`font-semibold[^>]*>${heading}<`));
     }
     // All three column list names consistently use font-normal (400)

@@ -78,13 +78,6 @@ describe('UpstreamSidebarList icon-aligned project tag chips', () => {
                 recheckScopes: [],
               }}
               recheckingOffline={false}
-              healthSummary={{
-                running: 0,
-                ready: opts.items.length,
-                unprobed: 0,
-                offline: 0,
-                disabled: 0,
-              }}
               onScopeTabChange={() => {}}
               onToggleProjectChip={() => {}}
               onClearProjectChips={() => {}}
@@ -175,6 +168,10 @@ describe('UpstreamSidebarList icon-aligned project tag chips', () => {
     expect(overflow).not.toBeNull();
     expect(overflow?.textContent).toBe('+2');
     expect(overflow?.getAttribute('title')).toBe('Alpha, Beta Studio, Gamma, ghost-proj');
+
+    // Bottom status summary bar is removed
+    expect(host.textContent).not.toContain('Running 0');
+    expect(host.textContent).not.toContain('Ready 3');
   });
 
   it('falls back to raw project ID and neutral dot for unknown project IDs across project tab rows', async () => {

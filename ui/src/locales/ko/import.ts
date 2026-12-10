@@ -19,7 +19,6 @@ export const koImport: ImportMessages = {
     '중복된 「범위 / 서비스 이름」이 있습니다. 이름을 변경하거나 선택을 해제하세요',
 
   'import.card.scanTitle': '로컬 구성 스캔',
-  'import.card.readOnly': '읽기 전용',
   'import.card.includeUserAria': '사용자 수준 구성 파일 포함',
   'import.card.includeUserLabel': '사용자 구성 포함',
   'import.card.scanning': '스캔 중',
@@ -27,6 +26,8 @@ export const koImport: ImportMessages = {
   'import.card.extraDirs': '추가 프로젝트 디렉터리',
   'import.card.extraDirsPlaceholder': '한 줄에 하나씩 경로 입력 (예: D:/Projects/my-app)',
   'import.card.supportedClients': '자동 감지되는 클라이언트 구성',
+  'import.card.supportedClientsSummary':
+    'Claude Code, Cursor, Codex 등 {count}개 클라이언트를 자동 감지',
 
   'import.filter.clientTabsAria': '출처 클라이언트로 필터링',
   'import.filter.allCount': '전체 ({count})',

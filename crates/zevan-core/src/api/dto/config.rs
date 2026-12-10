@@ -98,6 +98,8 @@ pub(crate) struct ProjectManifestView {
     pub note: Option<String>,
     pub color: Option<String>,
     pub disabled_tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_tools: Vec<String>,
     pub upstreams: IndexMap<String, UpstreamDef>,
 }
 

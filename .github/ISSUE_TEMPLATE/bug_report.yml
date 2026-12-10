@@ -16,7 +16,7 @@ body:
     attributes:
       label: Zevan Version / Zevan 版本
       description: Release version or commit hash / 版本号或提交哈希
-      placeholder: 0.2.2
+      placeholder: 0.2.3
     validations:
       required: true
 

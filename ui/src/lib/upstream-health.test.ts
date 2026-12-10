@@ -13,7 +13,6 @@ import {
   isTrueOfflineUpstream,
   resolveRuntimeStatusLabel,
   resolveUpstreamHealth,
-  summarizeUpstreamHealthCounts,
 } from '@/lib/upstream-health';
 import { makeUpstreamSummary } from '@/test-utils/fixtures';
 
@@ -193,15 +192,7 @@ describe('upstream-health 5-state model', () => {
     ).toBe(1);
   });
 
-  it('summarizes health counts and dot styles consistently', () => {
-    const summary = summarizeUpstreamHealthCounts([
-      { enabled: true, status: 'running' },
-      { enabled: true, status: 'standby' },
-      { enabled: true, status: 'unprobed' },
-      { enabled: true, status: 'failed' },
-      { enabled: false, status: 'failed' },
-    ]);
-    expect(summary).toEqual({ running: 1, ready: 1, unprobed: 1, offline: 1, disabled: 1 });
+  it('resolves health dot styles and labels consistently', () => {
     expect(getHealthDotClass('ready')).toContain('border-emerald-500');
     expect(getHealthDotClass('offline')).toContain('#ea580c');
     expect(getHealthLabel('ready')).toBe('已就绪');

@@ -70,7 +70,7 @@ export const deCommon: CommonMessages = {
   'shell.tokenDialog.title': 'Admin-Konsole Authentifizierung',
   'shell.tokenDialog.defaultDesc': 'Admin Token aus ~/.zevan/config.json eingeben.',
   'shell.tokenDialog.authRequired':
-    'Für den Zugriff auf die Gateway-Konsole ist ein gültiger Admin Token erforderlich.',
+    'Zum Öffnen der Verwaltungsoberfläche ist ein gültiger Admin-Token erforderlich.',
   'shell.tokenDialog.saveAndConnect': 'Speichern & verbinden',
   'shell.tokenDialog.tokenLabel': 'Admin-Token',
 
@@ -92,8 +92,8 @@ export const deCommon: CommonMessages = {
   'palette.projectExclusiveOther': '{count} Dienste',
   'palette.upstreamToolsOne': '{count} Tool · {tokens}',
   'palette.upstreamToolsOther': '{count} Tools · {tokens}',
-  'palette.action.recheckOffline': 'Offline-Dienste erneut prüfen',
-  'palette.action.recheckOfflineFailed': 'Erneute Prüfung der Offline-Dienste fehlgeschlagen',
+  'palette.action.recheckOffline': 'Offline-Dienste erneut verbinden',
+  'palette.action.recheckOfflineFailed': 'Erneutes Verbinden der Offline-Dienste fehlgeschlagen',
   'palette.action.refresh': 'Gateway-Status aktualisieren',
   'palette.hint.reload': 'Neu laden',
   'palette.action.copyGatewayUrl': 'Gateway-URL kopieren',
@@ -185,7 +185,7 @@ export const deCommon: CommonMessages = {
   'palette.keywords.import': 'importieren scannen konfiguration',
   'palette.keywords.calls': 'protokolle aufrufe verlauf',
   'palette.keywords.settings': 'einstellungen port sprache',
-  'palette.keywords.recheckOffline': 'neu prüfen offline verbindung',
+  'palette.keywords.recheckOffline': 'erneut verbinden neu prüfen offline verbindung',
   'palette.keywords.refresh': 'aktualisieren neu laden',
   'palette.keywords.copyEntry': 'kopieren gateway url adresse',
   'palette.keywords.toggleSidebar': 'seitenleiste umschalten einklappen ausklappen',
@@ -199,6 +199,8 @@ export const deCommon: CommonMessages = {
   'format.tokensDefaultPrefix': 'Ca.',
   'format.tokensTooltip':
     '{prefix} {compact} ({exact}); tatsächlicher Verbrauch hängt vom Tokenizer ab',
+  'contextTokens.onDemandHint':
+    'Laden bei Bedarf aktiv: Angeheftete Tools und Dienste mit ≤8 Tools werden nativ geschätzt, größere Dienste anhand ihres zusammengeklappten Einstiegskatalogs; Clients mit integrierter Tool-Suche werden immer vollständig geschätzt.',
   'format.sleepPolicy.alwaysOn': 'Immer aktiv',
   'format.sleepPolicy.manual': 'Manuell',
   'format.sleepPolicy.onDemandNever': 'Bei Bedarf · Kein Ruhezustand',
@@ -224,12 +226,14 @@ export const deCommon: CommonMessages = {
   'format.kv.invalidLineKey': 'Ungültiger Schlüsselname in Zeile {line}',
   'format.recheck.noneOffline': 'Derzeit keine HTTP/SSE-Dienste offline',
   'format.recheck.recoveredTitle':
-    '{checked} Offline-Dienste geprüft, {recovered} wiederhergestellt',
+    '{checked} Offline-Dienste erneut verbunden, {recovered} wiederhergestellt',
   'format.recheck.recoveredTitleOne':
-    '{checked} Offline-Dienst geprüft, {recovered} wiederhergestellt',
+    '{checked} Offline-Dienst erneut verbunden, {recovered} wiederhergestellt',
   'format.recheck.stillFailedDesc': '{count} weiterhin nicht erreichbar',
-  'format.recheck.noneRecoveredTitle': '{checked} Offline-Dienste geprüft, noch nicht erreichbar',
-  'format.recheck.noneRecoveredTitleOne': '{checked} Offline-Dienst geprüft, noch nicht erreichbar',
+  'format.recheck.noneRecoveredTitle':
+    'Wiederverbindung für {checked} Offline-Dienste versucht, noch nicht erreichbar',
+  'format.recheck.noneRecoveredTitleOne':
+    'Wiederverbindung für {checked} Offline-Dienst versucht, noch nicht erreichbar',
   'format.validate.required': 'Bitte {label} eingeben',
   'format.validate.lengthRange': '{label} muss zwischen 1 und 64 Zeichen lang sein',
   'format.validate.reservedName': '{label} darf den reservierten Namen {name} nicht verwenden',
@@ -241,6 +245,37 @@ export const deCommon: CommonMessages = {
     'Tool-Alias-Suffix muss mit einem ASCII-Buchstaben oder einer Ziffer beginnen',
   'format.validate.aliasChars':
     'Tool-Alias-Suffix darf nur ASCII-Buchstaben, Ziffern, ., _ und - enthalten',
+  'pinTools.entryProject': 'Häufige Tools anheften',
+  'pinTools.entryProjectCount': '{count} angeheftet',
+  'pinTools.entryGlobal': 'Häufige Tools anheften',
+  'pinTools.entryGlobalCount': '{count} angeheftet',
+  'pinTools.directBadge': 'Angeheftet',
+  'pinTools.rowPinTip': 'Als dauerhaft sichtbar anheften (aufgeklappt)',
+  'pinTools.rowUnpinTip': 'Anheftung aufheben',
+  'pinTools.rowGlobalPinnedTip': 'Global angeheftet; in Einstellungen oder MCP-Diensten verwalten',
+  'pinTools.dialog.titleGlobal': 'Häufige Tools anheften · Global',
+  'pinTools.dialog.titleProject': 'Häufige Tools anheften · {name}',
+  'pinTools.dialog.subtitle':
+    'Empfiehlt bis zu {maxPins} häufig genutzte Tools aus den letzten 30 Tagen. Angeheftete Tools bleiben aufgeklappt und ändern sich während der Sitzung nicht.',
+  'pinTools.dialog.loading': '30-Tage-Aufrufe werden analysiert…',
+  'pinTools.dialog.loadFailed': 'Empfehlungen konnten nicht geladen werden',
+  'pinTools.dialog.empty':
+    'Keine Tool-Aufrufe in den letzten 30 Tagen. Sie können Tools weiterhin manuell in der Tool-Liste anheften.',
+  'pinTools.bill.coverage': '30T-Aufrufabdeckung',
+  'pinTools.bill.exposed': 'Anfangs sichtbare Tools',
+  'pinTools.bill.context': 'Initialer Kontext',
+  'pinTools.row.calls30dOne': '{count} Aufruf',
+  'pinTools.row.calls30d': '{count} Aufrufe',
+  'pinTools.actions.clear': 'Pins leeren',
+  'pinTools.actions.unselectAll': 'Auswahl aufheben',
+  'pinTools.actions.useRecommended': 'Empfohlene wählen',
+  'pinTools.actions.save': 'Pins speichern ({count})',
+  'pinTools.actions.saving': 'Speichern…',
+  'pinTools.toast.saved': '{count} angeheftete Tools gespeichert',
+  'pinTools.toast.cleared': 'Angeheftete Tools geleert',
+  'pinTools.toast.pinned': '{tool} angeheftet',
+  'pinTools.toast.unpinned': '{tool} gelöst',
+  'pinTools.toast.saveFailed': 'Angeheftete Tools konnten nicht aktualisiert werden',
 };
 
 export const deMotion: MotionLocaleMessages = {

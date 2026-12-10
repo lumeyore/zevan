@@ -681,6 +681,8 @@ pub(crate) fn execute_backup_import(
                         normalize_backup_project_color(incoming_proj.color.as_deref());
                     merged_proj.disabled_tools =
                         dedup_trimmed_strings(&incoming_proj.disabled_tools);
+                    merged_proj.pinned_tools =
+                        crate::tool_search::canonicalize_pinned_tools(&incoming_proj.pinned_tools);
                     proj_diff.overwritten.push(local_pid.clone());
                     if merged_proj.root != old_root {
                         for (uname, def) in &next_global.upstreams {
@@ -711,6 +713,9 @@ pub(crate) fn execute_backup_import(
                 note: normalize_optional_text(incoming_proj.note.as_deref()),
                 color: normalize_backup_project_color(incoming_proj.color.as_deref()),
                 disabled_tools: dedup_trimmed_strings(&incoming_proj.disabled_tools),
+                pinned_tools: crate::tool_search::canonicalize_pinned_tools(
+                    &incoming_proj.pinned_tools,
+                ),
             };
             validate_project_manifest(pid, &new_manifest)?;
             proj_diff.added.push(pid.to_string());

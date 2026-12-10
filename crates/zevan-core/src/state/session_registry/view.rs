@@ -71,6 +71,7 @@ pub struct AutoSessionNotifyHandles {
 pub struct AutoProjectSwitchParams<'a> {
     pub session_id: &'a str,
     pub agent: &'a str,
+    pub raw_client_name: &'a str,
     pub token_name: Option<&'a str>,
     pub client_kind: Option<&'a str>,
     pub target_project: Option<String>,
@@ -144,31 +145,28 @@ pub(super) fn set_auto_session_project(
         let inline_id = build_inline_session_id(&base_client_id);
         effective_session_id = inline_id.clone();
         any_changed = true;
-        {
-            let mut sessions = reg.sessions.write();
-            sessions.insert(
-                inline_id.clone(),
-                make_inline_session(
-                    SessionRegistration {
-                        id: inline_id.clone(),
-                        ctx: SessionContext {
-                            project: params.target_project.clone(),
-                            auto_mode: true,
-                            agent: params.agent.to_string(),
-                            token_name: params.token_name.map(String::from),
-                            client_kind: params.client_kind.map(String::from),
-                            tools_override: params.tools_override,
-                        },
-                        client_name: String::new(),
-                        client_version: String::new(),
+        reg.sessions.write().insert(
+            inline_id.clone(),
+            make_inline_session(
+                SessionRegistration {
+                    id: inline_id.clone(),
+                    ctx: SessionContext {
+                        project: params.target_project.clone(),
+                        auto_mode: true,
+                        agent: params.agent.to_string(),
+                        token_name: params.token_name.map(String::from),
+                        client_kind: params.client_kind.map(String::from),
+                        tools_override: params.tools_override,
                     },
-                    now_ts,
-                    now_inst,
-                    params.new_view,
-                    switch_epoch,
-                ),
-            );
-        }
+                    client_name: params.raw_client_name.to_string(),
+                    client_version: String::new(),
+                },
+                now_ts,
+                now_inst,
+                params.new_view,
+                switch_epoch,
+            ),
+        );
         created_inline_id = Some(inline_id);
     }
 
@@ -646,5 +644,97 @@ mod tests {
             prepare_recompute_updates(collect_recompute_inputs(&reg, &snap), &snap, &store);
         assert_eq!(changed.len(), 1);
         assert!(changed[0].changed);
+    }
+
+    #[test]
+    fn auto_switch_preserves_raw_client_name_identity_parity() {
+        let (_tmp, paths, _snap, store) = setup_fixture();
+        let mut cfg = crate::config::AppConfig::generate_default();
+        cfg.on_demand_tool_discovery = true;
+        cfg.on_demand_tool_threshold = 1;
+        save_versioned_json(&paths.config_file, &paths.backups_dir, "config", None, &cfg).unwrap();
+
+        let mut global = GlobalManifest::default();
+        let mut restricted = http_upstream(19105);
+        restricted.project_scope = crate::config::ProjectScope::selected(["alpha"]);
+        restricted.agents.only = vec!["custom-bot".into()];
+        global
+            .upstreams
+            .insert("alpha-only".into(), restricted.clone());
+        save_versioned_json(
+            &paths.global_file,
+            &paths.backups_dir,
+            "global",
+            None,
+            &global,
+        )
+        .unwrap();
+
+        let snap = ConfigSnapshot::load_strict(&paths).unwrap();
+        let alpha_root = snap.projects["alpha"].data.root.as_str();
+        let (rt_scope, rt_root) = restricted.effective_runtime_scope(Some(("alpha", alpha_root)));
+        let fp = snap
+            .catalog_fingerprint_for(rt_scope, "alpha-only", &restricted, rt_root)
+            .into_owned();
+        let empty_schema = Arc::new(Map::new());
+        store
+            .upsert_catalog(&CatalogEntry {
+                fingerprint: fp,
+                upstream: "alpha-only".into(),
+                project: crate::config::catalog_scope_key(rt_scope).to_string(),
+                fetched_at: 100,
+                server_info: None,
+                instructions: None,
+                tools: vec![
+                    Tool::new("t1", "tool 1", empty_schema.clone()),
+                    Tool::new("t2", "tool 2", empty_schema),
+                ],
+            })
+            .unwrap();
+
+        // Simulate a session where `agent` ("unknown") differs from `raw_client_name` ("custom-bot")
+        let visibility_agent =
+            snap.config
+                .data
+                .resolve_session_visibility_id(None, None, "custom-bot", "unknown");
+        assert_eq!(visibility_agent, "custom-bot");
+
+        let switched_view = Arc::new(build_session_view_for_context(
+            &snap,
+            &store,
+            Some("alpha"),
+            &visibility_agent,
+            true,
+        ));
+        assert!(switched_view.mapping.contains_key("alpha-only__t1"));
+
+        let reg = SessionRegistry::new();
+        let outcome = set_auto_session_project(
+            &reg,
+            AutoProjectSwitchParams {
+                session_id: "inline:unknown",
+                agent: "unknown",
+                raw_client_name: "custom-bot",
+                token_name: None,
+                client_kind: None,
+                target_project: Some("alpha".into()),
+                tools_override: ToolsModeOverride::Auto,
+                new_view: switched_view,
+            },
+        );
+        assert!(outcome.created_inline_id.is_some());
+
+        let inputs = collect_recompute_inputs(&reg, &snap);
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0].client_name, "custom-bot");
+        assert_eq!(inputs[0].visibility_agent, "custom-bot");
+
+        let updates = prepare_recompute_updates(inputs, &snap, &store);
+        assert_eq!(updates.len(), 1);
+        assert!(
+            !updates[0].changed,
+            "recompute must match switch_auto_session_project view identically"
+        );
+        assert!(updates[0].new_view.mapping.contains_key("alpha-only__t1"));
     }
 }

@@ -17,7 +17,6 @@ export const enImport = {
     'Duplicate "scope / service name" found; rename or uncheck before importing',
 
   'import.card.scanTitle': 'Scan Local Configs',
-  'import.card.readOnly': 'Read-only',
   'import.card.includeUserAria': 'Include user-level config files',
   'import.card.includeUserLabel': 'Include user-level configs',
   'import.card.scanning': 'Scanning',
@@ -25,6 +24,8 @@ export const enImport = {
   'import.card.extraDirs': 'Additional Project Directories',
   'import.card.extraDirsPlaceholder': 'One project path per line, e.g. D:/Projects/my-app',
   'import.card.supportedClients': 'Auto-detected client configs',
+  'import.card.supportedClientsSummary':
+    'Auto-detects {count} clients including Claude Code, Cursor, and Codex',
 
   'import.filter.clientTabsAria': 'Filter by source client',
   'import.filter.allCount': 'All ({count})',

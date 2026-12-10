@@ -4,9 +4,9 @@ Unpooled `reqwest::Client` creation in `zevan-core` production code is blocked b
 
 ## 1. Hot Paths & Async I/O (`mcp_server.rs`, `tool_search/`, `naming.rs`, `redact.rs`, `state/`)
 
-- **Zero redundant clones/re-parsing**: avoid unnecessary `.clone()`, repeated JSON serialization/parsing, or per-token `String` allocations on `call_tool`, `tools/list`, `zevan__find_tools`, and redaction paths.
+- **Zero redundant clones/re-parsing**: avoid unnecessary `.clone()`, repeated JSON serialization/parsing, or per-token `String` allocations on `call_tool`, `tools/list`, service proxy, and redaction paths.
 - **No blocking I/O on Tokio workers**: route SQLite I/O, log flushes, and filesystem work through `run_store_read` (`spawn_blocking`) or bounded async batch queues (`CallAuditQueue`).
-- **Cache & precompute discipline**: preserve `SessionView` / `SessionViewBuilderCache` reuse (no eager rebuild on stateless/inline paths); precompute `catalog_fp` and digests on reload rather than per request; keep `tool_search/` responses within the ~10 KB output budget without unbounded schema dumps.
+- **Cache & precompute discipline**: preserve `SessionView` / `SessionViewBuilderCache` reuse (no eager rebuild on stateless/inline paths); precompute `catalog_fp` and digests on reload rather than per request; on-demand `schema` reads from the SQLite `catalog` cache without re-querying upstreams, preserves deterministic key ordering, bounds local `$ref` expansion, and caches compiled validators without redundant hot-path clones or serialization.
 
 ## 2. Memory Bounds, SQLite & Background Polling
 

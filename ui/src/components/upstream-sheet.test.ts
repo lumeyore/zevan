@@ -293,6 +293,8 @@ describe('upstream-sheet v2 drawer interactions & regression guards', () => {
     expect(html).toContain('role="radiogroup"');
     expect(html).toContain('aria-label="通信协议"');
     expect(html).toContain('Streamable HTTP');
+    expect(html).toContain('leading-normal');
+    expect(html).not.toContain('leading-none');
     expect(html).not.toContain('本机命令行');
     expect(html).not.toContain('本地 / 远端');
   });

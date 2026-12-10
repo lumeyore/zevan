@@ -473,7 +473,6 @@ export function OverviewPage({
     maxProjectTokens,
     offlineUpstreams,
   } = overviewMetrics;
-  const onlineClientCount = (data.activeClients || []).filter((c) => c.online).length;
 
   return (
     <div className="space-y-4">
@@ -485,7 +484,6 @@ export function OverviewPage({
               tools: formatToolCount(totalExposedTools),
             })}
           </h2>
-
           <OverviewContextUsagePopover
             globalEnabledTokens={globalEnabledTokens}
             projectEnabledTokens={projectEnabledTokens}
@@ -498,30 +496,10 @@ export function OverviewPage({
             maxGlobalTokens={maxGlobalTokens}
             maxProjectTokens={maxProjectTokens}
             projectMetaMap={projectMetaMap}
+            onDemandToolDiscovery={data.onDemandToolDiscovery}
             formatUnboundCount={formatUnboundCount}
             onOpenUpstream={onOpenUpstream}
           />
-
-          {unboundUpstreams.length > 0 && (
-            <span className="inline-flex shrink-0 items-center rounded-[6px] border border-dashed border-border-strong bg-card px-2 py-0.5 text-[0.6875rem] tabular-nums text-ink-3">
-              {formatUnboundCount(unboundUpstreams.length)}
-            </span>
-          )}
-
-          {(onlineClientCount > 0 || data.onlineSessions > 0) && (
-            <>
-              <span
-                aria-hidden="true"
-                className="hidden h-3.5 w-px shrink-0 bg-border xl:inline-block"
-              />
-              <span className="hidden shrink-0 whitespace-nowrap text-[0.75rem] tabular-nums text-ink-3 xl:inline">
-                {t('overview.page.clientsSessionsSummary', {
-                  clients: onlineClientCount,
-                  sessions: data.onlineSessions,
-                })}
-              </span>
-            </>
-          )}
 
           {offlineUpstreams.length > 0 && (
             <button
@@ -682,45 +660,42 @@ export function OverviewPage({
                             </div>
 
                             <div className="flex shrink-0 items-center gap-2">
-                              {isUnbound ? (
-                                <span className="text-[0.71875rem] text-ink-3">
-                                  {t('overview.servers.standby')}
-                                </span>
-                              ) : health === 'disabled' ? (
-                                <span className="text-[0.71875rem] text-ink-3">
-                                  {t('status.disabled')}
-                                </span>
-                              ) : health === 'unprobed' ? (
-                                <span className="text-[0.71875rem] text-ink-3">
-                                  {t('status.unprobed')}
-                                </span>
-                              ) : isOffline ? (
-                                <Tooltip content={errorTip} side="top" sideOffset={6}>
-                                  <span
-                                    onClick={(e) => e.stopPropagation()}
-                                    className="text-[0.71875rem] font-medium text-[#ea580c] dark:text-orange-400 cursor-help"
-                                  >
-                                    {t('status.offline')}
+                              {!isUnbound &&
+                                (health === 'disabled' ? (
+                                  <span className="text-[0.71875rem] text-ink-3">
+                                    {t('status.disabled')}
                                   </span>
-                                </Tooltip>
-                              ) : (
-                                <span
-                                  title={formatTokensTooltip(srvTokens)}
-                                  className="text-[0.71875rem] tabular-nums text-ink-3"
-                                >
-                                  {formatToolCount(u.exposedTools)} ·{' '}
-                                  <span
-                                    className={cn(
-                                      'font-mono',
-                                      u.enabled &&
-                                        srvTokens >= SERVICE_TOKEN_WARN_THRESHOLD &&
-                                        'font-medium text-amber-700 dark:text-amber-300',
-                                    )}
-                                  >
-                                    {formatTokensK(srvTokens)}
+                                ) : health === 'unprobed' ? (
+                                  <span className="text-[0.71875rem] text-ink-3">
+                                    {t('status.unprobed')}
                                   </span>
-                                </span>
-                              )}
+                                ) : isOffline ? (
+                                  <Tooltip content={errorTip} side="top" sideOffset={6}>
+                                    <span
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="text-[0.71875rem] font-medium text-[#ea580c] dark:text-orange-400 cursor-help"
+                                    >
+                                      {t('status.offline')}
+                                    </span>
+                                  </Tooltip>
+                                ) : (
+                                  <span
+                                    title={formatTokensTooltip(srvTokens)}
+                                    className="text-[0.71875rem] tabular-nums text-ink-3"
+                                  >
+                                    {formatToolCount(u.exposedTools)} ·{' '}
+                                    <span
+                                      className={cn(
+                                        'font-mono',
+                                        u.enabled &&
+                                          srvTokens >= SERVICE_TOKEN_WARN_THRESHOLD &&
+                                          'font-medium text-amber-700 dark:text-amber-300',
+                                      )}
+                                    >
+                                      {formatTokensK(srvTokens)}
+                                    </span>
+                                  </span>
+                                ))}
                               <CaretRight className="size-3 text-ink-3/70" />
                             </div>
                           </div>

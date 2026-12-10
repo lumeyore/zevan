@@ -4,7 +4,6 @@ import type {
   ProjectDetail,
   ProjectScope,
   ProjectServiceSummary,
-  ResolvedLanguage,
   TokensResponse,
   TransportKind,
   UpstreamStatus,
@@ -13,13 +12,13 @@ import type {
 } from '@/lib/api';
 import {
   formatDuration,
-  formatTokensK,
   formatVisibilityClientLabel,
   normalizeVisibilityClientId,
   resolveTokenVisibilityId,
 } from '@/lib/format';
-import { formatPlural, translate, translateForLocale } from '@/lib/locale-store';
+import { formatPlural, translate } from '@/lib/locale-store';
 import { DEFAULT_ROUTE_COLOR_HEX } from '@/lib/palette';
+import { isToolAlwaysLoad } from '@/lib/pinned-tools-api';
 import {
   getUpstreamStatusMeta,
   isTrueOfflineRemoteUpstream,
@@ -154,8 +153,6 @@ export interface ProjectExclusiveServiceSnapshot {
 }
 
 export interface ProjectExclusiveServicesSummary {
-  // Left summary label for tool row
-  text: string;
   // Names of enabled services awaiting connection
   unprobedNames: string[];
   // Total enabled service count
@@ -175,12 +172,10 @@ export interface ProjectExclusiveServicesSummary {
 /** Aggregate five-state counts, tool totals, and pending service names for project-scoped services */
 export function summarizeProjectExclusiveServices(
   items: readonly ProjectExclusiveServiceSnapshot[],
-  locale?: ResolvedLanguage,
 ): ProjectExclusiveServicesSummary {
   const unprobedNames: string[] = [];
   let enabledCount = 0;
   let disabledCount = 0;
-  let runningCount = 0;
   let readyCount = 0;
   let offlineCount = 0;
   let totalTools = 0;
@@ -200,106 +195,16 @@ export function summarizeProjectExclusiveServices(
       offlineCount += 1;
       continue;
     }
-    if (item.health === 'running') {
-      runningCount += 1;
-    } else {
-      readyCount += 1;
-    }
+    readyCount += 1;
     totalTools += item.toolCount;
     totalTokens += item.estimatedTokens;
   }
 
-  const activeCount = runningCount + readyCount;
-  const parts: string[] = [];
-  if (runningCount > 0) {
-    parts.push(
-      formatPlural(
-        runningCount,
-        {
-          one: translateForLocale('projects.services.summaryRunningOne', undefined, locale),
-          other: translateForLocale('projects.services.summaryRunningOther', undefined, locale),
-        },
-        undefined,
-        locale,
-      ),
-    );
-  }
-  if (readyCount > 0) {
-    parts.push(
-      formatPlural(
-        readyCount,
-        {
-          one: translateForLocale('projects.services.summaryReadyOne', undefined, locale),
-          other: translateForLocale('projects.services.summaryReadyOther', undefined, locale),
-        },
-        undefined,
-        locale,
-      ),
-    );
-  }
-  if (activeCount > 0) {
-    parts.push(
-      formatPlural(
-        totalTools,
-        {
-          one: translateForLocale('projects.services.toolCountOne', undefined, locale),
-          other: translateForLocale('projects.services.toolCountOther', undefined, locale),
-        },
-        undefined,
-        locale,
-      ),
-    );
-    parts.push(formatTokensK(totalTokens));
-  }
-  if (unprobedNames.length > 0) {
-    parts.push(
-      formatPlural(
-        unprobedNames.length,
-        {
-          one: translateForLocale('projects.services.summaryUnprobedOne', undefined, locale),
-          other: translateForLocale('projects.services.summaryUnprobedOther', undefined, locale),
-        },
-        undefined,
-        locale,
-      ),
-    );
-  }
-  if (offlineCount > 0) {
-    parts.push(
-      formatPlural(
-        offlineCount,
-        {
-          one: translateForLocale('projects.services.summaryOfflineOne', undefined, locale),
-          other: translateForLocale('projects.services.summaryOfflineOther', undefined, locale),
-        },
-        undefined,
-        locale,
-      ),
-    );
-  }
-  if (disabledCount > 0) {
-    parts.push(
-      formatPlural(
-        disabledCount,
-        {
-          one: translateForLocale('projects.services.summaryDisabledOne', undefined, locale),
-          other: translateForLocale('projects.services.summaryDisabledOther', undefined, locale),
-        },
-        undefined,
-        locale,
-      ),
-    );
-  }
-
   return {
-    text:
-      parts.length > 0
-        ? parts.join(' · ')
-        : translateForLocale('projects.services.summaryEmpty', undefined, locale),
     unprobedNames,
     enabledCount,
     disabledCount,
-    readyCount: activeCount,
+    readyCount,
     offlineCount,
     totalTools,
     totalTokens,
@@ -332,6 +237,7 @@ export interface GroupedPreviewToolSet {
   icon: string | null;
   tools: ViewPreview['tools'];
   enabledCount: number;
+  foldableToolCount?: number;
   totalCount: number;
   enabledTokens: number;
 }
@@ -395,6 +301,55 @@ export function buildPreviewAgentOptions(
   return options;
 }
 
+export interface PreviewTokenSummary {
+  totalEnabledTools: number;
+  totalEstimatedTokens: number;
+  tokensByUpstream: ReadonlyMap<string, number>;
+}
+
+/** Resolve per-upstream and total preview token estimates with per-upstream optimistic fallback */
+export function summarizePreviewTokens(
+  preview: ViewPreview | null,
+  disabledTools: readonly string[],
+): PreviewTokenSummary {
+  const statsByUpstream = new Map<string, [number, number, boolean]>();
+  let totalEnabledTools = 0;
+
+  for (const t of preview?.tools || []) {
+    const enabledNow = isProjectToolEnabled(t, disabledTools);
+    const stats = statsByUpstream.get(t.upstream) ?? [0, 0, true];
+    if (enabledNow !== (t.enabled !== false)) stats[2] = false;
+    if (enabledNow) {
+      totalEnabledTools += 1;
+      stats[0] += 1;
+      stats[1] += t.estimatedTokens ?? 0;
+    }
+    statsByUpstream.set(t.upstream, stats);
+  }
+
+  const tokensByUpstream = new Map<string, number>();
+  let allMatch = true;
+  let summedTokens = 0;
+
+  for (const [upstream, [count, nativeTokens, synced]] of statsByUpstream) {
+    if (!synced) allMatch = false;
+    const backendTokens = preview?.serviceTokens?.[upstream];
+    const resolved =
+      count === 0 ? 0 : synced && typeof backendTokens === 'number' ? backendTokens : nativeTokens;
+    tokensByUpstream.set(upstream, resolved);
+    summedTokens += resolved;
+  }
+
+  return {
+    totalEnabledTools,
+    totalEstimatedTokens:
+      allMatch && typeof preview?.estimatedTokens === 'number'
+        ? preview.estimatedTokens
+        : summedTokens,
+    tokensByUpstream,
+  };
+}
+
 /** Filter and summarize project preview tools grouped by upstream */
 export function groupPreviewTools(params: {
   preview: ViewPreview | null;
@@ -407,6 +362,7 @@ export function groupPreviewTools(params: {
   const { preview, previewSearch, disabledTools, detail, allUpstreamIconMap, projectId } = params;
   const list = preview?.tools || [];
   const q = previewSearch.trim().toLowerCase();
+  const { tokensByUpstream } = summarizePreviewTokens(preview, disabledTools);
   const map = new Map<string, GroupedPreviewToolSet>();
 
   for (const t of list) {
@@ -427,15 +383,18 @@ export function groupPreviewTools(params: {
         icon: resolvedIcon,
         tools: [],
         enabledCount: 0,
+        foldableToolCount: 0,
         totalCount: 0,
-        enabledTokens: 0,
+        enabledTokens: tokensByUpstream.get(t.upstream) ?? 0,
       };
       map.set(t.upstream, grp);
     }
     grp.totalCount += 1;
     if (isEnabled) {
       grp.enabledCount += 1;
-      grp.enabledTokens += t.estimatedTokens ?? 0;
+      if (!isToolAlwaysLoad(t)) {
+        grp.foldableToolCount = (grp.foldableToolCount ?? 0) + 1;
+      }
     }
 
     const displayDescription = t.effectiveDescription ?? t.description ?? '';
@@ -569,10 +528,9 @@ export function buildExclusiveServicesSummary(params: {
   upstreamStatusMap: Record<string, UpstreamSummary>;
   overviewSnapshot: OverviewResponse | null;
   projectId: string;
-  locale?: ResolvedLanguage;
 }): ProjectExclusiveServicesSummary {
-  const { detail, upstreamStatusMap, overviewSnapshot, projectId, locale } = params;
-  if (!detail) return summarizeProjectExclusiveServices([], locale);
+  const { detail, upstreamStatusMap, overviewSnapshot, projectId } = params;
+  if (!detail) return summarizeProjectExclusiveServices([]);
   const boundServices = resolveDetailBoundServices(detail, projectId);
   const snapshots: ProjectExclusiveServiceSnapshot[] = boundServices.map((svc) => {
     const uname = svc.name;
@@ -595,7 +553,7 @@ export function buildExclusiveServicesSummary(params: {
       estimatedTokens: summary?.estimatedTokens ?? overviewServer?.estimatedTokens ?? 0,
     };
   });
-  return summarizeProjectExclusiveServices(snapshots, locale);
+  return summarizeProjectExclusiveServices(snapshots);
 }
 
 /** Count offline unmanaged remote upstreams within a project */

@@ -19,7 +19,6 @@ export const jaImport: ImportMessages = {
     '「スコープ / サービス名」が重複しています。名前を変更するか選択を解除してください',
 
   'import.card.scanTitle': 'ローカル設定をスキャン',
-  'import.card.readOnly': '読み取り専用',
   'import.card.includeUserAria': 'ユーザーレベルの設定ファイルを含める',
   'import.card.includeUserLabel': 'ユーザー設定を含める',
   'import.card.scanning': 'スキャン中',
@@ -27,6 +26,8 @@ export const jaImport: ImportMessages = {
   'import.card.extraDirs': '追加プロジェクトディレクトリ',
   'import.card.extraDirsPlaceholder': '1 行につき 1 パス（例: D:/Projects/my-app）',
   'import.card.supportedClients': '自動検出に対応しているクライアント設定',
+  'import.card.supportedClientsSummary':
+    'Claude Code、Cursor、Codex など {count} 種類のクライアントを自動検出',
 
   'import.filter.clientTabsAria': '検出元クライアントで絞り込み',
   'import.filter.allCount': 'すべて ({count})',

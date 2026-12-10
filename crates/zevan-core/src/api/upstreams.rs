@@ -22,17 +22,13 @@ use crate::{
     },
     error::{ZevanError, ZevanResult},
     managed::{LogStreamKind, ServiceLogEntry, preflight_managed_upstream},
-    naming::{
-        ToolAnnotationsView, format_exposed_tool_name, is_project_tool_disabled, is_tool_allowed,
-        is_visible_to_agent,
-    },
+    naming::{ToolAnnotationsView, format_exposed_tool_name, is_visible_to_agent},
     state::{
         AdminStaticAgg, GatewayState, load_catalog_by_keys, resolve_effective_lifecycle_and_status,
     },
     store::{CallFilter, UsageGroupRow},
-    tool_overrides::{
-        ServiceTokenTotals, compute_service_token_totals, remove_overrides_for_upstream,
-        resolve_tool_override_with_schema_tokens_in_snapshot,
+    tool_search::{
+        compute_exposed_service_token_totals, evaluate_service_catalog_tools, is_always_load_tool,
     },
     upstream::{
         CallUpstreamParams, InstanceInfoDto, UpstreamCallOutcome, build_instance_key,
@@ -69,16 +65,14 @@ pub(super) async fn list_upstreams(
     let snap = state.current_snapshot();
     let instances = state.upstream_pool.list_instances();
     let seven_days_ago = Utc::now().timestamp() - 7 * 86_400;
-    let client_ctx = q
-        .client_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let static_agg = if client_ctx.is_none() {
-        Some(state.admin_static_agg(&snap)?)
-    } else {
-        None
-    };
+    let client_ctx = snap
+        .config
+        .data
+        .resolve_preview_client_id(q.client_id.as_deref());
+    let static_agg = client_ctx
+        .is_none()
+        .then(|| state.admin_static_agg(&snap))
+        .transpose()?;
 
     let catalog_keys = if static_agg.is_none() {
         snap.global
@@ -124,7 +118,7 @@ pub(super) async fn list_upstreams(
             def,
             &instances,
             &usage_rows,
-            client_ctx,
+            client_ctx.as_deref(),
             &memory_map,
         ));
     }
@@ -161,12 +155,13 @@ fn build_upstream_summary_item(
             None => (
                 false,
                 0,
-                compute_service_token_totals(snap, scope, name, def, None, client_id),
+                compute_exposed_service_token_totals(snap, scope, name, def, None, client_id),
             ),
         },
         UpstreamCatalogSource::Direct(map) => {
             let catalog = map.get(&key).and_then(|c| c.as_deref());
-            let totals = compute_service_token_totals(snap, scope, name, def, catalog, client_id);
+            let totals =
+                compute_exposed_service_token_totals(snap, scope, name, def, catalog, client_id);
             (
                 catalog.is_some(),
                 catalog.map_or(0, |cat| cat.entry.tools.len()),
@@ -284,86 +279,46 @@ pub(super) async fn get_upstream_detail(
         Some(&memory_map),
     );
 
-    let client_ctx = q
-        .client_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
+    let client_ctx = snap
+        .config
+        .data
+        .resolve_preview_client_id(q.client_id.as_deref());
     let tool_stat_map: HashMap<String, (i64, i64)> = tool_stats
         .into_iter()
         .map(|r| (r.tool, (r.total, r.failed)))
         .collect();
-
     let budget = snap.config.data.tool_name_budget;
-    let project_disabled_tools = if scope == "global" {
-        &[][..]
-    } else {
-        snap.projects
-            .get(&scope)
-            .map(|p| p.data.disabled_tools.as_slice())
-            .unwrap_or(&[])
-    };
-    // Single pass over the tool catalog to build tool details and sum enabled token estimates
-    let mut token_totals = ServiceTokenTotals::default();
-    let tools_detail: Vec<_> = catalog
-        .as_ref()
-        .map(|cat| {
-            cat.entry
-                .tools
-                .iter()
-                .zip(cat.schema_tokens.iter())
-                .map(|(t, &schema_tokens)| {
-                    let orig = t.name.as_ref();
-                    let allowed = is_tool_allowed(&def.tools, orig);
-                    let exposed = format_exposed_tool_name(&name, orig, budget);
-                    let resolved = resolve_tool_override_with_schema_tokens_in_snapshot(
-                        &snap,
-                        &scope,
-                        &name,
-                        orig,
-                        t.description.as_deref(),
-                        schema_tokens,
-                        client_ctx,
-                        budget,
-                    );
-                    let project_disabled = scope != "global"
-                        && is_project_tool_disabled(
-                            project_disabled_tools,
-                            &name,
-                            orig,
-                            &resolved.effective_name,
-                        );
-                    if allowed && !project_disabled {
-                        token_totals.estimated_tokens += resolved.estimated_tokens;
-                        token_totals.original_estimated_tokens +=
-                            resolved.original_estimated_tokens;
-                        token_totals.enabled_tool_count += 1;
-                    }
-                    let (calls, failed) = tool_stat_map.get(orig).copied().unwrap_or((0, 0));
-                    dto::UpstreamToolItem {
-                        original_name: orig.to_string(),
-                        exposed_name: exposed,
-                        effective_name: resolved.effective_name,
-                        alias_suffix: resolved.alias_suffix,
-                        description: t.description.as_deref().map(String::from),
-                        effective_description: resolved.effective_description,
-                        override_source: resolved.override_source,
-                        alias_source: resolved.alias_source,
-                        description_source: resolved.description_source,
-                        estimated_tokens: resolved.estimated_tokens,
-                        original_estimated_tokens: resolved.original_estimated_tokens,
-                        input_schema: serde_json::Value::Object((*t.input_schema).clone()),
-                        annotations: ToolAnnotationsView::from_tool(t),
-                        allowed,
-                        project_disabled,
-                        calls_7d: calls,
-                        failed_7d: failed,
-                    }
-                })
-                .collect()
+    let client_ref = client_ctx.as_deref();
+    let (evaluated_tools, token_totals) =
+        evaluate_service_catalog_tools(&snap, &scope, &name, &def, catalog.as_deref(), client_ref);
+    let tools_detail: Vec<_> = evaluated_tools
+        .into_iter()
+        .map(|item| {
+            let orig = item.raw_tool.name.as_ref();
+            let (calls, failed) = tool_stat_map.get(orig).copied().unwrap_or((0, 0));
+            dto::UpstreamToolItem {
+                original_name: orig.to_string(),
+                exposed_name: format_exposed_tool_name(&name, orig, budget),
+                effective_name: item.resolved.effective_name,
+                alias_suffix: item.resolved.alias_suffix,
+                description: item.raw_tool.description.as_deref().map(String::from),
+                effective_description: item.resolved.effective_description,
+                override_source: item.resolved.override_source,
+                alias_source: item.resolved.alias_source,
+                description_source: item.resolved.description_source,
+                estimated_tokens: item.resolved.estimated_tokens,
+                original_estimated_tokens: item.resolved.original_estimated_tokens,
+                input_schema: serde_json::Value::Object((*item.raw_tool.input_schema).clone()),
+                annotations: ToolAnnotationsView::from_tool(item.raw_tool),
+                allowed: item.allowed,
+                project_disabled: item.project_disabled,
+                calls_7d: calls,
+                failed_7d: failed,
+                pinned: item.pinned,
+                always_load: is_always_load_tool(item.raw_tool),
+            }
         })
-        .unwrap_or_default();
+        .collect();
 
     let configured_projects = def.project_scope.projects.clone();
 
@@ -655,9 +610,8 @@ pub(super) async fn delete_upstream(
         &manifest,
     )?;
 
-    let config_update_res = super::update_config_with_retry(&state.paths, |cfg| {
-        remove_overrides_for_upstream(&mut cfg.tool_overrides, "global", &name) > 0
-    });
+    let config_update_res =
+        super::pinned_tools::cleanup_upstream_config_on_delete(&state.paths, &snap, &name);
     state.cancel_upstream_probes("global", &name);
     if scope != "global" {
         state.cancel_upstream_probes(&scope, &name);
@@ -1985,5 +1939,162 @@ mod tests {
         ] {
             assert!(!raw_json.contains(secret), "leaked `{secret}`");
         }
+    }
+
+    #[tokio::test]
+    async fn client_id_all_and_entry_token_normalize_consistently_with_dto_flags() {
+        use axum::{
+            body::{Body, to_bytes},
+            http::{Method, Request, StatusCode},
+        };
+        use rmcp::model::Tool;
+        use serde_json::Value;
+        use tower::ServiceExt;
+
+        use crate::{
+            config::{AppConfig, EntryToken},
+            store::CatalogEntry,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::from_root(dir.path().to_path_buf());
+        let state = GatewayState::initialize_with_executable(paths.clone(), None).unwrap();
+
+        let mut cfg = AppConfig::generate_default();
+        cfg.on_demand_tool_discovery = true;
+        cfg.on_demand_tool_threshold = 2;
+        cfg.entry_tokens.push(EntryToken {
+            name: "MyClaude".into(),
+            token: "zv_ent_claude_preview_0001".into(),
+            agent: None,
+            client_kind: Some("claude-code".into()),
+            color: None,
+        });
+        save_versioned_json(&paths.config_file, &paths.backups_dir, "config", None, &cfg).unwrap();
+
+        let srv = UpstreamDef::test_http("http://127.0.0.1:19451/mcp");
+        let mut global = GlobalManifest::default();
+        global.upstreams.insert("srv".into(), srv.clone());
+        save_versioned_json(
+            &paths.global_file,
+            &paths.backups_dir,
+            "global",
+            None,
+            &global,
+        )
+        .unwrap();
+
+        let schema = Arc::new(
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Full search query payload" },
+                    "limit": { "type": "integer", "description": "Maximum result count to return" }
+                }
+            })
+            .as_object()
+            .cloned()
+            .unwrap(),
+        );
+        let mut tools: Vec<Tool> = (1..=5)
+            .map(|i| {
+                Tool::new(
+                    format!("action_{i}"),
+                    format!("Run detailed upstream action number {i} across the catalog."),
+                    schema.clone(),
+                )
+            })
+            .collect();
+        tools[0].meta = serde_json::from_value(json!({ "anthropic/alwaysLoad": true })).ok();
+
+        state
+            .store
+            .upsert_catalog(&CatalogEntry {
+                fingerprint: srv.catalog_fingerprint(None),
+                upstream: "srv".into(),
+                project: String::new(),
+                fetched_at: 1000,
+                server_info: None,
+                instructions: None,
+                tools,
+            })
+            .unwrap();
+        state.reload_from_disk().await.unwrap();
+
+        let app = crate::api::admin_api_routes().with_state(state);
+        let get_json = |uri: &'static str| {
+            let app = app.clone();
+            async move {
+                let resp = app
+                    .oneshot(
+                        Request::builder()
+                            .method(Method::GET)
+                            .uri(uri)
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), StatusCode::OK, "uri={uri}");
+                serde_json::from_slice::<Value>(
+                    &to_bytes(resp.into_body(), usize::MAX).await.unwrap(),
+                )
+                .unwrap()
+            }
+        };
+
+        let list_default = get_json("/upstreams").await;
+        let list_all = get_json("/upstreams?clientId=ALL").await;
+        let list_claude = get_json("/upstreams?clientId=MyClaude").await;
+        let detail_default = get_json("/upstreams/global/srv?clientId=all").await;
+        let detail_claude = get_json("/upstreams/global/srv?clientId=MyClaude").await;
+        let preview_all = get_json("/preview/global?agent=all").await;
+        let preview_claude = get_json("/preview/global?agent=MyClaude").await;
+
+        let default_tokens = list_default["items"][0]["estimatedTokens"]
+            .as_u64()
+            .unwrap();
+        let original_tokens = list_default["items"][0]["originalEstimatedTokens"]
+            .as_u64()
+            .unwrap();
+        assert!(
+            default_tokens < original_tokens,
+            "folded tokens must be smaller than native"
+        );
+
+        // `?clientId=all` matches default static aggregate and folded preview
+        assert_eq!(
+            list_all["items"][0]["estimatedTokens"],
+            json!(default_tokens)
+        );
+        assert_eq!(detail_default["estimatedTokens"], json!(default_tokens));
+        assert_eq!(preview_all["estimatedTokens"], json!(default_tokens));
+        assert_eq!(preview_all["foldingActive"], json!(true));
+
+        // Entry token name bound to native-search `claude-code` resolves to full native tokens everywhere
+        assert_eq!(
+            list_claude["items"][0]["estimatedTokens"],
+            json!(original_tokens)
+        );
+        assert_eq!(detail_claude["estimatedTokens"], json!(original_tokens));
+        assert_eq!(preview_claude["estimatedTokens"], json!(original_tokens));
+        assert_eq!(preview_claude["agent"], json!("claude-code"));
+        assert_eq!(preview_claude["foldingActive"], json!(false));
+
+        // `alwaysLoad` is emitted on marked tools and omitted on regular tools
+        let detail_tools = detail_default["tools"].as_array().unwrap();
+        assert_eq!(detail_tools[0]["alwaysLoad"], json!(true));
+        assert!(detail_tools[1].get("alwaysLoad").is_none());
+        let preview_tools = preview_all["tools"].as_array().unwrap();
+        let p_always = preview_tools
+            .iter()
+            .find(|t| t["originalName"] == "action_1")
+            .unwrap();
+        let p_normal = preview_tools
+            .iter()
+            .find(|t| t["originalName"] == "action_2")
+            .unwrap();
+        assert_eq!(p_always["alwaysLoad"], json!(true));
+        assert!(p_normal.get("alwaysLoad").is_none());
     }
 }

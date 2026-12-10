@@ -209,17 +209,18 @@ export function TransportSegmented({
               type="button"
               role="radio"
               aria-checked={active}
+              title={opt.label}
               data-transport={opt.value}
               onClick={() => onChange(opt.value)}
               className={cn(
-                'flex h-7 items-center justify-center rounded-[6px] px-2 text-center whitespace-nowrap text-[0.75rem] leading-none transition-colors cursor-pointer select-none',
+                'flex h-7 min-w-0 items-center justify-center rounded-[6px] px-2 text-center whitespace-nowrap text-[0.75rem] leading-normal transition-colors cursor-pointer select-none',
                 SHEET_FOCUS_RING,
                 active
                   ? 'bg-card font-semibold text-foreground shadow-[var(--nav-shadow)]'
                   : 'font-medium text-ink-2 hover:text-foreground',
               )}
             >
-              {opt.label}
+              <span className="truncate">{opt.label}</span>
             </button>
           );
         })}

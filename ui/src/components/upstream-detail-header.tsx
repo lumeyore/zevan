@@ -8,6 +8,7 @@ import { UpstreamIconButton } from '@/components/upstream-icon';
 import { UpstreamStatusBadge } from '@/components/upstream-status-badge';
 import { UpstreamVisibilityPopover } from '@/components/upstream-visibility-editor';
 import type { ProjectScope, ProjectSummary, UpstreamDetail } from '@/lib/api';
+import { useCacheProtectionState } from '@/lib/cache-protection';
 import { formatTokensK, formatTokensTooltip, SERVICE_TOKEN_WARN_THRESHOLD } from '@/lib/format';
 import { useI18n } from '@/lib/i18n';
 import { resolveUpstreamProjectScope } from '@/lib/upstream-groups';
@@ -46,7 +47,20 @@ export function UpstreamDetailHeader({
   onToggleEnabled,
 }: UpstreamDetailHeaderProps) {
   const { t } = useI18n();
+  const { onDemandToolDiscovery } = useCacheProtectionState();
   const upstreamKey = `${detail.scope}/${detail.name}`;
+  const baseTokenTip = formatTokensTooltip(
+    liveServiceTokens,
+    t('upstreams.page.contextTooltipPrefix'),
+  );
+  const tokenTooltipContent = onDemandToolDiscovery ? (
+    <span className="block space-y-1">
+      <span className="block">{baseTokenTip}</span>
+      <span className="block text-ink-3">{t('contextTokens.onDemandHint')}</span>
+    </span>
+  ) : (
+    baseTokenTip
+  );
 
   return (
     <div data-testid="upstream-detail-header" className="min-w-0 space-y-2.5">
@@ -138,10 +152,7 @@ export function UpstreamDetailHeader({
           <InfoTooltip
             ariaLabel={t('upstreams.page.contextTooltipAria')}
             side="bottom"
-            content={formatTokensTooltip(
-              liveServiceTokens,
-              t('upstreams.page.contextTooltipPrefix'),
-            )}
+            content={tokenTooltipContent}
           />
         </span>
       </div>

@@ -79,6 +79,7 @@ function makeOverview(overrides: Partial<OverviewResponse> = {}): OverviewRespon
     closeToTray: true,
     freezeSessionTools: false,
     frozenPendingSessions: 0,
+    onDemandToolDiscovery: false,
     selfMemoryBytes: 80 * 1024 * 1024,
     entryTokenCount: 0,
     entryTokens: [],

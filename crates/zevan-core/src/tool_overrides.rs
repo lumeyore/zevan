@@ -9,16 +9,13 @@ use serde_json::{Map, Value};
 
 use crate::{
     config::{
-        ConfigSnapshot, OverrideScopeType, ToolOverrideRecord, UpstreamDef, canonical_service_id,
+        ConfigSnapshot, OverrideScopeType, ToolOverrideRecord, canonical_service_id,
         matches_service_id, normalize_optional_text, normalize_visibility_agent_id,
         validate_tool_alias_suffix,
     },
     error::{ZevanError, ZevanResult},
-    naming::{
-        AUTO_CALL_TOOL, AUTO_FIND_TOOLS, AUTO_USE_PROJECT_TOOL, format_exposed_tool_name,
-        is_project_tool_disabled, is_tool_allowed,
-    },
-    store::{CachedCatalog, CatalogEntry},
+    naming::{AUTO_CALL_TOOL, AUTO_FIND_TOOLS, AUTO_USE_PROJECT_TOOL, format_exposed_tool_name},
+    store::CatalogEntry,
 };
 
 /// Reserved gateway meta-tool names that upstream tool overrides cannot claim.
@@ -594,13 +591,32 @@ pub(crate) fn delete_tool_override_records(
     before - overrides.len()
 }
 
-/// Validates candidate overrides for duplicate names, alias collisions, and reserved meta-tool conflicts.
+/// Validates candidate overrides for duplicate names, alias collisions, and reserved tool conflicts.
 pub fn validate_tool_override_conflicts(
     candidate_overrides: &[ToolOverrideRecord],
     scope: &str,
     upstream_name: &str,
     catalog_tools: &[Tool],
     budget: usize,
+) -> ZevanResult<()> {
+    validate_tool_override_conflicts_with_reserved(
+        candidate_overrides,
+        scope,
+        upstream_name,
+        catalog_tools,
+        budget,
+        &[upstream_name],
+    )
+}
+
+/// Validates candidate overrides against meta-tools and any additional reserved proxy tool names.
+pub(crate) fn validate_tool_override_conflicts_with_reserved(
+    candidate_overrides: &[ToolOverrideRecord],
+    scope: &str,
+    upstream_name: &str,
+    catalog_tools: &[Tool],
+    budget: usize,
+    extra_reserved_names: &[&str],
 ) -> ZevanResult<()> {
     // Collect all original tool names for this service and index its override records
     let mut all_tool_names: Vec<&str> = Vec::with_capacity(catalog_tools.len());
@@ -655,9 +671,11 @@ pub fn validate_tool_override_conflicts(
                 cid.as_deref(),
                 budget,
             );
-            if RESERVED_META_TOOLS.contains(&resolved.effective_name.as_str()) {
+            if RESERVED_META_TOOLS.contains(&resolved.effective_name.as_str())
+                || extra_reserved_names.contains(&resolved.effective_name.as_str())
+            {
                 return Err(ZevanError::Validation(format!(
-                    "effective tool name `{}` conflicts with a reserved gateway meta-tool",
+                    "effective tool name `{}` conflicts with a reserved gateway or proxy tool",
                     resolved.effective_name
                 )));
             }
@@ -681,61 +699,6 @@ pub fn validate_tool_override_conflicts(
     }
 
     Ok(())
-}
-
-/// Computes effective and original enabled tool token totals for a service from cached catalogs.
-pub(crate) fn compute_service_token_totals(
-    snap: &ConfigSnapshot,
-    scope: &str,
-    upstream_name: &str,
-    def: &UpstreamDef,
-    catalog: Option<&CachedCatalog>,
-    client_id: Option<&str>,
-) -> ServiceTokenTotals {
-    let Some(cat) = catalog else {
-        return ServiceTokenTotals::default();
-    };
-    let budget = snap.config.data.tool_name_budget;
-    let disabled_tools = if scope == "global" {
-        &[][..]
-    } else {
-        snap.projects
-            .get(scope)
-            .map(|p| p.data.disabled_tools.as_slice())
-            .unwrap_or(&[])
-    };
-
-    let mut totals = ServiceTokenTotals::default();
-    for (tool, &schema_tokens) in cat.entry.tools.iter().zip(cat.schema_tokens.iter()) {
-        let orig = tool.name.as_ref();
-        if !is_tool_allowed(&def.tools, orig) {
-            continue;
-        }
-        let resolved = resolve_tool_override_with_schema_tokens_in_snapshot(
-            snap,
-            scope,
-            upstream_name,
-            orig,
-            tool.description.as_deref(),
-            schema_tokens,
-            client_id,
-            budget,
-        );
-        if scope != "global"
-            && is_project_tool_disabled(
-                disabled_tools,
-                upstream_name,
-                orig,
-                &resolved.effective_name,
-            )
-        {
-            continue;
-        }
-        totals.estimated_tokens += resolved.estimated_tokens;
-        totals.original_estimated_tokens += resolved.original_estimated_tokens;
-        totals.enabled_tool_count += 1;
-    }
-    totals
 }
 
 /// Returns whether an override record refers to a tool no longer present in the upstream catalog.
@@ -1422,5 +1385,49 @@ mod tests {
         let arr_tok_64 = estimate_schema_value_tokens(&arr_64);
         assert_eq!(arr_tok_35, arr_tok_64);
         assert!(arr_tok_64 > 0);
+    }
+
+    #[test]
+    fn override_conflict_validation_rejects_reserved_find_tools_and_proxy_tool_names() {
+        let mk_override = |service_id: &str, orig: &str, alias: &str| ToolOverrideRecord {
+            service_id: service_id.into(),
+            original_tool_name: orig.into(),
+            scope_type: OverrideScopeType::Default,
+            scope_id: None,
+            alias_suffix: Some(alias.into()),
+            description: None,
+            updated_at: 1_700_000_000,
+        };
+        let empty_schema = Arc::new(Map::new());
+        let tools = vec![Tool::new("op", "desc", empty_schema)];
+
+        // Reserved legacy meta-tool `zevan__find_tools` must still be rejected.
+        let find_tools_err = validate_tool_override_conflicts(
+            &[mk_override("zevan", "op", "find_tools")],
+            "global",
+            "zevan",
+            &tools,
+            52,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(find_tools_err, ZevanError::Validation(ref m) if m.contains("zevan__find_tools") && m.contains("reserved")),
+            "unexpected error: {find_tools_err:?}"
+        );
+
+        // Colliding with a folded proxy tool name passed in `extra_reserved_names` must be rejected.
+        let proxy_collision_err = validate_tool_override_conflicts_with_reserved(
+            &[mk_override("svc", "op", "proxy_alias")],
+            "global",
+            "svc",
+            &tools,
+            52,
+            &["svc", "svc__proxy_alias"],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(proxy_collision_err, ZevanError::Validation(ref m) if m.contains("svc__proxy_alias") && m.contains("reserved")),
+            "unexpected error: {proxy_collision_err:?}"
+        );
     }
 }

@@ -25,8 +25,8 @@ function makeAppConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     closeToTray: true,
     autoCheckUpdates: false,
     freezeSessionTools: false,
-    onDemandToolDiscovery: true,
-    onDemandToolThreshold: 10,
+    onDemandToolDiscovery: false,
+    onDemandToolThreshold: 8,
     language: 'system',
     ...overrides,
   };
@@ -55,17 +55,25 @@ describe('settings-page runtime validation contract', () => {
     expect(validateIntSetting('', 1, 3650, '日志保留')).not.toBeNull();
   });
 
-  it('tracks onDemandToolDiscovery dirty state and renders only the minimal switch in Core Runtime', () => {
-    const cfg = makeAppConfig({ onDemandToolDiscovery: true, onDemandToolThreshold: 12 });
+  it('tracks onDemandToolDiscovery dirty state with false default fallback and renders only the minimal switch in Core Runtime', () => {
+    const cfg = makeAppConfig({ onDemandToolDiscovery: false, onDemandToolThreshold: 12 });
     const baseDraft = {
       listen: cfg.listen,
       retentionDays: String(cfg.callLogRetentionDays),
       recordPayloads: cfg.recordCallPayloads,
       freezeSessionTools: cfg.freezeSessionTools,
-      onDemandToolDiscovery: true,
+      onDemandToolDiscovery: false,
     };
     expect(countDirtyRuntimeFields(baseDraft, cfg)).toBe(0);
-    expect(countDirtyRuntimeFields({ ...baseDraft, onDemandToolDiscovery: false }, cfg)).toBe(1);
+    expect(countDirtyRuntimeFields({ ...baseDraft, onDemandToolDiscovery: true }, cfg)).toBe(1);
+    const omittedCfg = {
+      ...cfg,
+      onDemandToolDiscovery: undefined as unknown as boolean,
+    };
+    expect(countDirtyRuntimeFields(baseDraft, omittedCfg)).toBe(0);
+    expect(countDirtyRuntimeFields({ ...baseDraft, onDemandToolDiscovery: true }, omittedCfg)).toBe(
+      1,
+    );
 
     const html = renderToStaticMarkup(
       createElement(
@@ -87,7 +95,7 @@ describe('settings-page runtime validation contract', () => {
       ),
     );
     expect(html).toContain('前缀缓存保护');
-    expect(html).toContain('工具按需发现');
+    expect(html).toContain('工具按需加载');
     expect(html).not.toContain('onDemandToolThreshold');
   });
 });

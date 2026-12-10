@@ -12,6 +12,36 @@ use crate::harness::{
     write_stdio_mcp_script,
 };
 
+/// Extracts a client object from an overview payload by ID.
+fn find_overview_client<'a>(ov: &'a Value, id: &str) -> &'a Value {
+    ov["activeClients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == id)
+        .unwrap()
+}
+
+/// Extracts `(scope, label)` tuples from a client's `scopes` array.
+fn client_scopes(client: &Value) -> Vec<(&str, &str)> {
+    client["scopes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["scope"].as_str().unwrap(), s["label"].as_str().unwrap()))
+        .collect()
+}
+
+/// Extracts string entries from a JSON array field on an object.
+fn str_array_field<'a>(obj: &'a Value, field: &str) -> Vec<&'a str> {
+    obj[field]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect()
+}
+
 /// Asserts that the event stream broadcasts project connection before the corresponding upstream call start.
 fn assert_connected_before_call_started(
     ev_rx: &mut tokio::sync::broadcast::Receiver<GatewayEvent>,
@@ -170,7 +200,7 @@ async fn auto_mode_project_index_activation_fallback_and_topology_verification()
         "[Conditional Required Trigger]",
         "[Pre-Workaround Check]",
         "[Avoid Unneeded Mounting]",
-        "[Fallback & Cross-Project Execution]",
+        "[Direct Invocation & Fallback-Only `zevan__call_tool`]",
         "## glob-http",
     ] {
         assert!(
@@ -219,20 +249,9 @@ async fn auto_mode_project_index_activation_fallback_and_topology_verification()
 
     // Overview exposes only global scope prior to project activation
     let ov_before = h.admin_get("/overview").await;
-    let qoder_before = ov_before["activeClients"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["id"] == "qoder")
-        .unwrap();
+    let qoder_before = find_overview_client(&ov_before, "qoder");
     assert_eq!(qoder_before["online"], true);
-    let scopes_before: Vec<&str> = qoder_before["scopes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|s| s["scope"].as_str().unwrap())
-        .collect();
-    assert_eq!(scopes_before, vec!["global"]);
+    assert_eq!(client_scopes(qoder_before), vec![("global", "Global")]);
 
     // Unknown project returns an error listing candidate projects
     let bad_use = call_tool_result(
@@ -256,11 +275,16 @@ async fn auto_mode_project_index_activation_fallback_and_topology_verification()
     let use_nova_text = use_nova.content[0].as_text().unwrap().text.as_str();
     for needle in [
         "NOVA",
-        "design__get_design",
-        "inputSchema",
+        "### design",
+        "Tools (2):",
+        "- get_design(id*):",
+        "- list_pages():",
         "zevan__call_tool",
     ] {
-        assert!(use_nova_text.contains(needle));
+        assert!(
+            use_nova_text.contains(needle),
+            "missing {needle:?}: {use_nova_text}"
+        );
     }
     assert!(!use_nova_text.contains("disabled_tool"));
 
@@ -288,26 +312,15 @@ async fn auto_mode_project_index_activation_fallback_and_topology_verification()
             .unwrap()["onlineSessions"],
         1
     );
-    let qoder_after = ov_after["activeClients"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["id"] == "qoder")
-        .unwrap();
-    let scopes_after: Vec<(&str, &str)> = qoder_after["scopes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|s| (s["scope"].as_str().unwrap(), s["label"].as_str().unwrap()))
-        .collect();
-    assert_eq!(scopes_after, vec![("global", "Global"), ("NOVA", "NOVA")]);
-    let qoder_keys: Vec<&str> = qoder_after["accessibleServerKeys"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap())
-        .collect();
-    assert_eq!(qoder_keys, vec!["global/glob-http", "NOVA/design"]);
+    let qoder_after = find_overview_client(&ov_after, "qoder");
+    assert_eq!(
+        client_scopes(qoder_after),
+        vec![("global", "Global"), ("NOVA", "NOVA")]
+    );
+    assert_eq!(
+        str_array_field(qoder_after, "accessibleServerKeys"),
+        vec!["global/glob-http", "NOVA/design"]
+    );
 
     // Invoke via meta-tool and verify disabled/denylisted tools are blocked
     let call_proj = call_tool_result(
@@ -471,28 +484,14 @@ async fn auto_mode_direct_call_tool_syncs_stream_inline_session_overview_and_eve
             .unwrap();
         assert_eq!(nova_proj["onlineSessions"].as_u64(), Some(expected_online));
 
-        let qoder = ov["activeClients"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|c| c["id"] == "qoder")
-            .unwrap();
+        let qoder = find_overview_client(ov, "qoder");
         assert_eq!(qoder["online"], true);
-        let scopes: Vec<(&str, &str)> = qoder["scopes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|s| (s["scope"].as_str().unwrap(), s["label"].as_str().unwrap()))
-            .collect();
-        assert_eq!(scopes, vec![("global", "Global"), ("nova", "NOVA")]);
-        let keys: Vec<&str> = qoder["accessibleServerKeys"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_str().unwrap())
-            .collect();
         assert_eq!(
-            keys,
+            client_scopes(qoder),
+            vec![("global", "Global"), ("nova", "NOVA")]
+        );
+        assert_eq!(
+            str_array_field(qoder, "accessibleServerKeys"),
             vec!["global/memory-mcp", "nova/sqlkit", "nova/unprobed-aux"]
         );
 

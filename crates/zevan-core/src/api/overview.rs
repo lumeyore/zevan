@@ -726,8 +726,6 @@ pub(super) async fn get_overview(
     super::append_offline_server_failures(&servers_list, &mut failed_upstreams);
     let (global_enabled_tokens, project_enabled_tokens) =
         compute_overview_token_summary(&servers_list);
-    let base_url = state.effective_mcp_base_url(&snap);
-
     let recent_call = super::find_latest_business_call(&recent_calls)
         .map(|rec| super::build_recent_call_summary(&snap.config.data, rec, None));
     let mut compatibility_notices = snap.newer_schema_notices();
@@ -735,10 +733,11 @@ pub(super) async fn get_overview(
 
     Ok(Json(OverviewResponse {
         listen: snap.config.data.listen.clone(),
-        mcp_base_url: base_url,
+        mcp_base_url: state.effective_mcp_base_url(&snap),
         close_to_tray: snap.config.data.close_to_tray,
         freeze_session_tools: snap.config.data.freeze_session_tools,
         frozen_pending_sessions: state.count_frozen_pending_sessions(),
+        on_demand_tool_discovery: snap.config.data.on_demand_tool_discovery,
         self_memory_bytes,
         entry_token_count: snap.config.data.entry_tokens.len(),
         entry_tokens: entry_token_summaries,

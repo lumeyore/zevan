@@ -604,7 +604,7 @@ export function SidebarResourceUsage({
                               <div className="min-w-0 flex-1">
                                 <span
                                   title={child.displayName}
-                                  className="block truncate text-[0.71875rem] leading-tight font-medium text-foreground"
+                                  className="block truncate text-[0.71875rem] leading-snug font-medium text-foreground"
                                 >
                                   {child.displayName}
                                 </span>

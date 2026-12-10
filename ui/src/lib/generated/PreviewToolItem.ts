@@ -2,4 +2,4 @@
 import type { OverrideSource } from "./OverrideSource";
 import type { ToolAnnotations } from "./ToolAnnotations";
 
-export type PreviewToolItem = { exposedName: string, effectiveName: string, toolKey: string, upstream: string, originalName: string, definedIn: string, description: string | null, effectiveDescription: string | null, overrideSource: OverrideSource, estimatedTokens: number, originalEstimatedTokens: number, enabled: boolean, inputSchema?: Record<string, unknown> | null, annotations: ToolAnnotations | null, };
+export type PreviewToolItem = { exposedName: string, effectiveName: string, toolKey: string, upstream: string, originalName: string, definedIn: string, description: string | null, effectiveDescription: string | null, overrideSource: OverrideSource, estimatedTokens: number, originalEstimatedTokens: number, enabled: boolean, inputSchema?: Record<string, unknown> | null, annotations: ToolAnnotations | null, pinned?: boolean, globalPinned?: boolean, alwaysLoad?: boolean, };

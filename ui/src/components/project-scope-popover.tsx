@@ -212,11 +212,12 @@ export function ProjectScopeEditor({
               role="radio"
               aria-checked={active}
               tabIndex={active ? 0 : -1}
+              title={opt.label}
               data-project-scope-mode={opt.value}
               onClick={() => onModeChange(opt.value)}
               onKeyDown={(e) => handleRadioKeyDown(e, index)}
               className={cn(
-                'flex h-7 items-center justify-center rounded-[6px] px-2 text-center whitespace-nowrap text-[0.75rem] leading-none transition-colors cursor-pointer select-none',
+                'flex h-7 min-w-0 items-center justify-center rounded-[6px] px-2 text-center whitespace-nowrap text-[0.75rem] leading-normal transition-colors cursor-pointer select-none',
                 SHEET_FOCUS_RING,
                 active
                   ? 'bg-card font-semibold text-foreground shadow-[var(--nav-shadow)]'

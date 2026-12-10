@@ -304,6 +304,7 @@ pub(super) struct OverviewResponse {
     pub close_to_tray: bool,
     pub freeze_session_tools: bool,
     pub frozen_pending_sessions: usize,
+    pub on_demand_tool_discovery: bool,
     #[cfg_attr(test, ts(type = "number | null"))]
     pub self_memory_bytes: Option<u64>,
     pub entry_token_count: usize,
@@ -678,6 +679,9 @@ mod tests {
             calls::ClearRejectedPayload,
             clients::ApplyClientPayload,
             overrides::{PreviewToolOverridePayload, UpsertToolOverridePayload},
+            pinned_tools::{
+                PinRecommendationsResponse, UpdatePinnedToolsRequest, UpdatePinnedToolsResponse,
+            },
             projects::{CreateProjectPayload, UpdateProjectPayload, UpdateProjectServicesPayload},
             settings::{RotateTokenPayload, UpdateAutostartPayload, UpdateSettingsPayload},
             tokens::{CreateEntryTokenPayload, UpdateEntryTokenPayload},
@@ -800,6 +804,8 @@ mod tests {
         ProjectDetail::export_all(&cfg).unwrap();
         UpdateProjectServicesResponse::export_all(&cfg).unwrap();
         ViewPreview::export_all(&cfg).unwrap();
+        PinRecommendationsResponse::export_all(&cfg).unwrap();
+        UpdatePinnedToolsResponse::export_all(&cfg).unwrap();
         TokensResponse::export_all(&cfg).unwrap();
         CreateEntryTokenResponse::export_all(&cfg).unwrap();
         UpdateEntryTokenResponse::export_all(&cfg).unwrap();
@@ -845,6 +851,7 @@ mod tests {
         SleepAllPayload::export_all(&cfg).unwrap();
         StopInstancePayload::export_all(&cfg).unwrap();
         RedactUpstreamPreviewPayload::export_all(&cfg).unwrap();
+        UpdatePinnedToolsRequest::export_all(&cfg).unwrap();
 
         let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ui/src/lib/generated");
         sync_dir_lf(tmp.path(), &out_dir);

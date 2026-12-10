@@ -122,11 +122,9 @@ export const deSettings: SettingsMessages = {
     'Friert Tool-Listen laufender Gespräche ein, um Präfix-Cache-Misses zu vermeiden; Änderungen gelten in neuen Sitzungen oder über „Sync“.',
   'settings.runtime.syncing': 'Synchronisiere…',
   'settings.runtime.syncCount': 'Sync ({count})',
-  'settings.runtime.synced': 'Synchronisiert',
 
   'settings.loadFailed': 'Einstellungen konnten nicht geladen werden',
   'settings.desktop.title': 'Desktop & Autostart',
-  'settings.desktop.instantHint': 'Sofort wirksam',
   'settings.desktop.closeToTrayTitle': 'Beim Schließen in den Infobereich minimieren',
   'settings.desktop.closeToTrayDesc':
     'Gateway im Hintergrund weiterführen; über Infobereich beenden',
@@ -136,16 +134,12 @@ export const deSettings: SettingsMessages = {
   'settings.desktop.closeToTrayDisabledDesc': 'Schließen beendet Zevan direkt',
   'settings.desktop.closeToTrayFailed': 'Tray-Einstellung konnte nicht geändert werden',
   'settings.desktop.autostartTitle': 'Bei Anmeldung starten (still im Infobereich)',
-  'settings.desktop.autostartDesc': 'Nach Systemanmeldung still im Hintergrund starten',
-  'settings.desktop.autostartDescWithReason':
-    'Nach Systemanmeldung still im Hintergrund starten ({reason})',
   'settings.desktop.autostartEnabledToast': 'Autostart aktiviert',
   'settings.desktop.autostartDisabledToast': 'Autostart deaktiviert',
   'settings.desktop.autostartEnabledDesc': 'Zevan startet bei Anmeldung still im Infobereich',
   'settings.desktop.autostartFailed': 'Autostart konnte nicht konfiguriert werden',
 
   'settings.backup.title': 'Backup & Migration',
-  'settings.backup.badge': 'Sicherer Export',
   'settings.backup.exportTitle': 'Dienste & Projekte exportieren (ohne Gateway-Token)',
   'settings.backup.redactLabel':
     'Sensible Felder maskieren (Umgebungsvariablen, Header, URL-Zugangsdaten)',
@@ -155,7 +149,7 @@ export const deSettings: SettingsMessages = {
   'settings.backup.exportDescRedacted': '{file} (sensible Felder maskiert)',
   'settings.backup.exportDescPlain': '{file} (enthält Klartext-Zugangsdaten; sicher verwahren)',
   'settings.backup.exportFailed': 'Export des Konfigurationspakets fehlgeschlagen',
-  'settings.backup.importTitle': 'Konfiguration importieren',
+  'settings.backup.importTitle': 'Backup importieren',
   'settings.backup.importDesc': 'Dienste und Projekte importieren, ohne bestehende zu löschen',
   'settings.backup.selectFileAria': 'Backup-JSON-Datei auswählen',
   'settings.backup.previewing': 'Prüfe…',
@@ -221,7 +215,6 @@ export const deSettings: SettingsMessages = {
   'settings.about.installFailedTitle': 'Update-Installation fehlgeschlagen',
   'settings.about.openLinkFailedTitle': 'Externer Link konnte nicht geöffnet werden',
   'settings.about.autoCheckTitle': 'Beim Start automatisch nach Updates suchen',
-  'settings.about.autoCheckDesc': 'Prüft beim Start still auf neue Versionen',
   'settings.about.autoCheckEnabledToast': 'Automatische Update-Prüfung aktiviert',
   'settings.about.autoCheckDisabledToast': 'Automatische Update-Prüfung deaktiviert',
   'settings.about.autoCheckFailed': 'Auto-Update-Einstellung konnte nicht gespeichert werden',
@@ -246,9 +239,8 @@ export const deSettings: SettingsMessages = {
   'settings.save.savedBtn': 'Gespeichert',
   'settings.save.saveErrorBtn': 'Fehler',
 
-  'settings.basic.onDemandToolDiscovery': 'Bedarfsabhängige Tool-Erkennung',
-  'settings.basic.onDemandToolDiscoveryTooltipAria':
-    'Hinweise zur bedarfsabhängigen Tool-Erkennung',
+  'settings.basic.onDemandToolDiscovery': 'Tools bei Bedarf laden',
+  'settings.basic.onDemandToolDiscoveryTooltipAria': 'Info zu „Tools bei Bedarf laden“',
   'settings.basic.onDemandToolDiscoveryTooltip':
-    'Wenn aktiviert, werden Clients mit mehr als 10 sichtbaren Tools automatisch in zevan__find_tools und zevan__call_tool zur bedarfsabhängigen Erkennung gebündelt. Hängen Sie ?tools=all an eine Gateway-URL an, um alle Tools direkt freizugeben.',
+    'Wenn aktiviert, werden Dienste mit mehr als 8 Tools zu einem Eintrag zusammengeklappt und Parameter-Schemas bei Bedarf geladen, während angeheftete Tools und Dienste mit bis zu 8 Tools direkt verfügbar bleiben. Claude Code, Codex, Antigravity, Cursor, Qoder, pi, OpenCode, Kiro CLI, Kimi und ZCode durchsuchen Tools nativ und erhalten unabhängig von diesem Schalter immer alle Tools; ?tools=on-demand anhängen, um das Zusammenklappen zu erzwingen.',
 };

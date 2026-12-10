@@ -70,7 +70,7 @@ export const esCommon: CommonMessages = {
   'shell.tokenDialog.title': 'Token de consola de administración',
   'shell.tokenDialog.defaultDesc': 'Introduce el Admin Token de ~/.zevan/config.json.',
   'shell.tokenDialog.authRequired':
-    'Se requiere un Admin Token válido para acceder a la consola del gateway.',
+    'Se requiere un token de administración válido para abrir la interfaz de gestión.',
   'shell.tokenDialog.saveAndConnect': 'Guardar y conectar',
   'shell.tokenDialog.tokenLabel': 'Token de admin',
 
@@ -92,8 +92,8 @@ export const esCommon: CommonMessages = {
   'palette.projectExclusiveOther': '{count} servicios',
   'palette.upstreamToolsOne': '{count} herramienta · {tokens}',
   'palette.upstreamToolsOther': '{count} herramientas · {tokens}',
-  'palette.action.recheckOffline': 'Volver a comprobar servicios sin conexión',
-  'palette.action.recheckOfflineFailed': 'Error al comprobar servicios sin conexión',
+  'palette.action.recheckOffline': 'Reconectar servicios sin conexión',
+  'palette.action.recheckOfflineFailed': 'Error al reconectar servicios sin conexión',
   'palette.action.refresh': 'Actualizar estado del gateway',
   'palette.hint.reload': 'Recargar',
   'palette.action.copyGatewayUrl': 'Copiar URL del gateway',
@@ -187,7 +187,7 @@ export const esCommon: CommonMessages = {
   'palette.keywords.import': 'importar escanear configuración',
   'palette.keywords.calls': 'registros llamadas historial',
   'palette.keywords.settings': 'ajustes puerto idioma',
-  'palette.keywords.recheckOffline': 'recomprobar sin conexión',
+  'palette.keywords.recheckOffline': 'reconectar recomprobar sin conexión',
   'palette.keywords.refresh': 'actualizar recargar',
   'palette.keywords.copyEntry': 'copiar pasarela url dirección',
   'palette.keywords.toggleSidebar': 'barra lateral contraer expandir',
@@ -201,6 +201,8 @@ export const esCommon: CommonMessages = {
   'format.tokensDefaultPrefix': 'Est.',
   'format.tokensTooltip':
     '{prefix} {compact} ({exact}); varía ligeramente según el tokenizador del modelo',
+  'contextTokens.onDemandHint':
+    'Carga bajo demanda activada: las herramientas fijadas y los servicios con ≤8 herramientas se estiman de forma nativa, mientras que los servicios más grandes se estiman según su catálogo de entrada agrupado; los clientes con búsqueda de herramientas integrada siempre se estiman al completo.',
   'format.sleepPolicy.alwaysOn': 'Siempre activo',
   'format.sleepPolicy.manual': 'Manual',
   'format.sleepPolicy.onDemandNever': 'Bajo demanda · Sin reposo',
@@ -226,14 +228,14 @@ export const esCommon: CommonMessages = {
   'format.kv.invalidLineKey': 'Nombre de clave no válido en la línea {line}',
   'format.recheck.noneOffline': 'No hay servicios HTTP/SSE sin conexión ahora',
   'format.recheck.recoveredTitle':
-    '{checked} servicios sin conexión comprobados; {recovered} recuperados',
+    'Se intentó reconectar {checked} servicios sin conexión; {recovered} recuperados',
   'format.recheck.recoveredTitleOne':
-    '{checked} servicio sin conexión comprobado; {recovered} recuperado',
+    'Se intentó reconectar {checked} servicio sin conexión; {recovered} recuperado',
   'format.recheck.stillFailedDesc': '{count} aún sin conexión',
   'format.recheck.noneRecoveredTitle':
-    '{checked} servicios sin conexión comprobados; aún sin conexión',
+    'Se intentó reconectar {checked} servicios sin conexión; siguen sin conexión',
   'format.recheck.noneRecoveredTitleOne':
-    '{checked} servicio sin conexión comprobado; aún sin conexión',
+    'Se intentó reconectar {checked} servicio sin conexión; sigue sin conexión',
   'format.validate.required': 'Introduce {label}',
   'format.validate.lengthRange': '{label} debe tener entre 1 y 64 caracteres',
   'format.validate.reservedName': '{label} no puede usar el nombre reservado {name}',
@@ -242,6 +244,37 @@ export const esCommon: CommonMessages = {
   'format.validate.aliasLength': 'El sufijo de alias debe tener entre 1 y 64 caracteres',
   'format.validate.aliasStart': 'El sufijo de alias debe comenzar por letra ASCII o dígito',
   'format.validate.aliasChars': 'El sufijo de alias solo permite letras ASCII, dígitos, ., _ y -',
+  'pinTools.entryProject': 'Fijar herramientas frecuentes',
+  'pinTools.entryProjectCount': '{count} fijadas',
+  'pinTools.entryGlobal': 'Fijar herramientas frecuentes',
+  'pinTools.entryGlobalCount': '{count} fijadas',
+  'pinTools.directBadge': 'Fijada',
+  'pinTools.rowPinTip': 'Fijar como siempre visible (desplegada)',
+  'pinTools.rowUnpinTip': 'Quitar fijado',
+  'pinTools.rowGlobalPinnedTip': 'Fijada globalmente; gestionar en Ajustes o Servicios MCP',
+  'pinTools.dialog.titleGlobal': 'Fijar herramientas frecuentes · Global',
+  'pinTools.dialog.titleProject': 'Fijar herramientas frecuentes · {name}',
+  'pinTools.dialog.subtitle':
+    'Recomienda hasta {maxPins} herramientas frecuentes de los últimos 30 días. Las herramientas fijadas permanecen desplegadas y no cambian durante la sesión.',
+  'pinTools.dialog.loading': 'Analizando llamadas de 30 días…',
+  'pinTools.dialog.loadFailed': 'Error al cargar recomendaciones',
+  'pinTools.dialog.empty':
+    'No hay llamadas de herramientas en los últimos 30 días. Aún puedes fijar herramientas manualmente desde la lista.',
+  'pinTools.bill.coverage': 'Cobertura llamadas 30d',
+  'pinTools.bill.exposed': 'Herramientas visibles iniciales',
+  'pinTools.bill.context': 'Contexto inicial est.',
+  'pinTools.row.calls30dOne': '{count} llamada',
+  'pinTools.row.calls30d': '{count} llamadas',
+  'pinTools.actions.clear': 'Limpiar fijadas',
+  'pinTools.actions.unselectAll': 'Deseleccionar todo',
+  'pinTools.actions.useRecommended': 'Usar recomendadas',
+  'pinTools.actions.save': 'Guardar fijadas ({count})',
+  'pinTools.actions.saving': 'Guardando…',
+  'pinTools.toast.saved': '{count} herramientas fijadas guardadas',
+  'pinTools.toast.cleared': 'Herramientas fijadas eliminadas',
+  'pinTools.toast.pinned': '{tool} fijada',
+  'pinTools.toast.unpinned': '{tool} desfijada',
+  'pinTools.toast.saveFailed': 'Error al actualizar herramientas fijadas',
 };
 
 export const esMotion: MotionLocaleMessages = {

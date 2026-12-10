@@ -1,7 +1,6 @@
 import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom';
 import {
   ArrowCounterClockwise,
-  CaretDown,
   ClockCounterClockwise,
   Code,
   DotsThree,
@@ -16,7 +15,6 @@ import { Button } from '@/components/ui/button';
 import { getPopoverMotionProps, resolvePopoverTransformOrigin } from '@/components/ui/overlays';
 import type { EntryTokenItem } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { resolveProjectTagStyle } from '@/lib/palette';
 import { cn } from '@/lib/utils';
 
 /** Manage floating popover coordinates and outside-click / Escape dismissal. */
@@ -85,11 +83,9 @@ export function useFloatingPopover({
   return [coords, setCoords] as const;
 }
 
-/** Render clickable route color badge popover trigger for a token row. */
+/** Render clickable route color dot popover trigger for a token row. */
 export function InlineColorBadgePicker({
   entry,
-  isDefault,
-  isDark,
   dotHex,
   disabled,
   open,
@@ -97,8 +93,6 @@ export function InlineColorBadgePicker({
   onSelectColor,
 }: {
   entry: EntryTokenItem;
-  isDefault: boolean;
-  isDark: boolean;
   dotHex: string;
   disabled: boolean;
   open: boolean;
@@ -120,8 +114,6 @@ export function InlineColorBadgePicker({
     ignoreEscapeSelector: '.zv-color-popover',
   });
 
-  const tone = isDefault ? null : resolveProjectTagStyle(entry.color || dotHex, isDark);
-
   return (
     <>
       <Tooltip content={t('tokens.row.switchColorTip')} side="top" sideOffset={5}>
@@ -132,35 +124,15 @@ export function InlineColorBadgePicker({
           aria-expanded={open}
           aria-label={t('tokens.row.switchColorAria', { name: entry.name })}
           onClick={() => onOpenChange(!open)}
-          style={
-            tone
-              ? {
-                  backgroundColor: tone.backgroundColor,
-                  borderColor: tone.borderColor,
-                  color: tone.color,
-                }
-              : undefined
-          }
           className={cn(
-            'inline-flex shrink-0 items-center gap-1 rounded-[6px] border px-1.5 py-[1px] text-[0.6875rem] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer select-none disabled:opacity-50',
-            isDefault
-              ? 'border-border bg-secondary text-ink-2 hover:border-border-strong hover:text-foreground'
-              : 'hover:brightness-95 dark:hover:brightness-110',
+            "relative inline-grid size-5 shrink-0 place-items-center rounded-[6px] transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer select-none disabled:opacity-50 after:content-[''] after:absolute after:-inset-0.5",
+            open && 'bg-surface-hover ring-1 ring-border-strong',
           )}
         >
           <span
             aria-hidden="true"
-            className="size-[6px] shrink-0 rounded-full"
-            style={{ backgroundColor: tone ? tone.hex : dotHex }}
-          />
-          <span>{isDefault ? t('tokens.row.badgeDefault') : t('tokens.row.badgeTag')}</span>
-          <CaretDown
-            weight="bold"
-            className={cn(
-              'size-2.5 shrink-0 opacity-75 transition-transform',
-              reduce ? 'duration-0' : 'duration-150',
-              open && 'rotate-180 opacity-100',
-            )}
+            className="size-2.5 shrink-0 rounded-full ring-1 ring-black/10 dark:ring-white/15"
+            style={{ backgroundColor: dotHex }}
           />
         </button>
       </Tooltip>

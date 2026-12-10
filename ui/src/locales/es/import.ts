@@ -19,7 +19,6 @@ export const esImport: ImportMessages = {
     'Se detectó un par «ámbito / nombre de servicio» duplicado; cámbialo o desmárcalo antes de importar',
 
   'import.card.scanTitle': 'Escanear configuraciones locales',
-  'import.card.readOnly': 'Solo lectura',
   'import.card.includeUserAria': 'Incluir archivos de configuración de usuario',
   'import.card.includeUserLabel': 'Incluir configs de usuario',
   'import.card.scanning': 'Escaneando',
@@ -27,6 +26,8 @@ export const esImport: ImportMessages = {
   'import.card.extraDirs': 'Directorios de proyecto adicionales',
   'import.card.extraDirsPlaceholder': 'Una ruta de proyecto por línea, p. ej. D:/Projects/my-app',
   'import.card.supportedClients': 'Configuraciones de clientes detectadas automáticamente',
+  'import.card.supportedClientsSummary':
+    'Detecta automáticamente {count} clientes, incluidos Claude Code, Cursor y Codex',
 
   'import.filter.clientTabsAria': 'Filtrar por cliente de origen',
   'import.filter.allCount': 'Todos ({count})',

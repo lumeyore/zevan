@@ -151,6 +151,7 @@ export function makeEmptyOverview(overrides: Partial<OverviewResponse> = {}): Ov
     closeToTray: true,
     freezeSessionTools: false,
     frozenPendingSessions: 0,
+    onDemandToolDiscovery: false,
     selfMemoryBytes: null,
     entryTokenCount: 0,
     entryTokens: [],

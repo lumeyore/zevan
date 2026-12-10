@@ -424,6 +424,34 @@ describe('8-locale dictionary completeness and quality gates', () => {
     expect(failures).toEqual([]);
   });
 
+  it('lists all 10 native-search clients and ?tools=on-demand in onDemandToolDiscoveryTooltip across all 8 locales', () => {
+    const nativeSearchClients = [
+      'Claude Code',
+      'Codex',
+      'Antigravity',
+      'Cursor',
+      'Qoder',
+      'pi',
+      'OpenCode',
+      'Kiro CLI',
+      'Kimi',
+      'ZCode',
+    ];
+    for (const locale of ALL_LOCALES) {
+      const tooltip = ALL_BUNDLES[locale].messages['settings.basic.onDemandToolDiscoveryTooltip'];
+      for (const client of nativeSearchClients) {
+        expect(tooltip, `${locale} missing ${client}`).toContain(client);
+      }
+      expect(tooltip, `${locale} missing ?tools=on-demand`).toContain('?tools=on-demand');
+      expect(tooltip, `${locale} retains stale Cline mention`).not.toContain('Cline');
+      const pinSubtitle = ALL_BUNDLES[locale].messages['pinTools.dialog.subtitle'];
+      expect(pinSubtitle, `${locale} missing {maxPins}`).toContain('{maxPins}');
+      expect(pinSubtitle, `${locale} retains stale visible-to-AI wording`).not.toMatch(
+        /对 AI 可见|對 AI 可見|visible to AI|AI から直接|AI에 바로|für die KI|pour l’IA|para la IA/i,
+      );
+    }
+  });
+
   it('prevents trailing tildes on token tooltip prefixes that would duplicate formatTokensK(~)', () => {
     const prefixKeys: readonly MessageKey[] = [
       'format.tokensDefaultPrefix',

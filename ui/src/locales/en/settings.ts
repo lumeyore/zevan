@@ -119,11 +119,9 @@ export const enSettings = {
     'Freezes tool list updates for active conversations to reduce prompt prefix cache misses; new or disabled services take effect in new conversations or when pushed via Sync.',
   'settings.runtime.syncing': 'Syncing…',
   'settings.runtime.syncCount': 'Sync ({count})',
-  'settings.runtime.synced': 'Synced',
 
   'settings.loadFailed': 'Failed to load settings',
   'settings.desktop.title': 'Desktop & Startup',
-  'settings.desktop.instantHint': 'Applied immediately',
   'settings.desktop.closeToTrayTitle': 'Minimize to system tray on window close',
   'settings.desktop.closeToTrayDesc': 'Keep the gateway running in the background; quit from tray',
   'settings.desktop.closeToTrayEnabledToast': 'Minimize to system tray enabled',
@@ -132,9 +130,6 @@ export const enSettings = {
   'settings.desktop.closeToTrayDisabledDesc': 'Closing the window exits Zevan directly',
   'settings.desktop.closeToTrayFailed': 'Failed to update minimize-to-tray setting',
   'settings.desktop.autostartTitle': 'Launch at login (silent in tray)',
-  'settings.desktop.autostartDesc': 'Start silently in background after system sign-in',
-  'settings.desktop.autostartDescWithReason':
-    'Start silently in background after system sign-in ({reason})',
   'settings.desktop.autostartEnabledToast': 'Launch at login enabled',
   'settings.desktop.autostartDisabledToast': 'Launch at login disabled',
   'settings.desktop.autostartEnabledDesc':
@@ -142,7 +137,6 @@ export const enSettings = {
   'settings.desktop.autostartFailed': 'Failed to update launch-at-login setting',
 
   'settings.backup.title': 'Backup & Migration',
-  'settings.backup.badge': 'Safe transfer',
   'settings.backup.exportTitle': 'Export services & projects (excludes gateway tokens)',
   'settings.backup.redactLabel': 'Redact sensitive fields (env vars, headers, and URL credentials)',
   'settings.backup.exporting': 'Exporting…',
@@ -151,7 +145,7 @@ export const enSettings = {
   'settings.backup.exportDescRedacted': '{file} (sensitive fields redacted)',
   'settings.backup.exportDescPlain': '{file} (contains plaintext secrets; store safely)',
   'settings.backup.exportFailed': 'Failed to export config bundle',
-  'settings.backup.importTitle': 'Import Configuration',
+  'settings.backup.importTitle': 'Import backup',
   'settings.backup.importDesc': 'Import services and projects without clearing existing entries',
   'settings.backup.selectFileAria': 'Select config backup JSON file',
   'settings.backup.previewing': 'Checking…',
@@ -218,7 +212,6 @@ export const enSettings = {
   'settings.about.installFailedTitle': 'Update installation failed',
   'settings.about.openLinkFailedTitle': 'Failed to open external link',
   'settings.about.autoCheckTitle': 'Check for updates automatically at startup',
-  'settings.about.autoCheckDesc': 'Silently check for new versions when Zevan launches',
   'settings.about.autoCheckEnabledToast': 'Automatic update checks enabled',
   'settings.about.autoCheckDisabledToast': 'Automatic update checks disabled',
   'settings.about.autoCheckFailed': 'Failed to update automatic update check setting',
@@ -243,8 +236,8 @@ export const enSettings = {
   'settings.save.savedBtn': 'Saved',
   'settings.save.saveErrorBtn': 'Save failed',
 
-  'settings.basic.onDemandToolDiscovery': 'On-demand tool discovery',
-  'settings.basic.onDemandToolDiscoveryTooltipAria': 'On-demand tool discovery info',
+  'settings.basic.onDemandToolDiscovery': 'On-demand tool loading',
+  'settings.basic.onDemandToolDiscoveryTooltipAria': 'On-demand tool loading info',
   'settings.basic.onDemandToolDiscoveryTooltip':
-    'When enabled, clients with more than 10 visible tools automatically fold into zevan__find_tools and zevan__call_tool for on-demand discovery. Append ?tools=all to a gateway URL to expose all tools directly.',
+    'When enabled, services with more than 8 tools fold into one entry and load parameter schemas on demand, while pinned tools and services with up to 8 tools stay directly available. Claude Code, Codex, Antigravity, Cursor, Qoder, pi, OpenCode, Kiro CLI, Kimi, and ZCode search tools natively and always receive all tools regardless of this switch; append ?tools=on-demand to force folding.',
 } as const;

@@ -6,16 +6,30 @@ import { type RuntimeDraftValues, SettingsRuntimeCard } from '@/components/setti
 import type { SettingsResponse } from '@/lib/api';
 import * as api from '@/lib/api';
 import { resetCacheProtectionState } from '@/lib/cache-protection';
-import { clearPageCache } from '@/lib/page-cache';
+import { clearPageCache, readPageCache, writePageCache } from '@/lib/page-cache';
+import * as pinnedApi from '@/lib/pinned-tools-api';
 import { appToast } from '@/lib/toast';
 import { SettingsPage } from '@/pages/settings-page';
 import { installMiniDom, type MiniElement } from '@/test-utils/mini-dom';
 
 vi.mock('@/components/info-tooltip', () => ({
-  InfoTooltip: ({ ariaLabel, content }: { ariaLabel: string; content: ReactNode }) =>
+  InfoTooltip: ({
+    ariaLabel,
+    content,
+    align,
+  }: {
+    ariaLabel: string;
+    content: ReactNode;
+    align?: string;
+  }) =>
     createElement(
       'button',
-      { type: 'button', 'aria-label': ariaLabel, 'data-tooltip-content': String(content) },
+      {
+        type: 'button',
+        'aria-label': ariaLabel,
+        'data-tooltip-align': align ?? 'center',
+        'data-tooltip-content': String(content),
+      },
       'i',
     ),
 }));
@@ -32,6 +46,46 @@ vi.mock('@/components/motion/button/stateful', () => ({
   }) => createElement('button', { type: 'button', onClick, className }, children),
 }));
 
+vi.mock('@/components/ui/controls', () => ({
+  Checkbox: ({
+    id,
+    checked,
+    disabled,
+    onCheckedChange,
+    'aria-label': ariaLabel,
+  }: {
+    id?: string;
+    checked?: boolean;
+    disabled?: boolean;
+    onCheckedChange?: (next: boolean) => void;
+    'aria-label'?: string;
+  }) =>
+    createElement('button', {
+      id,
+      type: 'button',
+      role: 'checkbox',
+      'aria-checked': checked ? 'true' : 'false',
+      'aria-label': ariaLabel,
+      disabled,
+      onClick: () => onCheckedChange?.(!checked),
+    }),
+}));
+
+vi.mock('@/components/ui/overlays', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/components/ui/overlays')>();
+  return {
+    ...actual,
+    Dialog: ({ open, children }: { open: boolean; children?: ReactNode }) =>
+      open ? createElement('div', { 'data-testid': 'mock-dialog' }, children) : null,
+    DialogContent: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
+    DialogHeader: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
+    DialogTitle: ({ children }: { children?: ReactNode }) => createElement('h2', null, children),
+    DialogDescription: ({ children }: { children?: ReactNode }) =>
+      createElement('p', null, children),
+    DialogFooter: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
+  };
+});
+
 const BASE_DRAFTS: RuntimeDraftValues = {
   listen: '127.0.0.1:18765',
   retentionDays: '30',
@@ -46,12 +100,15 @@ const EMPTY_ERRORS = {
 };
 
 function makeSettingsResponse(overrides?: {
+  revision?: string;
   freezeSessionTools?: boolean;
   frozenPendingSessions?: number;
+  onDemandToolDiscovery?: boolean;
+  pinnedTools?: string[];
 }): SettingsResponse {
   const freezeSessionTools = overrides?.freezeSessionTools ?? false;
   return {
-    revision: 'rev-1',
+    revision: overrides?.revision ?? 'rev-1',
     dataDir: 'D:/Workspaces/zevan-test',
     version: '0.2.0-rc0',
     repositoryUrl: 'https://github.com/lumeyore/zevan',
@@ -73,8 +130,9 @@ function makeSettingsResponse(overrides?: {
       callIdleTimeoutSec: 300,
       recordCallPayloads: true,
       freezeSessionTools,
-      onDemandToolDiscovery: false,
+      onDemandToolDiscovery: overrides?.onDemandToolDiscovery ?? false,
       onDemandToolThreshold: 30,
+      pinnedTools: overrides?.pinnedTools,
       language: 'system',
       closeToTray: true,
       autoCheckUpdates: true,
@@ -126,24 +184,61 @@ describe('SettingsRuntimeCard & SettingsPage cache protection', () => {
         '开启后，进行中的对话不再自动刷新工具列表，可减少前缀缓存失效；新增或停用服务需新开对话生效，或点右侧「同步」手动推送。',
       ],
       [
-        '工具按需发现说明',
-        '开启后，可见工具数超过 10 个时自动折叠为 zevan__find_tools 与 zevan__call_tool 按需发现；如需全量暴露，可在网关地址后加 ?tools=all。',
+        '工具按需加载说明',
+        '开启后，超过 8 个工具的服务会折叠成一个入口，用到时再加载参数，8 个以内和已置顶的工具保持直接可用。Claude Code、Codex、Antigravity、Cursor、Qoder、pi、OpenCode、Kiro CLI、Kimi 和 ZCode 已自带工具搜索，无论是否开启都会收到全部工具；如需强制折叠，可在地址后加上 ?tools=on-demand。',
       ],
     ];
     for (const [ariaLabel, snippet] of expectedTooltips) {
       expect(offHtml).toContain(`aria-label="${ariaLabel}"`);
       expect(offHtml).toContain(snippet);
     }
-    expect(offHtml).not.toContain('Claude Code');
-    expect(offHtml).not.toContain('Antigravity');
+    for (const nativeClient of [
+      'Claude Code',
+      'Codex',
+      'Antigravity',
+      'Cursor',
+      'Qoder',
+      'pi',
+      'OpenCode',
+      'Kiro CLI',
+      'Kimi',
+      'ZCode',
+    ]) {
+      expect(offHtml).toContain(nativeClient);
+    }
+    expect((offHtml.match(/data-tooltip-align="start"/g) ?? []).length).toBe(5);
+    expect(offHtml).not.toContain('>*</span>');
+    expect(offHtml).toContain('w-16 text-right tabular-nums');
     for (const removed of ['实例空闲回收', '会话超时', '工具名长度上限']) {
       expect(offHtml).not.toContain(removed);
     }
     expect(offHtml).toContain('修改后需重启');
     expect(offHtml).not.toContain('已同步');
     expect(offHtml).not.toContain('同步 (');
+    const offVisibleText = offHtml.replace(/data-tooltip-content="[^"]*"/g, '');
+    expect(offVisibleText).not.toContain('置顶常用工具');
+    expect(offVisibleText).not.toContain('已置顶');
 
-    // Saved enabled + 0 pending syncs: shows muted disabled "Synced" button without pill radius
+    // Enabling on-demand tool discovery reveals the global pin trigger button
+    const onDemandHtml = renderToStaticMarkup(
+      createElement(SettingsRuntimeCard, {
+        dataDir: 'D:/Workspaces/zevan-test',
+        drafts: { ...BASE_DRAFTS, onDemandToolDiscovery: true },
+        errors: EMPTY_ERRORS,
+        savedFreezeSessionTools: false,
+        frozenPendingSessions: 0,
+        syncingTools: false,
+        globalPinnedCount: 3,
+        onTextChange: () => {},
+        onRecordPayloadsChange: () => {},
+        onFreezeSessionToolsChange: () => {},
+        onOnDemandToolDiscoveryChange: () => {},
+        onSyncTools: () => {},
+      }),
+    );
+    expect(onDemandHtml).toContain('已置顶 3');
+
+    // Saved enabled + 0 pending syncs: hides the sync button completely
     const syncedHtml = renderToStaticMarkup(
       createElement(SettingsRuntimeCard, {
         dataDir: 'D:/Workspaces/zevan-test',
@@ -159,9 +254,26 @@ describe('SettingsRuntimeCard & SettingsPage cache protection', () => {
         onSyncTools: () => {},
       }),
     );
-    expect(syncedHtml).toContain('已同步');
-    expect(syncedHtml).toContain('rounded-[6px]');
-    expect(syncedHtml).not.toContain('rounded-full border');
+    expect(syncedHtml).not.toContain('已同步');
+    expect(syncedHtml).not.toContain('同步 (');
+
+    // Saved enabled + syncing in progress: keeps the sync button visible in syncing state
+    const syncingHtml = renderToStaticMarkup(
+      createElement(SettingsRuntimeCard, {
+        dataDir: 'D:/Workspaces/zevan-test',
+        drafts: { ...BASE_DRAFTS, freezeSessionTools: true },
+        errors: EMPTY_ERRORS,
+        savedFreezeSessionTools: true,
+        frozenPendingSessions: 0,
+        syncingTools: true,
+        onTextChange: () => {},
+        onRecordPayloadsChange: () => {},
+        onFreezeSessionToolsChange: () => {},
+        onOnDemandToolDiscoveryChange: () => {},
+        onSyncTools: () => {},
+      }),
+    );
+    expect(syncingHtml).toContain('同步中');
 
     // Saved enabled + 2 pending syncs: shows amber dot and "Sync (2)" button
     const pendingHtml = renderToStaticMarkup(
@@ -233,7 +345,12 @@ describe('SettingsRuntimeCard & SettingsPage cache protection', () => {
       expect(syncSpy).toHaveBeenCalledTimes(1);
       expect(toastSpy).toHaveBeenCalledWith('已同步 2 个进行中的对话');
       expect(onSaved).toHaveBeenCalledTimes(1);
-      expect(host.textContent).toContain('已同步');
+      expect(host.textContent).not.toContain('已同步');
+      expect(host.textContent).not.toContain('同步 (');
+      // Decorative card header badges and title-echoing autostart subtitle are omitted
+      expect(host.textContent).not.toContain('即时生效');
+      expect(host.textContent).not.toContain('安全迁移');
+      expect(host.textContent).not.toContain('登录后后台静默启动');
 
       // Toggling prefix cache protection increments dirty count and preserves hidden backend fields on save
       const freezeSwitch = host.findFirst((el) => el.getAttribute('aria-label') === '前缀缓存保护');
@@ -264,6 +381,118 @@ describe('SettingsRuntimeCard & SettingsPage cache protection', () => {
         sessionIdleMinutes: 30,
         toolNameBudget: 48,
       });
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+    }
+  });
+
+  it('invalidates settings:data cache on global pin writes and avoids stale revision on immediate SettingsPage write', async () => {
+    vi.spyOn(api, 'sendJson').mockResolvedValue({ project: null, pinnedTools: ['gh__search'] });
+    writePageCache('settings:data', makeSettingsResponse({ revision: 'rev-1' }));
+
+    await pinnedApi.updatePinnedTools({ project: 'alpha', pinnedTools: ['gh__search'] });
+    expect(readPageCache<SettingsResponse>('settings:data')?.revision).toBe('rev-1');
+
+    await pinnedApi.updatePinnedTools({ project: null, pinnedTools: ['gh__search'] });
+    expect(readPageCache<SettingsResponse>('settings:data')).toBeUndefined();
+
+    let resolveReload!: (res: SettingsResponse) => void;
+    const reloadPromise = new Promise<SettingsResponse>((resolve) => {
+      resolveReload = resolve;
+    });
+    const rev1 = makeSettingsResponse({ revision: 'rev-1', onDemandToolDiscovery: true });
+    const rev2 = makeSettingsResponse({
+      revision: 'rev-2',
+      onDemandToolDiscovery: true,
+      pinnedTools: ['gh__search'],
+    });
+    const getSettingsSpy = vi
+      .spyOn(api, 'getSettings')
+      .mockResolvedValueOnce(rev1)
+      .mockReturnValueOnce(reloadPromise)
+      .mockResolvedValueOnce(rev2);
+    vi.spyOn(pinnedApi, 'fetchPinRecommendations').mockResolvedValue({
+      project: null,
+      totalCalls30d: 10,
+      baseAlwaysExposedCalls30d: 0,
+      baseExposedTools: 0,
+      baseEstimatedTokens: 0,
+      maxExposedTools: 24,
+      maxRecommendedPins: 15,
+      currentPinnedTools: [],
+      candidates: [
+        {
+          toolId: 'gh__search',
+          upstream: 'gh',
+          toolName: 'search',
+          calls30d: 10,
+          estimatedTokens: 300,
+          currentlyPinned: false,
+          recommended: true,
+        },
+      ],
+    });
+    const updateSettingsSpy = vi.spyOn(api, 'updateSettings').mockResolvedValueOnce({
+      ok: true,
+      revision: 'rev-3',
+      restartRequired: false,
+      resolvedLanguage: 'en',
+    });
+
+    const dom = installMiniDom({ rafMode: 'noop', matchMediaDefault: true, canvasContext: false });
+    cleanupDom = dom.cleanup;
+    const host = dom.doc.createElement('div');
+    dom.doc.body.appendChild(host);
+    const root = createRoot(host as unknown as Element);
+
+    try {
+      await act(async () => {
+        root.render(createElement(SettingsPage, { refreshTrigger: 0, onSaved: () => {} }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      await import('@/components/pin-tools-dialog');
+      const pinTrigger = host.findFirst(
+        (el) => el.tagName === 'BUTTON' && el.textContent.includes('置顶常用'),
+      );
+      expect(pinTrigger).not.toBeNull();
+      await act(async () => {
+        invokeReactClick(pinTrigger);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const savePinsBtn = host.findFirst(
+        (el) => el.tagName === 'BUTTON' && el.textContent.includes('保存置顶'),
+      );
+      expect(savePinsBtn).not.toBeNull();
+      await act(async () => {
+        invokeReactClick(savePinsBtn);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // Immediately toggle closeToTray while loadSettings() from onGlobalPinsSaved is still in flight
+      const closeToTraySwitch = host.findFirst(
+        (el) => el.getAttribute('aria-label') === '关闭窗口时最小化到系统托盘',
+      );
+      expect(closeToTraySwitch).not.toBeNull();
+      await act(async () => {
+        invokeReactClick(closeToTraySwitch);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(getSettingsSpy).toHaveBeenCalledTimes(3);
+      expect(updateSettingsSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ revision: 'rev-2' }),
+      );
+      resolveReload(rev2);
     } finally {
       await act(async () => {
         root.unmount();

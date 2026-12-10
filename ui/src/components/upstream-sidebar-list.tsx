@@ -39,11 +39,7 @@ import {
   type UpstreamScopeGroup,
   type UpstreamSidebarTab,
 } from '@/lib/upstream-groups';
-import {
-  getUpstreamStatusMeta,
-  resolveUpstreamHealth,
-  type UpstreamHealthCounts,
-} from '@/lib/upstream-health';
+import { getUpstreamStatusMeta, resolveUpstreamHealth } from '@/lib/upstream-health';
 import { cn } from '@/lib/utils';
 
 export interface UpstreamSidebarListProps {
@@ -63,7 +59,6 @@ export interface UpstreamSidebarListProps {
   query: string;
   offlineScopeSummary: ScopedOfflineSummary;
   recheckingOffline: boolean;
-  healthSummary: UpstreamHealthCounts;
   onScopeTabChange: (next: UpstreamSidebarTab) => void;
   onToggleProjectChip: (chip: string) => void;
   onClearProjectChips: () => void;
@@ -78,7 +73,7 @@ export interface UpstreamSidebarListProps {
 }
 
 const CHIP_BASE_CLASS =
-  'inline-flex h-[24px] max-w-full items-center rounded-[6px] px-2 text-[0.6875rem] leading-none transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35';
+  'inline-flex min-h-[24px] max-w-full items-center rounded-[6px] px-2 py-0.5 text-[0.6875rem] leading-normal transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35';
 
 const CHIP_ACTIVE_CLASS =
   'border-[1.5px] border-[#27272A] bg-white font-semibold text-foreground shadow-[0_1px_3px_rgba(17,18,20,0.10)] dark:border-[#D4D4D8] dark:bg-[#1F222B] dark:shadow-[0_1px_4px_rgba(0,0,0,0.38)]';
@@ -89,7 +84,7 @@ const CHIP_UNSELECTED_CLASS =
 const CHIP_UNBOUND_UNSELECTED_CLASS =
   'border border-dashed border-border-strong bg-transparent font-medium text-ink-3 hover:border-foreground/40 hover:text-foreground tabular-nums';
 
-/** Render left-pane service filter controls, Scheme B chip bar, collapsible grouped list, and footer health summary */
+/** Render left-pane service filter controls, Scheme B chip bar, and collapsible grouped list */
 export function UpstreamSidebarList({
   items,
   filtered,
@@ -107,7 +102,6 @@ export function UpstreamSidebarList({
   query,
   offlineScopeSummary,
   recheckingOffline,
-  healthSummary,
   onScopeTabChange,
   onToggleProjectChip,
   onClearProjectChips,
@@ -203,7 +197,7 @@ export function UpstreamSidebarList({
   }, [projects]);
 
   return (
-    <aside className="flex w-full shrink-0 flex-col border-b border-border bg-card-subtle/35 md:w-[17rem] md:border-r md:border-b-0">
+    <aside className="flex min-h-0 w-full shrink-0 flex-col border-b border-border bg-card-subtle/35 md:w-[17rem] md:border-r md:border-b-0">
       <div className="shrink-0 space-y-2 border-b border-border px-3 py-2.5 select-none">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5 text-[0.78125rem]">
@@ -433,12 +427,9 @@ export function UpstreamSidebarList({
         )}
       </div>
 
-      <div
-        ref={listContainerRef}
-        className="flex flex-1 flex-col gap-2 overflow-y-auto px-1.5 pt-2 pb-3.5"
-      >
+      <div ref={listContainerRef} className="min-h-0 flex-1 overflow-y-auto px-1.5 pt-2 pb-3">
         {groupedFiltered.length === 0 ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-2 px-3 py-8 text-center text-[0.75rem] text-ink-3">
+          <div className="flex min-h-full flex-col items-center justify-center gap-2 px-3 py-8 text-center text-[0.75rem] text-ink-3">
             <span>{t('upstreams.page.emptyFiltered')}</span>
             <Button
               type="button"
@@ -451,236 +442,221 @@ export function UpstreamSidebarList({
             </Button>
           </div>
         ) : (
-          groupedFiltered.map((group, groupIndex) => {
-            const collapseId = `${scopeTab}:${group.key}`;
-            const isCollapsed = group.showHeader && Boolean(collapsedGroups[collapseId]);
-            return (
-              <div
-                key={group.key}
-                data-scope-group={group.scope}
-                className={cn(
-                  'flex flex-col gap-0.5',
-                  group.showHeader && groupIndex > 0 && 'border-t border-border/70 pt-2',
-                )}
-              >
-                {group.showHeader && (
-                  <button
-                    type="button"
-                    aria-expanded={!isCollapsed}
-                    title={
-                      isCollapsed
-                        ? t('upstreams.sidebar.expandGroup')
-                        : t('upstreams.sidebar.collapseGroup')
-                    }
-                    onClick={() => toggleGroupCollapsed(collapseId)}
-                    className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2 pt-0.5 pb-1 text-left transition-colors hover:bg-surface-hover/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer select-none"
-                  >
-                    <span
-                      className={cn(
-                        'inline-flex min-w-0 items-center gap-1.5 text-[0.6875rem] font-semibold',
-                        group.isProject ? 'text-ink-2' : 'text-ink-3',
-                      )}
+          <div className="flex flex-col gap-2 pb-2">
+            {groupedFiltered.map((group, groupIndex) => {
+              const collapseId = `${scopeTab}:${group.key}`;
+              const isCollapsed = group.showHeader && Boolean(collapsedGroups[collapseId]);
+              return (
+                <div
+                  key={group.key}
+                  data-scope-group={group.scope}
+                  className={cn(
+                    'flex flex-col gap-0.5',
+                    group.showHeader && groupIndex > 0 && 'border-t border-border/70 pt-2',
+                  )}
+                >
+                  {group.showHeader && (
+                    <button
+                      type="button"
+                      aria-expanded={!isCollapsed}
+                      title={
+                        isCollapsed
+                          ? t('upstreams.sidebar.expandGroup')
+                          : t('upstreams.sidebar.collapseGroup')
+                      }
+                      onClick={() => toggleGroupCollapsed(collapseId)}
+                      className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2 pt-0.5 pb-1 text-left transition-colors hover:bg-surface-hover/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer select-none"
                     >
-                      <CaretDown
-                        weight="bold"
-                        aria-hidden="true"
+                      <span
                         className={cn(
-                          'size-2.5 shrink-0 text-ink-3 transition-transform',
-                          reduce ? 'duration-0' : 'duration-150',
-                          isCollapsed && '-rotate-90',
+                          'inline-flex min-w-0 items-center gap-1.5 text-[0.6875rem] font-semibold',
+                          group.isProject ? 'text-ink-2' : 'text-ink-3',
                         )}
-                      />
-                      <span className="truncate">{group.label}</span>
-                    </span>
-                    <span className="shrink-0 text-[0.6875rem] tabular-nums text-ink-3">
-                      {group.items.length}
-                    </span>
-                  </button>
-                )}
+                      >
+                        <CaretDown
+                          weight="bold"
+                          aria-hidden="true"
+                          className={cn(
+                            'size-2.5 shrink-0 text-ink-3 transition-transform',
+                            reduce ? 'duration-0' : 'duration-150',
+                            isCollapsed && '-rotate-90',
+                          )}
+                        />
+                        <span className="truncate">{group.label}</span>
+                      </span>
+                      <span className="shrink-0 text-[0.6875rem] tabular-nums text-ink-3">
+                        {group.items.length}
+                      </span>
+                    </button>
+                  )}
 
-                {!isCollapsed &&
-                  (group.items.length === 0 ? (
-                    <div className="px-2.5 py-2 text-[0.6875rem] text-ink-3">
-                      {t('upstreams.sidebar.emptyGroup')}
-                    </div>
-                  ) : (
-                    group.items.map((u) => {
-                      const rowKey = `${group.key}/${u.name}`;
-                      const isSelected = rowKey === effectiveSelectedRowKey;
-                      const boundPids = resolveUpstreamBoundProjects(u);
-                      const endpoint = formatUpstreamEndpoint({
-                        transport: u.transport,
-                        command: u.definition.command,
-                        args: u.definition.args,
-                        url: u.definition.url,
-                      });
-                      const health = resolveUpstreamHealth(u);
-                      const statusMeta = getUpstreamStatusMeta(
-                        u.enabled ? u.status : 'disabled',
-                        u.transport,
-                        u.managed,
-                      );
+                  {!isCollapsed &&
+                    (group.items.length === 0 ? (
+                      <div className="px-2.5 py-2 text-[0.6875rem] text-ink-3">
+                        {t('upstreams.sidebar.emptyGroup')}
+                      </div>
+                    ) : (
+                      group.items.map((u) => {
+                        const rowKey = `${group.key}/${u.name}`;
+                        const isSelected = rowKey === effectiveSelectedRowKey;
+                        const boundPids = resolveUpstreamBoundProjects(u);
+                        const endpoint = formatUpstreamEndpoint({
+                          transport: u.transport,
+                          command: u.definition.command,
+                          args: u.definition.args,
+                          url: u.definition.url,
+                        });
+                        const health = resolveUpstreamHealth(u);
+                        const statusMeta = getUpstreamStatusMeta(
+                          u.enabled ? u.status : 'disabled',
+                          u.transport,
+                          u.managed,
+                        );
 
-                      return (
-                        <ContextMenu key={rowKey}>
-                          <ContextMenuTrigger>
-                            <button
-                              ref={(el) => {
-                                if (el) rowRefsRef.current.set(rowKey, el);
-                                else rowRefsRef.current.delete(rowKey);
-                              }}
-                              type="button"
-                              aria-current={isSelected ? 'true' : undefined}
-                              data-row-key={rowKey}
-                              data-upstream-selected={isSelected ? 'true' : undefined}
-                              onClick={() => onSelectItem(u, group.key)}
-                              className={cn(
-                                'relative flex w-full flex-col rounded-[8px] px-2.5 py-2 text-left transition-colors cursor-pointer',
-                                isSelected
-                                  ? 'bg-[#ECEEF2] dark:bg-[#242730]'
-                                  : 'hover:bg-surface-hover/70 dark:hover:bg-white/[0.045]',
-                              )}
-                            >
-                              <div className="flex w-full items-center gap-2.5">
-                                <span className="shrink-0">
-                                  <UpstreamIcon
-                                    icon={u.icon ?? u.definition.icon}
-                                    size="sm"
-                                    className={
+                        return (
+                          <ContextMenu key={rowKey}>
+                            <ContextMenuTrigger>
+                              <button
+                                ref={(el) => {
+                                  if (el) rowRefsRef.current.set(rowKey, el);
+                                  else rowRefsRef.current.delete(rowKey);
+                                }}
+                                type="button"
+                                aria-current={isSelected ? 'true' : undefined}
+                                data-row-key={rowKey}
+                                data-upstream-selected={isSelected ? 'true' : undefined}
+                                onClick={() => onSelectItem(u, group.key)}
+                                className={cn(
+                                  'relative flex w-full flex-col rounded-[8px] px-2.5 py-2 text-left transition-colors cursor-pointer',
+                                  isSelected
+                                    ? 'bg-[#ECEEF2] dark:bg-[#242730]'
+                                    : 'hover:bg-surface-hover/70 dark:hover:bg-white/[0.045]',
+                                )}
+                              >
+                                <div className="flex w-full items-center gap-2.5">
+                                  <span className="shrink-0">
+                                    <UpstreamIcon
+                                      icon={u.icon ?? u.definition.icon}
+                                      size="sm"
+                                      className={
+                                        isSelected
+                                          ? 'border-border-strong bg-card text-foreground dark:bg-white/[0.08]'
+                                          : undefined
+                                      }
+                                    />
+                                  </span>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="truncate text-[0.78125rem] font-semibold text-foreground">
+                                        {u.title || u.name}
+                                      </span>
+                                      {Boolean(u.managed || u.definition.managed?.enabled) && (
+                                        <span className="shrink-0 rounded-[4px] border border-border bg-card-subtle px-1 py-0 text-[0.59375rem] font-medium text-ink-2">
+                                          {t('upstreams.page.managedTag')}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="mt-0.5 flex items-center justify-between gap-1.5">
+                                      {health === 'disabled' ? (
+                                        <span className="truncate text-[0.6875rem] text-ink-3">
+                                          {t('status.disabled')}
+                                        </span>
+                                      ) : health === 'unprobed' ? (
+                                        <span className="truncate text-[0.6875rem] text-ink-3">
+                                          {t('status.unprobed')}
+                                        </span>
+                                      ) : (
+                                        <span
+                                          title={formatTokensTooltip(u.estimatedTokens ?? 0)}
+                                          className="truncate text-[0.6875rem] tabular-nums text-ink-3"
+                                        >
+                                          {plural(
+                                            u.exposedTools,
+                                            {
+                                              one: t('upstreams.page.toolsCountPrefixOne'),
+                                              other: t('upstreams.page.toolsCountPrefixOther'),
+                                            },
+                                            { count: u.exposedTools },
+                                          )}
+                                          <span
+                                            className={cn(
+                                              u.enabled &&
+                                                (u.estimatedTokens ?? 0) >=
+                                                  SERVICE_TOKEN_WARN_THRESHOLD &&
+                                                'font-medium text-amber-700 dark:text-amber-300',
+                                            )}
+                                          >
+                                            {formatTokensK(u.estimatedTokens ?? 0)}
+                                          </span>
+                                        </span>
+                                      )}
+                                      <UpstreamVisibilityBadge
+                                        agents={u.agents ?? u.definition?.agents}
+                                        compact
+                                        selected={isSelected}
+                                      />
+                                    </div>
+                                  </div>
+                                  <span
+                                    role="img"
+                                    title={statusMeta.label}
+                                    aria-label={statusMeta.label}
+                                    className={cn(
+                                      'size-[7px] shrink-0 rounded-full',
+                                      statusMeta.dotClass,
+                                    )}
+                                  />
+                                </div>
+                                {boundPids.length > 0 && (
+                                  <ProjectTagChips
+                                    projectIds={boundPids}
+                                    projectMetaMap={projectMetaMap}
+                                    maxVisible={2}
+                                    chipMaxWidthClass={
+                                      boundPids.length === 1 ? 'max-w-full' : 'max-w-[8.5rem]'
+                                    }
+                                    chipClassName={
                                       isSelected
-                                        ? 'border-border-strong bg-card text-foreground dark:bg-white/[0.08]'
+                                        ? 'border-border-strong/75 bg-card dark:bg-card/90'
                                         : undefined
                                     }
+                                    className="w-full"
                                   />
-                                </span>
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-1.5">
-                                    <span className="truncate text-[0.78125rem] font-semibold text-foreground">
-                                      {u.title || u.name}
-                                    </span>
-                                    {Boolean(u.managed || u.definition.managed?.enabled) && (
-                                      <span className="shrink-0 rounded-[4px] border border-border bg-card-subtle px-1 py-0 text-[0.59375rem] font-medium text-ink-2">
-                                        {t('upstreams.page.managedTag')}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="mt-0.5 flex items-center justify-between gap-1.5">
-                                    {health === 'disabled' ? (
-                                      <span className="truncate text-[0.6875rem] text-ink-3">
-                                        {t('status.disabled')}
-                                      </span>
-                                    ) : health === 'unprobed' ? (
-                                      <span className="truncate text-[0.6875rem] text-ink-3">
-                                        {t('status.unprobed')}
-                                      </span>
-                                    ) : (
-                                      <span
-                                        title={formatTokensTooltip(u.estimatedTokens ?? 0)}
-                                        className="truncate text-[0.6875rem] tabular-nums text-ink-3"
-                                      >
-                                        {plural(
-                                          u.exposedTools,
-                                          {
-                                            one: t('upstreams.page.toolsCountPrefixOne'),
-                                            other: t('upstreams.page.toolsCountPrefixOther'),
-                                          },
-                                          { count: u.exposedTools },
-                                        )}
-                                        <span
-                                          className={cn(
-                                            u.enabled &&
-                                              (u.estimatedTokens ?? 0) >=
-                                                SERVICE_TOKEN_WARN_THRESHOLD &&
-                                              'font-medium text-amber-700 dark:text-amber-300',
-                                          )}
-                                        >
-                                          {formatTokensK(u.estimatedTokens ?? 0)}
-                                        </span>
-                                      </span>
-                                    )}
-                                    <UpstreamVisibilityBadge
-                                      agents={u.agents ?? u.definition?.agents}
-                                      compact
-                                      selected={isSelected}
-                                    />
-                                  </div>
-                                </div>
-                                <span
-                                  role="img"
-                                  title={statusMeta.label}
-                                  aria-label={statusMeta.label}
-                                  className={cn(
-                                    'size-[7px] shrink-0 rounded-full',
-                                    statusMeta.dotClass,
-                                  )}
-                                />
-                              </div>
-                              {boundPids.length > 0 && (
-                                <ProjectTagChips
-                                  projectIds={boundPids}
-                                  projectMetaMap={projectMetaMap}
-                                  maxVisible={2}
-                                  chipMaxWidthClass={
-                                    boundPids.length === 1 ? 'max-w-full' : 'max-w-[8.5rem]'
-                                  }
-                                  chipClassName={
-                                    isSelected
-                                      ? 'border-border-strong/75 bg-card dark:bg-card/90'
-                                      : undefined
-                                  }
-                                  className="w-full"
-                                />
-                              )}
-                            </button>
-                          </ContextMenuTrigger>
-                          <ContextMenuContent>
-                            <ContextMenuLabel>{u.title || u.name}</ContextMenuLabel>
-                            <ContextMenuItem onSelect={() => onEditItem(u.scope, u.name)}>
-                              <PencilSimple className="size-3.5" />
-                              {t('upstreams.page.editConfig')}
-                            </ContextMenuItem>
-                            <ContextMenuItem onSelect={() => onTestItem(u.scope, u.name)}>
-                              <Lightning weight="regular" className="size-3.5" />
-                              {t('upstreams.tools.testConnection')}
-                            </ContextMenuItem>
-                            <ContextMenuSeparator />
-                            <ContextMenuItem
-                              disabled={!endpoint}
-                              onSelect={() =>
-                                void copyWithToast(
-                                  endpoint,
-                                  t('upstreams.page.copiedMaskedEndpoint'),
-                                )
-                              }
-                            >
-                              <Copy className="size-3.5" />
-                              {t('upstreams.page.copyEndpoint')}
-                            </ContextMenuItem>
-                          </ContextMenuContent>
-                        </ContextMenu>
-                      );
-                    })
-                  ))}
-              </div>
-            );
-          })
-        )}
-      </div>
-
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-border bg-card-subtle/60 px-3 py-2 text-[0.71875rem] tabular-nums text-ink-3">
-        <span>{t('upstreams.page.footerRunning', { count: healthSummary.running })}</span>
-        <span>{t('upstreams.page.footerReady', { count: healthSummary.ready })}</span>
-        <span
-          className={cn(
-            healthSummary.offline > 0 && 'font-medium text-[#ea580c] dark:text-orange-400',
-          )}
-        >
-          {t('upstreams.page.footerOffline', { count: healthSummary.offline })}
-        </span>
-        {unboundUpstreamCount > 0 && (
-          <span className="text-ink-2">
-            {t('upstreams.sidebar.footerUnbound', { count: unboundUpstreamCount })}
-          </span>
+                                )}
+                              </button>
+                            </ContextMenuTrigger>
+                            <ContextMenuContent>
+                              <ContextMenuLabel>{u.title || u.name}</ContextMenuLabel>
+                              <ContextMenuItem onSelect={() => onEditItem(u.scope, u.name)}>
+                                <PencilSimple className="size-3.5" />
+                                {t('upstreams.page.editConfig')}
+                              </ContextMenuItem>
+                              <ContextMenuItem onSelect={() => onTestItem(u.scope, u.name)}>
+                                <Lightning weight="regular" className="size-3.5" />
+                                {t('upstreams.tools.testConnection')}
+                              </ContextMenuItem>
+                              <ContextMenuSeparator />
+                              <ContextMenuItem
+                                disabled={!endpoint}
+                                onSelect={() =>
+                                  void copyWithToast(
+                                    endpoint,
+                                    t('upstreams.page.copiedMaskedEndpoint'),
+                                  )
+                                }
+                              >
+                                <Copy className="size-3.5" />
+                                {t('upstreams.page.copyEndpoint')}
+                              </ContextMenuItem>
+                            </ContextMenuContent>
+                          </ContextMenu>
+                        );
+                      })
+                    ))}
+                </div>
+              );
+            })}
+          </div>
         )}
       </div>
     </aside>

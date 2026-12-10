@@ -1,6 +1,5 @@
-//! Integration tests for Wave 7 gateway 10 KB folding guardrail:
-//! compact server-grouped directories for `zevan__use_project` & `zevan__find_tools("")`,
-//! exact-match fast path, byte-budgeted fuzzy search, 400-tool budget clamping, and passthrough safety.
+//! Integration tests for gateway per-server proxy directories, `zevan__use_project`,
+//! `action: "schema"` loading, large-catalog folding, and passthrough payload safety.
 
 use std::{fs, net::SocketAddr, sync::Arc};
 
@@ -105,17 +104,8 @@ fn make_verbose_tool(name: &str, desc: &str) -> Tool {
     Tool::new(name.to_string(), desc.to_string(), Arc::new(schema))
 }
 
-fn assert_all_emitted_schemas_are_valid_json(output: &str) {
-    for line in output.lines() {
-        if let Some(raw) = line.strip_prefix("inputSchema: ") {
-            let parsed: Result<Value, _> = serde_json::from_str(raw);
-            assert!(parsed.is_ok(), "invalid JSON schema line: {raw}");
-        }
-    }
-}
-
 #[tokio::test]
-async fn wave7_100_tool_use_project_127_tool_find_tools_and_passthrough_non_regression() {
+async fn wave7_100_tool_use_project_127_tool_proxy_and_passthrough_non_regression() {
     // 27 global tools (including 1 alwaysLoad pinned tool + 1 large-payload passthrough tool).
     let mut global_tools = make_named_tools("mem_op", 25, "Global knowledge memory operation.");
     let mut pinned = make_tool("pinned_health", "Always-loaded health check.");
@@ -178,9 +168,11 @@ async fn wave7_100_tool_use_project_127_tool_find_tools_and_passthrough_non_regr
         ),
     );
 
+    let mut cfg = AppConfig::generate_default();
+    cfg.on_demand_tool_discovery = true;
     let h = TestGatewayHarness::start_custom(
         temp_dir,
-        AppConfig::generate_default(),
+        cfg,
         global,
         vec![("alpha", project_manifest("Alpha", &alpha_root))],
         GatewayStartOptions {
@@ -195,77 +187,61 @@ async fn wave7_100_tool_use_project_127_tool_find_tools_and_passthrough_non_regr
         h.assert_probe_ok("global", srv).await;
     }
 
-    let mut cli = connect_agent(&h.gateway_url(None), &h.entry_token, "antigravity")
+    let mut cli = connect_agent(&h.gateway_url(None), &h.entry_token, "windsurf")
         .await
         .unwrap();
 
-    // Non-regression: alwaysLoad exemption stays pinned alongside the 3 meta-tools.
+    // Non-regression: alwaysLoad exemption stays pinned alongside meta-tools and global proxy.
     let initial = list_tool_names(cli.peer()).await;
     assert_eq!(
         initial,
         vec![
             "zevan__use_project",
-            "zevan__find_tools",
             "zevan__call_tool",
+            "svc-global",
             "svc-global__pinned_health",
         ]
     );
 
-    // 1. 100-tool project `zevan__use_project("alpha")`: ALL 100 tool names present & < 7,500 bytes.
+    // 1. 100-tool project `zevan__use_project("alpha")`: ALL 100 short names listed in Section 3.2 format without schemas.
     let use_text = call_tool_text(
         cli.peer(),
         "zevan__use_project",
         Some(json!({ "project": "alpha" })),
     )
     .await;
-    assert!(
-        use_text.len() < 7_500,
-        "100-tool use_project exceeded 7,500 bytes: {} bytes",
-        use_text.len()
-    );
-    assert!(!use_text.contains("inputSchema:"));
+    assert!(!use_text.contains("inputSchema"));
     for i in 0..17 {
-        assert!(use_text.contains(&format!("svc-docs__doc_action_{i:02}")));
+        assert!(use_text.contains(&format!("- doc_action_{i:02}(query?):")));
     }
     for i in 0..19 {
-        assert!(use_text.contains(&format!("svc-query__query_op_{i:02}")));
+        assert!(use_text.contains(&format!("- query_op_{i:02}(query?):")));
     }
-    // Explicitly check middle tools (#45..#63) as well as first and last across all 64 IDE tools.
     for i in 0..64 {
         assert!(
-            use_text.contains(&format!("svc-ide__ide_cmd_{i:02}")),
-            "missing svc-ide__ide_cmd_{i:02}"
+            use_text.contains(&format!("- ide_cmd_{i:02}(query?):")),
+            "missing ide_cmd_{i:02}"
         );
     }
 
-    // 2. 127-tool empty-query `zevan__find_tools("")`: ALL 127 tool names present & < 7,500 bytes.
-    let list_127 = call_tool_text(
+    // 2. Service proxy `schema` with empty `tools` lists all tools cleanly without inputSchema.
+    let list_ide = call_tool_text(
         cli.peer(),
-        "zevan__find_tools",
-        Some(json!({ "query": "" })),
+        "svc-ide",
+        Some(json!({ "action": "schema", "tools": [] })),
     )
     .await;
-    assert!(
-        list_127.len() < 7_500,
-        "127-tool empty find_tools exceeded 7,500 bytes: {} bytes",
-        list_127.len()
-    );
-    assert!(list_127.contains("Visible tools (127 total across 4 server(s)):"));
-    assert!(!list_127.contains("inputSchema:"));
-    for i in 0..25 {
-        assert!(list_127.contains(&format!("svc-global__mem_op_{i:02}")));
-    }
-    assert!(list_127.contains("svc-global__pinned_health"));
-    assert!(list_127.contains("svc-global__fetch_large_report"));
+    assert!(list_ide.contains("Tools (64):"));
+    assert!(!list_ide.contains("inputSchema"));
     for i in 0..64 {
-        assert!(list_127.contains(&format!("svc-ide__ide_cmd_{i:02}")));
+        assert!(list_ide.contains(&format!("- ide_cmd_{i:02}(query?):")));
     }
 
-    // 3. Non-regression: `zevan__call_tool` passes through >13 KB business payloads 100% unaltered.
+    // 3. Non-regression: `svc-global` proxy `call` & `zevan__call_tool` pass through >13 KB payloads 100% unaltered.
     let big_payload = call_tool_text(
         cli.peer(),
-        "zevan__call_tool",
-        Some(json!({ "tool": "svc-global__fetch_large_report", "arguments": {} })),
+        "svc-global",
+        Some(json!({ "action": "call", "tool": "fetch_large_report", "arguments": {} })),
     )
     .await;
     assert_eq!(big_payload.len(), "START:".len() + PASSTHROUGH_PAYLOAD_LEN);
@@ -276,34 +252,31 @@ async fn wave7_100_tool_use_project_127_tool_find_tools_and_passthrough_non_regr
     let mut all_cli = connect_agent(
         &format!("{}/gateway?tools=all", h.base_url),
         &h.entry_token,
-        "antigravity",
+        "windsurf",
     )
     .await
     .unwrap();
     let all_names = list_tool_names(all_cli.peer()).await;
     assert_eq!(all_names.len(), 29);
+    assert!(!all_names.contains(&"svc-global".to_string()));
     assert!(!all_names.contains(&"zevan__find_tools".to_string()));
     let _ = all_cli.close().await;
 
-    // 5. Non-regression: `/gateway?project=alpha` strictly isolates project tools without global tools.
-    let mut iso_cli = connect_agent(&h.gateway_url(Some("alpha")), &h.entry_token, "antigravity")
+    // 5. Non-regression: `/gateway?project=alpha` exposes strictly the 3 project proxy tools (no meta-tools, no global).
+    let mut iso_cli = connect_agent(&h.gateway_url(Some("alpha")), &h.entry_token, "windsurf")
         .await
         .unwrap();
     assert_eq!(
         list_tool_names(iso_cli.peer()).await,
-        vec!["zevan__find_tools", "zevan__call_tool"]
+        vec!["svc-docs", "svc-ide", "svc-query"]
     );
-    let iso_list = call_tool_text(iso_cli.peer(), "zevan__find_tools", None).await;
-    assert!(iso_list.contains("Visible tools (100 total across 3 server(s)):"));
-    assert!(!iso_list.contains("svc-global"));
-    assert!(iso_list.len() < 7_500);
     let _ = iso_cli.close().await;
 
     h.shutdown().await;
 }
 
 #[tokio::test]
-async fn wave7_verbose_exact_ambiguous_fuzzy_and_400_tool_guardrail() {
+async fn wave7_verbose_batch_schema_untruncated_and_ambiguous_bare_name_rejection() {
     let verbose_body = format!(
         "Analyze requirement specification and return annotated fields.\n{}",
         "Detailed parameter constraints, pagination guidelines, and error recovery rules. "
@@ -311,7 +284,7 @@ async fn wave7_verbose_exact_ambiguous_fuzzy_and_400_tool_guardrail() {
     );
     assert!(verbose_body.len() > 1_200);
 
-    // 15 verbose tools on svc-docs (including unique `list_documents` and ambiguous `list_items`).
+    // 15 verbose tools on svc-docs (including unique `list_documents` and shared `list_items`).
     let mut docs_tools = Vec::with_capacity(15);
     for i in 0..15 {
         let name = match i {
@@ -328,7 +301,7 @@ async fn wave7_verbose_exact_ambiguous_fuzzy_and_400_tool_guardrail() {
     }
     let docs_addr = start_dynamic_http_upstream(docs_tools).await;
 
-    // Second server also exposes `list_items` to verify ambiguous bare name does NOT collapse.
+    // Second server (2 tools <= 8, native) also exposes `list_items` to verify cross-server ambiguity.
     let query_addr = start_dynamic_http_upstream(vec![
         make_verbose_tool("list_items", "List items from query catalog."),
         make_verbose_tool("describe_table", "Inspect table columns and indexes."),
@@ -346,9 +319,11 @@ async fn wave7_verbose_exact_ambiguous_fuzzy_and_400_tool_guardrail() {
         http_upstream(format!("http://{query_addr}/mcp"), ShareScope::Global),
     );
 
+    let mut cfg = AppConfig::generate_default();
+    cfg.on_demand_tool_discovery = true;
     let h = TestGatewayHarness::start_custom(
         temp_dir,
-        AppConfig::generate_default(),
+        cfg,
         global,
         vec![],
         GatewayStartOptions {
@@ -361,114 +336,66 @@ async fn wave7_verbose_exact_ambiguous_fuzzy_and_400_tool_guardrail() {
     h.assert_probe_ok("global", "svc-docs").await;
     h.assert_probe_ok("global", "svc-query").await;
 
-    let mut cli = connect_agent(&h.gateway_url(None), &h.entry_token, "antigravity")
+    let mut cli = connect_agent(&h.gateway_url(None), &h.entry_token, "windsurf")
         .await
         .unwrap();
 
-    // Exact exposed name -> ONLY 1 schema, 100% untruncated description, < 7,680 bytes.
-    let exact_exp = call_tool_text(
-        cli.peer(),
-        "zevan__find_tools",
-        Some(json!({ "query": "svc-docs__list_documents" })),
-    )
-    .await;
-    assert_eq!(exact_exp.matches("inputSchema:").count(), 1);
-    assert!(exact_exp.contains("EXACT_DOC_SENTINEL_中文🚀"));
-    assert!(exact_exp.len() < 7_680, "exact_exp len={}", exact_exp.len());
-    assert_all_emitted_schemas_are_valid_json(&exact_exp);
-
-    // Unique bare original name -> same exact-match fast path.
-    let exact_bare = call_tool_text(
-        cli.peer(),
-        "zevan__find_tools",
-        Some(json!({ "query": "list_documents" })),
-    )
-    .await;
-    assert_eq!(exact_bare.matches("inputSchema:").count(), 1);
-    assert!(exact_bare.contains("EXACT_DOC_SENTINEL_中文🚀"));
-    assert!(exact_bare.len() < 7_680);
-
-    // Ambiguous bare original name -> returns both candidates without collapsing.
-    let ambiguous = call_tool_text(
-        cli.peer(),
-        "zevan__find_tools",
-        Some(json!({ "query": "list_items" })),
-    )
-    .await;
-    assert!(ambiguous.contains("svc-docs__list_items"));
-    assert!(ambiguous.contains("svc-query__list_items"));
-    assert!(ambiguous.matches("inputSchema:").count() >= 2);
-    assert!(ambiguous.len() <= 7_680);
-
-    // Fuzzy keyword lookup over 15 verbose tools -> valid complete JSON schemas, <= 7,680 bytes.
-    let fuzzy = call_tool_text(
-        cli.peer(),
-        "zevan__find_tools",
-        Some(json!({ "query": "specification fields" })),
-    )
-    .await;
-    assert!(fuzzy.len() <= 7_680, "fuzzy len={}", fuzzy.len());
-    assert!(fuzzy.matches("inputSchema:").count() <= 3);
-    assert!(fuzzy.contains("Additional matches ("));
-    assert_all_emitted_schemas_are_valid_json(&fuzzy);
-
-    let _ = cli.close().await;
-    h.shutdown().await;
-}
-
-#[tokio::test]
-async fn wave7_extreme_400_tool_empty_find_tools_stays_within_byte_budget() {
-    let s1 = start_dynamic_http_upstream(make_named_tools("alpha_task", 100, "Task op.")).await;
-    let s2 = start_dynamic_http_upstream(make_named_tools("beta_task", 100, "Task op.")).await;
-    let s3 = start_dynamic_http_upstream(make_named_tools("gamma_task", 100, "Task op.")).await;
-    let s4 = start_dynamic_http_upstream(make_named_tools("delta_task", 100, "Task op.")).await;
-
-    let mut global = GlobalManifest::default();
-    for (name, addr) in [
-        ("svc-alpha", s1),
-        ("svc-beta", s2),
-        ("svc-gamma", s3),
-        ("svc-delta", s4),
-    ] {
-        global.upstreams.insert(
-            name.into(),
-            http_upstream(format!("http://{addr}/mcp"), ShareScope::Global),
-        );
-    }
-
-    let h = TestGatewayHarness::start_custom(
-        tempfile::tempdir().unwrap(),
-        AppConfig::generate_default(),
-        global,
-        vec![],
-        GatewayStartOptions {
-            startup_probe: false,
-            offline_recheck: false,
-            ..Default::default()
-        },
-    )
-    .await;
-    for srv in ["svc-alpha", "svc-beta", "svc-gamma", "svc-delta"] {
-        h.assert_probe_ok("global", srv).await;
-    }
-
-    let mut cli = connect_agent(&h.gateway_url(None), &h.entry_token, "antigravity")
+    // `zevan__find_tools` is removed and rejected.
+    let removed_err = cli
+        .peer()
+        .call_tool(rmcp::model::CallToolRequestParams::new("zevan__find_tools"))
         .await
-        .unwrap();
-    let out = call_tool_text(
+        .unwrap_err();
+    assert!(removed_err.to_string().contains("not found"));
+
+    // Batch `schema` returns full untruncated descriptions & deterministic canonical JSON; repeatable.
+    let batch_1 = call_tool_text(
         cli.peer(),
-        "zevan__find_tools",
-        Some(json!({ "query": "" })),
+        "svc-docs",
+        Some(json!({ "action": "schema", "tools": ["list_documents", "list_items"] })),
     )
     .await;
-    assert!(
-        out.len() <= 7_680,
-        "400-tool empty find_tools exceeded 7,680 bytes: {} bytes",
-        out.len()
+    let batch_2 = call_tool_text(
+        cli.peer(),
+        "svc-docs",
+        Some(json!({ "action": "schema", "tools": ["list_documents", "list_items"] })),
+    )
+    .await;
+    assert_eq!(
+        batch_1, batch_2,
+        "repeated schema calls must return identical full payloads"
     );
-    assert!(out.contains("Visible tools (400 total across 4 server(s)):"));
-    assert!(out.contains("pass server=\"svc-alpha\" to inspect"));
-    assert!(out.contains("pass server=\"svc-delta\" to inspect"));
+    let parsed: Value = serde_json::from_str(&batch_1).unwrap();
+    let items = parsed["tools"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(
+        items[0]["description"]
+            .as_str()
+            .unwrap()
+            .contains("EXACT_DOC_SENTINEL_中文🚀")
+    );
+    assert_eq!(
+        items[0]["inputSchema"]["properties"]["depth"]["type"],
+        "integer"
+    );
+
+    // Cross-server ambiguous bare name on `zevan__call_tool` returns candidate full names.
+    let ambig = cli
+        .peer()
+        .call_tool(
+            rmcp::model::CallToolRequestParams::new("zevan__call_tool").with_arguments(
+                json!({ "action": "schema", "tool": "list_items" })
+                    .as_object()
+                    .cloned()
+                    .unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ambig.is_error, Some(true));
+    let ambig_txt = ambig.content[0].as_text().unwrap().text.as_str();
+    assert!(ambig_txt.contains("svc-docs__list_items"));
+    assert!(ambig_txt.contains("svc-query__list_items"));
 
     let _ = cli.close().await;
     h.shutdown().await;

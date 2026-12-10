@@ -10,6 +10,7 @@ pub(crate) mod error;
 pub(crate) mod i18n;
 pub(crate) mod managed;
 pub(crate) mod mcp_auth;
+pub(crate) mod mcp_proxy;
 pub(crate) mod mcp_routing;
 pub(crate) mod mcp_server;
 pub(crate) mod mcp_session;

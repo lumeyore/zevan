@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::{
     Json,
-    extract::{Path, RawQuery, State},
+    extract::{Path, Query, RawQuery, State},
     response::IntoResponse,
 };
 use serde::Deserialize;
@@ -291,11 +291,23 @@ pub(super) async fn get_call_detail(
     Ok(Json(CallDetailRecordDto::from_detail(rec, client_kind)))
 }
 
-/// Clears all persisted call audit records.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ClearCallsQuery {
+    #[serde(default)]
+    reset_usage_stats: bool,
+}
+
+/// Clears persisted call audit records, preserving `tool_usage_daily` unless `resetUsageStats=true`.
 pub(super) async fn clear_calls(
     State(state): State<Arc<GatewayState>>,
+    Query(q): Query<ClearCallsQuery>,
 ) -> ZevanResult<impl IntoResponse> {
-    let deleted = super::run_store_read(&state.store, |s| s.clear_all_calls()).await?;
+    let reset_usage_stats = q.reset_usage_stats;
+    let deleted = super::run_store_read(&state.store, move |s| {
+        s.clear_all_calls_with_options(reset_usage_stats)
+    })
+    .await?;
     Ok(Json(ClearCallsResult { ok: true, deleted }))
 }
 

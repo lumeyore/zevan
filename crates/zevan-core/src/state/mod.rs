@@ -536,11 +536,11 @@ impl GatewayState {
         &self,
         params: AutoProjectSwitchParams<'_>,
     ) -> AutoSessionNotifyHandles {
-        let (agent, target) = (params.agent.to_string(), params.target_project.clone());
+        let (agent, client) = (params.agent, params.raw_client_name);
+        let pid = params.target_project.clone().unwrap_or_default();
         let outcome = self.sessions.set_auto_session_project(params);
         if let Some(id) = outcome.created_inline_id {
-            let pid = target.as_deref().unwrap_or("");
-            let _ = self.store.record_session_start(&id, pid, &agent, "", "");
+            let _ = ZevanStore::record_session_start(&self.store, &id, &pid, agent, client, "");
         }
         if let Some(ev) = outcome.connected_event {
             self.emit_event(ev);
@@ -772,6 +772,7 @@ mod tests {
         SessionView {
             tools: Vec::new(),
             searchable_tools: None,
+            proxy_upstreams: HashSet::new(),
             on_demand: false,
             mapping: IndexMap::new(),
             instructions: None,
@@ -883,6 +884,7 @@ mod tests {
         state.set_auto_session_project(AutoProjectSwitchParams {
             session_id: "inline:qoder",
             agent: "qoder",
+            raw_client_name: "qoder",
             token_name: Some("Qoder"),
             client_kind: Some("qoder"),
             target_project: Some("nova".into()),
@@ -920,6 +922,7 @@ mod tests {
         state.set_auto_session_project(AutoProjectSwitchParams {
             session_id: "inline:qoder",
             agent: "qoder",
+            raw_client_name: "qoder",
             token_name: Some("Qoder"),
             client_kind: Some("qoder"),
             target_project: Some("nova".into()),
@@ -1490,6 +1493,7 @@ mod tests {
         state.set_auto_session_project(AutoProjectSwitchParams {
             session_id: "inline:cursor",
             agent: "cursor",
+            raw_client_name: "cursor",
             token_name: Some("Cursor"),
             client_kind: Some("cursor"),
             target_project: Some("proj-auto".into()),
@@ -1791,6 +1795,7 @@ mod tests {
         state.set_auto_session_project(AutoProjectSwitchParams {
             session_id: "sess-1",
             agent: "claude-code",
+            raw_client_name: "claude-code",
             token_name: Some("default"),
             client_kind: Some("claude-code"),
             target_project: Some("alpha".into()),

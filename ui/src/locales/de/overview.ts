@@ -71,7 +71,7 @@ export const deOverview: OverviewMessages = {
   'overview.ripple.routingLog': '{prefix}Zevan-Route → {tool}',
   'overview.ripple.executingLog': '{prefix}{server} führt {tool} aus · {duration}',
 
-  'overview.page.recheckFailed': 'Offline-Dienste konnten nicht geprüft werden',
+  'overview.page.recheckFailed': 'Offline-Dienste konnten nicht erneut verbunden werden',
   'overview.page.probeSuccessTitle': '{name} verbunden',
   'overview.page.probeSuccessDesc': '{count} Tools zwischengespeichert',
   'overview.page.probeFailedTitle': 'Prüfung für {name} fehlgeschlagen',
@@ -92,20 +92,19 @@ export const deOverview: OverviewMessages = {
   'overview.page.step3Desc': 'Ein Endpunkt für automatisches Routing',
   'overview.page.tokenSummaryGlobalOnly': 'Global ca. {global} (geschätzt)',
   'overview.page.tokenSummaryWithProjects':
-    'Global ca. {global} · Projekt nach Bedarf {project} (geschätzt)',
+    'Global ca. {global} · Ausgewählte Projekte {project} (geschätzt)',
   'overview.page.headerSummary': '{services} Dienste aktiv · {tools}',
   'overview.page.contextPopoverTitle': 'Kontextbelegung',
   'overview.page.contextPopoverCloseAria': 'Kontextbelegung schließen',
-  'overview.page.globalResidentTooltipPrefix': 'Global dauerhaft ca.',
+  'overview.page.globalResidentTooltipPrefix': 'Global ca.',
   'overview.page.noTokenUsage': 'Keine Belegung',
-  'overview.page.projectOnDemandTooltipPrefix': 'Projekt nach Bedarf ca.',
+  'overview.page.projectOnDemandTooltipPrefix': 'Ausgewählte Projekte ca.',
   'overview.page.zeroTokensCollapse': 'Weitere {count} Einträge ausblenden (~0k)',
   'overview.page.zeroTokensExpand': 'Weitere {count} Einträge (~0k)',
-  'overview.page.clientsSessionsSummary': '{clients} Clients · {sessions} Sitzungen',
   'overview.page.singleOffline': '{name} offline',
   'overview.page.multiOffline': '{count} offline',
-  'overview.page.rechecking': 'Prüfe…',
-  'overview.page.recheckOfflineBtn': 'Offline prüfen ({count})',
+  'overview.page.rechecking': 'Verbinde erneut…',
+  'overview.page.recheckOfflineBtn': 'Erneut verbinden ({count})',
   'overview.page.addServiceBtn': 'Dienst hinzufügen',
   'overview.page.topologyBoundaryTitle': 'Routing-Topologie',
   'overview.page.managedServicesCardTitle': 'MCP-Dienste',
@@ -151,10 +150,8 @@ export const deOverview: OverviewMessages = {
 
   'overview.tokens.unboundExcluded': 'Nicht gebundene ausgeschlossen',
   'overview.tokens.tier0Global': 'Global',
-  'overview.tokens.tier1Project': 'Projekt nach Bedarf',
+  'overview.tokens.tier1Project': 'Ausgewählte Projekte',
 
   'overview.summary.unboundCountOne': '{count} nicht gebunden',
   'overview.summary.unboundCountOther': '{count} nicht gebunden',
-
-  'overview.servers.standby': 'Bereitschaft',
 };

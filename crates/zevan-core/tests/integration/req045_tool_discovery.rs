@@ -1,4 +1,4 @@
-//! Integration tests for REQ-045 universal on-demand tool discovery, `zevan__find_tools`,
+//! Integration tests for universal on-demand tool discovery, per-server proxy folding,
 //! `alwaysLoad` exemption, `?tools=` overrides, tolerant `zevan__call_tool`, and isolated project rules.
 
 use std::fs;
@@ -52,9 +52,11 @@ async fn req045_on_demand_folding_client_routing_query_overrides_and_always_load
         ),
     );
 
+    let mut cfg = AppConfig::generate_default();
+    cfg.on_demand_tool_discovery = true;
     let h = TestGatewayHarness::start_custom(
         temp_dir,
-        AppConfig::generate_default(),
+        cfg,
         global,
         vec![("alpha", project_manifest("Alpha", &alpha_root))],
         GatewayStartOptions {
@@ -68,14 +70,14 @@ async fn req045_on_demand_folding_client_routing_query_overrides_and_always_load
     h.assert_probe_ok("global", "glob-big").await;
     h.assert_probe_ok("global", "alpha-big").await;
 
-    // 1. All clients fold uniformly above threshold (12 > 10) into meta-tools + alwaysLoad exemption.
+    // 1. Non-exempt clients fold per-server above threshold (11 remaining > 8) into service proxy + alwaysLoad exemption.
     let expected_folded = vec![
         "zevan__use_project",
-        "zevan__find_tools",
         "zevan__call_tool",
+        "glob-big",
         "glob-big__pinned_tool",
     ];
-    for client in ["claude-code", "codex", "antigravity", "pi"] {
+    for client in ["windsurf", "vscode", "trae", "zed"] {
         let mut cli = connect_agent(&h.gateway_url(None), &h.entry_token, client)
             .await
             .unwrap();
@@ -83,34 +85,45 @@ async fn req045_on_demand_folding_client_routing_query_overrides_and_always_load
         let _ = cli.close().await;
     }
 
-    // 2. Client (`cursor`) folds >10 tools into meta-tools + alwaysLoad exemption.
-    let mut cursor_cli = connect_agent(&h.gateway_url(None), &h.entry_token, "cursor")
+    // 2. Non-exempt client (`windsurf`) sees service proxy `glob-big` listing all 11 remaining tools without truncation.
+    let mut windsurf_cli = connect_agent(&h.gateway_url(None), &h.entry_token, "windsurf")
         .await
         .unwrap();
-    let cursor_tools = cursor_cli.peer().list_all_tools().await.unwrap();
-    let cursor_names: Vec<&str> = cursor_tools.iter().map(|t| t.name.as_ref()).collect();
-    assert_eq!(cursor_names, expected_folded);
-    let find_desc = cursor_tools[1].description.as_deref().unwrap_or("");
-    assert!(find_desc.chars().count() <= 1200);
-    assert!(find_desc.contains("glob-big"));
+    let windsurf_tools = windsurf_cli.peer().list_all_tools().await.unwrap();
+    let windsurf_names: Vec<&str> = windsurf_tools.iter().map(|t| t.name.as_ref()).collect();
+    assert_eq!(windsurf_names, expected_folded);
+    let proxy_desc = windsurf_tools[2].description.as_deref().unwrap_or("");
+    assert!(proxy_desc.contains("Tools (11):"), "got: {proxy_desc}");
+    assert!(
+        proxy_desc.contains("- search_doc_01(query?):")
+            && proxy_desc.contains("- search_doc_11(query?):")
+    );
+    assert!(!proxy_desc.contains("more"));
 
-    // 3. `zevan__find_tools` empty query lists concise names without inputSchema; keyword query returns full schemas.
-    let empty_list = call_tool_text(cursor_cli.peer(), "zevan__find_tools", None).await;
-    assert!(empty_list.contains("glob-big__search_doc_01"));
-    assert!(!empty_list.contains("inputSchema:"));
-
-    let search_res = call_tool_text(
-        cursor_cli.peer(),
-        "zevan__find_tools",
-        Some(json!({ "query": "searching doc", "server": "glob-big" })),
+    // 3. Proxy `action: "schema"` with empty `tools` lists tool names & purposes; with `tools` returns full schemas.
+    let empty_list = call_tool_text(
+        windsurf_cli.peer(),
+        "glob-big",
+        Some(json!({ "action": "schema", "tools": [] })),
     )
     .await;
-    assert_eq!(search_res.matches("inputSchema:").count(), 3);
-    assert!(search_res.contains("Additional matches ("));
+    assert!(empty_list.contains("- search_doc_01(query?):") && !empty_list.contains("inputSchema"));
+
+    let schema_res = call_tool_text(
+        windsurf_cli.peer(),
+        "glob-big",
+        Some(json!({ "action": "schema", "tools": ["search_doc_01", "search_doc_02"] })),
+    )
+    .await;
+    let schema_json: Value = serde_json::from_str(&schema_res).unwrap();
+    assert_eq!(schema_json["server"], "glob-big");
+    assert_eq!(schema_json["tools"].as_array().unwrap().len(), 2);
+    assert_eq!(schema_json["tools"][0]["name"], "glob-big__search_doc_01");
+    assert!(schema_json["tools"][0]["inputSchema"].is_object());
 
     // 4. Tolerant `zevan__call_tool`: stringified JSON object arguments + client prefix + case-insensitivity.
     let tolerant_out = call_tool_text(
-        cursor_cli.peer(),
+        windsurf_cli.peer(),
         "zevan__call_tool",
         Some(json!({
             "tool": "mcp__zevan__GLOB-BIG__SEARCH_DOC_01",
@@ -122,7 +135,7 @@ async fn req045_on_demand_folding_client_routing_query_overrides_and_always_load
 
     // 5. Missing tool call returns closest visible tool candidates (<= 5).
     let miss_res = call_tool_result(
-        cursor_cli.peer(),
+        windsurf_cli.peer(),
         "zevan__call_tool",
         Some(json!({ "tool": "glob-big__serch_doc_01" })),
     )
@@ -131,10 +144,10 @@ async fn req045_on_demand_folding_client_routing_query_overrides_and_always_load
     let miss_txt = miss_res.content[0].as_text().unwrap().text.as_str();
     assert!(miss_txt.contains("Closest tools:"), "got: {miss_txt}");
     assert!(miss_txt.contains("glob-big__search_doc_01"));
-    let _ = cursor_cli.close().await;
+    let _ = windsurf_cli.close().await;
 
-    // 6. Query overrides: `?tools=all` forces full tools for any client; `?tools=on-demand` keeps folding explicit.
-    for client in ["cursor", "codex"] {
+    // 6. Query overrides: `?tools=all` forces full tools for any client; `?tools=on-demand` forces folding even for native-search clients.
+    for client in ["windsurf", "codex"] {
         let mut all_cli = connect_agent(
             &format!("{}/gateway?tools=all", h.base_url),
             &h.entry_token,
@@ -144,6 +157,7 @@ async fn req045_on_demand_folding_client_routing_query_overrides_and_always_load
         .unwrap();
         let all_names = list_tool_names(all_cli.peer()).await;
         assert_eq!(all_names.len(), 14);
+        assert!(!all_names.contains(&"glob-big".to_string()));
         assert!(!all_names.contains(&"zevan__find_tools".to_string()));
         let _ = all_cli.close().await;
     }
@@ -156,8 +170,7 @@ async fn req045_on_demand_folding_client_routing_query_overrides_and_always_load
     .await
     .unwrap();
     let codex_od_names = list_tool_names(codex_od.peer()).await;
-    assert!(codex_od_names.contains(&"zevan__find_tools".to_string()));
-    assert_eq!(codex_od_names.len(), 4);
+    assert_eq!(codex_od_names, expected_folded);
     let _ = codex_od.close().await;
 
     h.shutdown().await;
@@ -185,9 +198,11 @@ async fn req045_isolated_project_on_demand_forbids_use_project_and_settings_pers
         ),
     );
 
+    let mut cfg = AppConfig::generate_default();
+    cfg.on_demand_tool_discovery = true;
     let h = TestGatewayHarness::start_custom(
         temp_dir,
-        AppConfig::generate_default(),
+        cfg,
         global,
         vec![("alpha", project_manifest("Alpha", &alpha_root))],
         GatewayStartOptions {
@@ -201,41 +216,50 @@ async fn req045_isolated_project_on_demand_forbids_use_project_and_settings_pers
     h.assert_probe_ok("global", "glob-big").await;
     h.assert_probe_ok("global", "alpha-big").await;
 
-    // Isolated `/gateway?project=alpha` exposes ONLY `zevan__find_tools` + `zevan__call_tool` (NO `zevan__use_project`).
-    let mut iso_cli = connect_agent(&h.gateway_url(Some("alpha")), &h.entry_token, "cursor")
+    // Isolated `/gateway?project=alpha` exposes ONLY project proxy `alpha-big` (NO meta-tools, NO global services).
+    let mut iso_cli = connect_agent(&h.gateway_url(Some("alpha")), &h.entry_token, "windsurf")
         .await
         .unwrap();
     let iso_names = list_tool_names(iso_cli.peer()).await;
-    assert_eq!(iso_names, vec!["zevan__find_tools", "zevan__call_tool"]);
+    assert_eq!(iso_names, vec!["alpha-big"]);
 
-    // `zevan__find_tools` inside isolated project strictly excludes global `All` tools.
-    let listed = call_tool_text(iso_cli.peer(), "zevan__find_tools", None).await;
-    assert!(listed.contains("alpha-big__alpha_op_01"));
+    // Proxy `schema` inside isolated project returns only project tools and excludes global `All` tools.
+    let listed = call_tool_text(
+        iso_cli.peer(),
+        "alpha-big",
+        Some(json!({ "action": "schema", "tools": [] })),
+    )
+    .await;
+    assert!(listed.contains("- alpha_op_01(query?):"));
     assert!(!listed.contains("glob-big"));
 
-    // Calling project tool via `zevan__call_tool` with stringified arguments succeeds.
+    // Calling project tool via proxy `action: "call"` with stringified arguments succeeds.
     let ok_call = call_tool_text(
         iso_cli.peer(),
-        "zevan__call_tool",
-        Some(json!({ "tool": "alpha-big__alpha_op_01", "arguments": "{}" })),
+        "alpha-big",
+        Some(json!({ "action": "call", "tool": "alpha_op_01", "arguments": "{}" })),
     )
     .await;
     assert_eq!(ok_call, "called:alpha_op_01");
 
-    // Passing `project` parameter in isolated session is rejected.
-    let bad_switch = call_tool_result(
-        iso_cli.peer(),
+    // Built-in meta-tools are not available on isolated `/gateway?project=<id>`.
+    for forbidden in [
+        "zevan__use_project",
         "zevan__call_tool",
-        Some(json!({ "tool": "alpha-big__alpha_op_01", "project": "beta" })),
-    )
-    .await;
-    assert_eq!(bad_switch.is_error, Some(true));
+        "zevan__find_tools",
+    ] {
+        let err = iso_cli
+            .peer()
+            .call_tool(rmcp::model::CallToolRequestParams::new(forbidden))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("not found"), "got: {err}");
+    }
     let _ = iso_cli.close().await;
 
-    // Settings API reads, updates, and preserves omitted REQ-045 config fields.
     let cur = h.admin_get("/settings").await;
     assert_eq!(cur["config"]["onDemandToolDiscovery"], true);
-    assert_eq!(cur["config"]["onDemandToolThreshold"], 10);
+    assert_eq!(cur["config"]["onDemandToolThreshold"], 8);
 
     let mut updated_cfg = cur["config"].clone();
     updated_cfg["onDemandToolDiscovery"] = json!(false);
@@ -252,14 +276,9 @@ async fn req045_isolated_project_on_demand_forbids_use_project_and_settings_pers
     // Partial update omitting the new fields preserves the previously saved values.
     let cur2 = h.admin_get("/settings").await;
     let mut partial = cur2["config"].clone();
-    partial
-        .as_object_mut()
-        .unwrap()
-        .remove("onDemandToolDiscovery");
-    partial
-        .as_object_mut()
-        .unwrap()
-        .remove("onDemandToolThreshold");
+    let p_obj = partial.as_object_mut().unwrap();
+    p_obj.remove("onDemandToolDiscovery");
+    p_obj.remove("onDemandToolThreshold");
     let (st_put2, _) = h
         .admin_json(
             reqwest::Method::PUT,
@@ -392,14 +411,10 @@ async fn req045_stateless_tools_on_demand_preserves_project_and_compact_use_proj
         .collect();
     assert_eq!(
         names_1,
-        vec![
-            "zevan__use_project",
-            "zevan__find_tools",
-            "zevan__call_tool"
-        ]
+        vec!["zevan__use_project", "zevan__call_tool", "glob-big"]
     );
 
-    // 2. Stateless `zevan__use_project` returns compact tool list (no `inputSchema:` dump) in on-demand mode.
+    // 2. Stateless `zevan__use_project` returns Section 3.2 directory without full inputSchema dump.
     let use_resp = post_stateless_mcp(
         &h,
         path,
@@ -411,47 +426,40 @@ async fn req045_stateless_tools_on_demand_preserves_project_and_compact_use_proj
     .await;
     let use_text = use_resp["result"]["content"][0]["text"].as_str().unwrap();
     assert!(
-        use_text.contains("alpha-big__alpha_op_05"),
+        use_text.contains("### alpha-big") && use_text.contains("- alpha_op_05(query?):"),
         "got: {use_text}"
     );
-    assert!(use_text.contains("zevan__find_tools"), "got: {use_text}");
     assert!(use_text.contains("zevan__call_tool"), "got: {use_text}");
     assert!(
-        !use_text.contains("inputSchema:"),
-        "on-demand use_project output must omit full inputSchema JSON: {use_text}"
+        !use_text.contains("inputSchema"),
+        "use_project output must omit full inputSchema JSON: {use_text}"
     );
 
-    // 3. Consecutive stateless `tools/list` still preserves on-demand folding (not clobbered by mcp_auth_guard).
     let list_2 = post_stateless_mcp(&h, path, &codex_token, 3, "tools/list", json!({})).await;
-    let names_2: Vec<&str> = list_2["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t["name"].as_str())
-        .collect();
+    let tools_1 = list_1["result"]["tools"].as_array().unwrap();
+    let tools_2 = list_2["result"]["tools"].as_array().unwrap();
+    let names_2: Vec<&str> = tools_2.iter().filter_map(|t| t["name"].as_str()).collect();
     assert_eq!(
         names_2,
         vec![
             "zevan__use_project",
-            "zevan__find_tools",
-            "zevan__call_tool"
+            "zevan__call_tool",
+            "glob-big",
+            "alpha-big"
         ]
     );
+    assert_eq!(
+        serde_json::to_vec(&tools_1[..3]).unwrap(),
+        serde_json::to_vec(&tools_2[..3]).unwrap()
+    );
 
-    // 4. Consecutive stateless `zevan__find_tools` & `zevan__call_tool` preserve active project `alpha`.
-    let find_resp = post_stateless_mcp(
-        &h,
-        path,
-        &codex_token,
-        4,
-        "tools/call",
-        json!({ "name": "zevan__find_tools", "arguments": { "query": "alpha_op_05" } }),
-    )
-    .await;
-    let find_text = find_resp["result"]["content"][0]["text"].as_str().unwrap();
+    let schema_resp = post_stateless_mcp(&h, path, &codex_token, 4, "tools/call", json!({ "name": "zevan__call_tool", "arguments": { "action": "schema", "tool": "alpha_op_05" } })).await;
+    let schema_text = schema_resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
     assert!(
-        find_text.contains("alpha-big__alpha_op_05"),
-        "expected active project alpha in stateless find_tools, got: {find_text}"
+        schema_text.contains("alpha-big__alpha_op_05"),
+        "got: {schema_text}"
     );
 
     let call_resp = post_stateless_mcp(

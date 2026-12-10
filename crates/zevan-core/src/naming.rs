@@ -2,20 +2,21 @@
 
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
 };
 
 use chrono::Utc;
 use indexmap::IndexMap;
 use rmcp::model::Tool;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
     config::{
         AgentVisibilityRules, ConfigSnapshot, ToolFilterRules, ToolsModeOverride, UpstreamDef,
-        catalog_scope_key, normalize_visibility_agent_id, sha256_hex,
+        catalog_scope_key, is_on_demand_discovery_enabled, normalize_visibility_agent_id,
+        sha256_hex,
     },
     naming_prompt::{
         EMPTY_PROJECTS_INDEX_HINT, NO_ELIGIBLE_PROJECTS_INDEX_HINT, build_auto_routing_rules_text,
@@ -25,15 +26,17 @@ use crate::{
     store::{CachedCatalog, ZevanStore, canonicalize_tool_in_place},
     tool_overrides::{OverrideSource, resolve_tool_override_names_in_snapshot},
     tool_search::{
-        build_auto_call_tool_meta, build_auto_use_project_tool, format_on_demand_project_directory,
-        maybe_fold_session_view,
+        ServiceExposedToolInput, build_auto_call_tool_meta, build_auto_use_project_tool,
+        build_effective_pinned_set, effective_scope_pinned_tools, estimate_service_exposed_tokens,
+        format_pinned_tool_id, is_always_load_tool, maybe_fold_session_view,
+        resolve_service_summary,
     },
 };
 
 /// Auto-routing meta-tool for activating or deactivating a project by ID.
 pub(crate) const AUTO_USE_PROJECT_TOOL: &str = "zevan__use_project";
 
-/// On-demand tool discovery meta-tool for searching visible tools and loading schemas.
+/// Reserved legacy meta-tool name kept to prevent custom override collisions.
 pub(crate) const AUTO_FIND_TOOLS: &str = "zevan__find_tools";
 
 /// Auto-routing meta-tool for proxying calls across projects or unrefreshed tool lists.
@@ -88,9 +91,11 @@ pub struct SessionView {
     pub mapping: IndexMap<String, ToolTarget>,
     pub instructions: Option<String>,
     pub(crate) auto_project_index: Option<FrozenProjectIndex>,
-    /// Full unfolded tool definitions retained when on-demand discovery folds `tools`.
+    /// Full unfolded tool definitions retained when per-server folding is active.
     pub(crate) searchable_tools: Option<Vec<Tool>>,
-    /// Whether this session view is currently operating in folded on-demand discovery mode.
+    /// Set of upstream server names currently exposed as folded proxy tools.
+    pub(crate) proxy_upstreams: HashSet<String>,
+    /// Whether this session view is currently operating in per-server folding mode.
     pub(crate) on_demand: bool,
 }
 
@@ -99,52 +104,27 @@ impl SessionView {
     pub(crate) fn full_tools(&self) -> &[Tool] {
         self.searchable_tools.as_deref().unwrap_or(&self.tools)
     }
-}
 
-/// MCP tool annotation hints exposed to the admin API.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg_attr(
-    test,
-    derive(ts_rs::TS),
-    ts(rename = "ToolAnnotations", optional_fields)
-)]
-pub(crate) struct ToolAnnotationsView {
-    /// Read-only without side effects hint.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub read_only_hint: Option<bool>,
-    /// Destructive mutation hint.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub destructive_hint: Option<bool>,
-    /// Idempotent invocation hint.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub idempotent_hint: Option<bool>,
-    /// Open-world external interaction hint.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub open_world_hint: Option<bool>,
-}
-
-impl ToolAnnotationsView {
-    /// Extracts a non-empty annotation view from a raw MCP tool definition.
-    pub(crate) fn from_tool(tool: &Tool) -> Option<Self> {
-        let ann = tool.annotations.as_ref()?;
-        let view = Self {
-            read_only_hint: ann.read_only_hint,
-            destructive_hint: ann.destructive_hint,
-            idempotent_hint: ann.idempotent_hint,
-            open_world_hint: ann.open_world_hint,
-        };
-        if view.read_only_hint.is_none()
-            && view.destructive_hint.is_none()
-            && view.idempotent_hint.is_none()
-            && view.open_world_hint.is_none()
-        {
-            None
-        } else {
-            Some(view)
+    /// Looks up an unfolded tool definition by exposed name in O(1) via `mapping` index.
+    pub(crate) fn find_full_tool(&self, exposed_name: &str) -> Option<&Tool> {
+        let tools = self.full_tools();
+        if let Some(idx) = self.mapping.get_index_of(exposed_name) {
+            let offset = if self.searchable_tools.is_some() {
+                0
+            } else {
+                tools.len().saturating_sub(self.mapping.len())
+            };
+            if let Some(tool) = tools.get(offset + idx)
+                && tool.name.as_ref() == exposed_name
+            {
+                return Some(tool);
+            }
         }
+        tools.iter().find(|t| t.name.as_ref() == exposed_name)
     }
 }
+
+pub(crate) use crate::naming_prompt::ToolAnnotationsView;
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -167,6 +147,15 @@ pub(crate) struct PreviewToolItem {
     pub input_schema: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub annotations: Option<ToolAnnotationsView>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub pinned: bool,
+    #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub global_pinned: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub always_load: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -177,8 +166,17 @@ pub(crate) struct ViewPreview {
     pub agent: String,
     pub total_tools: usize,
     pub estimated_tokens: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub service_tokens: Option<IndexMap<String, usize>>,
     pub instructions: Option<String>,
     pub tools: Vec<PreviewToolItem>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
+    pub pinned_tools: Vec<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub folding_active: bool,
 }
 
 /// Formats the stable project-level disabled tool key `<upstream>::<original_name>`.
@@ -204,33 +202,21 @@ pub(crate) fn is_project_tool_disabled(
 
 /// Single resolved visible tool entry.
 struct CollectedTool {
-    // Exposed tool name
     exposed_name: String,
-    // Effective description text
     effective_description: Option<String>,
-    // Effective override source tier
     override_source: OverrideSource,
-    // Estimated tokens for effective tool definition
     estimated_tokens: usize,
-    // Estimated tokens for original upstream definition
     original_estimated_tokens: usize,
-    // Owning upstream name
     upstream: String,
-    // Original upstream tool name
     original_name: String,
-    // Effective tool suffix
     effective_suffix: String,
-    // Explicit override alias suffix
     alias_suffix: Option<String>,
-    // Defining scope
     defined_in: String,
-    // Raw upstream tool definition
     raw_tool: Tool,
-    // Project-level disabled flag
     disabled: bool,
 }
 
-/// Collects visible tools and aggregated instructions for a set of upstreams.
+/// Collects visible tools, instructions, and per-service summaries for a set of upstreams.
 #[allow(clippy::too_many_arguments)]
 fn collect_visible_tools_from_upstreams(
     snapshot: &ConfigSnapshot,
@@ -241,7 +227,7 @@ fn collect_visible_tools_from_upstreams(
     include_disabled: bool,
     compute_tokens: bool,
     reserved_names: &[&str],
-) -> (Vec<CollectedTool>, Option<String>) {
+) -> (Vec<CollectedTool>, Option<String>, BTreeMap<String, String>) {
     collect_visible_tools_from_upstreams_with(
         snapshot,
         resolved_upstreams,
@@ -254,7 +240,7 @@ fn collect_visible_tools_from_upstreams(
     )
 }
 
-/// Collects visible tools and aggregated instructions using a custom catalog loader.
+/// Collects visible tools, instructions, and service summaries using a custom catalog loader.
 #[allow(clippy::too_many_arguments)]
 fn collect_visible_tools_from_upstreams_with<F>(
     snapshot: &ConfigSnapshot,
@@ -265,7 +251,7 @@ fn collect_visible_tools_from_upstreams_with<F>(
     compute_tokens: bool,
     reserved_names: &[&str],
     mut load_catalog: F,
-) -> (Vec<CollectedTool>, Option<String>)
+) -> (Vec<CollectedTool>, Option<String>, BTreeMap<String, String>)
 where
     F: FnMut(&str, &str, &str) -> Option<Arc<CachedCatalog>>,
 {
@@ -281,8 +267,10 @@ where
     let mut seen_exposed: std::collections::HashSet<String> = reserved_names
         .iter()
         .map(|name| (*name).to_string())
+        .chain(resolved_upstreams.keys().cloned())
         .collect();
     let mut instruction_blocks = Vec::new();
+    let mut service_summaries = BTreeMap::new();
 
     for (upstream_name, (defined_in, def)) in resolved_upstreams {
         if !def.enabled {
@@ -304,6 +292,10 @@ where
         let Some(cached) = load_catalog(&upstream_name, catalog_scope, &fp) else {
             continue;
         };
+        service_summaries.insert(
+            upstream_name.clone(),
+            resolve_service_summary(snapshot, &upstream_name, Some(&cached.entry)),
+        );
 
         // Aggregate upstream instructions
         if let Some(ref instr) = cached.entry.instructions {
@@ -373,7 +365,7 @@ where
     }
 
     let instructions = (!instruction_blocks.is_empty()).then(|| instruction_blocks.join("\n\n"));
-    (entries, instructions)
+    (entries, instructions, service_summaries)
 }
 
 /// Counts visible enabled tools for a scope and client without cloning tools or computing tokens.
@@ -450,7 +442,7 @@ pub(crate) fn count_visible_tools(
     enabled_count
 }
 
-/// Collects visible tools and instructions for a scope.
+/// Collects visible tools, instructions, and service summaries for a scope.
 fn collect_visible_tools(
     snapshot: &ConfigSnapshot,
     store: &ZevanStore,
@@ -458,7 +450,7 @@ fn collect_visible_tools(
     agent: Option<&str>,
     include_disabled: bool,
     compute_tokens: bool,
-) -> (Vec<CollectedTool>, Option<String>) {
+) -> (Vec<CollectedTool>, Option<String>, BTreeMap<String, String>) {
     let resolved_upstreams = resolve_effective_upstreams(snapshot, project_id);
     collect_visible_tools_from_upstreams(
         snapshot,
@@ -773,96 +765,14 @@ fn assemble_tools_and_mapping(
     (tools, mapping)
 }
 
-/// Formats the project tool summary returned by `zevan__use_project`.
-pub(crate) fn format_auto_project_tools_summary(
-    snapshot: &ConfigSnapshot,
-    view: &SessionView,
-    active_project: Option<&str>,
-) -> String {
-    let guidance = if view.on_demand {
-        "Use `zevan__find_tools` with a query or tool name to load full inputSchema on demand, then invoke tools via `zevan__call_tool`."
-    } else {
-        "If the client has refreshed its tool list, call these tools directly; otherwise invoke them via `zevan__call_tool`."
-    };
-    let Some(pid) = active_project else {
-        let global_count = view
-            .mapping
-            .values()
-            .filter(|target| target.defined_in == "global")
-            .count();
-        return format!(
-            "Switched back to global-only mode (no active project; {global_count} global tools available).\n{guidance}"
-        );
-    };
-
-    let (display_name, norm_root) = snapshot
-        .projects
-        .get(pid)
-        .map(|pdoc| {
-            (
-                sanitize_for_prompt(pdoc.data.display_name(pid), MAX_PROJECT_DISPLAY_NAME_CHARS),
-                sanitize_for_prompt(
-                    &pdoc.data.root.trim().replace('\\', "/"),
-                    MAX_PROJECT_ROOT_CHARS,
-                ),
-            )
-        })
-        .unwrap_or_else(|| (sanitize_for_prompt(pid, 64), String::new()));
-
-    if view.on_demand {
-        return format_on_demand_project_directory(pid, &display_name, &norm_root, view);
-    }
-
-    let mut project_tool_lines: Vec<String> = Vec::new();
-    for tool in view.full_tools() {
-        let exposed = tool.name.as_ref();
-        let Some(target) = view.mapping.get(exposed) else {
-            continue;
-        };
-        if target.defined_in != pid {
-            continue;
-        }
-        let safe_exposed = sanitize_for_prompt(exposed, 128);
-        let desc = tool
-            .description
-            .as_deref()
-            .map(|text| sanitize_for_prompt(text, 160))
-            .unwrap_or_default();
-        let schema_json =
-            serde_json::to_string(&tool.input_schema).unwrap_or_else(|_| "{}".to_string());
-        if desc.is_empty() {
-            project_tool_lines.push(format!("- {safe_exposed} | inputSchema: {schema_json}"));
-        } else {
-            project_tool_lines.push(format!(
-                "- {safe_exposed}: {desc} | inputSchema: {schema_json}"
-            ));
-        }
-    }
-
-    let mut out = format!("Activated project: {pid} (name: {display_name}, root: {norm_root})");
-    if project_tool_lines.is_empty() {
-        out.push_str(
-            "\nNo tools are currently available for this project (verify that its services are enabled and probed).",
-        );
-    } else {
-        out.push_str(&format!(
-            "\nProject tools ({} total):\n{}",
-            project_tool_lines.len(),
-            project_tool_lines.join("\n")
-        ));
-    }
-    out.push_str(&format!("\n\n{guidance}"));
-    out
-}
-
-/// Builds a global or isolated project session tool view without injecting meta-tools.
-pub(crate) fn build_session_view(
+/// Builds an unfolded global or isolated project session view plus service summaries.
+fn build_session_view_with_summaries(
     snapshot: &ConfigSnapshot,
     store: &ZevanStore,
     project_id: Option<&str>,
     agent: &str,
-) -> SessionView {
-    let (entries, instructions) = collect_visible_tools_from_upstreams(
+) -> (SessionView, BTreeMap<String, String>) {
+    let (entries, instructions, summaries) = collect_visible_tools_from_upstreams(
         snapshot,
         store,
         resolve_effective_upstreams(snapshot, project_id),
@@ -870,18 +780,22 @@ pub(crate) fn build_session_view(
         Some(agent),
         false,
         false,
-        &[AUTO_FIND_TOOLS, AUTO_CALL_TOOL],
+        &[AUTO_USE_PROJECT_TOOL, AUTO_FIND_TOOLS, AUTO_CALL_TOOL],
     );
     let (tools, mapping) = assemble_tools_and_mapping(entries, Vec::new());
 
-    SessionView {
-        tools,
-        mapping,
-        instructions,
-        auto_project_index: None,
-        searchable_tools: None,
-        on_demand: false,
-    }
+    (
+        SessionView {
+            tools,
+            mapping,
+            instructions,
+            auto_project_index: None,
+            searchable_tools: None,
+            proxy_upstreams: HashSet::new(),
+            on_demand: false,
+        },
+        summaries,
+    )
 }
 
 /// Builds an auto-routing session view using custom catalog and call-frequency loaders.
@@ -892,13 +806,13 @@ fn build_auto_session_view_with<F, R>(
     prev_frozen: Option<&FrozenProjectIndex>,
     mut load_catalog: F,
     load_recent_counts: R,
-) -> SessionView
+) -> (SessionView, BTreeMap<String, String>)
 where
     F: FnMut(&str, &str, &str) -> Option<Arc<CachedCatalog>>,
     R: FnOnce() -> Option<Arc<RecentCallCountsMap>>,
 {
     let resolved_upstreams = resolve_auto_mode_upstreams(snapshot, active_project);
-    let (entries, upstream_instructions) = collect_visible_tools_from_upstreams_with(
+    let (entries, upstream_instructions, summaries) = collect_visible_tools_from_upstreams_with(
         snapshot,
         resolved_upstreams,
         active_project,
@@ -931,14 +845,18 @@ where
         _ => Some(auto_header),
     };
 
-    SessionView {
-        tools,
-        mapping,
-        instructions,
-        auto_project_index: Some(frozen_index),
-        searchable_tools: None,
-        on_demand: false,
-    }
+    (
+        SessionView {
+            tools,
+            mapping,
+            instructions,
+            auto_project_index: Some(frozen_index),
+            searchable_tools: None,
+            proxy_upstreams: HashSet::new(),
+            on_demand: false,
+        },
+        summaries,
+    )
 }
 
 fn build_auto_session_view_preserving(
@@ -947,7 +865,7 @@ fn build_auto_session_view_preserving(
     active_project: Option<&str>,
     agent: &str,
     prev_frozen: Option<&FrozenProjectIndex>,
-) -> SessionView {
+) -> (SessionView, BTreeMap<String, String>) {
     build_auto_session_view_with(
         snapshot,
         active_project,
@@ -964,17 +882,6 @@ fn build_auto_session_view_preserving(
     )
 }
 
-/// Builds the default `/gateway` auto-routing session tool view.
-/// Exposes `zevan__use_project` and `zevan__call_tool`, with project upstreams overriding same-name global ones.
-pub(crate) fn build_auto_session_view(
-    snapshot: &ConfigSnapshot,
-    store: &ZevanStore,
-    active_project: Option<&str>,
-    agent: &str,
-) -> SessionView {
-    build_auto_session_view_preserving(snapshot, store, active_project, agent, None)
-}
-
 /// Builds a session tool view for the given session context, tools mode override, and optional frozen index.
 pub(crate) fn build_session_view_with_options(
     snapshot: &ConfigSnapshot,
@@ -985,12 +892,12 @@ pub(crate) fn build_session_view_with_options(
     tools_override: ToolsModeOverride,
     prev_frozen: Option<&FrozenProjectIndex>,
 ) -> SessionView {
-    let base = if auto_mode {
+    let (base, summaries) = if auto_mode {
         build_auto_session_view_preserving(snapshot, store, project_id, agent, prev_frozen)
     } else {
-        build_session_view(snapshot, store, project_id, agent)
+        build_session_view_with_summaries(snapshot, store, project_id, agent)
     };
-    maybe_fold_session_view(base, snapshot, auto_mode, tools_override)
+    maybe_fold_session_view(base, snapshot, tools_override, Some(agent), &summaries)
 }
 
 /// Builds a session tool view for the given session context.
@@ -1059,122 +966,162 @@ impl<'a> SessionViewBuilderCache<'a> {
         tools_override: ToolsModeOverride,
         prev_frozen: Option<&FrozenProjectIndex>,
     ) -> SessionView {
-        if !auto_mode {
-            let resolved_upstreams = resolve_effective_upstreams(self.snapshot, project_id);
-            let snapshot = self.snapshot;
-            let (entries, instructions) = collect_visible_tools_from_upstreams_with(
+        let snapshot = self.snapshot;
+        let (base, summaries) = if !auto_mode {
+            let resolved_upstreams = resolve_effective_upstreams(snapshot, project_id);
+            let (entries, instructions, summaries) = collect_visible_tools_from_upstreams_with(
                 snapshot,
                 resolved_upstreams,
                 project_id,
                 Some(agent),
                 false,
                 false,
-                &[AUTO_FIND_TOOLS, AUTO_CALL_TOOL],
+                &[AUTO_USE_PROJECT_TOOL, AUTO_FIND_TOOLS, AUTO_CALL_TOOL],
                 |uname, scope, fp| self.load_catalog(uname, scope, fp),
             );
             let (tools, mapping) = assemble_tools_and_mapping(entries, Vec::new());
-            let base = SessionView {
-                tools,
-                mapping,
-                instructions,
-                auto_project_index: None,
-                searchable_tools: None,
-                on_demand: false,
-            };
-            return maybe_fold_session_view(base, snapshot, false, tools_override);
-        }
-
-        let snapshot = self.snapshot;
-        let store = self.store;
-        let catalogs = &mut self.catalogs;
-        let recent_counts = &mut self.recent_counts;
-        let base = build_auto_session_view_with(
-            snapshot,
-            project_id,
-            agent,
-            prev_frozen,
-            |uname, scope, fp| {
-                let key = (uname.to_string(), scope.to_string(), fp.to_string());
-                catalogs
-                    .entry(key)
-                    .or_insert_with(|| store.get_catalog_cached(uname, scope, fp).ok().flatten())
-                    .clone()
-            },
-            || {
-                if recent_counts.is_none() {
-                    let since_ts = Utc::now().timestamp() - RECENT_CALL_WINDOW_SECS;
-                    *recent_counts = Some(
-                        store
-                            .recent_project_tool_call_counts(since_ts)
-                            .ok()
-                            .map(Arc::new),
-                    );
-                }
-                recent_counts.as_ref().and_then(Option::as_ref).cloned()
-            },
-        );
-        maybe_fold_session_view(base, snapshot, true, tools_override)
+            (
+                SessionView {
+                    tools,
+                    mapping,
+                    instructions,
+                    auto_project_index: None,
+                    searchable_tools: None,
+                    proxy_upstreams: HashSet::new(),
+                    on_demand: false,
+                },
+                summaries,
+            )
+        } else {
+            let store = self.store;
+            let catalogs = &mut self.catalogs;
+            let recent_counts = &mut self.recent_counts;
+            build_auto_session_view_with(
+                snapshot,
+                project_id,
+                agent,
+                prev_frozen,
+                |uname, scope, fp| {
+                    let key = (uname.to_string(), scope.to_string(), fp.to_string());
+                    catalogs
+                        .entry(key)
+                        .or_insert_with(|| {
+                            store.get_catalog_cached(uname, scope, fp).ok().flatten()
+                        })
+                        .clone()
+                },
+                || {
+                    if recent_counts.is_none() {
+                        let since_ts = Utc::now().timestamp() - RECENT_CALL_WINDOW_SECS;
+                        *recent_counts = Some(
+                            store
+                                .recent_project_tool_call_counts(since_ts)
+                                .ok()
+                                .map(Arc::new),
+                        );
+                    }
+                    recent_counts.as_ref().and_then(Option::as_ref).cloned()
+                },
+            )
+        };
+        maybe_fold_session_view(base, snapshot, tools_override, Some(agent), &summaries)
     }
 }
 
-/// Builds a tool preview view for the admin API.
+/// Builds a tool preview view for the admin API, computing token totals consistent with actual `tools/list` exposure.
 pub(crate) fn build_view_preview(
     snapshot: &ConfigSnapshot,
     store: &ZevanStore,
     project_id: Option<&str>,
     agent: &str,
 ) -> ViewPreview {
-    let trimmed = agent.trim();
-    let (filter_agent, effective_agent) =
-        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("all") {
-            (None, "all".to_string())
-        } else {
-            let resolved = snapshot.config.data.resolve_client_visibility_id(
-                None,
-                None,
-                Some(trimmed),
-                Some(trimmed),
-            );
-            (Some(resolved.clone()), resolved)
-        };
-    let (entries, instructions) = collect_visible_tools(
-        snapshot,
-        store,
-        project_id,
-        filter_agent.as_deref(),
-        true,
-        true,
-    );
+    let filter_agent = snapshot.config.data.resolve_preview_client_id(Some(agent));
+    let agent_ref = filter_agent.as_deref();
+    let effective_agent = filter_agent.clone().unwrap_or_else(|| "all".to_string());
+    let (entries, instructions, summaries) =
+        collect_visible_tools(snapshot, store, project_id, agent_ref, true, true);
+
+    let global_pinned_set = build_effective_pinned_set(snapshot, "global");
+    let scope_pinned_set = project_id.map(|pid| build_effective_pinned_set(snapshot, pid));
+    let active_pinned_set = scope_pinned_set.as_ref().unwrap_or(&global_pinned_set);
+
+    let mut by_upstream: IndexMap<String, Vec<usize>> = IndexMap::new();
+    for (idx, item) in entries.iter().enumerate() {
+        if !item.disabled {
+            by_upstream
+                .entry(item.upstream.clone())
+                .or_default()
+                .push(idx);
+        }
+    }
+    let mut service_tokens: IndexMap<String, usize> = IndexMap::with_capacity(by_upstream.len());
+    let mut estimated_tokens = 0usize;
+    let mut enabled_total = 0usize;
+    for (uname, indices) in &by_upstream {
+        enabled_total += indices.len();
+        let inputs: Vec<ServiceExposedToolInput<'_>> = indices
+            .iter()
+            .map(|&idx| {
+                let item = &entries[idx];
+                let pin_id = format_pinned_tool_id(&item.upstream, &item.original_name);
+                ServiceExposedToolInput {
+                    exposed_name: item.exposed_name.as_str(),
+                    short_name: item.effective_suffix.as_str(),
+                    original_name: item.original_name.as_str(),
+                    effective_description: item.effective_description.as_deref(),
+                    raw_tool: &item.raw_tool,
+                    native_tokens: item.estimated_tokens,
+                    pinned: active_pinned_set.contains(pin_id.as_str()),
+                }
+            })
+            .collect();
+        let summary = summaries.get(uname).map(String::as_str).unwrap_or("");
+        let srv_tok = estimate_service_exposed_tokens(snapshot, uname, summary, &inputs, agent_ref);
+        service_tokens.insert(uname.clone(), srv_tok);
+        estimated_tokens += srv_tok;
+    }
+
     let items: Vec<_> = entries
         .into_iter()
-        .map(|item| PreviewToolItem {
-            tool_key: format_project_tool_key(&item.upstream, &item.original_name),
-            effective_name: item.exposed_name.clone(),
-            exposed_name: item.exposed_name,
-            upstream: item.upstream,
-            original_name: item.original_name,
-            defined_in: item.defined_in,
-            description: item.raw_tool.description.as_ref().map(ToString::to_string),
-            effective_description: item.effective_description,
-            override_source: item.override_source,
-            estimated_tokens: item.estimated_tokens,
-            original_estimated_tokens: item.original_estimated_tokens,
-            enabled: !item.disabled,
-            input_schema: Some(Value::Object((*item.raw_tool.input_schema).clone())),
-            annotations: ToolAnnotationsView::from_tool(&item.raw_tool),
+        .map(|item| {
+            let pin_id = format_pinned_tool_id(&item.upstream, &item.original_name);
+            let global_pinned = global_pinned_set.contains(pin_id.as_str());
+            let pinned = active_pinned_set.contains(pin_id.as_str());
+            let always_load = is_always_load_tool(&item.raw_tool);
+            PreviewToolItem {
+                tool_key: format_project_tool_key(&item.upstream, &item.original_name),
+                effective_name: item.exposed_name.clone(),
+                exposed_name: item.exposed_name,
+                upstream: item.upstream,
+                original_name: item.original_name,
+                defined_in: item.defined_in,
+                description: item.raw_tool.description.as_ref().map(ToString::to_string),
+                effective_description: item.effective_description,
+                override_source: item.override_source,
+                estimated_tokens: item.estimated_tokens,
+                original_estimated_tokens: item.original_estimated_tokens,
+                enabled: !item.disabled,
+                input_schema: Some(Value::Object((*item.raw_tool.input_schema).clone())),
+                annotations: ToolAnnotationsView::from_tool(&item.raw_tool),
+                pinned,
+                global_pinned,
+                always_load,
+            }
         })
         .collect();
-    let (enabled_total, estimated_tokens) = items
-        .iter()
-        .filter(|t| t.enabled)
-        .fold((0, 0), |(c, tok), t| (c + 1, tok + t.estimated_tokens));
+    let pinned_tools = effective_scope_pinned_tools(snapshot, project_id);
+    let folding_active =
+        is_on_demand_discovery_enabled(&snapshot.config.data, ToolsModeOverride::Auto, agent_ref);
     ViewPreview {
         project: project_id.map(String::from),
         agent: effective_agent,
         total_tools: enabled_total,
         estimated_tokens,
+        service_tokens: (!service_tokens.is_empty()).then_some(service_tokens),
         instructions,
         tools: items,
+        pinned_tools,
+        folding_active,
     }
 }
 
@@ -1328,6 +1275,24 @@ mod tests {
     };
     use serde_json::json;
 
+    fn build_session_view(
+        snapshot: &ConfigSnapshot,
+        store: &ZevanStore,
+        project_id: Option<&str>,
+        agent: &str,
+    ) -> SessionView {
+        build_session_view_with_summaries(snapshot, store, project_id, agent).0
+    }
+
+    fn build_auto_session_view(
+        snapshot: &ConfigSnapshot,
+        store: &ZevanStore,
+        active_project: Option<&str>,
+        agent: &str,
+    ) -> SessionView {
+        build_auto_session_view_preserving(snapshot, store, active_project, agent, None).0
+    }
+
     fn build_auto_project_index(
         snapshot: &ConfigSnapshot,
         store: &ZevanStore,
@@ -1349,6 +1314,96 @@ mod tests {
             || recent_counts_map,
         )
         .text
+    }
+
+    #[test]
+    fn build_view_preview_reflects_native_search_exemption_vs_folded_clients() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ZevanStore::open_with_estimator(
+            &dir.path().join("zevan.db"),
+            crate::tool_overrides::estimate_tool_schema_tokens,
+        )
+        .unwrap();
+        let def = UpstreamDef::test_http("http://127.0.0.1:19801/mcp");
+        let schema = Arc::new(
+            json!({
+                "type": "object",
+                "required": ["query", "scope"],
+                "properties": {
+                    "query": { "type": "string", "description": "Full-text search query expression with boolean operators and field filters" },
+                    "scope": { "type": "string", "description": "Target repository, workspace, or index namespace to search within" },
+                    "limit": { "type": "integer", "description": "Maximum number of matching items returned per page" },
+                    "cursor": { "type": "string", "description": "Opaque pagination token from the previous response" },
+                    "includeArchived": { "type": "boolean", "description": "Whether archived records should be included in results" }
+                }
+            })
+            .as_object()
+            .cloned()
+            .unwrap(),
+        );
+        let tools: Vec<Tool> = (0..12)
+            .map(|i| {
+                Tool::new(
+                    format!("op_{i:02}"),
+                    format!("Execute operation {i:02} with detailed search filters, sorting rules, and pagination."),
+                    schema.clone(),
+                )
+            })
+            .collect();
+        store
+            .upsert_catalog(&crate::store::CatalogEntry {
+                fingerprint: def.catalog_fingerprint(None),
+                upstream: "big-svc".into(),
+                project: String::new(),
+                fetched_at: 1_700_000_000,
+                server_info: None,
+                instructions: None,
+                tools,
+            })
+            .unwrap();
+
+        let mut cfg = crate::config::AppConfig::generate_default();
+        cfg.on_demand_tool_discovery = true;
+        cfg.on_demand_tool_threshold = 8;
+        let mut upstreams = IndexMap::new();
+        upstreams.insert("big-svc".into(), def);
+        let snap = ConfigSnapshot {
+            config: crate::config::VersionedDoc {
+                data: cfg,
+                revision: "rc".into(),
+            },
+            global: crate::config::VersionedDoc {
+                data: crate::config::GlobalManifest {
+                    upstreams,
+                    ..Default::default()
+                },
+                revision: "rg".into(),
+            },
+            projects: IndexMap::new(),
+            reload_errors: Vec::new(),
+            derived_cache: Default::default(),
+        };
+
+        let claude_preview = build_view_preview(&snap, &store, None, "claude-code");
+        let windsurf_preview = build_view_preview(&snap, &store, None, "windsurf");
+        let all_preview = build_view_preview(&snap, &store, None, "all");
+
+        let native_sum: usize = claude_preview
+            .tools
+            .iter()
+            .map(|t| t.estimated_tokens)
+            .sum();
+        assert_eq!(claude_preview.estimated_tokens, native_sum);
+        assert_eq!(
+            windsurf_preview.estimated_tokens,
+            all_preview.estimated_tokens
+        );
+        assert!(
+            claude_preview.estimated_tokens > windsurf_preview.estimated_tokens,
+            "native-search preview ({}) must exceed folded preview ({})",
+            claude_preview.estimated_tokens,
+            windsurf_preview.estimated_tokens
+        );
     }
 
     #[test]
@@ -1772,7 +1827,7 @@ mod tests {
             assert!(channel.contains("without asking the user first"));
             assert!(channel.contains("[Pre-Workaround Check]"));
             assert!(channel.contains("[Avoid Unneeded Mounting]"));
-            assert!(channel.contains("[Fallback & Cross-Project Execution]"));
+            assert!(channel.contains("[Direct Invocation & Fallback-Only `zevan__call_tool`]"));
             assert!(channel.contains(&index));
         }
 
@@ -2204,7 +2259,9 @@ mod tests {
             );
 
             // Project activation summary from `zevan__use_project` must exclude note and color
-            let summary = format_auto_project_tools_summary(&snap, &auto_view, active);
+            let summary = crate::tool_search::format_auto_project_tools_summary(
+                &snap, &store, &auto_view, active,
+            );
             assert!(
                 !summary.contains(secret_note) && !summary.contains(secret_color),
                 "project note/color must never appear in zevan__use_project summary: {summary}"
@@ -2617,7 +2674,9 @@ mod tests {
         assert!(instr.contains(UPSTREAM_INSTRUCTIONS_TRUNCATED_SUFFIX));
         assert!(instr.contains("&lt;/upstream_instructions>"));
 
-        let rule_pos = instr.find("[Fallback & Cross-Project Execution]").unwrap();
+        let rule_pos = instr
+            .find("[Direct Invocation & Fallback-Only `zevan__call_tool`]")
+            .unwrap();
         let fence_end_pos = instr.find("</project_index>").unwrap();
         let upstream_pos = instr
             .find("<upstream_instructions source=\"glob-svc\">")
@@ -2835,7 +2894,7 @@ mod tests {
                     schema_tokens: vec![1],
                 });
 
-                let view = build_auto_session_view_with(
+                let (view, _) = build_auto_session_view_with(
                     &snap,
                     Some(&project_id),
                     "claude-code",

@@ -91,7 +91,7 @@ async function fetchWithAdminAuth(
 }
 
 /** Internal admin JSON request channel without exposing raw path access */
-async function apiRequest<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
+export async function apiRequest<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
   const resp = await fetchWithAdminAuth(`/api/v1${path}`, (token) => {
     const headers = new Headers(init.headers || {});
     if (token) headers.set('Authorization', `Bearer ${token}`);
@@ -130,7 +130,7 @@ async function apiRequest<T = unknown>(path: string, init: RequestInit = {}): Pr
 }
 
 /** Send write request with a JSON payload */
-function sendJson<T>(
+export function sendJson<T>(
   path: string,
   method: 'POST' | 'PUT' | 'PATCH',
   payload?: unknown,
@@ -406,9 +406,10 @@ export function listCalls(query: CallListQuery = {}): Promise<G.CallListResponse
   return apiRequest<G.CallListResponse>(suffix ? `/calls?${suffix}` : '/calls');
 }
 
-/** Clear SQLite `calls` table without affecting config or connections */
-export function clearCallLogs(): Promise<G.ClearCallsResult> {
-  return apiRequest<G.ClearCallsResult>('/calls', { method: 'DELETE' });
+/** Clear SQLite `calls` table; pass `resetUsageStats` to also reset 30-day tool frequency stats */
+export function clearCallLogs(opts?: { resetUsageStats?: boolean }): Promise<G.ClearCallsResult> {
+  const qs = opts?.resetUsageStats ? '?resetUsageStats=true' : '';
+  return apiRequest<G.ClearCallsResult>(`/calls${qs}`, { method: 'DELETE' });
 }
 
 /** Fetch single call log detail and redacted truncated payload by ID */
@@ -579,11 +580,7 @@ export function deleteToolOverride(
   scope: string,
   name: string,
   toolName: string,
-  query?: {
-    revision?: string;
-    scopeType?: G.OverrideScopeType;
-    scopeId?: string | null;
-  },
+  query?: { revision?: string; scopeType?: G.OverrideScopeType; scopeId?: string | null },
 ): Promise<G.RemovedOverridesResponse> {
   const qs = new URLSearchParams();
   if (query?.revision) qs.set('revision', query.revision);

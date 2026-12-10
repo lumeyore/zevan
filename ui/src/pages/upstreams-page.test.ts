@@ -182,7 +182,6 @@ describe('upstreams-page single-track grouping, Scheme B sidebar, and ProjectSco
         query: '',
         offlineScopeSummary: { offlineCount: 0, recheckableRemoteCount: 0, recheckScopes: [] },
         recheckingOffline: false,
-        healthSummary: { running: 0, ready: 5, unprobed: 0, offline: 0, disabled: 0 },
         onScopeTabChange: () => {},
         onToggleProjectChip: () => {},
         onClearProjectChips: () => {},
@@ -201,7 +200,8 @@ describe('upstreams-page single-track grouping, Scheme B sidebar, and ProjectSco
     expect(html).toContain('data-project-chip="beta"');
     expect(html).toContain(`data-project-chip="${UNBOUND_FILTER_CHIP}"`);
     expect(html).toContain('未关联 (1)');
-    expect(html).toContain('未关联 1');
+    expect(html).not.toContain('未关联 1');
+    expect(html).not.toContain('就绪 5');
     expect(html).toContain('border-[#27272A]');
     expect(html).toContain('aria-expanded="true"');
     expect(html).toContain('data-row-key="beta/figma"');
@@ -316,18 +316,21 @@ describe('upstreams-page single-track grouping, Scheme B sidebar, and ProjectSco
     }
   });
 
-  it('renders Compose summary plus unbound and multi-project runtime hints in UpstreamEndpointRuntimeBar', () => {
+  it('renders compact lifecycle controls for managed/stdio services and keeps subtle unbound hint', () => {
     const Provider = TooltipProvider as ComponentType<{ delay?: number; children?: ReactNode }>;
-    const makeDetail = (projectScope: ProjectScope, compose = false): UpstreamDetail => ({
+    const makeDetail = (
+      projectScope: ProjectScope,
+      opts: { compose?: boolean; status?: UpstreamDetail['status'] } = {},
+    ): UpstreamDetail => ({
       serviceId: 'global/demo-svc',
       scope: 'global',
       name: 'demo-svc',
       icon: null,
       revision: 'rev-1',
-      status: 'running',
+      status: opts.status ?? 'running',
       health: 'ready',
       lifecycle: makeLifecycle(
-        compose
+        opts.compose
           ? {
               managed: true,
               composeProject: 'demo-stack',
@@ -340,7 +343,7 @@ describe('upstreams-page single-track grouping, Scheme B sidebar, and ProjectSco
       originalEstimatedTokens: 0,
       failure: null,
       projectScope,
-      definition: compose
+      definition: opts.compose
         ? {
             transport: 'http',
             enabled: true,
@@ -371,12 +374,12 @@ describe('upstreams-page single-track grouping, Scheme B sidebar, and ProjectSco
       recentErrors: [],
     });
 
-    const sharedHtml = renderToStaticMarkup(
+    const managedRunningHtml = renderToStaticMarkup(
       createElement(
         Provider,
         { delay: 0 },
         createElement(UpstreamEndpointRuntimeBar, {
-          detail: makeDetail({ mode: 'selected', projects: ['alpha', 'beta'] }, true),
+          detail: makeDetail({ mode: 'selected', projects: ['alpha', 'beta'] }, { compose: true }),
           maskedEndpoint: 'http://127.0.0.1:18080/mcp',
           plainEndpoint: 'http://127.0.0.1:18080/mcp',
           endpointRevealed: false,
@@ -388,19 +391,21 @@ describe('upstreams-page single-track grouping, Scheme B sidebar, and ProjectSco
         }),
       ),
     );
-    expect(sharedHtml).toContain('shrink-0 whitespace-nowrap');
-    expect(sharedHtml).toContain('实例策略');
-    expect(sharedHtml).toContain('Docker Compose');
-    expect(sharedHtml).toContain('Compose · demo-stack (3 容器)');
-    expect(sharedHtml).toContain('data-testid="runtime-scope-hint"');
-    expect(sharedHtml).toContain('2');
+    expect(managedRunningHtml).toContain('http://127.0.0.1:18080/mcp');
+    expect(managedRunningHtml).toContain('按需 · 10m');
+    expect(managedRunningHtml).toContain('休眠');
+    expect(managedRunningHtml).toContain('重启');
+    expect(managedRunningHtml).not.toContain('实例策略');
+    expect(managedRunningHtml).not.toContain('超时时间');
+    expect(managedRunningHtml).not.toContain('复用策略');
+    expect(managedRunningHtml).not.toContain('data-testid="runtime-scope-hint"');
 
-    const unboundHtml = renderToStaticMarkup(
+    const unboundSleepingHtml = renderToStaticMarkup(
       createElement(
         Provider,
         { delay: 0 },
         createElement(UpstreamEndpointRuntimeBar, {
-          detail: makeDetail({ mode: 'unassigned', projects: [] }),
+          detail: makeDetail({ mode: 'unassigned', projects: [] }, { status: 'standby' }),
           maskedEndpoint: 'npx -y @example/mcp-demo',
           plainEndpoint: 'npx -y @example/mcp-demo',
           endpointRevealed: false,
@@ -412,8 +417,11 @@ describe('upstreams-page single-track grouping, Scheme B sidebar, and ProjectSco
         }),
       ),
     );
-    expect(unboundHtml).toContain('data-testid="runtime-scope-hint"');
-    expect(unboundHtml).toContain('未关联');
+    expect(unboundSleepingHtml).toContain('启动');
+    expect(unboundSleepingHtml).toContain('按需 · 10m');
+    expect(unboundSleepingHtml).not.toContain('已休眠');
+    expect(unboundSleepingHtml).toContain('data-testid="runtime-scope-hint"');
+    expect(unboundSleepingHtml).toContain('未关联');
   });
 });
 

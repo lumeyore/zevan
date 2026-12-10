@@ -5,15 +5,6 @@ import type { MessageKey } from '@/locales/types';
 /** Unified strict five-state health model shared across frontend and backend */
 export type UpstreamHealthState = UpstreamHealth;
 
-/** Health state summary counts */
-export interface UpstreamHealthCounts {
-  running: number;
-  ready: number;
-  unprobed: number;
-  offline: number;
-  disabled: number;
-}
-
 /** Minimal service shape required for health classification */
 export interface UpstreamHealthLike {
   enabled?: boolean;
@@ -320,22 +311,4 @@ export function getHealthDotClass(health: UpstreamHealthState): string {
 /** Return the localized concise label for a five-state health bucket */
 export function getHealthLabel(health: UpstreamHealthState): string {
   return UPSTREAM_HEALTH_META[health].label;
-}
-
-/** Tally five-state health distribution across a service list */
-export function summarizeUpstreamHealthCounts(
-  items: readonly UpstreamHealthLike[],
-): UpstreamHealthCounts {
-  const counts: UpstreamHealthCounts = {
-    running: 0,
-    ready: 0,
-    unprobed: 0,
-    offline: 0,
-    disabled: 0,
-  };
-  for (const item of items) {
-    const h = resolveUpstreamHealth(item);
-    counts[h] += 1;
-  }
-  return counts;
 }

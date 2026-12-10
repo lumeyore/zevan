@@ -1,7 +1,7 @@
 import { Info } from '@phosphor-icons/react';
 import type React from 'react';
 import { useState } from 'react';
-import { Tooltip } from '@/components/motion/tooltip';
+import { Tooltip, type TooltipAlign } from '@/components/motion/tooltip';
 import { cn } from '@/lib/utils';
 
 export interface InfoTooltipProps {
@@ -11,6 +11,8 @@ export interface InfoTooltipProps {
   ariaLabel: string;
   // Tooltip placement side
   side?: 'top' | 'right' | 'bottom' | 'left';
+  // Alignment along the chosen side
+  align?: TooltipAlign;
   // Offset between tooltip and trigger
   sideOffset?: number;
   // Stop click and activation key event propagation
@@ -26,6 +28,7 @@ export function InfoTooltip({
   content,
   ariaLabel,
   side = 'top',
+  align,
   sideOffset = 6,
   stopPropagation = false,
   noDrag = false,
@@ -37,6 +40,7 @@ export function InfoTooltip({
     <Tooltip
       content={content}
       side={side}
+      align={align}
       sideOffset={sideOffset}
       toggleOnClick
       onOpenChange={setOpen}

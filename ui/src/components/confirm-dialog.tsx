@@ -29,6 +29,8 @@ interface ConfirmDialogProps {
   busy?: boolean;
   // Destructive button style flag
   destructive?: boolean;
+  // Optional body content rendered below the description
+  children?: React.ReactNode;
   // Confirm submission callback
   onConfirm: () => void | Promise<void>;
 }
@@ -44,6 +46,7 @@ export function ConfirmDialog({
   busyText,
   busy = false,
   destructive = true,
+  children,
   onConfirm,
 }: ConfirmDialogProps) {
   const { t } = useI18n();
@@ -62,6 +65,7 @@ export function ConfirmDialog({
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
+        {children}
         <DialogFooter className="pt-3">
           <Button variant="outline" size="sm" disabled={busy} onClick={() => onOpenChange(false)}>
             {resolvedCancelText}

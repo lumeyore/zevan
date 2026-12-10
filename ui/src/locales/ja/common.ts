@@ -69,8 +69,7 @@ export const jaCommon: CommonMessages = {
 
   'shell.tokenDialog.title': '管理コンソール認証トークン',
   'shell.tokenDialog.defaultDesc': '~/.zevan/config.json の Admin Token を入力してください。',
-  'shell.tokenDialog.authRequired':
-    'ゲートウェイコンソールにアクセスするには有効な管理トークンが必要です。',
+  'shell.tokenDialog.authRequired': '管理画面を開くには有効な管理トークンが必要です。',
   'shell.tokenDialog.saveAndConnect': '保存して接続',
   'shell.tokenDialog.tokenLabel': '管理トークン',
 
@@ -92,8 +91,8 @@ export const jaCommon: CommonMessages = {
   'palette.projectExclusiveOther': 'サービス {count} 件',
   'palette.upstreamToolsOne': '{count} ツール · {tokens}',
   'palette.upstreamToolsOther': '{count} ツール · {tokens}',
-  'palette.action.recheckOffline': 'オフラインサービスを再確認',
-  'palette.action.recheckOfflineFailed': 'オフラインサービスの再確認に失敗しました',
+  'palette.action.recheckOffline': 'オフラインサービスを再接続',
+  'palette.action.recheckOfflineFailed': 'オフラインサービスの再接続に失敗しました',
   'palette.action.refresh': 'ゲートウェイ状態を更新',
   'palette.hint.reload': '再読込',
   'palette.action.copyGatewayUrl': 'ゲートウェイ URL をコピー',
@@ -187,7 +186,7 @@ export const jaCommon: CommonMessages = {
   'palette.keywords.import': 'インポート スキャン 設定 移行',
   'palette.keywords.calls': 'ログ 呼び出し 履歴',
   'palette.keywords.settings': '設定 ポート 言語 外観',
-  'palette.keywords.recheckOffline': '再確認 オフライン 接続確認',
+  'palette.keywords.recheckOffline': '再接続 再確認 オフライン 接続確認',
   'palette.keywords.refresh': '更新 再読み込み',
   'palette.keywords.copyEntry': 'コピー ゲートウェイ アドレス',
   'palette.keywords.toggleSidebar': 'サイドバー 折りたたみ 展開',
@@ -201,6 +200,8 @@ export const jaCommon: CommonMessages = {
   'format.tokensDefaultPrefix': '推定',
   'format.tokensTooltip':
     '{prefix} {compact}（{exact}）。実際の消費量はモデルのトークナイザーにより異なります',
+  'contextTokens.onDemandHint':
+    'オンデマンド読み込みオン：固定済みツールおよび 8 件以下のサービスはネイティブツールとして算出し、その他の 8 件超のサービスは集約入口カタログで算出します。ツール検索を標準搭載するクライアントは常に全ネイティブツールで算出します。',
   'format.sleepPolicy.alwaysOn': '常時起動',
   'format.sleepPolicy.manual': '手動管理',
   'format.sleepPolicy.onDemandNever': 'オンデマンド · スリープなし',
@@ -226,14 +227,14 @@ export const jaCommon: CommonMessages = {
   'format.kv.invalidLineKey': '{line} 行目のキー名が無効です',
   'format.recheck.noneOffline': '現在オフラインの HTTP/SSE サービスはありません',
   'format.recheck.recoveredTitle':
-    'オフラインサービス {checked} 件を再確認し、{recovered} 件が復旧しました',
+    'オフラインサービス {checked} 件を再接続し、{recovered} 件が復旧しました',
   'format.recheck.recoveredTitleOne':
-    'オフラインサービス {checked} 件を再確認し、{recovered} 件が復旧しました',
+    'オフラインサービス {checked} 件を再接続し、{recovered} 件が復旧しました',
   'format.recheck.stillFailedDesc': '{count} 件は未接続のままです',
   'format.recheck.noneRecoveredTitle':
-    'オフラインサービス {checked} 件を再確認しましたが、まだ接続できません',
+    'オフラインサービス {checked} 件を再接続しましたが、まだ接続できません',
   'format.recheck.noneRecoveredTitleOne':
-    'オフラインサービス {checked} 件を再確認しましたが、まだ接続できません',
+    'オフラインサービス {checked} 件を再接続しましたが、まだ接続できません',
   'format.validate.required': '{label}を入力してください',
   'format.validate.lengthRange': '{label}は 1〜64 文字で入力してください',
   'format.validate.reservedName': '{label}に予約名 {name} は使用できません',
@@ -242,6 +243,37 @@ export const jaCommon: CommonMessages = {
   'format.validate.aliasLength': 'ツールエイリアス接尾辞は 1〜64 文字で入力してください',
   'format.validate.aliasStart': 'ツールエイリアス接尾辞は半角英数字で始めてください',
   'format.validate.aliasChars': 'ツールエイリアス接尾辞には半角英数字、.、_、- のみ使用できます',
+  'pinTools.entryProject': 'よく使うツールを固定',
+  'pinTools.entryProjectCount': '{count} 件固定',
+  'pinTools.entryGlobal': 'よく使うツールを固定',
+  'pinTools.entryGlobalCount': '{count} 件固定',
+  'pinTools.directBadge': '固定',
+  'pinTools.rowPinTip': '常に表示（展開）するよう固定',
+  'pinTools.rowUnpinTip': '固定を解除',
+  'pinTools.rowGlobalPinnedTip': 'グローバルで固定済み（設定または MCP サービスで管理）',
+  'pinTools.dialog.titleGlobal': 'よく使うツールを固定 · グローバル',
+  'pinTools.dialog.titleProject': 'よく使うツールを固定 · {name}',
+  'pinTools.dialog.subtitle':
+    '過去 30 日間の利用実績からよく使うツールを最大 {maxPins} 件推奨します。固定したツールは折りたたまれず、セッション中に切り替わりません。',
+  'pinTools.dialog.loading': '過去 30 日間の呼び出しを分析中…',
+  'pinTools.dialog.loadFailed': '固定推奨の読み込みに失敗しました',
+  'pinTools.dialog.empty':
+    '過去 30 日間のツール呼び出し履歴がありません。ツール一覧のピンボタンから手動で固定できます。',
+  'pinTools.bill.coverage': '30日間の呼び出しカバー率',
+  'pinTools.bill.exposed': '初期表示ツール数',
+  'pinTools.bill.context': '初期コンテキスト見積',
+  'pinTools.row.calls30dOne': '{count} 回',
+  'pinTools.row.calls30d': '{count} 回',
+  'pinTools.actions.clear': '固定をクリア',
+  'pinTools.actions.unselectAll': '選択をすべて解除',
+  'pinTools.actions.useRecommended': '推奨選択を復元',
+  'pinTools.actions.save': '固定を保存 ({count})',
+  'pinTools.actions.saving': '保存中…',
+  'pinTools.toast.saved': '固定ツールを {count} 件保存しました',
+  'pinTools.toast.cleared': '固定ツールをクリアしました',
+  'pinTools.toast.pinned': '{tool} を固定しました',
+  'pinTools.toast.unpinned': '{tool} の固定を解除しました',
+  'pinTools.toast.saveFailed': '固定ツールの更新に失敗しました',
 };
 
 export const jaMotion: MotionLocaleMessages = {

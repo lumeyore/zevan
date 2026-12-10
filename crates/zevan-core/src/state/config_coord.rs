@@ -23,7 +23,7 @@ use crate::{
     managed::ServiceLifecycleSnapshot,
     naming::{count_visible_tools, resolve_effective_upstreams},
     store::{CachedCatalog, ZevanStore},
-    tool_overrides::{ServiceTokenTotals, compute_service_token_totals},
+    tool_overrides::ServiceTokenTotals,
     upstream::{SharedUpstreamPool, UpstreamRuntimeStatus, resolve_upstream_status},
 };
 
@@ -261,7 +261,7 @@ impl ConfigCoord {
                                   root: Option<&str>|
          -> ZevanResult<()> {
             let cached = load_effective_catalog(snap, store, runtime_scope, name, def, root)?;
-            let token_totals = compute_service_token_totals(
+            let token_totals = crate::tool_search::compute_exposed_service_token_totals(
                 snap,
                 logical_scope,
                 name,

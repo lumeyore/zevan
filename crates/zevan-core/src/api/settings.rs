@@ -84,6 +84,7 @@ pub(super) async fn update_settings(
 ) -> ZevanResult<impl IntoResponse> {
     let raw_obj = payload.config.as_object();
     let has_tool_overrides = raw_obj.is_some_and(|m| m.contains_key("toolOverrides"));
+    let has_pinned_tools = raw_obj.is_some_and(|m| m.contains_key("pinnedTools"));
     let has_call_idle_timeout = raw_obj.is_some_and(|m| m.contains_key("callIdleTimeoutSec"));
     let has_freeze_session_tools = raw_obj.is_some_and(|m| m.contains_key("freezeSessionTools"));
     let has_on_demand_discovery = raw_obj.is_some_and(|m| m.contains_key("onDemandToolDiscovery"));
@@ -100,6 +101,12 @@ pub(super) async fn update_settings(
     next_cfg.schema_version = prev.schema_version;
     if !has_tool_overrides {
         next_cfg.tool_overrides = prev.tool_overrides;
+    }
+    if !has_pinned_tools {
+        next_cfg.pinned_tools = prev.pinned_tools;
+    } else {
+        next_cfg.pinned_tools =
+            crate::tool_search::filter_global_pinned_tools(&snap, &next_cfg.pinned_tools);
     }
     if !has_call_idle_timeout {
         next_cfg.call_idle_timeout_sec = prev.call_idle_timeout_sec;

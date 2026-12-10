@@ -7,6 +7,7 @@ pub(crate) mod dto;
 mod overrides;
 mod overview;
 mod overview_items;
+mod pinned_tools;
 mod projects;
 mod settings;
 mod tokens;
@@ -184,6 +185,11 @@ pub(crate) fn admin_api_routes() -> Router<Arc<GatewayState>> {
             get(projects::preview_project_tools),
         )
         .route("/preview/global", get(projects::preview_global_tools))
+        .route(
+            "/pinned-tools/recommendations",
+            get(pinned_tools::get_pin_recommendations),
+        )
+        .route("/pinned-tools", put(pinned_tools::update_pinned_tools))
         .route("/instances", get(upstreams::list_instances))
         .route("/instances/stop", post(upstreams::stop_instance))
         .route("/sessions", get(calls::list_sessions))
