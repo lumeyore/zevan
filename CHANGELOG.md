@@ -4,6 +4,46 @@ All notable changes to Zevan are documented in this file. The format follows [Ke
 
 本文件记录 Zevan 的所有重要变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.3] - 2026-12-10
+
+### Added
+
+- **One-click pinning for frequently used tools**: Pin frequently called tools from folded services—globally in Settings or per project under Available Tools—so they stay unfolded and immediately callable without drifting mid-session. The pinning dialog recommends up to 15 frequent tools based on 30-day usage with a live preview of call coverage, exposed tool count, and estimated initial context tokens, alongside row-level pin buttons on individual tools.
+- **Pre-call argument validation**: Validate tool arguments against the upstream JSON Schema before forwarding a folded call, returning the failing field paths together with the full parameter schema so agents can fix bad parameters in a single retry.
+- **Per-client on-demand override and usage reset**: Append `?tools=on-demand` to any gateway URL to turn on on-demand tool loading for that client alone. Call frequency statistics are stored separately from call log details, so clearing logs keeps your 30-day tool recommendations intact unless you opt in to reset usage stats in the clear dialog.
+
+### Changed
+
+- **Per-server on-demand tool loading**: Renamed "On-demand tool discovery" to **On-demand tool loading** and changed the default to off for new installs while keeping existing enabled setups on. When enabled, services with up to 8 tools stay directly available, and larger services fold into a single proxy tool named after the service—listing all tool short names, compact parameter signatures, short descriptions, and read/write hints—while removing `zevan__find_tools` and keeping `zevan__call_tool` as a fallback.
+- **Automatic full tool lists for built-in tool-search clients**: The 10 clients with built-in MCP tool search—Claude Code, Codex, Antigravity, Cursor, Qoder, pi, OpenCode, Kiro CLI, Kimi, and ZCode—always receive all native tools automatically regardless of the global switch unless `?tools=on-demand` is explicitly appended to the URL.
+- **Accurate context token estimates**: Token estimates across Overview, MCP Services, and Projects now match the tools actually exposed—accounting for folded service entries, pinned tools, and full exposure when previewing built-in tool-search clients—with hover notes explaining the calculation.
+- **Streamlined desktop interface and clearer copy**: Removed redundant status banners, duplicate counts, and decorative headers across Client Access, Overview, MCP Services, Projects, Settings, Call Logs, and Config Import; simplified Client Access color identifiers to compact color dots, compacted the service runtime bar into a single row, rebalanced Call Log columns, and replaced stiff developer jargon with plain terminology across all 8 languages.
+
+### Fixed
+
+- **CJK text clipping on Windows**: Fixed vertical text clipping on compact segmented controls, filter chips, badges, font previews, and sidebar resource rows where tight line-heights cut off the bottom of Chinese, Japanese, and Korean glyphs.
+- **Pinning and settings consistency**: Fixed stale settings cache revisions after saving global pinned tools, prevented the pinning dialog from dropping saved pins belonging to disabled or unprobed services, excluded `alwaysLoad` tools from folding thresholds and row pin buttons, and filtered unbound services out of project-level pinned lists.
+- **Gateway error clarity and client identity parity**: Prefixed gateway-side validation, routing, permission, and upstream-connection errors clearly while passing real upstream tool errors through unchanged, preserved client handshake identity when switching projects via `zevan__use_project`, and normalized `?clientId=` lookups consistently across service list, detail, and preview views.
+
+### 新增
+
+- **常用工具一键置顶**：支持在设置页全局配置或项目「可用工具」中置顶折叠服务里的常用工具，置顶后不会被折叠，也不会在对话中途变动。置顶弹窗按近 30 天使用频率自动推荐最多 15 个工具，实时预览调用覆盖率、初始暴露工具数和预计初始上下文占用，也支持在工具列表里逐条微调。
+- **调用前参数校验**：调用折叠服务中的工具前，网关先按上游参数定义做本地校验，传错时直接返回出错字段路径和完整参数定义，方便客户端一次修正重调。
+- **单客户端强制按需与频次统计解耦**：网关地址新增 `?tools=on-demand` 参数，可单独为某个客户端开启按需加载；近 30 天工具使用频次与调用日志明细分开保存，清空日志默认不会丢失推荐依据，需要时可在清空弹窗里勾选一并重置。
+
+### 改进
+
+- **按服务折叠的工具按需加载**：功能名称统一为「工具按需加载」，新安装默认关闭，存量已开启配置升级后保持不变。开启后，8 个工具以内的服务保持直接可用，超过 8 个工具的服务折叠为与服务同名的单个代理工具，目录列出全部工具名、紧凑参数签名、用途短句与读写标记，需要时再批量拉取完整参数定义；同时移除 `zevan__find_tools`，保留 `zevan__call_tool` 作为兜底入口。
+- **自带工具搜索的客户端始终返回全部工具**：Claude Code、Codex、Antigravity、Cursor、Qoder、pi、OpenCode、Kiro CLI、Kimi 和 ZCode 这 10 款默认支持按需搜索 MCP 工具的客户端，无论开关是否开启都会自动收到全部原生工具；如需刻意强制折叠，可在接入地址后加上 `?tools=on-demand`。
+- **上下文 Token 估算对齐实际下发**：总览、MCP 服务和项目管理页的 Token 估算改为按当前实际暴露的工具统计，区分折叠代理目录、已置顶工具以及自带工具搜索客户端的全量视角，并在悬停提示中说明口径。
+- **全站界面减法与 8 语种文案精简**：去掉客户端接入、总览、MCP 服务、项目管理、设置、调用日志和配置导入页的多余提示条、重复计数与装饰标题；客户端接入色标收拢为纯色小圆点，服务详情运行栏压缩为单行，调整调用日志列宽比例，并统一替换 8 语种界面中的生硬开发术语。
+
+### 错误修复
+
+- **修复 Windows 下中文文字裁切**：修复生效范围分段控件、筛选标签、状态徽章、字体预览和侧栏资源行在紧凑行高下截断中日韩字符底部的问题。
+- **修复置顶与设置同步边界问题**：修复全局置顶后立刻修改设置触发版本冲突的问题，避免置顶弹窗保存时误删已停用或尚未探测服务的旧置顶，修正含 `alwaysLoad` 工具的服务在临界数量下的折叠判断，并自动过滤已解绑项目服务的残留置顶项。
+- **修复网关错误标识与客户端身份解析一致性**：网关侧校验、路由、权限和上游连接错误统一带明确分类前缀，上游工具自身报错原样透传；修复通过 `zevan__use_project` 切换项目时丢失客户端握手名称的问题，以及服务列表、详情与预览接口解析 `?clientId=` 口径不一致的问题。
+
 ## [0.2.2] - 2026-12-09
 
 ### Added

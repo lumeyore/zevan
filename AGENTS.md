@@ -6,7 +6,7 @@
 
 Never change these semantics or relax existing tests to pass without explaining impact and getting user confirmation (and opening an issue before a PR):
 
-- **MCP routing & meta-tools**: `/gateway` auto-routes with `zevan__use_project`, `zevan__find_tools` (on-demand discovery), and `zevan__call_tool`; `/gateway?project=<id>` hard-isolates one project. Keep gateway meta-tool responses within the ~10 KB client-folding budget and preserve pagination guardrails.
+- **MCP routing & meta-tools**: `/gateway` auto-routes with `zevan__use_project`, `zevan__call_tool`, and per-server proxy tools (for services exceeding the on-demand threshold); `/gateway?project=<id>` hard-isolates one project without meta-tools. Preserve deterministic proxy descriptions, lossless schema output, and pre-call argument validation.
 - **Network & auth**: bind only `127.0.0.1`, preserve `host_and_origin_guard`, and isolate entry tokens (`/gateway`) from header-only admin tokens (`/api/v1/*`).
 - **Redaction & display isolation**: redact call payloads and default backups; keep display-only fields (`note`, `color`, UI labels) out of all MCP responses.
 - **Persistence & external compat**: keep single-track `global.json` + `projectScope` service persistence, append-only schema migrations, no downgrades (read-only on newer versions), default genuinely optional fields, and preserve multi-version MCP, legacy HTTP+SSE, client config parsers, and Windows `.cmd` launching.

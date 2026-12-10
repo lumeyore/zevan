@@ -4,10 +4,10 @@
 
 **멀티 AI 클라이언트를 위한 로컬 MCP 게이트웨이.**
 
-Claude Code, Cursor, Codex 등 여러 클라이언트의 MCP 서비스를 한곳에서 중앙 관리하며, 프로젝트별 격리, 온디맨드 도구 탐색, 프로세스 온디맨드 절전을 제공합니다.
+Claude Code, Cursor, Codex 등 여러 클라이언트의 MCP 서비스를 한곳에서 중앙 관리하며, 프로젝트별 격리, 도구 온디맨드 로딩, 프로세스 온디맨드 절전을 제공합니다.
 
 <p>
-  <img src="https://img.shields.io/badge/version-v0.2.2-4d6bfe" alt="version">
+  <img src="https://img.shields.io/badge/version-v0.2.3-4d6bfe" alt="version">
   <a href="../LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="license"></a>
   <a href="#보안-및-호환성"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4d6bfe" alt="platform"></a>
   <a href="#보안-및-호환성"><img src="https://img.shields.io/badge/MCP-2025--03--26%20%7C%202026--07--28-339933" alt="MCP"></a>
@@ -90,11 +90,11 @@ cargo run -p zevan-desktop
 
 진입 계층은 두 가지 엔드포인트를 제공합니다. 기본 `/gateway`는 현재 작업 디렉터리에 따라 해당 프로젝트에 연결된 서비스를 자동 마운트하며, `/gateway?project=<id>`는 지정된 프로젝트에 연결된 서비스만 노출하고 전역 서비스를 제외하는 강제 격리 진입점으로 미등록 프로젝트 ID를 차단합니다.
 
-### 범용 온디맨드 도구 탐색
+### 도구 온디맨드 로딩
 
-여러 업스트림을 연결하면 단일 세션에 수십 개의 도구 정의가 포함되기 쉬워, 전체를 그대로 주입하면 매 대화 턴마다 컨텍스트를 크게 차지합니다. Zevan은 모든 클라이언트에 대해 「온디맨드 도구 탐색」을 기본 활성화합니다. 현재 세션에서 표시 가능한 도구가 `10`개를 초과하면 게이트웨이가 도구 목록을 `zevan__use_project`, `zevan__find_tools`, `zevan__call_tool` 세 가지 진입 도구로 자동 축약하고, 모델이 필요에 따라 대상 도구의 전체 정의를 검색·확장하도록 합니다.
+여러 업스트림을 연결하면 단일 세션에 수십 개의 도구 정의가 포함되기 쉬워, 전체를 그대로 주입하면 매 대화 턴마다 컨텍스트를 크게 차지합니다. 신규 설치에서는 「도구 온디맨드 로딩」이 기본 비활성화되어 있어 처음부터 모든 네이티브 도구를 그대로 노출합니다. 컨텍스트를 절약하려면 「설정 → 기본 실행」에서 켤 수 있으며 MCP 서비스 단위로 적용됩니다. 도구가 `8`개 이하인 서비스는 네이티브 도구를 직접 노출하고, `8`개를 초과하는 서비스는 같은 이름의 단일 프록시 도구로 축약해 설명에 해당 서비스의 표시 가능한 모든 도구 이름과 용도를 나열하며, 모델은 필요할 때만 대상 도구의 전체 매개변수 스키마를 불러옵니다.
 
-특정 클라이언트나 디버깅 세션에서 전체 도구 목록을 확인해야 할 때는 전역 스위치를 끌 필요 없이 게이트웨이 주소 뒤에 `?tools=all`을 붙이면 전체 도구가 반환됩니다.
+Claude Code, Codex, Antigravity, Cursor, Qoder, pi, OpenCode, Kiro CLI, Kimi, ZCode는 자체 도구 검색 기능을 갖추고 있어 이 스위치의 켜짐 여부와 관계없이 항상 모든 네이티브 도구를 받습니다. 그 외 클라이언트(Windsurf, Trae, Gemini CLI, VS Code, CodeBuddy, WorkBuddy, Cline, Zed 등)는 전역 설정을 따릅니다. 특정 클라이언트나 디버깅 세션만 재정의하려면 게이트웨이 주소 뒤에 `?tools=on-demand`를 붙여 서비스별 축약을 강제하거나 `?tools=all`을 붙여 모든 네이티브 도구를 강제로 노출할 수 있습니다. 접힌 서비스의 경우 최근 30일간 자주 사용한 도구를 원클릭으로 추천받아 AI에 바로 표시되도록 고정(실시간 컨텍스트 미리보기 포함)하거나, 전역 및 프로젝트의 개별 도구 행에서 직접 고정할 수 있습니다.
 
 ### 로컬 프로세스 및 Docker 관리형 실행
 
@@ -135,15 +135,15 @@ cargo run -p zevan-desktop
 ### 호출 로그
 
 <p align="center">
-  <img src="./images/en/logs-list.png" width="860" alt="프로젝트·클라이언트·서비스·상태 다중 필터링, 게이트웨이 내장 탐색 호출 및 업스트림 응답 지연" /><br />
-  <sub>프로젝트·클라이언트·서비스·상태 다중 필터링, 게이트웨이 내장 탐색 호출 및 업스트림 응답 지연</sub>
+  <img src="./images/en/logs-list.png" width="860" alt="프로젝트·클라이언트·서비스·상태 다중 필터링, 게이트웨이 내장 온디맨드 로딩 호출 및 업스트림 응답 지연" /><br />
+  <sub>프로젝트·클라이언트·서비스·상태 다중 필터링, 게이트웨이 내장 온디맨드 로딩 호출 및 업스트림 응답 지연</sub>
 </p>
 
 ### 핵심 설정
 
 <p align="center">
-  <img src="./images/en/settings-runtime.png" width="860" alt="온디맨드 도구 탐색 스위치, 프리픽스 캐시 보호 및 호출 페이로드 자동 마스킹" /><br />
-  <sub>온디맨드 도구 탐색 스위치, 프리픽스 캐시 보호 및 호출 페이로드 자동 마스킹</sub>
+  <img src="./images/en/settings-runtime.png" width="860" alt="도구 온디맨드 로딩 스위치, 프리픽스 캐시 보호 및 호출 페이로드 자동 마스킹" /><br />
+  <sub>도구 온디맨드 로딩 스위치, 프리픽스 캐시 보호 및 호출 페이로드 자동 마스킹</sub>
 </p>
 
 ## 지원 클라이언트

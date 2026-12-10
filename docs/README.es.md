@@ -4,10 +4,10 @@
 
 **Pasarela MCP local para múltiples clientes de IA.**
 
-Centraliza la gestión de servicios MCP para Claude Code, Cursor, Codex y otros clientes, con aislamiento por proyecto, descubrimiento de herramientas bajo demanda y reposo automático de procesos.
+Centraliza la gestión de servicios MCP para Claude Code, Cursor, Codex y otros clientes, con aislamiento por proyecto, carga de herramientas bajo demanda y reposo automático de procesos.
 
 <p>
-  <img src="https://img.shields.io/badge/version-v0.2.2-4d6bfe" alt="version">
+  <img src="https://img.shields.io/badge/version-v0.2.3-4d6bfe" alt="version">
   <a href="../LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="license"></a>
   <a href="#seguridad-y-compatibilidad"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4d6bfe" alt="platform"></a>
   <a href="#seguridad-y-compatibilidad"><img src="https://img.shields.io/badge/MCP-2025--03--26%20%7C%202026--07--28-339933" alt="MCP"></a>
@@ -90,11 +90,11 @@ Todos los servicios upstream se mantienen en un único archivo `~/.zevan/global.
 
 La capa de acceso ofrece dos puntos de entrada: `/gateway` monta automáticamente los servicios asociados al proyecto correspondiente al directorio de trabajo actual, mientras que `/gateway?project=<id>` proporciona aislamiento estricto exponiendo únicamente los servicios del proyecto indicado, excluyendo los servicios globales y bloqueando cualquier ID de proyecto no registrado.
 
-### Descubrimiento universal de herramientas bajo demanda
+### Carga de herramientas bajo demanda
 
-Al conectar varios servicios upstream, una misma sesión suele acumular decenas de definiciones de herramientas cuya inyección completa ocupa una parte considerable del contexto en cada turno. Zevan activa por defecto «Descubrimiento de herramientas bajo demanda» para todos los clientes: cuando una sesión supera `10` herramientas visibles, la pasarela agrupa automáticamente la lista en tres metaherramientas de entrada —`zevan__use_project`, `zevan__find_tools` y `zevan__call_tool`— para que el modelo busque y despliegue solo las definiciones completas necesarias.
+Al conectar varios servicios upstream, una misma sesión suele acumular decenas de definiciones de herramientas cuya inyección completa ocupa una parte considerable del contexto en cada turno. En instalaciones nuevas, «Carga de herramientas bajo demanda» viene desactivada por defecto para exponer de entrada todas las herramientas nativas. Puedes activarla en «Configuración → Ejecución básica» y se aplica por servicio MCP: los servicios con `8` herramientas o menos siguen exponiendo directamente sus herramientas nativas, mientras que los que superan `8` se agrupan en una única herramienta proxy con el mismo nombre cuya descripción enumera todos los nombres visibles y su propósito; el modelo carga el esquema completo de parámetros solo cuando necesita usar una herramienta.
 
-Si un cliente o una sesión de depuración necesita recibir la lista completa sin desactivar la opción global, basta con añadir `?tools=all` a la URL de la pasarela.
+Los clientes con búsqueda de herramientas integrada —Claude Code, Codex, Antigravity, Cursor, Qoder, pi, OpenCode, Kiro CLI, Kimi y ZCode— siempre reciben todas las herramientas nativas sin importar el estado de este interruptor. El resto de los clientes (como Windsurf, Trae, Gemini CLI, VS Code, CodeBuddy, WorkBuddy, Cline, Zed o clientes personalizados) siguen el ajuste global; para anularlo en un cliente o una sesión de depuración concreta, añade `?tools=on-demand` a la URL de la pasarela para forzar la agrupación por servicio o `?tools=all` para forzar la exposición completa de todas las herramientas nativas. Para servicios plegados, también puedes fijar con un clic las herramientas frecuentes de los últimos 30 días para que permanezcan directamente visibles para la IA (con vista previa en vivo del contexto), o fijarlas fila por fila a nivel global y por proyecto.
 
 ### Gestión de procesos locales y Docker
 
@@ -125,11 +125,11 @@ Para servicios HTTP/SSE que escuchan en puertos locales, Zevan también ofrece m
 
 ### Registros de llamadas
 
-<p align="center"><img src="./images/en/logs-list.png" width="860" alt="Registros de llamadas: registro con filtros multidimensionales que muestra las llamadas de descubrimiento integrado y la latencia de los servicios upstream" /><br /><sub>Registro con filtros multidimensionales que muestra las llamadas de descubrimiento integrado y la latencia de los servicios upstream</sub></p>
+<p align="center"><img src="./images/en/logs-list.png" width="860" alt="Registros de llamadas: registro con filtros multidimensionales que muestra las llamadas de carga bajo demanda integrada y la latencia de los servicios upstream" /><br /><sub>Registro con filtros multidimensionales que muestra las llamadas de carga bajo demanda integrada y la latencia de los servicios upstream</sub></p>
 
 ### Configuración de ejecución
 
-<p align="center"><img src="./images/en/settings-runtime.png" width="860" alt="Configuración de ejecución: descubrimiento de herramientas bajo demanda, protección de caché de prefijo y ocultación automática de cargas de llamadas" /><br /><sub>Descubrimiento de herramientas bajo demanda, protección de caché de prefijo y ocultación automática de cargas de llamadas</sub></p>
+<p align="center"><img src="./images/en/settings-runtime.png" width="860" alt="Configuración de ejecución: carga de herramientas bajo demanda, protección de caché de prefijo y ocultación automática de cargas de llamadas" /><br /><sub>Carga de herramientas bajo demanda, protección de caché de prefijo y ocultación automática de cargas de llamadas</sub></p>
 
 ## Clientes compatibles
 

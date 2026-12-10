@@ -4,10 +4,10 @@
 
 **Lokales MCP-Gateway für mehrere KI-Clients.**
 
-Zentrale Verwaltung von MCP-Diensten für Claude Code, Cursor, Codex und weitere Clients mit Projektisolation, bedarfsabhängiger Tool-Erkennung und automatischem Ruhezustand für Prozesse.
+Zentrale Verwaltung von MCP-Diensten für Claude Code, Cursor, Codex und weitere Clients mit Projektisolation, bedarfsabhängigem Tool-Laden und automatischem Ruhezustand für Prozesse.
 
 <p>
-  <img src="https://img.shields.io/badge/version-v0.2.2-4d6bfe" alt="version">
+  <img src="https://img.shields.io/badge/version-v0.2.3-4d6bfe" alt="version">
   <a href="../LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="license"></a>
   <a href="#sicherheit-und-kompatibilität"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4d6bfe" alt="platform"></a>
   <a href="#sicherheit-und-kompatibilität"><img src="https://img.shields.io/badge/MCP-2025--03--26%20%7C%202026--07--28-339933" alt="MCP"></a>
@@ -90,11 +90,11 @@ Alle Upstream-Dienste werden zentral in `~/.zevan/global.json` gepflegt, ohne Ko
 
 Auf der Zugriffsebene stehen zwei Endpunkte bereit: Der Standard-Endpunkt `/gateway` bindet anhand des aktuellen Arbeitsverzeichnisses automatisch die zum Projekt gehörenden Dienste ein. `/gateway?project=<id>` dient als strikt isolierter Einstieg, gibt ausschließlich Dienste des Zielprojekts ohne globale Dienste frei und weist nicht registrierte Projekt-IDs ab.
 
-### Universelle bedarfsabhängige Tool-Erkennung
+### Tools bei Bedarf laden
 
-Bei mehreren angebundenen Upstreams umfasst eine einzelne Sitzung schnell Dutzende Tool-Definitionen, deren vollständige Übertragung in jeder Gesprächsrunde viel Kontext belegt. Zevan aktiviert die „Bedarfsabhängige Tool-Erkennung“ standardmäßig für alle Clients: Übersteigt die Zahl der in der aktuellen Sitzung sichtbaren Tools `10`, fasst das Gateway die Tool-Liste automatisch zu den drei Einstiegs-Tools `zevan__use_project`, `zevan__find_tools` und `zevan__call_tool` zusammen, über die das Modell Ziel-Tools bei Bedarf sucht und deren vollständige Definition abruft.
+Bei mehreren angebundenen Upstreams umfasst eine einzelne Sitzung schnell Dutzende Tool-Definitionen, deren vollständige Übertragung in jeder Gesprächsrunde viel Kontext belegt. Bei Neuinstallationen ist „Tools bei Bedarf laden“ standardmäßig deaktiviert, sodass zunächst alle nativen Tools direkt freigegeben werden. Die Option lässt sich unter „Einstellungen → Basisbetrieb“ aktivieren und greift pro MCP-Dienst: Dienste mit höchstens `8` Tools bleiben direkt als native Tools sichtbar, während Dienste mit mehr als `8` Tools in einem einzigen gleichnamigen Proxy-Tool zusammengefasst werden, dessen Beschreibung alle sichtbaren Tool-Namen samt kurzem Zweck auflistet; das Modell lädt das vollständige Parameter-Schema eines Ziel-Tools erst bei Bedarf.
 
-Benötigt ein bestimmter Client oder eine Debug-Sitzung die komplette Tool-Liste, genügt ohne Deaktivieren der globalen Einstellung das Anhängen von `?tools=all` an die Gateway-URL.
+Clients mit integrierter Tool-Suche – Claude Code, Codex, Antigravity, Cursor, Qoder, pi, OpenCode, Kiro CLI, Kimi und ZCode – erhalten unabhängig von diesem Schalter immer alle nativen Tools. Andere Clients (wie Windsurf, Trae, Gemini CLI, VS Code, CodeBuddy, WorkBuddy, Cline, Zed oder eigene Clients) folgen der globalen Einstellung; um einen einzelnen Client oder eine Debug-Sitzung zu überschreiben, erzwingt `?tools=on-demand` an der Gateway-URL das Zusammenfassen pro Dienst und `?tools=all` die vollständige Freigabe aller nativen Tools. Für zusammengefasste Dienste lassen sich häufig genutzte Tools anhand der 30-Tage-Aufrufstatistik per Klick (inklusive Live-Kontextvorschau) oder direkt pro Tool-Zeile global und projektbezogen anheften, sodass sie für die KI direkt sichtbar bleiben.
 
 ### Verwaltung lokaler Prozesse und Docker-Container
 
@@ -135,15 +135,15 @@ Auch für HTTP/SSE-Dienste auf lokalen Ports bietet Zevan den Modus „Verwaltet
 ### Aufrufprotokolle
 
 <p align="center">
-  <img src="./images/en/logs-list.png" width="860" alt="Mehrfach gefilterte Aufrufprotokolle mit integrierter Tool-Erkennung und Upstream-Latenz" /><br />
-  <sub>Mehrfach gefilterte Aufrufprotokolle mit integrierter Tool-Erkennung und Upstream-Latenz</sub>
+  <img src="./images/en/logs-list.png" width="860" alt="Mehrfach gefilterte Aufrufprotokolle mit integriertem On-Demand-Laden und Upstream-Latenz" /><br />
+  <sub>Mehrfach gefilterte Aufrufprotokolle mit integriertem On-Demand-Laden und Upstream-Latenz</sub>
 </p>
 
 ### Grundeinstellungen
 
 <p align="center">
-  <img src="./images/en/settings-runtime.png" width="860" alt="Schalter für bedarfsabhängige Tool-Erkennung, Präfix-Cache-Schutz und automatische Payload-Maskierung" /><br />
-  <sub>Schalter für bedarfsabhängige Tool-Erkennung, Präfix-Cache-Schutz und automatische Payload-Maskierung</sub>
+  <img src="./images/en/settings-runtime.png" width="860" alt="Schalter für „Tools bei Bedarf laden“, Präfix-Cache-Schutz und automatische Payload-Maskierung" /><br />
+  <sub>Schalter für „Tools bei Bedarf laden“, Präfix-Cache-Schutz und automatische Payload-Maskierung</sub>
 </p>
 
 ## Unterstützte Clients

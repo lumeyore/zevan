@@ -75,7 +75,7 @@ pnpm --dir ui run hooks:install
 
 | 目录 | 职责 |
 | --- | --- |
-| `crates/zevan-core/src/` | 网关核心：`mcp_server.rs` 与 `mcp_routing.rs` 负责协议入口与路由，`api/` 负责管理接口与 DTO 导出，`config/` 与 `config_io.rs` 负责配置和版本迁移，`upstream.rs`、`upstream_transport.rs` 与 `sse_client.rs` 负责上游连接与传输，`managed/` 与 `docker/` 负责本机进程和容器托管，`state/` 负责共享状态与探活调度，`store.rs` 与 `store/` 负责 SQLite 持久化，`i18n.rs` 定义界面语言契约与系统语言检测，`client_setup.rs`、`backup.rs`、`redact.rs`、`tool_overrides.rs`、`naming.rs` 负责客户端接入、脱敏备份与工具命名，`bin/zevan.rs` 为命令行入口 |
+| `crates/zevan-core/src/` | 网关核心：`mcp_server.rs`、`mcp_routing/` 与 `mcp_proxy/` 负责协议入口与路由，`api/` 负责管理接口与 DTO 导出，`config/` 与 `config_io.rs` 负责配置和版本迁移，`upstream.rs`、`upstream_transport.rs` 与 `sse_client.rs` 负责上游连接与传输，`managed/` 与 `docker/` 负责本机进程和容器托管，`state/` 负责共享状态与探活调度，`store.rs` 与 `store/` 负责 SQLite 持久化，`i18n.rs` 定义界面语言契约与系统语言检测，`client_setup.rs`、`backup.rs`、`redact.rs`、`tool_overrides.rs`、`naming.rs` 负责客户端接入、脱敏备份与工具命名，`bin/zevan.rs` 为命令行入口 |
 | `crates/zevan-core/tests/` | `integration/` 单二进制集成测试套件，按路由、鉴权、托管生命周期、存储和前缀缓存保护等业务领域拆分子模块，复用 `harness/` 夹具 |
 | `crates/zevan-import/src/` | 只读扫描并归一化各客户端的 MCP 配置，包含 TOML/JSON 解析与展示脱敏，提供可选 `ts-export` 特性导出前端类型 |
 | `apps/zevan-desktop/` | Tauri 2 桌面壳，负责窗口、系统托盘、单实例唤醒、开机自启、端口冲突诊断、系统字体与目录选择、应用内更新以及 `src/locale.rs` 中的 8 语种原生壳文案；包含主配置 `tauri.conf.json`、三平台打包配置 `tauri.*.conf.json`、`capabilities/` 与 `icons/` |

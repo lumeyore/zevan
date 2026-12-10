@@ -4,10 +4,10 @@
 
 **面向多 AI 客户端的本机 MCP 网关。**
 
-集中管理 Claude Code、Cursor、Codex 等客户端的 MCP 服务，提供项目级隔离、工具按需发现以及进程按需休眠。
+集中管理 Claude Code、Cursor、Codex 等客户端的 MCP 服务，提供项目级隔离、工具按需加载以及进程按需休眠。
 
 <p>
-  <img src="https://img.shields.io/badge/version-v0.2.2-4d6bfe" alt="version">
+  <img src="https://img.shields.io/badge/version-v0.2.3-4d6bfe" alt="version">
   <a href="../LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="license"></a>
   <a href="#安全与兼容"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4d6bfe" alt="platform"></a>
   <a href="#安全与兼容"><img src="https://img.shields.io/badge/MCP-2025--03--26%20%7C%202026--07--28-339933" alt="MCP"></a>
@@ -90,11 +90,11 @@ cargo run -p zevan-desktop
 
 接入层提供两种入口：默认 `/gateway` 按当前工作目录自动挂载对应项目的关联服务；`/gateway?project=<id>` 为强隔离入口，仅暴露目标项目关联的服务并排除全局服务，同时拦截未登记的项目 ID。
 
-### 通用工具按需发现
+### 工具按需加载
 
-接入多个上游后，单个会话内常包含数十个工具定义，全量注入会在每轮对话中持续占用大量上下文。Zevan 默认开启面向所有客户端的「工具按需发现」：当当前会话可见工具数超过 `10` 个时，网关自动将工具列表折叠为 `zevan__use_project`、`zevan__find_tools`、`zevan__call_tool` 三个入口工具，由模型按需检索并展开目标工具的完整定义。
+接入多个上游后，单个会话常有数十个工具定义，全部注入会在每轮对话中占去大量上下文。新安装默认关闭「工具按需加载」，开箱直接暴露全部原生工具；需要压缩上下文时，可在「设置 → 基础运行」中开启，并按单个 MCP 服务分别处理：工具数不超过 `8` 个的服务仍直接暴露原生工具，超过 `8` 个的服务折叠为一个同名代理工具，在描述中列出该服务全部可见工具的名称与用途，模型使用时再按需加载目标工具的完整参数 Schema。
 
-若某个客户端或调试会话需要查看完整工具列表，无需关闭全局开关，在网关地址后附加 `?tools=all` 即可返回全量工具。
+Claude Code、Codex、Antigravity、Cursor、Qoder、pi、OpenCode、Kiro CLI、Kimi 和 ZCode 已自带工具搜索，无论该开关是否开启，都会始终收到全部原生工具；其余客户端（如 Windsurf、Trae、Gemini CLI、VS Code、CodeBuddy、WorkBuddy、Cline、Zed 等）跟随全局开关。如需针对单个客户端或调试会话覆盖全局行为，可在网关地址后附加 `?tools=on-demand` 强制按服务折叠，或附加 `?tools=all` 强制暴露全部原生工具。对于被折叠的服务，还可基于近 30 天使用频率一键推荐并置顶常用工具，使其直接对 AI 可见并实时预览上下文开销，或在服务与项目工具列表中手动置顶。
 
 ### 本地进程与 Docker 托管
 
@@ -135,15 +135,15 @@ cargo run -p zevan-desktop
 ### 调用日志
 
 <p align="center">
-  <img src="./images/logs-list.png" alt="多维筛选调用流水，集中记录网关内置按需发现与上游调用耗时" width="860" /><br />
-  <sub>多维筛选调用流水，集中记录网关内置按需发现与上游调用耗时</sub>
+  <img src="./images/logs-list.png" alt="多维筛选调用流水，集中记录网关内置按需加载与上游调用耗时" width="860" /><br />
+  <sub>多维筛选调用流水，集中记录网关内置按需加载与上游调用耗时</sub>
 </p>
 
 ### 基础设置
 
 <p align="center">
-  <img src="./images/settings-runtime.png" alt="工具按需发现开关、前缀缓存保护与调用载荷自动脱敏" width="860" /><br />
-  <sub>工具按需发现开关、前缀缓存保护与调用载荷自动脱敏</sub>
+  <img src="./images/settings-runtime.png" alt="工具按需加载开关、前缀缓存保护与调用载荷自动脱敏" width="860" /><br />
+  <sub>工具按需加载开关、前缀缓存保护与调用载荷自动脱敏</sub>
 </p>
 
 ## 支持的客户端

@@ -4,10 +4,10 @@
 
 **面向多 AI 用戶端的本機 MCP 閘道。**
 
-集中管理 Claude Code、Cursor、Codex 等用戶端的 MCP 服務，提供專案層級隔離、工具按需探索以及處理程序按需休眠。
+集中管理 Claude Code、Cursor、Codex 等用戶端的 MCP 服務，提供專案層級隔離、工具按需載入以及處理程序按需休眠。
 
 <p>
-  <img src="https://img.shields.io/badge/version-v0.2.2-4d6bfe" alt="version">
+  <img src="https://img.shields.io/badge/version-v0.2.3-4d6bfe" alt="version">
   <a href="../LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="license"></a>
   <a href="#安全與相容"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4d6bfe" alt="platform"></a>
   <a href="#安全與相容"><img src="https://img.shields.io/badge/MCP-2025--03--26%20%7C%202026--07--28-339933" alt="MCP"></a>
@@ -90,11 +90,11 @@ cargo run -p zevan-desktop
 
 接入層提供兩種入口：預設 `/gateway` 依目前工作目錄自動掛載對應專案的關聯服務；`/gateway?project=<id>` 為強隔離入口，僅暴露目標專案關聯的服務並排除全域服務，同時攔截未登記的專案 ID。
 
-### 通用工具按需探索
+### 工具按需載入
 
-接入多個上游後，單一工作階段內常包含數十個工具定義，全量注入會在每輪對話中持續佔用大量上下文。Zevan 預設開啟面向所有用戶端的「工具按需探索」：當目前工作階段可見工具數超過 `10` 個時，閘道自動將工具清單收合為 `zevan__use_project`、`zevan__find_tools`、`zevan__call_tool` 三個入口工具，由模型按需檢索並展開目標工具的完整定義。
+接入多個上游後，單一工作階段常包含數十個工具定義，全部注入會在每輪對話中佔去大量上下文。全新安裝預設關閉「工具按需載入」，開箱直接暴露全部原生工具；需要節省上下文時，可在「設定 → 基礎執行」中開啟，並依單個 MCP 服務分別處理：工具數不超過 `8` 個的服務維持直接暴露原生工具，超過 `8` 個的服務收合為一個同名代理工具，在描述中列出該服務全部可見工具的名稱與用途，模型使用時再按需載入目標工具的完整參數 Schema。
 
-若某個用戶端或偵錯工作階段需要檢視完整工具清單，無需關閉全域開關，在閘道位址後附加 `?tools=all` 即可回傳全量工具。
+Claude Code、Codex、Antigravity、Cursor、Qoder、pi、OpenCode、Kiro CLI、Kimi 與 ZCode 已內建工具搜尋，無論該開關是否開啟，都會始終收到全部原生工具；其餘用戶端（如 Windsurf、Trae、Gemini CLI、VS Code、CodeBuddy、WorkBuddy、Cline、Zed 等）跟隨全域開關。若需針對單一用戶端或偵錯工作階段覆蓋全域設定，可在閘道位址後方附加 `?tools=on-demand` 強制依服務收合，或附加 `?tools=all` 強制暴露全部原生工具。對於收合後的服務，亦可依近 30 天使用頻率一鍵推薦並釘選常用工具，使其直接對 AI 可見並即時預覽上下文開銷，或在服務與專案工具清單中手動釘選。
 
 ### 本機處理程序與 Docker 託管
 
@@ -125,11 +125,11 @@ cargo run -p zevan-desktop
 
 ### 呼叫日誌
 
-<p align="center"><img src="./images/en/logs-list.png" width="860" alt="多維度篩選呼叫紀錄，呈現閘道內建按需探索與各上游呼叫耗時" /><br /><sub>多維度篩選呼叫紀錄，呈現閘道內建按需探索與各上游呼叫耗時</sub></p>
+<p align="center"><img src="./images/en/logs-list.png" width="860" alt="多維度篩選呼叫紀錄，呈現閘道內建按需載入與各上游呼叫耗時" /><br /><sub>多維度篩選呼叫紀錄，呈現閘道內建按需載入與各上游呼叫耗時</sub></p>
 
 ### 基礎執行設定
 
-<p align="center"><img src="./images/en/settings-runtime.png" width="860" alt="工具按需探索開關、前綴快取保護與呼叫參數／結果自動遮罩" /><br /><sub>工具按需探索開關、前綴快取保護與呼叫參數／結果自動遮罩</sub></p>
+<p align="center"><img src="./images/en/settings-runtime.png" width="860" alt="工具按需載入開關、前綴快取保護與呼叫參數／結果自動遮罩" /><br /><sub>工具按需載入開關、前綴快取保護與呼叫參數／結果自動遮罩</sub></p>
 
 ## 支援的用戶端
 

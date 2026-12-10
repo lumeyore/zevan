@@ -4,10 +4,10 @@
 
 **A local MCP gateway for multiple AI clients.**
 
-Centralize MCP services for Claude Code, Cursor, Codex, and other clients with project-level isolation, on-demand tool discovery, and idle process sleep.
+Centralize MCP services for Claude Code, Cursor, Codex, and other clients with project-level isolation, on-demand tool loading, and idle process sleep.
 
 <p>
-  <img src="https://img.shields.io/badge/version-v0.2.2-4d6bfe" alt="version">
+  <img src="https://img.shields.io/badge/version-v0.2.3-4d6bfe" alt="version">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="license"></a>
   <a href="#security-and-compatibility"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4d6bfe" alt="platform"></a>
   <a href="#security-and-compatibility"><img src="https://img.shields.io/badge/MCP-2025--03--26%20%7C%202026--07--28-339933" alt="MCP"></a>
@@ -90,11 +90,11 @@ All upstream services are maintained in `~/.zevan/global.json` instead of duplic
 
 The gateway provides two entrypoints: default `/gateway` mounts services associated with the active workspace automatically, while `/gateway?project=<id>` enforces strict isolation by exposing only that project's linked services, excluding Global services, and rejecting unregistered project IDs.
 
-### Universal On-Demand Tool Discovery
+### On-Demand Tool Loading
 
-With multiple upstreams connected, a single session often exposes dozens of tool definitions, consuming substantial context on every turn. Zevan enables **On-demand tool discovery** for all clients by default: whenever visible tools in a session exceed `10`, the gateway folds the catalog into three entry tools—`zevan__use_project`, `zevan__find_tools`, and `zevan__call_tool`—so the model searches and loads full definitions only when needed.
+With multiple upstreams connected, a single session often carries dozens of tool definitions, and injecting them all consumes substantial context on every turn. **On-demand tool loading** is disabled by default on new installs so all native tools are exposed out of the box; you can turn it on under **Settings → Core Runtime** to fold tools per MCP service: services with `8` or fewer tools stay exposed as native tools directly, while services with more than `8` tools fold into a single same-name proxy tool whose description lists all visible tool names and brief purposes, loading a target tool's full parameter schema only when needed.
 
-If a client or debugging session needs the full catalog, append `?tools=all` to the gateway URL without disabling the global setting.
+Clients with built-in tool search—Claude Code, Codex, Antigravity, Cursor, Qoder, pi, OpenCode, Kiro CLI, Kimi, and ZCode—always receive all native tools regardless of this toggle. Other clients (such as Windsurf, Trae, Gemini CLI, VS Code, CodeBuddy, WorkBuddy, Cline, Zed, or custom clients) follow the global switch; to override a single client or debugging session, append `?tools=on-demand` to force per-service folding or `?tools=all` to force full native exposure. For folded services, you can also pin frequently used tools so they stay directly visible to AI—either one-click from 30-day usage recommendations with a live context preview, or per tool row globally and per project.
 
 ### Local Process and Docker Hosting
 
@@ -135,15 +135,15 @@ For local HTTP/SSE services, Zevan provides a **Managed** runtime covering local
 ### Call Logs
 
 <p align="center">
-  <img src="./docs/images/en/logs-list.png" alt="Multi-filter call log tracking built-in discovery calls and upstream latency" width="860" /><br />
-  <sub>Multi-filter call log tracking built-in discovery calls and upstream latency</sub>
+  <img src="./docs/images/en/logs-list.png" alt="Multi-filter call log tracking built-in on-demand loading calls and upstream latency" width="860" /><br />
+  <sub>Multi-filter call log tracking built-in on-demand loading calls and upstream latency</sub>
 </p>
 
 ### Core Settings
 
 <p align="center">
-  <img src="./docs/images/en/settings-runtime.png" alt="On-demand tool discovery toggle, Prefix Cache Protection, and automatic payload redaction" width="860" /><br />
-  <sub>On-demand tool discovery toggle, Prefix Cache Protection, and automatic payload redaction</sub>
+  <img src="./docs/images/en/settings-runtime.png" alt="On-demand tool loading toggle, Prefix Cache Protection, and automatic payload redaction" width="860" /><br />
+  <sub>On-demand tool loading toggle, Prefix Cache Protection, and automatic payload redaction</sub>
 </p>
 
 ## Supported Clients

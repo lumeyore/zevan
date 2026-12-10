@@ -4,10 +4,10 @@
 
 **Passerelle MCP locale pour environnements multi-clients IA.**
 
-Centralisez la gestion des services MCP pour Claude Code, Cursor, Codex et d’autres clients, avec isolation par projet, découverte d’outils à la demande et mise en veille automatique des processus.
+Centralisez la gestion des services MCP pour Claude Code, Cursor, Codex et d’autres clients, avec isolation par projet, chargement des outils à la demande et mise en veille automatique des processus.
 
 <p>
-  <img src="https://img.shields.io/badge/version-v0.2.2-4d6bfe" alt="version">
+  <img src="https://img.shields.io/badge/version-v0.2.3-4d6bfe" alt="version">
   <a href="../LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="license"></a>
   <a href="#sécurité-et-compatibilité"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4d6bfe" alt="platform"></a>
   <a href="#sécurité-et-compatibilité"><img src="https://img.shields.io/badge/MCP-2025--03--26%20%7C%202026--07--28-339933" alt="MCP"></a>
@@ -90,11 +90,11 @@ Tous les services amont sont enregistrés dans `~/.zevan/global.json`, sans dupl
 
 La couche d’accès propose deux points d’entrée : `/gateway` monte automatiquement les services du projet correspondant au répertoire de travail courant, tandis que `/gateway?project=<id>` assure une isolation stricte en n’exposant que les services associés au projet cible, sans services globaux, tout en bloquant les identifiants de projet non enregistrés.
 
-### Découverte universelle d’outils à la demande
+### Chargement des outils à la demande
 
-Lorsque plusieurs services amont sont connectés, une même session regroupe souvent des dizaines de définitions d’outils dont l’injection complète occupe durablement le contexte à chaque tour. Zevan active par défaut « Découverte d’outils à la demande » pour tous les clients : dès qu’une session compte plus de `10` outils visibles, la passerelle replie automatiquement la liste en trois méta-outils d’entrée, `zevan__use_project`, `zevan__find_tools` et `zevan__call_tool`, afin que le modèle recherche et charge uniquement les définitions complètes nécessaires.
+Lorsque plusieurs services amont sont connectés, une même session regroupe souvent des dizaines de définitions d’outils dont l’injection complète occupe durablement le contexte à chaque tour. Lors d’une nouvelle installation, « Chargement des outils à la demande » est désactivé par défaut afin d’exposer directement tous les outils natifs. Vous pouvez l’activer dans « Paramètres → Fonctionnement » pour l’appliquer par service MCP : les services comptant `8` outils ou moins restent exposés directement en outils natifs, tandis que ceux dépassant `8` outils sont repliés dans un seul outil proxy du même nom dont la description liste tous les noms d’outils visibles et leur usage ; le modèle ne charge le schéma complet des paramètres d’un outil qu’au moment voulu.
 
-Si un client ou une session de débogage a besoin de la liste complète sans désactiver le réglage global, ajoutez simplement `?tools=all` à l’URL de la passerelle.
+Les clients dotés d’une recherche d’outils intégrée — Claude Code, Codex, Antigravity, Cursor, Qoder, pi, OpenCode, Kiro CLI, Kimi et ZCode — reçoivent toujours tous les outils natifs quel que soit l’état de ce réglage. Les autres clients (tels que Windsurf, Trae, Gemini CLI, VS Code, CodeBuddy, WorkBuddy, Cline, Zed ou des clients personnalisés) suivent l’option globale ; pour déroger au réglage sur un client ou une session de débogage précise, ajoutez `?tools=on-demand` à l’URL de la passerelle afin de forcer le repliement par service, ou `?tools=all` pour forcer l’exposition complète des outils natifs. Pour les services repliés, vous pouvez aussi épingler en un clic les outils fréquents à partir des appels des 30 derniers jours afin qu’ils restent directement visibles pour l’IA (avec aperçu en direct du contexte), ou les épingler ligne par ligne au niveau global et par projet.
 
 ### Gestion des processus locaux et de Docker
 
@@ -125,11 +125,11 @@ Pour les services HTTP/SSE écoutant sur un port local, Zevan propose également
 
 ### Journal d’appels
 
-<p align="center"><img src="./images/en/logs-list.png" width="860" alt="Journal d’appels : filtrage multicritère affichant la découverte intégrée et la latence des services amont" /><br /><sub>Journal filtrable multicritère affichant les appels de découverte intégrée et la latence des services amont</sub></p>
+<p align="center"><img src="./images/en/logs-list.png" width="860" alt="Journal d’appels : filtrage multicritère affichant le chargement à la demande intégré et la latence des services amont" /><br /><sub>Journal filtrable multicritère affichant les appels de chargement à la demande intégré et la latence des services amont</sub></p>
 
 ### Paramètres de fonctionnement
 
-<p align="center"><img src="./images/en/settings-runtime.png" width="860" alt="Paramètres de fonctionnement : découverte d’outils à la demande, protection du cache de préfixe et masquage automatique des charges utiles" /><br /><sub>Découverte d’outils à la demande, protection du cache de préfixe et masquage automatique des charges utiles</sub></p>
+<p align="center"><img src="./images/en/settings-runtime.png" width="860" alt="Paramètres de fonctionnement : chargement des outils à la demande, protection du cache de préfixe et masquage automatique des charges utiles" /><br /><sub>Chargement des outils à la demande, protection du cache de préfixe et masquage automatique des charges utiles</sub></p>
 
 ## Clients pris en charge
 
