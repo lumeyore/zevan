@@ -7,7 +7,7 @@
 Claude Code, Cursor, Codex 등 여러 클라이언트의 MCP 서비스를 한곳에서 중앙 관리하며, 프로젝트별 격리, 도구 온디맨드 로딩, 프로세스 온디맨드 절전을 제공합니다.
 
 <p>
-  <img src="https://img.shields.io/badge/version-v0.2.3-4d6bfe" alt="version">
+  <img src="https://img.shields.io/badge/version-v0.2.4-4d6bfe" alt="version">
   <a href="../LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="license"></a>
   <a href="#보안-및-호환성"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4d6bfe" alt="platform"></a>
   <a href="#보안-및-호환성"><img src="https://img.shields.io/badge/MCP-2025--03--26%20%7C%202026--07--28-339933" alt="MCP"></a>

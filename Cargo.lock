@@ -6406,7 +6406,7 @@ dependencies = [
 
 [[package]]
 name = "zevan-core"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anyhow",
  "axum",
@@ -6454,7 +6454,7 @@ dependencies = [
 
 [[package]]
 name = "zevan-desktop"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "gtk",
  "parking_lot",
@@ -6478,7 +6478,7 @@ dependencies = [
 
 [[package]]
 name = "zevan-import"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "dirs 6.0.0",
  "indexmap 2.14.2",

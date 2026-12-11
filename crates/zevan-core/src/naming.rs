@@ -19,9 +19,10 @@ use crate::{
         sha256_hex,
     },
     naming_prompt::{
-        EMPTY_PROJECTS_INDEX_HINT, NO_ELIGIBLE_PROJECTS_INDEX_HINT, build_auto_routing_rules_text,
-        extract_upstream_capability_summary, sanitize_for_prompt, sanitize_tool_name_for_prompt,
-        sanitize_upstream_instructions, select_representative_tools,
+        EMPTY_PROJECTS_INDEX_HINT, NO_ELIGIBLE_PROJECTS_INDEX_HINT, PreparedProjectIndexItem,
+        PreparedProjectUpstream, build_auto_routing_rules_text,
+        extract_upstream_capability_summary, render_auto_project_index, sanitize_for_prompt,
+        sanitize_upstream_instructions,
     },
     store::{CachedCatalog, ZevanStore, canonicalize_tool_in_place},
     tool_overrides::{OverrideSource, resolve_tool_override_names_in_snapshot},
@@ -42,9 +43,6 @@ pub(crate) const AUTO_FIND_TOOLS: &str = "zevan__find_tools";
 /// Auto-routing meta-tool for proxying calls across projects or unrefreshed tool lists.
 pub(crate) const AUTO_CALL_TOOL: &str = "zevan__call_tool";
 
-/// Maximum byte budget for the auto-routing project capability index.
-const MAX_AUTO_INDEX_BYTES: usize = 4096;
-
 /// Maximum character count for a single project description.
 const MAX_PROJECT_DESCRIPTION_CHARS: usize = 120;
 
@@ -60,9 +58,6 @@ const MAX_UPSTREAM_TITLE_CHARS: usize = 64;
 /// Maximum byte length for a single upstream's instructions.
 const MAX_UPSTREAM_INSTRUCTIONS_BYTES: usize = 1536;
 
-/// Maximum representative tool names shown per upstream in the project index.
-const MAX_INDEX_SAMPLE_TOOLS: usize = 6;
-
 /// Time window in seconds for recent call frequency statistics.
 const RECENT_CALL_WINDOW_SECS: i64 = 30 * 86_400;
 
@@ -76,6 +71,23 @@ pub struct ToolTarget {
     pub alias_suffix: Option<String>,
     /// Defining upstream scope (`"global"` or a project ID).
     pub defined_in: String,
+}
+
+/// Snapshot and catalog revision stamp captured before reading catalogs for a `SessionView`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ViewSourceStamp {
+    pub(crate) snapshot_fp: String,
+    pub(crate) catalog_rev: u64,
+}
+
+impl ViewSourceStamp {
+    /// Captures the current configuration and catalog revision stamp.
+    pub(crate) fn capture(snap: &ConfigSnapshot, store: &ZevanStore) -> Self {
+        Self {
+            snapshot_fp: snap.view_state_fp().to_string(),
+            catalog_rev: store.catalog_rev(),
+        }
+    }
 }
 
 /// Frozen project capability index snapshot and structural hash for an active auto-routing session.
@@ -97,6 +109,8 @@ pub struct SessionView {
     pub(crate) proxy_upstreams: HashSet<String>,
     /// Whether this session view is currently operating in per-server folding mode.
     pub(crate) on_demand: bool,
+    /// Snapshot and catalog revision stamp captured when building this view.
+    pub(crate) source_stamp: Option<ViewSourceStamp>,
 }
 
 impl SessionView {
@@ -466,20 +480,6 @@ fn collect_visible_tools(
 
 type RecentCallCountsMap = HashMap<(String, String), HashMap<String, u64>>;
 
-struct PreparedProjectUpstream {
-    upstream_name: String,
-    service_label: String,
-    has_catalog: bool,
-    summary: String,
-    exposed_orig_names: Vec<String>,
-}
-
-struct PreparedProjectIndexItem {
-    pid: String,
-    header_line: String,
-    upstreams: Vec<PreparedProjectUpstream>,
-}
-
 /// Builds the auto-routing project index, reusing a session's frozen index when structure is unchanged.
 fn build_auto_project_index_with<F, R>(
     snapshot: &ConfigSnapshot,
@@ -636,90 +636,9 @@ where
     }
 
     let recent_counts_map = load_recent_counts();
-    let eligible_total = prepared.len();
-    let mut blocks: Vec<String> = Vec::new();
-    let mut total_bytes = 0usize;
-
-    for item in prepared {
-        let mut proj_lines = Vec::with_capacity(item.upstreams.len() + 1);
-        proj_lines.push(item.header_line);
-        for up in item.upstreams {
-            let count_label = if up.has_catalog {
-                format!("{} tools", up.exposed_orig_names.len())
-            } else {
-                "pending probe".to_string()
-            };
-            let summary_part = if up.summary.is_empty() {
-                String::new()
-            } else {
-                format!(": {}", up.summary)
-            };
-            let sample_part = if up.exposed_orig_names.is_empty() {
-                String::new()
-            } else {
-                let upstream_counts = recent_counts_map
-                    .as_deref()
-                    .and_then(|m| m.get(&(item.pid.clone(), up.upstream_name.clone())));
-                let samples = select_representative_tools(
-                    &up.upstream_name,
-                    &up.exposed_orig_names,
-                    upstream_counts,
-                    MAX_INDEX_SAMPLE_TOOLS,
-                );
-                let mut display_samples: Vec<String> = Vec::with_capacity(samples.len() + 1);
-                let mut seen_sample: HashSet<String> = HashSet::new();
-                for name in samples {
-                    let clean = sanitize_tool_name_for_prompt(name);
-                    if !clean.is_empty() && seen_sample.insert(clean.clone()) {
-                        display_samples.push(clean);
-                    }
-                }
-                if display_samples.is_empty() {
-                    String::new()
-                } else {
-                    if up.exposed_orig_names.len() > MAX_INDEX_SAMPLE_TOOLS {
-                        display_samples.push("...".to_string());
-                    }
-                    format!(" [sample tools: {}]", display_samples.join(", "))
-                }
-            };
-            proj_lines.push(format!(
-                "  - {} ({count_label}){summary_part}{sample_part}",
-                up.service_label
-            ));
-        }
-
-        let mut block = proj_lines.join("\n");
-        if blocks.is_empty() && block.len() > MAX_AUTO_INDEX_BYTES {
-            let mut trimmed_lines = Vec::new();
-            let mut used = 0usize;
-            for line in &proj_lines {
-                if !trimmed_lines.is_empty() && used + line.len() + 40 > MAX_AUTO_INDEX_BYTES {
-                    let omitted_srv = proj_lines.len().saturating_sub(trimmed_lines.len());
-                    trimmed_lines.push(format!("  - ... ({omitted_srv} more services omitted)"));
-                    break;
-                }
-                used += line.len() + 1;
-                trimmed_lines.push(line.clone());
-            }
-            block = trimmed_lines.join("\n");
-        }
-        if !blocks.is_empty() && total_bytes + block.len() + 1 > MAX_AUTO_INDEX_BYTES {
-            continue;
-        }
-        total_bytes += block.len() + 1;
-        blocks.push(block);
-    }
-
-    if blocks.len() < eligible_total {
-        let omitted = eligible_total - blocks.len();
-        blocks.push(format!(
-            "- ... ({omitted} more registered projects omitted)"
-        ));
-    }
     FrozenProjectIndex {
         structure_fp,
-        text: blocks.join("\n"),
+        text: render_auto_project_index(prepared, recent_counts_map.as_deref()),
     }
 }
 
@@ -765,22 +684,25 @@ fn assemble_tools_and_mapping(
     (tools, mapping)
 }
 
-/// Builds an unfolded global or isolated project session view plus service summaries.
-fn build_session_view_with_summaries(
+/// Builds an unfolded global or isolated project session view using a custom catalog loader.
+fn build_session_view_with_summaries_with<F>(
     snapshot: &ConfigSnapshot,
-    store: &ZevanStore,
     project_id: Option<&str>,
     agent: &str,
-) -> (SessionView, BTreeMap<String, String>) {
-    let (entries, instructions, summaries) = collect_visible_tools_from_upstreams(
+    load_catalog: F,
+) -> (SessionView, BTreeMap<String, String>)
+where
+    F: FnMut(&str, &str, &str) -> Option<Arc<CachedCatalog>>,
+{
+    let (entries, instructions, summaries) = collect_visible_tools_from_upstreams_with(
         snapshot,
-        store,
         resolve_effective_upstreams(snapshot, project_id),
         project_id,
         Some(agent),
         false,
         false,
         &[AUTO_USE_PROJECT_TOOL, AUTO_FIND_TOOLS, AUTO_CALL_TOOL],
+        load_catalog,
     );
     let (tools, mapping) = assemble_tools_and_mapping(entries, Vec::new());
 
@@ -793,6 +715,7 @@ fn build_session_view_with_summaries(
             searchable_tools: None,
             proxy_upstreams: HashSet::new(),
             on_demand: false,
+            source_stamp: None,
         },
         summaries,
     )
@@ -854,31 +777,9 @@ where
             searchable_tools: None,
             proxy_upstreams: HashSet::new(),
             on_demand: false,
+            source_stamp: None,
         },
         summaries,
-    )
-}
-
-fn build_auto_session_view_preserving(
-    snapshot: &ConfigSnapshot,
-    store: &ZevanStore,
-    active_project: Option<&str>,
-    agent: &str,
-    prev_frozen: Option<&FrozenProjectIndex>,
-) -> (SessionView, BTreeMap<String, String>) {
-    build_auto_session_view_with(
-        snapshot,
-        active_project,
-        agent,
-        prev_frozen,
-        |uname, scope, fp| store.get_catalog_cached(uname, scope, fp).ok().flatten(),
-        || {
-            let since_ts = Utc::now().timestamp() - RECENT_CALL_WINDOW_SECS;
-            store
-                .recent_project_tool_call_counts(since_ts)
-                .ok()
-                .map(Arc::new)
-        },
     )
 }
 
@@ -892,12 +793,31 @@ pub(crate) fn build_session_view_with_options(
     tools_override: ToolsModeOverride,
     prev_frozen: Option<&FrozenProjectIndex>,
 ) -> SessionView {
+    let stamp = ViewSourceStamp::capture(snapshot, store);
     let (base, summaries) = if auto_mode {
-        build_auto_session_view_preserving(snapshot, store, project_id, agent, prev_frozen)
+        build_auto_session_view_with(
+            snapshot,
+            project_id,
+            agent,
+            prev_frozen,
+            |uname, scope, fp| store.get_catalog_cached(uname, scope, fp).ok().flatten(),
+            || {
+                let since_ts = Utc::now().timestamp() - RECENT_CALL_WINDOW_SECS;
+                store
+                    .recent_project_tool_call_counts(since_ts)
+                    .ok()
+                    .map(Arc::new)
+            },
+        )
     } else {
-        build_session_view_with_summaries(snapshot, store, project_id, agent)
+        build_session_view_with_summaries_with(snapshot, project_id, agent, |uname, scope, fp| {
+            store.get_catalog_cached(uname, scope, fp).ok().flatten()
+        })
     };
-    maybe_fold_session_view(base, snapshot, tools_override, Some(agent), &summaries)
+    let mut folded =
+        maybe_fold_session_view(base, snapshot, tools_override, Some(agent), &summaries);
+    folded.source_stamp = Some(stamp);
+    folded
 }
 
 /// Builds a session tool view for the given session context.
@@ -923,6 +843,7 @@ pub fn build_session_view_for_context(
 pub(crate) struct SessionViewBuilderCache<'a> {
     snapshot: &'a ConfigSnapshot,
     store: &'a ZevanStore,
+    catalog_rev: u64,
     catalogs: HashMap<(String, String, String), Option<Arc<CachedCatalog>>>,
     recent_counts: Option<Option<Arc<RecentCallCountsMap>>>,
 }
@@ -933,6 +854,7 @@ impl<'a> SessionViewBuilderCache<'a> {
         Self {
             snapshot,
             store,
+            catalog_rev: store.catalog_rev(),
             catalogs: HashMap::new(),
             recent_counts: None,
         }
@@ -968,29 +890,11 @@ impl<'a> SessionViewBuilderCache<'a> {
     ) -> SessionView {
         let snapshot = self.snapshot;
         let (base, summaries) = if !auto_mode {
-            let resolved_upstreams = resolve_effective_upstreams(snapshot, project_id);
-            let (entries, instructions, summaries) = collect_visible_tools_from_upstreams_with(
+            build_session_view_with_summaries_with(
                 snapshot,
-                resolved_upstreams,
                 project_id,
-                Some(agent),
-                false,
-                false,
-                &[AUTO_USE_PROJECT_TOOL, AUTO_FIND_TOOLS, AUTO_CALL_TOOL],
+                agent,
                 |uname, scope, fp| self.load_catalog(uname, scope, fp),
-            );
-            let (tools, mapping) = assemble_tools_and_mapping(entries, Vec::new());
-            (
-                SessionView {
-                    tools,
-                    mapping,
-                    instructions,
-                    auto_project_index: None,
-                    searchable_tools: None,
-                    proxy_upstreams: HashSet::new(),
-                    on_demand: false,
-                },
-                summaries,
             )
         } else {
             let store = self.store;
@@ -1024,7 +928,13 @@ impl<'a> SessionViewBuilderCache<'a> {
                 },
             )
         };
-        maybe_fold_session_view(base, snapshot, tools_override, Some(agent), &summaries)
+        let mut folded =
+            maybe_fold_session_view(base, snapshot, tools_override, Some(agent), &summaries);
+        folded.source_stamp = Some(ViewSourceStamp {
+            snapshot_fp: snapshot.view_state_fp().to_string(),
+            catalog_rev: self.catalog_rev,
+        });
+        folded
     }
 }
 
@@ -1270,8 +1180,8 @@ mod tests {
     use super::*;
     use crate::config::{ProjectScope, ShareScope, TransportKind};
     use crate::naming_prompt::{
-        UPSTREAM_INSTRUCTIONS_TRUNCATED_SUFFIX, classify_tool_intent,
-        extract_front_project_ids_label,
+        MAX_AUTO_INDEX_BYTES, UPSTREAM_INSTRUCTIONS_TRUNCATED_SUFFIX, classify_tool_intent,
+        extract_front_project_ids_label, select_representative_tools,
     };
     use serde_json::json;
 
@@ -1281,7 +1191,10 @@ mod tests {
         project_id: Option<&str>,
         agent: &str,
     ) -> SessionView {
-        build_session_view_with_summaries(snapshot, store, project_id, agent).0
+        build_session_view_with_summaries_with(snapshot, project_id, agent, |u, s, fp| {
+            store.get_catalog_cached(u, s, fp).ok().flatten()
+        })
+        .0
     }
 
     fn build_auto_session_view(
@@ -1290,7 +1203,21 @@ mod tests {
         active_project: Option<&str>,
         agent: &str,
     ) -> SessionView {
-        build_auto_session_view_preserving(snapshot, store, active_project, agent, None).0
+        build_auto_session_view_with(
+            snapshot,
+            active_project,
+            agent,
+            None,
+            |uname, scope, fp| store.get_catalog_cached(uname, scope, fp).ok().flatten(),
+            || {
+                let since_ts = Utc::now().timestamp() - RECENT_CALL_WINDOW_SECS;
+                store
+                    .recent_project_tool_call_counts(since_ts)
+                    .ok()
+                    .map(Arc::new)
+            },
+        )
+        .0
     }
 
     fn build_auto_project_index(
@@ -1657,7 +1584,7 @@ mod tests {
             .unwrap_or("");
         assert!(zero_use_desc.contains("No registered projects"));
         assert!(
-            !zero_use_desc.contains("[Conditional Required Trigger]"),
+            !zero_use_desc.contains("[Required Project Mount]"),
             "zero-project view must stay concise without template noise: {zero_use_desc}"
         );
 
@@ -1823,10 +1750,10 @@ mod tests {
             .and_then(|t| t.description.as_deref())
             .unwrap_or("");
         for channel in [instr, use_desc] {
-            assert!(channel.contains("[Conditional Required Trigger]"));
-            assert!(channel.contains("without asking the user first"));
+            assert!(channel.contains("[Required Project Mount]"));
+            assert!(channel.contains("without waiting for a reminder or asking the user first"));
             assert!(channel.contains("[Pre-Workaround Check]"));
-            assert!(channel.contains("[Avoid Unneeded Mounting]"));
+            assert!(channel.contains("[Avoid Unrelated Mounting]"));
             assert!(channel.contains("[Direct Invocation & Fallback-Only `zevan__call_tool`]"));
             assert!(channel.contains(&index));
         }

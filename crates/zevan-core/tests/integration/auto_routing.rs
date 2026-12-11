@@ -197,9 +197,9 @@ async fn auto_mode_project_index_activation_fallback_and_topology_verification()
         "design (Design Kit) (2 tools)",
         "设计稿标注与切图资源查询服务",
         "[sample tools: get_design, list_pages]",
-        "[Conditional Required Trigger]",
+        "[Required Project Mount]",
         "[Pre-Workaround Check]",
-        "[Avoid Unneeded Mounting]",
+        "[Avoid Unrelated Mounting]",
         "[Direct Invocation & Fallback-Only `zevan__call_tool`]",
         "## glob-http",
     ] {
@@ -236,7 +236,7 @@ async fn auto_mode_project_index_activation_fallback_and_topology_verification()
         expected_nova_root.as_str(),
         "design (Design Kit) (2 tools)",
         "[sample tools: get_design, list_pages]",
-        "[Conditional Required Trigger]",
+        "[Required Project Mount]",
         "[Pre-Workaround Check]",
     ] {
         assert!(

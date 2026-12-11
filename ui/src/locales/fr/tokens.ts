@@ -5,8 +5,8 @@ export const frTokens: TokensMessages = {
   'tokens.snippets.genericTitle': 'Configuration MCP',
 
   'tokens.lazyRule.snippet': `## Règle de routage automatique de projet Zevan
-- Lorsque l'espace de travail correspond à un projet enregistré dans Zevan et que la tâche requiert ses outils ou son contexte dédiés, appelez d'abord \`zevan__use_project\` (avec l'ID \`project\` cible) ; inutile de monter le projet pour une simple lecture/édition de code ou une question générale.
-- Si le client charge les outils MCP de manière différée (Lazy), recherchez et appelez d'abord \`zevan__use_project\`, ou exécutez directement l'outil cible via \`zevan__call_tool\`.`,
+- Si l'espace de travail est dans le répertoire racine d'un projet Zevan enregistré (ou un sous-répertoire), appelez une fois \`zevan__use_project\` (avec \`project\`) en début de session pour monter ses outils, sans attendre de rappel ni demander d'abord à l'utilisateur ; hors de tout projet enregistré et sans lien avec des services propres à un projet, ne montez aucun projet.
+- Si le client charge les outils MCP en différé (Lazy), recherchez ou lisez \`zevan__use_project\` en début de session pour vérifier la liste des projets enregistrés et appelez-le pour monter (si la liste d'outils ne s'actualise pas automatiquement, exécutez à la demande via \`zevan__call_tool\`).`,
   'tokens.lazyRule.title': 'Extrait de règle globale client',
   'tokens.lazyRule.tipAria': "À propos de l'extrait de règle globale client",
   'tokens.lazyRule.tip':

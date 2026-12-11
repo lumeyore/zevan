@@ -1,5 +1,6 @@
 //! Session registry facade and public API without sibling state dependencies.
 
+mod inline;
 mod reconcile;
 mod sessions;
 mod streams;
@@ -21,13 +22,16 @@ use serde::Serialize;
 use crate::{
     api::dto::GatewayEvent,
     config::{ConfigSnapshot, ToolsModeOverride},
-    naming::{SessionView, build_session_view_with_options},
+    naming::SessionView,
     store::ZevanStore,
     upstream::InstanceInfoDto,
 };
 
+#[cfg(test)]
+pub(crate) use inline::{InlineTouchOptions, ViewNeed};
+pub(crate) use inline::{InlineViewActivation, InlineViewRequest};
 pub(crate) use reconcile::ReconcileOutcome;
-pub(crate) use sessions::{ActiveSession, InlineTouchOutcome};
+pub(crate) use sessions::{ActiveSession, SessionKind};
 pub(crate) use streams::{GatewayActivityRecord, GatewayStreamRecord};
 pub use view::AutoProjectSwitchParams;
 pub(crate) use view::{AutoSessionNotifyHandles, AutoSwitchOutcome};
@@ -150,12 +154,13 @@ pub(crate) struct StreamRegistration {
 pub(crate) struct SessionRegistration {
     pub id: String,
     pub ctx: SessionContext,
+    pub kind: SessionKind,
     pub client_name: String,
     pub client_version: String,
 }
 
 impl SessionRegistration {
-    /// Constructs a session registration payload.
+    /// Constructs a stateful session registration payload.
     pub(crate) fn new(
         id: String,
         ctx: SessionContext,
@@ -165,9 +170,16 @@ impl SessionRegistration {
         Self {
             id,
             ctx,
+            kind: SessionKind::Stateful,
             client_name,
             client_version,
         }
+    }
+
+    /// Overrides the session lifecycle kind on this registration payload.
+    pub(crate) fn with_kind(mut self, kind: SessionKind) -> Self {
+        self.kind = kind;
+        self
     }
 }
 
@@ -190,110 +202,8 @@ pub(crate) struct HttpRequestTrackOutcome {
     pub probe_project: Option<String>,
 }
 
-/// Gateway stream, HTTP request tracking, and store-synchronized session helpers.
+/// Store-synchronized persistent registration helpers.
 impl SessionRegistry {
-    /// Tracks an authenticated `/gateway` HTTP request and lazily creates an inline session if needed.
-    pub(crate) fn record_gateway_http_request(
-        &self,
-        snap: &ConfigSnapshot,
-        store: &ZevanStore,
-        mut ctx: SessionContext,
-        session_id: Option<&str>,
-    ) -> HttpRequestTrackOutcome {
-        if let Some(ref pid) = ctx.project
-            && !snap.projects.contains_key(pid)
-        {
-            return HttpRequestTrackOutcome::default();
-        }
-        let now_ts = Utc::now().timestamp();
-        let canonical_name =
-            canonical_client_identity(ctx.token_name.as_deref(), &ctx.agent).to_string();
-        let client_id = build_client_id(&canonical_name, ctx.project.as_deref());
-        self.record_recent_activity(
-            &client_id,
-            ctx.project.as_deref(),
-            &ctx.agent,
-            ctx.token_name.as_deref(),
-            ctx.client_kind.as_deref(),
-            now_ts,
-        );
-        if let Some(sid) = session_id {
-            self.touch_session(sid);
-            return HttpRequestTrackOutcome::default();
-        }
-        let base_client_id = build_client_id(&canonical_name, None);
-        if self.touch_gateway_streams_for_mode(&base_client_id, &client_id, ctx.auto_mode, now_ts) {
-            return HttpRequestTrackOutcome::default();
-        }
-        let probe_project = ctx.project.clone();
-        if ctx.auto_mode
-            && ctx.project.is_none()
-            && let Some((_, Some(active_proj), _, _)) =
-                self.find_active_auto_session(&canonical_name)
-        {
-            ctx.project = Some(active_proj);
-        }
-        let view_ctx = ctx.clone();
-        let outcome = self.touch_or_register_inline_session_with_store(
-            store,
-            SessionRegistration::new(String::new(), ctx, String::new(), String::new()),
-            || {
-                let visibility_agent = snap.config.data.resolve_client_visibility_id(
-                    view_ctx.client_kind.as_deref(),
-                    None,
-                    view_ctx.token_name.as_deref(),
-                    Some(view_ctx.agent.as_str()),
-                );
-                Arc::new(build_session_view_with_options(
-                    snap,
-                    store,
-                    view_ctx.project.as_deref(),
-                    &visibility_agent,
-                    view_ctx.auto_mode,
-                    view_ctx.tools_override,
-                    None,
-                ))
-            },
-        );
-        if outcome.created_id.is_some() {
-            HttpRequestTrackOutcome {
-                connected_event: outcome.connected_event,
-                probe_project,
-            }
-        } else {
-            HttpRequestTrackOutcome::default()
-        }
-    }
-
-    /// Registers or renews an inline session and records new sessions in SQLite.
-    pub(crate) fn touch_or_register_inline_session_with_store<F>(
-        &self,
-        store: &ZevanStore,
-        reg: SessionRegistration,
-        build_view: F,
-    ) -> InlineTouchOutcome
-    where
-        F: FnOnce() -> Arc<SessionView>,
-    {
-        let (proj_db, agent_db, cname_db, cver_db) = (
-            reg.ctx.project.clone(),
-            reg.ctx.agent.clone(),
-            reg.client_name.clone(),
-            reg.client_version.clone(),
-        );
-        let outcome = self.touch_or_register_inline_session(reg, build_view);
-        if let Some(ref inline_id) = outcome.created_id {
-            let _ = store.record_session_start(
-                inline_id,
-                proj_db.as_deref().unwrap_or(""),
-                &agent_db,
-                &cname_db,
-                &cver_db,
-            );
-        }
-        outcome
-    }
-
     /// Registers a persistent session and syncs start/end records in SQLite.
     pub(crate) fn register_persistent_with_store(
         &self,

@@ -755,6 +755,7 @@ mod tests {
                 searchable_tools: None,
                 proxy_upstreams: HashSet::new(),
                 on_demand: false,
+                source_stamp: None,
             };
             let summaries = BTreeMap::from([("svc".into(), "Service summary.".into())]);
             let folded = maybe_fold_session_view(base, &snap, c.override_mode, None, &summaries);
@@ -933,6 +934,7 @@ mod tests {
                 searchable_tools: None,
                 proxy_upstreams: HashSet::from(["stale".into()]),
                 on_demand: true,
+                source_stamp: None,
             }
         };
 

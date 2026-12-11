@@ -19,6 +19,7 @@ impl SessionRegistry {
         let epoch = self.next_view_epoch();
         let mut sessions = self.sessions.write();
         if let Some(sess) = sessions.get_mut(session_id) {
+            sess.view_stamp = new_view.source_stamp.clone();
             sess.view = new_view;
             sess.view_epoch = epoch;
         }
@@ -201,9 +202,14 @@ pub(super) fn apply_recompute_updates(
                 sess.has_pending_tool_update = next_pending;
                 outcome.pending_changed = true;
             }
+            if !next_pending {
+                sess.view_stamp = upd.new_view.source_stamp.clone();
+                sess.view = upd.new_view;
+            }
             continue;
         }
 
+        sess.view_stamp = upd.new_view.source_stamp.clone();
         sess.view = upd.new_view;
         sess.view_epoch = recompute_epoch;
         if sess.has_pending_tool_update {
@@ -296,6 +302,7 @@ mod tests {
     use super::*;
     use crate::{
         config::{AppConfig, GlobalManifest, ProjectManifest, VersionedDoc},
+        naming::ViewSourceStamp,
         state::session_registry::{SessionContext, SessionRegistration},
     };
     use indexmap::IndexMap;
@@ -342,9 +349,9 @@ mod tests {
             true,
         );
         reg.register_persistent(
-            SessionRegistration {
-                id: "sess-frozen-1".into(),
-                ctx: SessionContext {
+            SessionRegistration::new(
+                "sess-frozen-1".into(),
+                SessionContext {
                     project: Some("alpha".into()),
                     auto_mode: true,
                     agent: "claude-code".into(),
@@ -352,9 +359,9 @@ mod tests {
                     client_kind: Some("claude-code".into()),
                     tools_override: crate::config::ToolsModeOverride::Auto,
                 },
-                client_name: "claude-code".into(),
-                client_version: "1.0".into(),
-            },
+                "claude-code".into(),
+                "1.0".into(),
+            ),
             None,
             view_before,
         );
@@ -567,5 +574,277 @@ mod tests {
             )),
             Some((false, revert_epoch))
         );
+    }
+
+    #[test]
+    fn frozen_mode_keeps_view_stamp_current_when_tools_and_instructions_unchanged() {
+        use crate::{
+            config::{TransportKind, UpstreamDef},
+            store::CatalogEntry,
+        };
+        use rmcp::model::Tool;
+        use serde_json::Map;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ZevanStore::open(&tmp.path().join("zevan.db")).unwrap();
+        let reg = SessionRegistry::new();
+
+        let make_snap = |icon: Option<&str>, deny: Vec<&str>| {
+            let mut cfg = AppConfig::generate_default();
+            cfg.freeze_session_tools = true;
+            let mut up = UpstreamDef {
+                transport: TransportKind::Http,
+                url: Some("http://127.0.0.1:18999/mcp".into()),
+                icon: icon.map(String::from),
+                enabled: true,
+                ..Default::default()
+            };
+            up.tools.deny = deny.into_iter().map(String::from).collect();
+            let mut ups = IndexMap::new();
+            ups.insert("glob-svc".into(), up);
+            ConfigSnapshot {
+                config: VersionedDoc {
+                    data: cfg,
+                    revision: "rc".into(),
+                },
+                global: VersionedDoc {
+                    data: GlobalManifest {
+                        upstreams: ups,
+                        ..Default::default()
+                    },
+                    revision: format!("rg-{}", icon.unwrap_or("none")),
+                },
+                projects: IndexMap::new(),
+                reload_errors: vec![],
+                derived_cache: Default::default(),
+            }
+        };
+
+        let snap_initial = make_snap(None, vec![]);
+        let snap_icon_only = make_snap(Some("terminal"), vec![]);
+        let snap_denied = make_snap(Some("terminal"), vec!["pong"]);
+        let def = snap_initial.global.data.upstreams.get("glob-svc").unwrap();
+        let fp = snap_initial
+            .catalog_fingerprint_for("global", "glob-svc", def, None)
+            .into_owned();
+        let empty_schema = Arc::new(Map::new());
+        store
+            .upsert_catalog(&CatalogEntry {
+                fingerprint: fp,
+                upstream: "glob-svc".into(),
+                project: String::new(),
+                fetched_at: 100,
+                server_info: None,
+                instructions: None,
+                tools: vec![
+                    Tool::new("ping", "Ping", empty_schema.clone()),
+                    Tool::new("pong", "Pong", empty_schema),
+                ],
+            })
+            .unwrap();
+
+        let view_before = crate::naming::build_session_view_for_context(
+            &snap_initial,
+            &store,
+            None,
+            "claude-code",
+            true,
+        );
+        reg.register_persistent(
+            SessionRegistration::new(
+                "sess-stamp-sync".into(),
+                SessionContext::new(
+                    None,
+                    true,
+                    "claude-code".into(),
+                    None,
+                    Some("claude-code".into()),
+                ),
+                "claude-code".into(),
+                "1.0".into(),
+            ),
+            None,
+            view_before,
+        );
+
+        let stamp_icon = ViewSourceStamp::capture(&snap_icon_only, &store);
+        let e1 = reg.next_view_epoch();
+        let u1 = prepare_recompute_updates(
+            collect_recompute_inputs(&reg, &snap_icon_only),
+            &snap_icon_only,
+            &store,
+        );
+        assert!(!u1[0].changed);
+        let out1 = apply_recompute_updates(&reg, e1, u1, true);
+        assert!(out1.peers.is_empty() && out1.sinks.is_empty() && !out1.pending_changed);
+        assert_eq!(
+            reg.with_session("sess-stamp-sync", |s| (
+                s.has_pending_tool_update,
+                s.view_stamp.clone()
+            )),
+            Some((false, Some(stamp_icon.clone())))
+        );
+
+        let e2 = reg.next_view_epoch();
+        let u2 = prepare_recompute_updates(
+            collect_recompute_inputs(&reg, &snap_denied),
+            &snap_denied,
+            &store,
+        );
+        assert!(u2[0].changed);
+        let out2 = apply_recompute_updates(&reg, e2, u2, true);
+        assert!(out2.pending_changed);
+        assert_eq!(
+            reg.with_session("sess-stamp-sync", |s| (
+                s.has_pending_tool_update,
+                s.view_stamp.clone()
+            )),
+            Some((true, Some(stamp_icon)))
+        );
+
+        let stamp_reverted = ViewSourceStamp::capture(&snap_initial, &store);
+        let e3 = reg.next_view_epoch();
+        let u3 = prepare_recompute_updates(
+            collect_recompute_inputs(&reg, &snap_initial),
+            &snap_initial,
+            &store,
+        );
+        assert!(!u3[0].changed);
+        let out3 = apply_recompute_updates(&reg, e3, u3, true);
+        assert!(out3.pending_changed);
+        assert_eq!(
+            reg.with_session("sess-stamp-sync", |s| (
+                s.has_pending_tool_update,
+                s.view_stamp.clone()
+            )),
+            Some((false, Some(stamp_reverted)))
+        );
+    }
+
+    #[test]
+    fn frozen_mode_syncs_view_stamp_when_only_instructions_change() {
+        use crate::{
+            config::{TransportKind, UpstreamDef},
+            state::session_registry::SessionKind,
+            store::CatalogEntry,
+        };
+        use rmcp::model::Tool;
+        use serde_json::Map;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ZevanStore::open(&tmp.path().join("zevan.db")).unwrap();
+        let reg = SessionRegistry::new();
+
+        let mut cfg = AppConfig::generate_default();
+        cfg.freeze_session_tools = true;
+        let up = UpstreamDef {
+            transport: TransportKind::Http,
+            url: Some("http://127.0.0.1:18998/mcp".into()),
+            enabled: true,
+            ..Default::default()
+        };
+        let fp = up.catalog_fingerprint(None);
+        let mut ups = IndexMap::new();
+        ups.insert("glob-svc".into(), up);
+        let snap = ConfigSnapshot {
+            config: VersionedDoc {
+                data: cfg,
+                revision: "rc".into(),
+            },
+            global: VersionedDoc {
+                data: GlobalManifest {
+                    upstreams: ups,
+                    ..Default::default()
+                },
+                revision: "rg".into(),
+            },
+            projects: IndexMap::new(),
+            reload_errors: vec![],
+            derived_cache: Default::default(),
+        };
+
+        let tools = vec![Tool::new("ping", "Ping", Arc::new(Map::new()))];
+        store
+            .upsert_catalog(&CatalogEntry {
+                fingerprint: fp.clone(),
+                upstream: "glob-svc".into(),
+                project: String::new(),
+                fetched_at: 100,
+                server_info: None,
+                instructions: Some("Initial upstream instructions".into()),
+                tools: tools.clone(),
+            })
+            .unwrap();
+
+        let initial_view =
+            crate::naming::build_session_view_for_context(&snap, &store, None, "claude-code", true);
+        for (sid, kind) in [
+            ("sess-stateful", SessionKind::Stateful),
+            ("sub-1", SessionKind::Subscription),
+            ("inline:claude-code", SessionKind::Inline),
+        ] {
+            reg.register_persistent(
+                SessionRegistration::new(
+                    sid.into(),
+                    SessionContext::new(
+                        None,
+                        true,
+                        "claude-code".into(),
+                        None,
+                        Some("claude-code".into()),
+                    ),
+                    "claude-code".into(),
+                    "1.0".into(),
+                )
+                .with_kind(kind),
+                None,
+                initial_view.clone(),
+            );
+        }
+
+        // Update only upstream instructions (tools stay identical) -> bumps catalog_rev.
+        store
+            .upsert_catalog(&CatalogEntry {
+                fingerprint: fp,
+                upstream: "glob-svc".into(),
+                project: String::new(),
+                fetched_at: 200,
+                server_info: None,
+                instructions: Some("Updated upstream instructions".into()),
+                tools,
+            })
+            .unwrap();
+
+        let new_stamp = ViewSourceStamp::capture(&snap, &store);
+        let epoch = reg.next_view_epoch();
+        let updates =
+            prepare_recompute_updates(collect_recompute_inputs(&reg, &snap), &snap, &store);
+        assert_eq!(updates.len(), 3);
+        assert!(updates.iter().all(|u| !u.changed));
+
+        let out = apply_recompute_updates(&reg, epoch, updates, true);
+        assert!(out.peers.is_empty() && out.sinks.is_empty() && !out.pending_changed);
+        assert_eq!(count_frozen_pending_sessions(&reg), 0);
+
+        for sid in ["sess-stateful", "sub-1", "inline:claude-code"] {
+            let state = reg
+                .with_session(sid, |s| {
+                    (
+                        s.has_pending_tool_update,
+                        s.is_view_current(&new_stamp),
+                        s.view.instructions.clone(),
+                    )
+                })
+                .expect("session present");
+            assert!(!state.0, "{sid} must not mark pending tool update");
+            assert!(state.1, "{sid} view_stamp must stay current");
+            assert!(
+                state
+                    .2
+                    .as_deref()
+                    .is_some_and(|ins| ins.contains("Updated upstream instructions")),
+                "{sid} instructions must sync when tools are unchanged"
+            );
+        }
     }
 }

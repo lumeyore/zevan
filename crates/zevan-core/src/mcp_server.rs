@@ -33,8 +33,9 @@ use crate::{
     },
     redact::{prepare_payload_for_storage, redact_error_text},
     state::{
-        AutoProjectSwitchParams, GatewayEvent, GatewayState, OnDemandProbeRequest, SessionContext,
-        SessionRegistration, build_client_id, canonical_client_identity, notify_tool_list_changed,
+        ActiveSession, AutoProjectSwitchParams, GatewayEvent, GatewayState, InlineViewActivation,
+        InlineViewRequest, OnDemandProbeRequest, SessionContext, SessionKind, SessionRegistration,
+        build_client_id, canonical_client_identity, notify_tool_list_changed,
     },
     store::{CallStatus, OwnedCallRecord, PreparedPayload},
     tool_search::format_auto_project_tools_summary_async,
@@ -95,78 +96,36 @@ impl ZevanMcpHandler {
         ))
     }
 
-    /// Builds and activates a stateless inline tool view.
-    /// In `auto_mode`, prefers reusing an active session or inheriting the active project.
+    /// Resolves a stateless inline or auto-routing tool view via the session registry.
     fn activate_inline_view(
         &self,
         snap: &ConfigSnapshot,
         scope: &StatelessScope,
-    ) -> (String, Option<String>, Arc<SessionView>) {
-        let canonical_name =
-            canonical_client_identity(scope.token_name.as_deref(), &scope.client_identity);
+    ) -> InlineViewActivation {
+        self.state.resolve_inline_view(
+            snap,
+            InlineViewRequest {
+                project: scope.project.as_deref(),
+                auto_mode: scope.auto_mode,
+                tools_override: scope.tools_override,
+                client_identity: &scope.client_identity,
+                token_name: scope.token_name.as_deref(),
+                client_kind: scope.client_kind.as_deref(),
+                bound_agent: scope.bound_agent.as_deref(),
+                raw_client_name: &scope.raw_client_name,
+            },
+        )
+    }
 
-        let mut inherited_project: Option<String> = None;
-        let mut inherited_frozen: Option<FrozenProjectIndex> = None;
-        if scope.auto_mode
-            && let Some((existing_sid, active_project, existing_override, existing_view)) =
-                self.state.find_active_auto_session(canonical_name)
-        {
-            if existing_override == scope.tools_override {
-                return (existing_sid, active_project, existing_view);
-            }
-            inherited_project = active_project;
-            inherited_frozen = existing_view.auto_project_index.clone();
-        }
-
-        let effective_project = if scope.auto_mode {
-            scope
-                .project
-                .clone()
-                .or(inherited_project)
-                .or_else(|| self.state.find_auto_stream_project(canonical_name))
-        } else {
-            scope.project.clone()
-        };
-
-        let inline_id = format!(
-            "inline:{}",
-            build_client_id(
-                canonical_name,
-                if scope.auto_mode {
-                    None
-                } else {
-                    effective_project.as_deref()
-                },
-            )
-        );
-
-        let build_lazy_view = || {
-            let visibility_agent = snap.config.data.resolve_client_visibility_id(
-                scope.client_kind.as_deref(),
-                scope.bound_agent.as_deref(),
-                scope.token_name.as_deref(),
-                (!scope.raw_client_name.trim().is_empty())
-                    .then_some(scope.raw_client_name.as_str()),
-            );
-            Arc::new(build_session_view_with_options(
-                snap,
-                &self.state.store,
-                effective_project.as_deref(),
-                &visibility_agent,
-                scope.auto_mode,
-                scope.tools_override,
-                inherited_frozen.as_ref(),
-            ))
-        };
-        let reg = scope.to_registration(String::new(), effective_project.clone());
-        let (created_new, cached_view) = self
-            .state
-            .touch_or_register_inline_session(reg, build_lazy_view);
-        if created_new && let Some(ref pid) = effective_project {
-            self.state.spawn_project_http_probes_if_needed(pid);
-        }
-        let view = cached_view.unwrap_or_else(build_lazy_view);
-        (inline_id, effective_project, view)
+    /// Returns whether a session's tool view must remain frozen under current config.
+    fn is_session_view_frozen(snap: &ConfigSnapshot, sess: &CallSessionMeta) -> bool {
+        snap.config.data.freeze_session_tools
+            && (sess.has_pending_tool_update
+                || sess
+                    .view
+                    .source_stamp
+                    .as_ref()
+                    .is_some_and(|st| st.snapshot_fp != snap.view_state_fp()))
     }
 
     /// Prepares a redacted request payload for audit storage.
@@ -409,7 +368,7 @@ impl ZevanMcpHandler {
             sess.tools_override,
             sess.view.auto_project_index.as_ref(),
         ));
-        if !(fresh_snap.config.data.freeze_session_tools && sess.has_pending_tool_update) {
+        if sess.allow_view_writeback && !Self::is_session_view_frozen(&fresh_snap, sess) {
             self.state
                 .replace_session_view(&sess.session_id, new_view.clone());
         }
@@ -794,9 +753,9 @@ impl ServerHandler for ZevanMcpHandler {
             Some((&scope.client_identity, scope.token_name.as_deref())),
         )?;
 
-        let (_, _, view) = self.activate_inline_view(&snap, &scope);
+        let act = self.activate_inline_view(&snap, &scope);
         let mut info = self.get_info();
-        info.instructions = view.instructions.clone();
+        info.instructions = act.view.instructions.clone();
 
         Ok(DiscoverResult::from_server_info(
             self.supported_protocol_versions().into_owned(),
@@ -826,7 +785,9 @@ impl ServerHandler for ZevanMcpHandler {
         );
         let session_id = format!("sub-{}", uuid::Uuid::new_v4());
         let probe_project = scope.project.clone();
-        let sub_reg = scope.to_registration(session_id.clone(), probe_project.clone());
+        let sub_reg = scope
+            .to_registration(session_id.clone(), probe_project.clone())
+            .with_kind(SessionKind::Subscription);
         self.state
             .register_persistent(sub_reg, Some(context.sink().clone()), view);
         if let Some(ref pid) = probe_project {
@@ -930,20 +891,11 @@ impl ServerHandler for ZevanMcpHandler {
     ) -> Result<ListToolsResult, McpError> {
         let snap = self.state.current_snapshot();
         if let Some(sid) = extract_session_id_from_context(&context)
-            && let Some(mut sess) = self.state.with_session_touched(&sid, |s| CallSessionMeta {
-                session_id: sid.clone(),
-                project: s.project.clone(),
-                auto_mode: s.auto_mode,
-                tools_override: s.tools_override,
-                agent: s.agent.clone(),
-                token_id: s.token_name.clone(),
-                client_kind: s.client_kind.clone(),
-                raw_client_name: s.client_name.clone(),
-                has_pending_tool_update: s.has_pending_tool_update,
-                view: s.view.clone(),
-            })
+            && let Some(mut sess) = self
+                .state
+                .with_session_touched(&sid, |s| CallSessionMeta::from_active(sid.clone(), s))
         {
-            if !(snap.config.data.freeze_session_tools && sess.has_pending_tool_update) {
+            if !Self::is_session_view_frozen(&snap, &sess) {
                 let vis_agent = Self::resolve_session_visibility_agent(&snap, &sess);
                 let _ = self
                     .probe_and_refresh_session_view(&mut sess, &vis_agent, None)
@@ -955,19 +907,8 @@ impl ServerHandler for ZevanMcpHandler {
         // Handle stateless request without an active session
         let scope = extract_stateless_scope(&context);
         self.ensure_registered_project(&snap, scope.project.as_deref(), None)?;
-        let (sid, active_proj, view) = self.activate_inline_view(&snap, &scope);
-        let mut sess = CallSessionMeta {
-            session_id: sid,
-            project: active_proj,
-            auto_mode: scope.auto_mode,
-            tools_override: scope.tools_override,
-            agent: scope.client_identity,
-            token_id: scope.token_name,
-            client_kind: scope.client_kind,
-            raw_client_name: scope.raw_client_name,
-            has_pending_tool_update: false,
-            view,
-        };
+        let act = self.activate_inline_view(&snap, &scope);
+        let mut sess = CallSessionMeta::from_inline(scope, act);
         let vis_agent = Self::resolve_session_visibility_agent(&snap, &sess);
         let _ = self
             .probe_and_refresh_session_view(&mut sess, &vis_agent, None)
@@ -1034,18 +975,8 @@ impl ServerHandler for ZevanMcpHandler {
         // Resolve active session and tool view
         let req_sid = extract_session_id_from_context(&context);
         let found_session = req_sid.as_deref().and_then(|sid| {
-            self.state.with_session_touched(sid, |s| CallSessionMeta {
-                session_id: sid.to_string(),
-                project: s.project.clone(),
-                auto_mode: s.auto_mode,
-                tools_override: s.tools_override,
-                agent: s.agent.clone(),
-                token_id: s.token_name.clone(),
-                client_kind: s.client_kind.clone(),
-                raw_client_name: s.client_name.clone(),
-                has_pending_tool_update: s.has_pending_tool_update,
-                view: s.view.clone(),
-            })
+            self.state
+                .with_session_touched(sid, |s| CallSessionMeta::from_active(sid.to_string(), s))
         });
         let mut sess = match found_session {
             Some(existing) => existing,
@@ -1078,19 +1009,8 @@ impl ServerHandler for ZevanMcpHandler {
                     );
                     return Err(McpError::invalid_params(reason, None));
                 }
-                let (active_sid, active_proj, vw) = self.activate_inline_view(&snap, &scope);
-                CallSessionMeta {
-                    session_id: active_sid,
-                    project: active_proj,
-                    auto_mode: scope.auto_mode,
-                    tools_override: scope.tools_override,
-                    agent: scope.client_identity,
-                    token_id: scope.token_name,
-                    client_kind: scope.client_kind,
-                    raw_client_name: scope.raw_client_name,
-                    has_pending_tool_update: false,
-                    view: vw,
-                }
+                let act = self.activate_inline_view(&snap, &scope);
+                CallSessionMeta::from_inline(scope, act)
             }
         };
 
@@ -1262,10 +1182,10 @@ impl ZevanMcpHandler {
             scope.token_name.as_deref(),
             (!scope.raw_client_name.trim().is_empty()).then_some(scope.raw_client_name.as_str()),
         );
-        let (sid, active_proj, _) = self.activate_inline_view(snap, &scope);
+        let act = self.activate_inline_view(snap, &scope);
         Ok((
-            sid,
-            active_proj,
+            act.session_id,
+            act.project,
             scope.auto_mode,
             scope.client_identity,
             visibility_agent,
@@ -1401,7 +1321,44 @@ pub(crate) struct CallSessionMeta {
     pub(crate) client_kind: Option<String>,
     pub(crate) raw_client_name: String,
     pub(crate) has_pending_tool_update: bool,
+    pub(crate) allow_view_writeback: bool,
     pub(crate) view: Arc<SessionView>,
+}
+
+impl CallSessionMeta {
+    /// Captures request metadata from an active registered session.
+    fn from_active(session_id: String, s: &ActiveSession) -> Self {
+        Self {
+            session_id,
+            project: s.project.clone(),
+            auto_mode: s.auto_mode,
+            tools_override: s.tools_override,
+            agent: s.agent.clone(),
+            token_id: s.token_name.clone(),
+            client_kind: s.client_kind.clone(),
+            raw_client_name: s.client_name.clone(),
+            has_pending_tool_update: s.has_pending_tool_update,
+            allow_view_writeback: true,
+            view: s.view.clone(),
+        }
+    }
+
+    /// Builds transient request metadata from a stateless inline view activation.
+    fn from_inline(scope: StatelessScope, act: InlineViewActivation) -> Self {
+        Self {
+            session_id: act.session_id,
+            project: act.project,
+            auto_mode: scope.auto_mode,
+            tools_override: scope.tools_override,
+            agent: scope.client_identity,
+            token_id: scope.token_name,
+            client_kind: scope.client_kind,
+            raw_client_name: scope.raw_client_name,
+            has_pending_tool_update: false,
+            allow_view_writeback: act.allow_view_writeback,
+            view: act.view,
+        }
+    }
 }
 
 /// Token and routing scope extracted from an incoming request.

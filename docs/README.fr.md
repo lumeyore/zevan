@@ -7,7 +7,7 @@
 Centralisez la gestion des services MCP pour Claude Code, Cursor, Codex et d’autres clients, avec isolation par projet, chargement des outils à la demande et mise en veille automatique des processus.
 
 <p>
-  <img src="https://img.shields.io/badge/version-v0.2.3-4d6bfe" alt="version">
+  <img src="https://img.shields.io/badge/version-v0.2.4-4d6bfe" alt="version">
   <a href="../LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="license"></a>
   <a href="#sécurité-et-compatibilité"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4d6bfe" alt="platform"></a>
   <a href="#sécurité-et-compatibilité"><img src="https://img.shields.io/badge/MCP-2025--03--26%20%7C%202026--07--28-339933" alt="MCP"></a>

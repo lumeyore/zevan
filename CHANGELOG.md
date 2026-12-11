@@ -4,6 +4,24 @@ All notable changes to Zevan are documented in this file. The format follows [Ke
 
 本文件记录 Zevan 的所有重要变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.4] - 2026-12-11
+
+### Changed
+
+- Updated automatic project routing instructions and the client global rule snippet so clients mount registered project tools automatically on the first turn when entering a registered workspace.
+
+### Fixed
+
+- Fixed an issue under prefix cache protection where new sessions could inherit a previous session's frozen tool snapshot and expose disabled services or miss newly added ones, and tightened multi-session isolation.
+
+### 改进
+
+- 优化自动项目路由提示与客户端全局规则片段，进入已登记项目目录时默认在首轮自动挂载项目工具。
+
+### 错误修复
+
+- 修复开启前缀缓存保护时，新会话可能继承旧会话冻结工具快照导致显示已禁用服务或遗漏新增服务的问题，并收紧多会话隔离。
+
 ## [0.2.3] - 2026-12-10
 
 ### Added

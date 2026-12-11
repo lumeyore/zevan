@@ -1,12 +1,6 @@
 //! Project rename migration and auto-routing project switch write-back primitives.
 
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicI64, AtomicU64},
-    },
-    time::Instant,
-};
+use std::{sync::Arc, time::Instant};
 
 use chrono::Utc;
 use rmcp::{Peer, RoleServer, service::SubscriptionSink};
@@ -14,8 +8,9 @@ use rmcp::{Peer, RoleServer, service::SubscriptionSink};
 use crate::{api::dto::GatewayEvent, config::ToolsModeOverride, naming::SessionView};
 
 use super::{
-    ActiveSession, SessionContext, SessionRegistration, SessionRegistry, build_client_id,
-    build_inline_session_id, canonical_client_identity,
+    ActiveSession, SessionContext, SessionKind, SessionRegistration, SessionRegistry,
+    build_client_id, build_inline_session_id, canonical_client_identity,
+    inline::make_inline_session,
 };
 
 /// Result of an auto-routing project switch.
@@ -24,40 +19,6 @@ pub(crate) struct AutoSwitchOutcome {
     pub created_inline_id: Option<String>,
     pub connected_event: Option<GatewayEvent>,
     pub cleared_pending: bool,
-}
-
-/// Constructs a stateless inline session record.
-pub(super) fn make_inline_session(
-    reg: SessionRegistration,
-    now_ts: i64,
-    now_inst: Instant,
-    view: Arc<SessionView>,
-    view_epoch: u64,
-) -> ActiveSession {
-    ActiveSession {
-        id: reg.id,
-        project: reg.ctx.project,
-        auto_mode: reg.ctx.auto_mode,
-        tools_override: reg.ctx.tools_override,
-        agent: reg.ctx.agent,
-        token_name: reg.ctx.token_name,
-        client_kind: reg.ctx.client_kind,
-        client_name: reg.client_name,
-        client_version: reg.client_version,
-        started_at: now_ts,
-        started_instant: now_inst,
-        last_active_ts: AtomicI64::new(now_ts),
-        last_active_offset_ms: AtomicU64::new(0),
-        has_opened_stream: false,
-        active_streams: 0,
-        stream_disconnected_at: None,
-        is_inline_stateless: true,
-        peer: None,
-        subscription_sink: None,
-        view,
-        view_epoch,
-        has_pending_tool_update: false,
-    }
 }
 
 /// Notification handles collected after an auto-routing project switch.
@@ -86,53 +47,54 @@ pub(super) fn set_auto_session_project(
 ) -> AutoSwitchOutcome {
     let now_ts = Utc::now().timestamp();
     let now_inst = Instant::now();
+    let switch_epoch = reg.next_view_epoch();
     let canonical_name = canonical_client_identity(params.token_name, params.agent).to_string();
     let base_client_id = build_client_id(&canonical_name, None);
     let next_client_id = build_client_id(&canonical_name, params.target_project.as_deref());
 
-    let mut handles = AutoSessionNotifyHandles::default();
-    let mut any_changed = false;
-    let mut cleared_pending = false;
-    let mut matched_session = false;
+    let mut out = AutoSwitchOutcome {
+        handles: AutoSessionNotifyHandles::default(),
+        created_inline_id: None,
+        connected_event: None,
+        cleared_pending: false,
+    };
+    let (mut any_changed, mut matched_kind) = (false, None);
     let mut effective_session_id = params.session_id.to_string();
-    let switch_epoch = reg.next_view_epoch();
 
-    let mut apply_to_session = |sess: &mut ActiveSession| {
-        matched_session = true;
-        effective_session_id = sess.id.clone();
-        any_changed |= sess.project != params.target_project;
-        cleared_pending |= std::mem::take(&mut sess.has_pending_tool_update);
+    let apply_sess = |sess: &mut ActiveSession, o: &mut AutoSwitchOutcome| {
+        let changed = sess.project != params.target_project;
+        o.cleared_pending |= std::mem::take(&mut sess.has_pending_tool_update);
         sess.project = params.target_project.clone();
         sess.tools_override = params.tools_override;
+        sess.view_stamp = params.new_view.source_stamp.clone();
         sess.view = params.new_view.clone();
         sess.view_epoch = switch_epoch;
         sess.touch_at(now_ts, now_inst);
-        if let Some(ref peer) = sess.peer {
-            handles.peers.push(peer.clone());
-        }
-        if let Some(ref sink) = sess.subscription_sink {
-            handles.subscription_sinks.push(sink.clone());
-        }
+        o.handles.peers.extend(sess.peer.clone());
+        o.handles
+            .subscription_sinks
+            .extend(sess.subscription_sink.clone());
+        (sess.kind, sess.id.clone(), changed)
     };
 
     {
         let mut sessions = reg.sessions.write();
         if let Some(sess) = sessions.get_mut(params.session_id).filter(|s| s.auto_mode) {
-            apply_to_session(sess);
-        } else {
-            for sess in sessions.values_mut() {
-                if sess.auto_mode && sess.base_client_id() == base_client_id {
-                    apply_to_session(sess);
-                }
-            }
+            let (kind, sid, changed) = apply_sess(sess, &mut out);
+            matched_kind = Some(kind);
+            effective_session_id = sid;
+            any_changed |= changed;
         }
     }
 
+    let matched_session = matched_kind.is_some();
+    let stateful_sid =
+        (matched_kind == Some(SessionKind::Stateful)).then_some(effective_session_id.as_str());
     let (matched_stream, stream_changed, stream_sid) = reg.sync_auto_streams_project(
         &base_client_id,
         &next_client_id,
         &params.target_project,
-        matched_session.then_some(effective_session_id.as_str()),
+        stateful_sid,
         now_ts,
     );
     any_changed |= stream_changed;
@@ -140,37 +102,45 @@ pub(super) fn set_auto_session_project(
         effective_session_id = sid;
     }
 
-    let mut created_inline_id = None;
     if !matched_session && !matched_stream {
         let inline_id = build_inline_session_id(&base_client_id);
-        effective_session_id = inline_id.clone();
-        any_changed = true;
-        reg.sessions.write().insert(
-            inline_id.clone(),
-            make_inline_session(
-                SessionRegistration {
-                    id: inline_id.clone(),
-                    ctx: SessionContext {
-                        project: params.target_project.clone(),
-                        auto_mode: true,
-                        agent: params.agent.to_string(),
-                        token_name: params.token_name.map(String::from),
-                        client_kind: params.client_kind.map(String::from),
-                        tools_override: params.tools_override,
-                    },
-                    client_name: params.raw_client_name.to_string(),
-                    client_version: String::new(),
-                },
-                now_ts,
-                now_inst,
-                params.new_view,
-                switch_epoch,
-            ),
-        );
-        created_inline_id = Some(inline_id);
+        let mut sessions = reg.sessions.write();
+        if let Some(sess) = sessions.get_mut(&inline_id).filter(|s| s.auto_mode) {
+            any_changed |= apply_sess(sess, &mut out).2;
+            effective_session_id = inline_id;
+        } else {
+            effective_session_id = inline_id.clone();
+            any_changed = true;
+            let reg_payload = SessionRegistration::new(
+                inline_id.clone(),
+                SessionContext::new(
+                    params.target_project.clone(),
+                    true,
+                    params.agent.to_string(),
+                    params.token_name.map(String::from),
+                    params.client_kind.map(String::from),
+                )
+                .with_tools_override(params.tools_override),
+                params.raw_client_name.to_string(),
+                String::new(),
+            )
+            .with_kind(SessionKind::Inline);
+            sessions.insert(
+                inline_id.clone(),
+                make_inline_session(
+                    reg_payload,
+                    now_ts,
+                    now_inst,
+                    params.new_view,
+                    switch_epoch,
+                    None,
+                ),
+            );
+            out.created_inline_id = Some(inline_id);
+        }
     }
 
-    let connected_event = if any_changed {
+    if any_changed {
         reg.record_recent_activity(
             &next_client_id,
             params.target_project.as_deref(),
@@ -179,23 +149,15 @@ pub(super) fn set_auto_session_project(
             params.client_kind,
             now_ts,
         );
-        Some(GatewayEvent::session_connected(
+        out.connected_event = Some(GatewayEvent::session_connected(
             effective_session_id,
             next_client_id,
             canonical_name,
             params.token_name.map(String::from),
             params.target_project,
-        ))
-    } else {
-        None
-    };
-
-    AutoSwitchOutcome {
-        handles,
-        created_inline_id,
-        connected_event,
-        cleared_pending,
+        ));
     }
+    out
 }
 
 /// Migrates project IDs across sessions, streams, and recent activity after a project rename.
@@ -208,7 +170,7 @@ pub(super) fn migrate_renamed_project(reg: &SessionRegistry, old_id: &str, new_i
             if sess.project.as_deref() == Some(old_id) {
                 sess.project = Some(new_id.to_string());
                 sess.view_epoch = rename_epoch;
-                if sess.is_inline_stateless && !sess.auto_mode {
+                if sess.kind == SessionKind::Inline && !sess.auto_mode {
                     let new_inline_id = format!("inline:{}", sess.client_id());
                     if key != &new_inline_id {
                         rekeyed.push((key.clone(), new_inline_id));

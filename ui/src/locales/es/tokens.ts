@@ -5,8 +5,8 @@ export const esTokens: TokensMessages = {
   'tokens.snippets.genericTitle': 'Configuración MCP',
 
   'tokens.lazyRule.snippet': `## Regla de enrutamiento automático de proyectos Zevan
-- Cuando el espacio de trabajo coincida con un proyecto registrado en Zevan y la tarea requiera herramientas o contexto dedicados de ese proyecto, llama primero a \`zevan__use_project\` (pasando el ID de \`project\`); omite el montaje para lectura/edición normal de código o preguntas generales.
-- Si el cliente carga las herramientas MCP de forma diferida (Lazy), busca y llama primero a \`zevan__use_project\`, o ejecuta directamente la herramienta deseada mediante \`zevan__call_tool\`.`,
+- Si el espacio de trabajo está dentro del directorio raíz de un proyecto registrado en Zevan (o un subdirectorio), llama una vez a \`zevan__use_project\` (pasando \`project\`) al inicio de la sesión para montar sus herramientas, sin esperar aviso ni preguntar antes al usuario; fuera de todo proyecto registrado y sin relación con servicios específicos de un proyecto, no montes ninguno.
+- Si el cliente carga herramientas MCP en diferido (Lazy), busca o lee \`zevan__use_project\` al inicio de la sesión para revisar la lista de proyectos registrados y llámalo para montar (si la lista de herramientas no se actualiza automáticamente, ejecuta bajo demanda con \`zevan__call_tool\`).`,
   'tokens.lazyRule.title': 'Fragmento de regla global de cliente',
   'tokens.lazyRule.tipAria': 'Acerca del fragmento de regla global de cliente',
   'tokens.lazyRule.tip':

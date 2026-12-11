@@ -25,6 +25,7 @@ mod req049_regressions;
 mod routing_core;
 mod save_auto_probe;
 mod security_auth;
+mod session_isolation;
 mod startup_probe;
 mod storage;
 mod topology_state;

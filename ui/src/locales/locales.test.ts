@@ -470,4 +470,56 @@ describe('8-locale dictionary completeness and quality gates', () => {
     }
     expect(violations).toEqual([]);
   });
+
+  it('aligns client global rule snippet, tooltip, and subtitle across all 8 locales without stale mount restrictions', () => {
+    const staleRestrictions = [
+      /专属工具或上下文|纯常规代码|仅当任务涉及专属服务/,
+      /專屬工具或上下文|純常規程式碼|僅當任務涉及專屬服務/,
+      /dedicated tools or context|skip mounting for ordinary|ordinary code reading/i,
+      /専用ツールやコンテキスト|通常のコード読み書き/,
+      /전용 도구나 컨텍스트|일반 코드 읽기/,
+      /projektspezifische Tools oder Kontext|gewöhnliches Lesen/i,
+      /outils ou son contexte dédiés|lecture\/édition de code/i,
+      /herramientas o contexto dedicados|lectura\/edición normal/i,
+    ];
+
+    for (const locale of ALL_LOCALES) {
+      const msgs = ALL_BUNDLES[locale].messages;
+      const snippet = msgs['tokens.lazyRule.snippet'];
+      const lines = snippet.split('\n');
+      expect(lines.length, `${locale} snippet line count`).toBe(3);
+      expect(lines[0], `${locale} snippet heading`).toMatch(/^##\s+\S/);
+      expect(lines[1], `${locale} rule 1 bullet`).toMatch(/^-\s+/);
+      expect(lines[2], `${locale} rule 2 bullet`).toMatch(/^-\s+/);
+      expect(lines[1], `${locale} rule 1 missing zevan__use_project`).toContain(
+        '`zevan__use_project`',
+      );
+      expect(lines[1], `${locale} rule 1 missing project arg`).toContain('`project`');
+      expect(lines[2], `${locale} rule 2 missing zevan__use_project`).toContain(
+        '`zevan__use_project`',
+      );
+      expect(lines[2], `${locale} rule 2 missing zevan__call_tool`).toContain('`zevan__call_tool`');
+
+      for (const text of [snippet, msgs['tokens.lazyRule.tip'], msgs['tokens.lazyRule.desc']]) {
+        for (const pattern of staleRestrictions) {
+          expect(text, `${locale} retains stale restriction ${pattern}`).not.toMatch(pattern);
+        }
+      }
+    }
+
+    expect(zhCnBundle.messages['tokens.lazyRule.snippet']).toContain('会话开始时');
+    expect(zhCnBundle.messages['tokens.lazyRule.snippet']).toContain('无需等待用户提醒或先询问');
+    expect(zhCnBundle.messages['tokens.lazyRule.snippet']).toContain('不要挂载');
+    expect(zhCnBundle.messages['tokens.lazyRule.snippet']).toContain(
+      '搜索或读取 `zevan__use_project`',
+    );
+    expect(enBundle.messages['tokens.lazyRule.snippet']).toContain('session start');
+    expect(enBundle.messages['tokens.lazyRule.snippet']).toContain(
+      'without waiting for a reminder or asking the user first',
+    );
+    expect(enBundle.messages['tokens.lazyRule.snippet']).toContain('do not mount');
+    expect(enBundle.messages['tokens.lazyRule.snippet']).toContain(
+      'search or read `zevan__use_project`',
+    );
+  });
 });

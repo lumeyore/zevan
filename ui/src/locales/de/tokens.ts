@@ -5,8 +5,8 @@ export const deTokens: TokensMessages = {
   'tokens.snippets.genericTitle': 'MCP-Konfiguration',
 
   'tokens.lazyRule.snippet': `## Zevan-Regel für automatisches Projekt-Routing
-- Wenn der aktuelle Arbeitsbereich zu einem registrierten Zevan-Projekt passt und die Aufgabe projektspezifische Tools oder Kontext benötigt, rufe zuerst \`zevan__use_project\` (mit der Ziel-\`project\`-ID) auf; für gewöhnliches Lesen/Schreiben von Code oder allgemeine Fragen ist kein vorab Mounten nötig.
-- Falls der Client MCP-Tools verzögert lädt (Lazy), suche und rufe zuerst \`zevan__use_project\` auf oder führe das Ziel-Tool direkt über \`zevan__call_tool\` aus.`,
+- Liegt der Arbeitsbereich in einem registrierten Zevan-Projekt-Stammverzeichnis (oder Unterverzeichnis), rufe zu Sitzungsbeginn einmalig \`zevan__use_project\` (mit \`project\`) auf, um die Tools einzubinden, ohne auf Hinweise zu warten oder nachzufragen; außerhalb registrierter Projekte und ohne Bezug zu projektspezifischen Diensten nicht einbinden.
+- Lädt der Client MCP-Tools verzögert (Lazy), suche oder lies zu Sitzungsbeginn \`zevan__use_project\`, um die registrierte Projektliste zu prüfen, und binde per Aufruf ein (aktualisiert sich die Tool-Liste danach nicht automatisch, führe Tools bei Bedarf über \`zevan__call_tool\` aus).`,
   'tokens.lazyRule.title': 'Globales Client-Regel-Snippet',
   'tokens.lazyRule.tipAria': 'Info zum globalen Client-Regel-Snippet',
   'tokens.lazyRule.tip':

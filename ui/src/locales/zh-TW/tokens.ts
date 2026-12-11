@@ -5,8 +5,8 @@ export const zhTWTokens: TokensMessages = {
   'tokens.snippets.genericTitle': 'MCP 設定',
 
   'tokens.lazyRule.snippet': `## Zevan 自動專案路由規則
-- 當目前工作區對應 Zevan 已登記專案，且任務涉及該專案的專屬工具或上下文時，先呼叫 \`zevan__use_project\`（傳入目標 \`project\` ID）掛載對應專案；純常規程式碼讀寫或日常問答無需提前掛載。
-- 若用戶端將 MCP 工具摺疊為延遲載入（Lazy），請先搜尋並呼叫 \`zevan__use_project\`，或直接透過 \`zevan__call_tool\` 按需執行目標工具。`,
+- 只要目前工作區位於 Zevan 已登記的專案根目錄（或其子目錄），工作階段開始時先呼叫一次 \`zevan__use_project\`（傳入目標 \`project\`）掛載該專案工具，無需等待使用者提醒或先詢問；若不在任何已登記專案下且任務與專案專屬服務無關，則不要掛載。
+- 若用戶端將 MCP 工具摺疊為延遲載入（Lazy），工作階段開始時先搜尋或讀取 \`zevan__use_project\` 核對已登記專案清單並呼叫掛載（若掛載後工具清單未自動重新整理，再用 \`zevan__call_tool\` 按需執行）。`,
   'tokens.lazyRule.title': '用戶端全域規則片段',
   'tokens.lazyRule.tipAria': '用戶端全域規則片段說明',
   'tokens.lazyRule.tip':

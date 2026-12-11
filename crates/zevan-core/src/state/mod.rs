@@ -29,7 +29,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     api::dto::UpstreamStatus,
-    config::{ConfigSnapshot, DataPaths, ToolsModeOverride},
+    config::{ConfigSnapshot, DataPaths},
     error::ZevanResult,
     managed::{DEFAULT_SERVICE_LOG_CAPACITY, ManagedRuntimeManager, ServiceLogStore},
     naming::SessionView,
@@ -50,8 +50,8 @@ pub use reconcile_debounce::DEFAULT_RECONCILE_DEBOUNCE;
 pub use session_registry::AutoProjectSwitchParams;
 pub(crate) use session_registry::{
     ActiveSession, ActiveSessionDto, AutoSessionNotifyHandles, GatewayActivityRecord,
-    GatewayStreamRecord, SessionContext, SessionRegistration, build_client_id,
-    canonical_client_identity, notify_tool_list_changed,
+    GatewayStreamRecord, InlineViewActivation, InlineViewRequest, SessionContext, SessionKind,
+    SessionRegistration, build_client_id, canonical_client_identity, notify_tool_list_changed,
 };
 
 use config_coord::ConfigCoord;
@@ -399,11 +399,21 @@ impl GatewayState {
         self.probes.cancel_scope_probes(project_id);
     }
 
-    pub fn find_active_auto_session(
-        &self,
-        canonical_name: &str,
-    ) -> Option<(String, Option<String>, ToolsModeOverride, Arc<SessionView>)> {
-        self.sessions.find_active_auto_session(canonical_name)
+    pub(crate) fn resolve_inline_view(
+        self: &Arc<Self>,
+        snap: &ConfigSnapshot,
+        req: InlineViewRequest<'_>,
+    ) -> InlineViewActivation {
+        let mut act = self.sessions.resolve_inline_view(snap, &self.store, req);
+        if let Some(ev) = act.created_event.take() {
+            self.emit_event(ev);
+        }
+        if act.created_new
+            && let Some(ref pid) = act.project
+        {
+            self.spawn_project_http_probes_if_needed(pid);
+        }
+        act
     }
 
     pub fn find_auto_stream_project(&self, canonical_name: &str) -> Option<String> {
@@ -513,23 +523,6 @@ impl GatewayState {
         {
             self.emit_event(ev);
         }
-    }
-
-    pub(crate) fn touch_or_register_inline_session<F>(
-        &self,
-        reg: SessionRegistration,
-        build_view: F,
-    ) -> (bool, Option<Arc<SessionView>>)
-    where
-        F: FnOnce() -> Arc<SessionView>,
-    {
-        let outcome =
-            self.sessions
-                .touch_or_register_inline_session_with_store(&self.store, reg, build_view);
-        if let Some(ev) = outcome.connected_event {
-            self.emit_event(ev);
-        }
-        (outcome.created_id.is_some(), outcome.view)
     }
 
     pub fn set_auto_session_project(
@@ -741,8 +734,41 @@ mod tests {
             self.recompute_views_inner(false).await;
         }
 
-        pub(crate) fn register_session(&self, reg: SessionRegistration, view: SessionView) {
+        pub(crate) fn register_session(&self, reg: SessionRegistration, mut view: SessionView) {
+            if view.source_stamp.is_none() {
+                view.source_stamp = Some(crate::naming::ViewSourceStamp::capture(
+                    &self.current_snapshot(),
+                    &self.store,
+                ));
+            }
             self.register_persistent(reg, None, view);
+        }
+
+        pub(crate) fn touch_or_register_inline_session<F>(
+            &self,
+            reg: SessionRegistration,
+            build_view: F,
+        ) -> (bool, Option<Arc<SessionView>>)
+        where
+            F: FnOnce() -> Arc<SessionView>,
+        {
+            let snap = self.current_snapshot();
+            let stamp = crate::naming::ViewSourceStamp::capture(&snap, &self.store);
+            let outcome = self.sessions.touch_or_register_inline_session_with_store(
+                &self.store,
+                reg,
+                session_registry::InlineTouchOptions {
+                    stamp: Some(&stamp),
+                    freeze_tools: snap.config.data.freeze_session_tools,
+                    view_need: session_registry::ViewNeed::Required,
+                    check_gateway_streams: true,
+                },
+                build_view,
+            );
+            if let Some(ev) = outcome.connected_event {
+                self.emit_event(ev);
+            }
+            (outcome.created_id.is_some(), outcome.view)
         }
 
         pub(crate) fn admin_agg_compute_count(&self) -> u64 {
@@ -777,6 +803,7 @@ mod tests {
             mapping: IndexMap::new(),
             instructions: None,
             auto_project_index: None,
+            source_stamp: None,
         }
     }
 

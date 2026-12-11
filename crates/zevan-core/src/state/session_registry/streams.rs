@@ -117,11 +117,12 @@ impl SessionRegistry {
         let mut touched = false;
         let mut streams = self.gateway_streams.write();
         for st in streams.values_mut() {
-            let matched = if auto_mode {
-                st.auto_mode && st.base_client_id() == base_client_id
-            } else {
-                !st.auto_mode && st.client_id == client_id
-            };
+            let matched = st.session_id.is_none()
+                && if auto_mode {
+                    st.auto_mode && st.base_client_id() == base_client_id
+                } else {
+                    !st.auto_mode && st.client_id == client_id
+                };
             if matched {
                 st.last_active_ts = now_ts;
                 touched = true;
@@ -136,7 +137,7 @@ impl SessionRegistry {
         base_client_id: &str,
         next_client_id: &str,
         target_project: &Option<String>,
-        matched_session_id: Option<&str>,
+        stateful_session_id: Option<&str>,
         now_ts: i64,
     ) -> (bool, bool, Option<String>) {
         let mut matched_stream = false;
@@ -144,36 +145,33 @@ impl SessionRegistry {
         let mut fallback_stream_id = None;
         let mut streams = self.gateway_streams.write();
         for st in streams.values_mut() {
-            if !st.auto_mode || st.base_client_id() != base_client_id {
-                continue;
-            }
-            if let Some(eff_sid) = matched_session_id
-                && let Some(ref st_sid) = st.session_id
-                && st_sid != eff_sid
+            if !st.auto_mode
+                || st.base_client_id() != base_client_id
+                || st.session_id.as_deref() != stateful_session_id
             {
                 continue;
             }
             matched_stream = true;
-            if &st.project != target_project {
-                any_changed = true;
-            }
+            any_changed |= &st.project != target_project;
             st.project = target_project.clone();
             st.client_id = next_client_id.to_string();
             st.last_active_ts = now_ts;
-            if matched_session_id.is_none() {
+            if stateful_session_id.is_none() {
                 fallback_stream_id = Some(st.id.clone());
             }
         }
         (matched_stream, any_changed, fallback_stream_id)
     }
 
-    /// Returns the currently bound project ID of a client's active auto-routing stream.
+    /// Returns the currently bound project ID of a client's active non-stateful auto-routing stream.
     pub(crate) fn find_auto_stream_project(&self, canonical_name: &str) -> Option<String> {
         let base_client_id = build_client_id(canonical_name, None);
         let streams = self.gateway_streams.read();
         streams
             .values()
-            .filter(|st| st.auto_mode && st.base_client_id() == base_client_id)
+            .filter(|st| {
+                st.auto_mode && st.session_id.is_none() && st.base_client_id() == base_client_id
+            })
             .filter_map(|st| st.project.as_ref().map(|p| (st.last_active_ts, p.clone())))
             .max_by_key(|(ts, _)| *ts)
             .map(|(_, p)| p)

@@ -1,6 +1,6 @@
 //! Configuration snapshot loading, derived index caching, and identifier validation.
 
-use std::{borrow::Cow, collections::HashMap, fs, sync::OnceLock};
+use std::{borrow::Cow, collections::HashMap, fmt::Write, fs, sync::OnceLock};
 
 use indexmap::IndexMap;
 
@@ -31,6 +31,7 @@ type ToolOverrideTable = HashMap<String, HashMap<String, Vec<usize>>>;
 struct ConfigDerivedIndex {
     fingerprints: FingerprintTable,
     tool_overrides: ToolOverrideTable,
+    view_state_fp: String,
 }
 
 /// Cloneable lazy cache slot for derived snapshot indexes.
@@ -237,11 +238,86 @@ impl ConfigSnapshot {
                     .or_default()
                     .push(idx);
             }
+            let view_state_fp = self.compute_view_state_fp(&fingerprints);
             ConfigDerivedIndex {
                 fingerprints,
                 tool_overrides,
+                view_state_fp,
             }
         })
+    }
+
+    /// Computes a deterministic fingerprint over all config, upstream, and project fields affecting `SessionView`.
+    fn compute_view_state_fp(&self, fingerprints: &FingerprintTable) -> String {
+        let mut buf = String::with_capacity(512);
+        let cfg = &self.config.data;
+        let _ = writeln!(
+            buf,
+            "cfg:{}:{}:{}:{}",
+            cfg.freeze_session_tools,
+            cfg.on_demand_tool_discovery,
+            cfg.on_demand_tool_threshold,
+            cfg.tool_name_budget
+        );
+        for pin in &cfg.pinned_tools {
+            let _ = writeln!(buf, "pin:{pin:?}");
+        }
+        for ov in &cfg.tool_overrides {
+            let _ = writeln!(
+                buf,
+                "ov:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}",
+                ov.service_id,
+                ov.original_tool_name,
+                ov.scope_type,
+                ov.scope_id,
+                ov.alias_suffix,
+                ov.description
+            );
+        }
+        for (agent_id, mapping) in &cfg.agents {
+            let _ = writeln!(buf, "ag:{agent_id:?}:{:?}", mapping.client_names);
+        }
+        for tok in &cfg.entry_tokens {
+            let _ = writeln!(
+                buf,
+                "tok:{:?}:{:?}:{:?}",
+                tok.name, tok.agent, tok.client_kind
+            );
+        }
+        for (name, def) in &self.global.data.upstreams {
+            let cat_fp = fingerprints
+                .get("global")
+                .and_then(|m| m.get(name))
+                .map_or("", |(c, _)| c.as_str());
+            let _ = writeln!(
+                buf,
+                "up:{name:?}:{}:{:?}:{:?}:{:?}:{:?}:{:?}:{:?}:{cat_fp:?}",
+                def.enabled,
+                def.title,
+                def.description,
+                def.project_scope.mode,
+                def.project_scope.projects,
+                def.agents.only,
+                (&def.tools.allow, &def.tools.deny)
+            );
+        }
+        for (pid, pdoc) in &self.projects {
+            let _ = writeln!(
+                buf,
+                "proj:{pid:?}:{:?}:{:?}:{:?}:{:?}:{:?}",
+                pdoc.data.name,
+                pdoc.data.root,
+                pdoc.data.description,
+                pdoc.data.disabled_tools,
+                pdoc.data.pinned_tools
+            );
+        }
+        sha256_hex(buf.as_bytes())
+    }
+
+    /// Returns the cached view-state fingerprint for staleness checks across snapshots.
+    pub(crate) fn view_state_fp(&self) -> &str {
+        &self.derived_index().view_state_fp
     }
 
     fn cached_fingerprints(&self, scope: &str, name: &str) -> Option<&(String, String)> {
@@ -905,6 +981,115 @@ mod tests {
 
         assert_eq!(fs::read(&proj_path).unwrap(), newer_bytes);
         assert!(!paths.project_file("demo-renamed").exists());
+    }
+
+    #[test]
+    fn view_state_fp_ignores_display_and_sleep_edits_and_prevents_delimiter_collision() {
+        use super::super::{EntryToken, ProjectScope, SleepPolicy, TransportKind};
+
+        let make_snap = |rev_tag: &str,
+                         icon: Option<&str>,
+                         sleep_policy: SleepPolicy,
+                         idle_sleep_sec: u64,
+                         note: Option<&str>,
+                         color: Option<&str>| {
+            let mut up = UpstreamDef {
+                transport: TransportKind::Http,
+                url: Some("http://127.0.0.1:19430/mcp".into()),
+                icon: icon.map(String::from),
+                sleep_policy,
+                idle_sleep_sec,
+                project_scope: ProjectScope::selected(["alpha"]),
+                ..Default::default()
+            };
+            up.tools.deny = vec!["secret".into()];
+            let mut ups = IndexMap::new();
+            ups.insert("svc".into(), up);
+
+            let mut projects = IndexMap::new();
+            projects.insert(
+                "alpha".into(),
+                VersionedDoc {
+                    data: ProjectManifest {
+                        name: "Alpha".into(),
+                        root: "D:/Work/alpha".into(),
+                        note: note.map(String::from),
+                        color: color.map(String::from),
+                        ..Default::default()
+                    },
+                    revision: format!("rp-{rev_tag}"),
+                },
+            );
+            ConfigSnapshot {
+                config: VersionedDoc {
+                    data: AppConfig::generate_default(),
+                    revision: format!("rc-{rev_tag}"),
+                },
+                global: VersionedDoc {
+                    data: GlobalManifest {
+                        upstreams: ups,
+                        ..Default::default()
+                    },
+                    revision: format!("rg-{rev_tag}"),
+                },
+                projects,
+                reload_errors: Vec::new(),
+                derived_cache: Default::default(),
+            }
+        };
+
+        let base = make_snap("v1", None, SleepPolicy::OnDemand, 600, None, None);
+        let display_and_sleep_edited = make_snap(
+            "v2",
+            Some("terminal"),
+            SleepPolicy::Manual,
+            120,
+            Some("UI-only note"),
+            Some("#2563eb"),
+        );
+        assert_eq!(
+            base.view_state_fp(),
+            display_and_sleep_edited.view_state_fp(),
+            "display-only, sleep-policy, and revision edits must not change view_state_fp"
+        );
+
+        let mut view_edited = display_and_sleep_edited.clone();
+        view_edited
+            .projects
+            .get_mut("alpha")
+            .unwrap()
+            .data
+            .description = Some("Search service".into());
+        assert_ne!(base.view_state_fp(), view_edited.view_state_fp());
+
+        // Verify colon characters inside strings cannot collide across adjacent fields.
+        let mut col_a = base.clone();
+        col_a.config.data.entry_tokens.push(EntryToken {
+            name: "a:b".into(),
+            token: "zv_ent_col_0001".into(),
+            agent: None,
+            client_kind: None,
+            color: None,
+        });
+        let mut col_b = base.clone();
+        col_b.config.data.entry_tokens.push(EntryToken {
+            name: "a".into(),
+            token: "zv_ent_col_0001".into(),
+            agent: Some("b".into()),
+            client_kind: None,
+            color: None,
+        });
+        assert_ne!(col_a.view_state_fp(), col_b.view_state_fp());
+
+        let mut root_a = base.clone();
+        let pa = root_a.projects.get_mut("alpha").unwrap();
+        pa.data.name = "A:B".into();
+        pa.data.root = "C".into();
+        let mut root_b = base;
+        let pb = root_b.projects.get_mut("alpha").unwrap();
+        pb.data.name = "A".into();
+        pb.data.root = "B:C".into();
+        assert_ne!(root_a.view_state_fp(), root_b.view_state_fp());
     }
 
     #[test]

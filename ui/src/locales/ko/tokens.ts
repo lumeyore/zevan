@@ -5,8 +5,8 @@ export const koTokens: TokensMessages = {
   'tokens.snippets.genericTitle': 'MCP 구성',
 
   'tokens.lazyRule.snippet': `## Zevan 자동 프로젝트 라우팅 규칙
-- 현재 작업 공간이 Zevan에 등록된 프로젝트와 일치하고 작업에 해당 프로젝트의 전용 도구나 컨텍스트가 필요한 경우, 먼저 \`zevan__use_project\`(대상 \`project\` ID 전달)를 호출하여 프로젝트를 마운트하세요. 일반 코드 읽기/쓰기나 단순 질의응답에서는 미리 마운트할 필요가 없습니다.
-- 클라이언트가 MCP 도구를 지연 로드(Lazy)로 접어 둔 경우, 먼저 \`zevan__use_project\`를 검색해 호출하거나 \`zevan__call_tool\`을 통해 대상 도구를 직접 실행하세요.`,
+- 작업 공간이 Zevan에 등록된 프로젝트 루트(또는 하위 디렉터리) 안이면, 사용자 안내를 기다리거나 묻지 말고 세션 시작 시 \`zevan__use_project\`(대상 \`project\`)를 1회 호출해 도구를 마운트하세요. 등록된 프로젝트 밖이고 프로젝트 전용 서비스와 무관한 작업이면 마운트하지 마세요.
+- 클라이언트가 MCP 도구를 지연 로드(Lazy)로 접어 두면, 세션 시작 시 \`zevan__use_project\`를 검색하거나 읽어 등록된 프로젝트 목록을 확인한 뒤 호출해 마운트하세요(마운트 후 도구 목록이 자동 갱신되지 않으면 \`zevan__call_tool\`로 필요 시 실행하세요).`,
   'tokens.lazyRule.title': '클라이언트 전역 규칙 스니펫',
   'tokens.lazyRule.tipAria': '클라이언트 전역 규칙 스니펫 안내',
   'tokens.lazyRule.tip':

@@ -3,8 +3,8 @@ export const enTokens = {
   'tokens.snippets.genericTitle': 'MCP Config',
 
   'tokens.lazyRule.snippet': `## Zevan Automatic Project Routing Rule
-- When the current workspace matches a registered Zevan project and the task needs that project's dedicated tools or context, call \`zevan__use_project\` (passing the target \`project\` ID) first; skip mounting for ordinary code reading/editing or general Q&A.
-- If the client defers MCP tools (lazy loading), search for and call \`zevan__use_project\` first, or invoke the target tool directly via \`zevan__call_tool\`.`,
+- Whenever the workspace is inside a registered Zevan project root (or subdirectory), call \`zevan__use_project\` (passing \`project\`) once at session start to mount its tools, without waiting for a reminder or asking the user first; if outside any registered project and unrelated to project-specific services, do not mount.
+- If the client defers MCP tools (lazy loading), search or read \`zevan__use_project\` at session start to check the registered project list and call it to mount (if the tool list does not auto-refresh after mounting, call tools on demand via \`zevan__call_tool\`).`,
   'tokens.lazyRule.title': 'Client Global Rule Snippet',
   'tokens.lazyRule.tipAria': 'About client global rule snippet',
   'tokens.lazyRule.tip':

@@ -13,27 +13,37 @@ use chrono::Utc;
 use rmcp::{Peer, RoleServer, service::SubscriptionSink};
 
 use crate::{
-    api::dto::GatewayEvent, config::ToolsModeOverride, naming::SessionView,
+    api::dto::GatewayEvent,
+    config::ToolsModeOverride,
+    naming::{SessionView, ViewSourceStamp},
     upstream::InstanceInfoDto,
 };
 
 use super::{
     ActiveSessionDto, SessionRegistration, SessionRegistry, build_client_id,
-    build_inline_session_id, canonical_client_identity, view::make_inline_session,
+    build_inline_session_id, canonical_client_identity,
 };
+
+/// Distinguishes persistent stateful, subscription-stream, and inline stateless sessions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SessionKind {
+    Stateful,
+    Subscription,
+    Inline,
+}
+
+/// Process-wide monotonic sequence generator for session activity ordering.
+static NEXT_ACTIVITY_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Allocates the next monotonic activity sequence value.
+pub(super) fn alloc_activity_seq() -> u64 {
+    NEXT_ACTIVITY_SEQ.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Result of inserting a persistent session.
 pub(crate) struct InsertPersistentOutcome {
     pub superseded_inline_id: Option<String>,
     pub connected_event: Option<GatewayEvent>,
-}
-
-/// Result of touching or registering an inline session.
-#[derive(Default)]
-pub(crate) struct InlineTouchOutcome {
-    pub created_id: Option<String>,
-    pub connected_event: Option<GatewayEvent>,
-    pub view: Option<Arc<SessionView>>,
 }
 
 /// Result of finalizing and removing a session.
@@ -67,7 +77,9 @@ pub(crate) struct ActiveSession {
     pub has_opened_stream: bool,
     pub active_streams: usize,
     pub stream_disconnected_at: Option<Instant>,
-    pub is_inline_stateless: bool,
+    pub kind: SessionKind,
+    pub activity_seq: AtomicU64,
+    pub view_stamp: Option<ViewSourceStamp>,
     pub peer: Option<Peer<RoleServer>>,
     pub subscription_sink: Option<SubscriptionSink>,
     pub view: Arc<SessionView>,
@@ -84,6 +96,13 @@ impl ActiveSession {
             .as_millis();
         self.last_active_offset_ms
             .store(offset.min(u64::MAX as u128) as u64, Ordering::Relaxed);
+        self.activity_seq
+            .store(alloc_activity_seq(), Ordering::Relaxed);
+    }
+
+    /// Returns whether this session's cached view matches `stamp` and has no pending update.
+    pub(super) fn is_view_current(&self, stamp: &ViewSourceStamp) -> bool {
+        !self.has_pending_tool_update && self.view_stamp.as_ref() == Some(stamp)
     }
 
     pub(crate) fn touch(&self) {
@@ -140,20 +159,20 @@ impl ActiveSession {
 }
 
 /// Removes a matching inline placeholder session while holding the sessions write lock.
-fn remove_inline_session_locked(
+pub(super) fn remove_inline_session_locked(
     sessions: &mut HashMap<String, ActiveSession>,
     client_id: &str,
 ) -> Option<ActiveSession> {
     let inline_id = build_inline_session_id(client_id);
     sessions
         .get(&inline_id)
-        .is_some_and(|s| s.is_inline_stateless)
+        .is_some_and(|s| s.kind == SessionKind::Inline)
         .then(|| sessions.remove(&inline_id))
         .flatten()
 }
 
 /// Fills missing client metadata fields on an existing session.
-fn fill_client_meta(
+pub(super) fn fill_client_meta(
     sess: &mut ActiveSession,
     client_kind: Option<&str>,
     client_name: &str,
@@ -195,7 +214,7 @@ fn is_session_expired(sess: &ActiveSession, session_idle: Duration, inline_idle:
                 .is_some_and(|disc_at| disc_at.elapsed() >= STREAM_DISCONNECT_GRACE)
             && sess.idle_elapsed() >= STREAM_DISCONNECT_GRACE
     } else {
-        let effective_idle = if sess.is_inline_stateless {
+        let effective_idle = if sess.kind == SessionKind::Inline {
             inline_idle
         } else {
             session_idle
@@ -205,76 +224,6 @@ fn is_session_expired(sess: &ActiveSession, session_idle: Duration, inline_idle:
 }
 
 impl SessionRegistry {
-    /// Removes a matching inline session during stream upgrade and extracts any inherited auto-mode project.
-    pub(super) fn take_superseded_inline_for_stream(
-        &self,
-        canonical_name: &str,
-        base_client_id: &str,
-        project: Option<&str>,
-        auto_mode: bool,
-        session_id: Option<&str>,
-    ) -> (Option<String>, Option<String>) {
-        let mut sessions = self.sessions.write();
-        let removed = if auto_mode {
-            remove_inline_session_locked(&mut sessions, base_client_id)
-        } else {
-            remove_inline_session_locked(&mut sessions, &build_client_id(canonical_name, project))
-        };
-        let inherited = if auto_mode && project.is_none() {
-            removed
-                .as_ref()
-                .and_then(|s| s.project.clone())
-                .or_else(|| {
-                    session_id.and_then(|sid| {
-                        sessions
-                            .get(sid)
-                            .filter(|s| s.auto_mode)
-                            .and_then(|s| s.project.clone())
-                    })
-                })
-                .or_else(|| {
-                    sessions
-                        .values()
-                        .filter(|s| s.auto_mode && s.base_client_id() == base_client_id)
-                        .filter_map(|s| s.project.as_ref().map(|p| (s.last_active_ts(), p.clone())))
-                        .max_by_key(|(ts, _)| *ts)
-                        .map(|(_, p)| p)
-                })
-        } else {
-            None
-        };
-        (removed.map(|s| s.id), inherited)
-    }
-
-    /// Finds an active auto-routing session for a client, preferring persistent over inline.
-    pub(crate) fn find_active_auto_session(
-        &self,
-        canonical_name: &str,
-    ) -> Option<(String, Option<String>, ToolsModeOverride, Arc<SessionView>)> {
-        let base_client_id = build_client_id(canonical_name, None);
-        let sessions = self.sessions.read();
-        sessions
-            .values()
-            .filter(|s| s.auto_mode && s.base_client_id() == base_client_id)
-            .max_by_key(|s| {
-                (
-                    !s.is_inline_stateless,
-                    s.subscription_sink.is_some() || s.peer.is_some(),
-                    s.project.is_some(),
-                    s.last_active_ts(),
-                )
-            })
-            .map(|s| {
-                s.touch();
-                (
-                    s.id.clone(),
-                    s.project.clone(),
-                    s.tools_override,
-                    s.view.clone(),
-                )
-            })
-    }
-
     /// Constructs a persistent session record and inserts it into the registry.
     pub(crate) fn register_persistent(
         &self,
@@ -284,6 +233,7 @@ impl SessionRegistry {
     ) -> InsertPersistentOutcome {
         let now_ts = Utc::now().timestamp();
         let has_stream = subscription_sink.is_some();
+        let view_stamp = view.source_stamp.clone();
         self.insert_persistent_session(ActiveSession {
             id: reg.id,
             project: reg.ctx.project,
@@ -301,7 +251,9 @@ impl SessionRegistry {
             has_opened_stream: has_stream,
             active_streams: usize::from(has_stream),
             stream_disconnected_at: None,
-            is_inline_stateless: false,
+            kind: reg.kind,
+            activity_seq: AtomicU64::new(alloc_activity_seq()),
+            view_stamp,
             peer: None,
             subscription_sink,
             view: Arc::new(view),
@@ -328,10 +280,17 @@ impl SessionRegistry {
 
         let superseded_inline = {
             let mut sessions = self.sessions.write();
-            let removed_inline = if session.auto_mode {
-                remove_inline_session_locked(&mut sessions, &session.base_client_id())
-            } else {
+            let removed_inline = if session.kind != SessionKind::Stateful {
+                let target_id = if session.auto_mode {
+                    session.base_client_id()
+                } else {
+                    client_id.clone()
+                };
+                remove_inline_session_locked(&mut sessions, &target_id)
+            } else if !session.auto_mode {
                 remove_inline_session_locked(&mut sessions, &client_id)
+            } else {
+                None
             };
             sessions.insert(session_id.clone(), session);
             removed_inline
@@ -359,174 +318,6 @@ impl SessionRegistry {
         InsertPersistentOutcome {
             superseded_inline_id: superseded_inline.map(|s| s.id),
             connected_event,
-        }
-    }
-
-    /// Registers or renews an inline session, skipping lazy view construction when unchanged.
-    pub(crate) fn touch_or_register_inline_session<F>(
-        &self,
-        reg: SessionRegistration,
-        build_view: F,
-    ) -> InlineTouchOutcome
-    where
-        F: FnOnce() -> Arc<SessionView>,
-    {
-        let SessionRegistration {
-            ctx,
-            client_name,
-            client_version,
-            ..
-        } = reg;
-        let now_ts = Utc::now().timestamp();
-        let now_inst = Instant::now();
-        let canonical_name =
-            canonical_client_identity(ctx.token_name.as_deref(), &ctx.agent).to_string();
-        let base_client_id = build_client_id(&canonical_name, None);
-        let client_id = build_client_id(&canonical_name, ctx.project.as_deref());
-        let inline_id = build_inline_session_id(if ctx.auto_mode {
-            &base_client_id
-        } else {
-            &client_id
-        });
-
-        self.record_recent_activity(
-            &client_id,
-            ctx.project.as_deref(),
-            &ctx.agent,
-            ctx.token_name.as_deref(),
-            ctx.client_kind.as_deref(),
-            now_ts,
-        );
-
-        let touch_persistent_locked =
-            |sessions: &mut HashMap<String, ActiveSession>| -> Option<Option<Arc<SessionView>>> {
-                let mut found = false;
-                let mut matched_view = None;
-                for sess in sessions.values_mut() {
-                    let matched = !sess.is_inline_stateless
-                        && sess.auto_mode == ctx.auto_mode
-                        && if ctx.auto_mode {
-                            sess.base_client_id() == base_client_id
-                        } else {
-                            sess.client_id() == client_id
-                        };
-                    if matched {
-                        found = true;
-                        sess.touch_at(now_ts, now_inst);
-                        fill_client_meta(sess, None, &client_name, &client_version);
-                        if matched_view.is_none() && sess.tools_override == ctx.tools_override {
-                            matched_view = Some(sess.view.clone());
-                        }
-                    }
-                }
-                found.then_some(matched_view)
-            };
-
-        if self.touch_gateway_streams_for_mode(&base_client_id, &client_id, ctx.auto_mode, now_ts) {
-            let view = touch_persistent_locked(&mut self.sessions.write()).flatten();
-            return InlineTouchOutcome {
-                view,
-                ..Default::default()
-            };
-        }
-
-        let touch_existing = |existing: &mut ActiveSession,
-                              new_view: Option<Arc<SessionView>>|
-         -> Option<Arc<SessionView>> {
-            existing.touch_at(now_ts, now_inst);
-            fill_client_meta(
-                existing,
-                ctx.client_kind.as_deref(),
-                &client_name,
-                &client_version,
-            );
-            let preserve_auto = ctx.auto_mode
-                && existing.auto_mode
-                && existing.project.is_some()
-                && ctx.project.is_none();
-            let keep_view = existing.tools_override == ctx.tools_override
-                && ((existing.project == ctx.project && existing.auto_mode == ctx.auto_mode)
-                    || preserve_auto);
-            if keep_view {
-                return Some(existing.view.clone());
-            }
-            if let Some(view) = new_view {
-                if !preserve_auto {
-                    existing.project = ctx.project.clone();
-                }
-                existing.auto_mode = ctx.auto_mode;
-                existing.tools_override = ctx.tools_override;
-                existing.view = view.clone();
-                existing.view_epoch = self.next_view_epoch();
-                existing.has_pending_tool_update = false;
-                return Some(view);
-            }
-            None
-        };
-
-        {
-            let mut sessions = self.sessions.write();
-            if let Some(view) = touch_persistent_locked(&mut sessions) {
-                return InlineTouchOutcome {
-                    view,
-                    ..Default::default()
-                };
-            }
-            if let Some(view) = sessions
-                .get_mut(&inline_id)
-                .and_then(|e| touch_existing(e, None))
-            {
-                return InlineTouchOutcome {
-                    view: Some(view),
-                    ..Default::default()
-                };
-            }
-        }
-
-        let view = build_view();
-        let (token_name, project) = (ctx.token_name.clone(), ctx.project.clone());
-        let (created, resolved_view) = {
-            let mut sessions = self.sessions.write();
-            if let Some(maybe_view) = touch_persistent_locked(&mut sessions) {
-                (false, maybe_view.unwrap_or(view))
-            } else if let Some(existing_view) = sessions
-                .get_mut(&inline_id)
-                .and_then(|e| touch_existing(e, Some(view.clone())))
-            {
-                (false, existing_view)
-            } else {
-                let reg =
-                    SessionRegistration::new(inline_id.clone(), ctx, client_name, client_version);
-                sessions.insert(
-                    inline_id.clone(),
-                    make_inline_session(
-                        reg,
-                        now_ts,
-                        now_inst,
-                        view.clone(),
-                        self.next_view_epoch(),
-                    ),
-                );
-                (true, view)
-            }
-        };
-
-        if !created {
-            return InlineTouchOutcome {
-                view: Some(resolved_view),
-                ..Default::default()
-            };
-        }
-        InlineTouchOutcome {
-            created_id: Some(inline_id.clone()),
-            connected_event: Some(GatewayEvent::session_connected(
-                inline_id,
-                client_id,
-                canonical_name,
-                token_name,
-                project,
-            )),
-            view: Some(resolved_view),
         }
     }
 

@@ -5,8 +5,8 @@ export const jaTokens: TokensMessages = {
   'tokens.snippets.genericTitle': 'MCP 設定',
 
   'tokens.lazyRule.snippet': `## Zevan 自動プロジェクトルーティングルール
-- 現在のワークスペースが Zevan に登録済みのプロジェクトに一致し、そのプロジェクト専用ツールやコンテキストが必要な場合は、まず \`zevan__use_project\`（対象 \`project\` ID を指定）を呼び出してマウントしてください。通常のコード読み書きや一般的な質問では事前のマウントは不要です。
-- クライアントが MCP ツールを遅延読み込み（Lazy）として折りたたんでいる場合は、まず \`zevan__use_project\` を検索して呼び出すか、\`zevan__call_tool\` 経由で対象ツールを直接実行してください。`,
+- ワークスペースが Zevan の登録済みプロジェクトルート（またはサブディレクトリ）内なら、ユーザーの指示や事前確認を待たずセッション開始時に \`zevan__use_project\`（対象 \`project\`）を 1 回呼び出してツールをマウントする。登録済みプロジェクト外かつプロジェクト専用サービスと無関係ならマウントしない。
+- MCP ツールが遅延読み込み（Lazy）のクライアントでは、セッション開始時に \`zevan__use_project\` を検索または参照して登録済みプロジェクト一覧を確認し呼び出してマウントする（マウント後にツール一覧が自動更新されない場合は \`zevan__call_tool\` でオンデマンド実行する）。`,
   'tokens.lazyRule.title': 'クライアント共通ルールスニペット',
   'tokens.lazyRule.tipAria': 'クライアント共通ルールスニペットについて',
   'tokens.lazyRule.tip':

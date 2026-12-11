@@ -7,7 +7,7 @@
 Claude Code、Cursor、Codex などのクライアントで利用する MCP サービスを一元管理し、プロジェクト単位の分離、ツールのオンデマンド読み込み、プロセスのオンデマンドスリープを提供します。
 
 <p>
-  <img src="https://img.shields.io/badge/version-v0.2.3-4d6bfe" alt="version">
+  <img src="https://img.shields.io/badge/version-v0.2.4-4d6bfe" alt="version">
   <a href="../LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="license"></a>
   <a href="#セキュリティと互換性"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4d6bfe" alt="platform"></a>
   <a href="#セキュリティと互換性"><img src="https://img.shields.io/badge/MCP-2025--03--26%20%7C%202026--07--28-339933" alt="MCP"></a>
