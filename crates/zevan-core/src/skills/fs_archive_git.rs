@@ -424,16 +424,33 @@ pub(crate) fn move_to_trash(path: &Path) -> ZevanResult<()> {
 
     #[cfg(target_os = "macos")]
     {
+        // Use Foundation NSFileManager via JXA so hidden dot directories and headless runs avoid Finder AppleEvents (-1728 / TCC prompts).
+        let target = crate::skills::fs_links::resolve_slot_path(&clean);
+        const MACOS_TRASH_JXA: &str = concat!(
+            "ObjC.import('Foundation');",
+            "function run(argv) {",
+            " if (!argv || argv.length === 0 || !argv[0]) {",
+            " throw new Error('missing target path');",
+            " }",
+            " var url = $.NSURL.fileURLWithPath($(argv[0]));",
+            " var resulting = Ref();",
+            " var error = Ref();",
+            " var ok = $.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError(url, resulting, error);",
+            " if (!ok) {",
+            " var detail = 'unknown NSFileManager error';",
+            " if (error[0]) {",
+            " try {",
+            " var desc = error[0].localizedDescription;",
+            " if (desc) { detail = String(ObjC.unwrap(desc) || detail); }",
+            " } catch (_) {}",
+            " }",
+            " throw new Error(detail);",
+            " }",
+            "}"
+        );
         let output = Command::new("osascript")
-            .args([
-                "-e",
-                "on run argv",
-                "-e",
-                "tell application \"Finder\" to delete POSIX file (item 1 of argv)",
-                "-e",
-                "end run",
-            ])
-            .arg(&clean)
+            .args(["-l", "JavaScript", "-e", MACOS_TRASH_JXA, "--"])
+            .arg(&target)
             .output()?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
