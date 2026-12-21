@@ -62,80 +62,60 @@ describe('Zero hardcoded CJK UI strings and locale tags AST scan', () => {
     expect(prodFiles.length).toBeGreaterThanOrEqual(70);
   });
 
+  let violations: ReturnType<typeof scanSource>;
+  const scan = () => (violations ??= scanSource(prodFiles));
+
   it('has zero hardcoded CJK strings or fullwidth punctuation outside locales and allowlist', () => {
-    const violations: string[] = [];
+    expect(scan().cjk).toEqual([]);
+  });
 
-    for (const { absPath, relPath } of prodFiles) {
-      if (CJK_FILE_ALLOWLIST.has(relPath)) continue;
-      const content = fs.readFileSync(absPath, 'utf8');
-      const sf = ts.createSourceFile(
-        absPath,
-        content,
-        ts.ScriptTarget.Latest,
-        true,
-        relPath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-      );
+  it('has zero hardcoded zh-CN or en-US locale arguments in Intl, toLocale*, or localeCompare', () => {
+    expect(scan().localeTags).toEqual([]);
+  });
+});
 
-      const visit = (node: ts.Node) => {
-        if (
-          ts.isStringLiteral(node) ||
+function scanSource(files: readonly { absPath: string; relPath: string }[]) {
+  const cjk: string[] = [];
+  const localeTags: string[] = [];
+  for (const { absPath, relPath } of files) {
+    const content = fs.readFileSync(absPath, 'utf8');
+    const checkCjk = !CJK_FILE_ALLOWLIST.has(relPath);
+    const sf = ts.createSourceFile(
+      absPath,
+      content,
+      ts.ScriptTarget.Latest,
+      false,
+      relPath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+    );
+
+    const visit = (node: ts.Node) => {
+      if (
+        checkCjk &&
+        (ts.isStringLiteral(node) ||
           ts.isNoSubstitutionTemplateLiteral(node) ||
           ts.isTemplateHead(node) ||
           ts.isTemplateMiddle(node) ||
           ts.isTemplateTail(node) ||
-          ts.isJsxText(node)
-        ) {
-          const text = node.text;
-          if (text && CJK_UI_RE.test(text)) {
-            const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
-            violations.push(
-              `${relPath}:${line + 1} => ${JSON.stringify(text.trim().slice(0, 80))}`,
-            );
+          ts.isJsxText(node)) &&
+        CJK_UI_RE.test(node.text)
+      ) {
+        const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+        cjk.push(`${relPath}:${line + 1} => ${JSON.stringify(node.text.trim().slice(0, 80))}`);
+      }
+      if ((ts.isCallExpression(node) || ts.isNewExpression(node)) && isLocaleSensitiveCall(node)) {
+        for (const arg of node.arguments ?? []) {
+          if (
+            (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) &&
+            HARDCODED_LOCALE_TAG_RE.test(arg.text)
+          ) {
+            const { line } = sf.getLineAndCharacterOfPosition(arg.getStart(sf));
+            localeTags.push(`${relPath}:${line + 1} => ${node.getText(sf).slice(0, 100)}`);
           }
         }
-        ts.forEachChild(node, visit);
-      };
-
-      visit(sf);
-    }
-
-    expect(violations).toEqual([]);
-  });
-
-  it('has zero hardcoded zh-CN or en-US locale arguments in Intl, toLocale*, or localeCompare', () => {
-    const violations: string[] = [];
-
-    for (const { absPath, relPath } of prodFiles) {
-      const content = fs.readFileSync(absPath, 'utf8');
-      const sf = ts.createSourceFile(
-        absPath,
-        content,
-        ts.ScriptTarget.Latest,
-        true,
-        relPath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-      );
-
-      const visit = (node: ts.Node) => {
-        if (
-          (ts.isCallExpression(node) || ts.isNewExpression(node)) &&
-          isLocaleSensitiveCall(node)
-        ) {
-          for (const arg of node.arguments ?? []) {
-            if (
-              (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) &&
-              HARDCODED_LOCALE_TAG_RE.test(arg.text)
-            ) {
-              const { line } = sf.getLineAndCharacterOfPosition(arg.getStart(sf));
-              violations.push(`${relPath}:${line + 1} => ${node.getText(sf).slice(0, 100)}`);
-            }
-          }
-        }
-        ts.forEachChild(node, visit);
-      };
-
-      visit(sf);
-    }
-
-    expect(violations).toEqual([]);
-  });
-});
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  return { cjk, localeTags };
+}

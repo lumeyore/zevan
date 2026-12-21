@@ -272,12 +272,7 @@ export function SelectTrigger({
           ctx.setOpen(true, true);
         }
       }}
-      className={cn(
-        'relative z-10 flex h-8 w-full items-center justify-between gap-2 rounded-[8px] border border-border-strong bg-card-subtle px-2.5 text-[0.78125rem] text-foreground outline-none transition-colors cursor-pointer',
-        'hover:border-ring/40 focus-visible:ring-2 focus-visible:ring-ring/20',
-        'disabled:pointer-events-none disabled:opacity-50',
-        className,
-      )}
+      className={cn('zv-select-trigger', className)}
     >
       {children}
       <motion.span
@@ -550,7 +545,7 @@ export function SelectItem({ value, disabled = false, className, children }: Sel
       onClick={(event) => ctx.select(value, event.detail === 0)}
       className={cn(
         MENU_ITEM_CLASS,
-        'h-8 justify-between gap-3 rounded-[6px] px-2.5 text-[0.78125rem] text-foreground whitespace-nowrap',
+        'h-8 justify-between gap-3 rounded-[6px] px-2.5 text-[13px] text-foreground whitespace-nowrap',
         'disabled:pointer-events-none disabled:opacity-50',
         className,
       )}

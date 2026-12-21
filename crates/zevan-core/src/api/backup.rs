@@ -2,67 +2,294 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
 use axum::{
     Json,
+    body::{Body, Bytes, to_bytes},
     extract::{Query, State},
-    response::IntoResponse,
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
 };
 use serde::Deserialize;
 use zevan_import::{ScanRequest, scan_configs};
 
 use crate::{
-    backup::{precheck_manifest_revisions, push_import_probe_targets},
+    backup::{
+        BackupActionPayload, BackupImportResponse, precheck_manifest_revisions,
+        push_import_probe_targets,
+    },
     config::{
         ProjectManifest, ProjectScope, UpstreamDef, normalize_optional_text, save_versioned_json,
         validate_project_id, validate_project_manifest,
     },
-    error::{ZevanError, ZevanResult},
+    error::{ApiErrorBody, ErrorCode, ZevanError, ZevanResult, current_request_id},
+    skills::backup::SkillsBackupLimits,
     state::GatewayState,
 };
 
 use super::{dto, upstreams_lifecycle::normalize_and_validate_project_scope_with};
 
+// The compact request wrapper budgets for the longest supported mode
+const BACKUP_REQUEST_WRAPPER_BYTES: usize = br#"{"mode":"overwrite","backup":}"#.len();
+const MIN_BACKUP_BODY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
+
+fn effective_backup_body_limit(snap: &crate::config::ConfigSnapshot) -> usize {
+    snap.config
+        .data
+        .remote_backup
+        .max_upload_bytes()
+        .max(MIN_BACKUP_BODY_LIMIT_BYTES)
+}
+
+pub(super) enum BackupApiError {
+    PayloadTooLarge(String),
+    Core(ZevanError),
+}
+
+impl From<ZevanError> for BackupApiError {
+    fn from(err: ZevanError) -> Self {
+        Self::Core(err)
+    }
+}
+
+impl IntoResponse for BackupApiError {
+    fn into_response(self) -> Response {
+        match self {
+            Self::PayloadTooLarge(message) => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(ApiErrorBody {
+                    code: ErrorCode::ValidationError,
+                    error: message,
+                    request_id: current_request_id()
+                        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+                }),
+            )
+                .into_response(),
+            Self::Core(err) => err.into_response(),
+        }
+    }
+}
+
+async fn read_backup_body(body: Body, limit: usize) -> Result<Bytes, BackupApiError> {
+    to_bytes(body, limit).await.map_err(|err| {
+        let is_limit = err
+            .to_string()
+            .to_ascii_lowercase()
+            .contains("length limit");
+        if is_limit {
+            let limit_mib = limit / (1024 * 1024);
+            BackupApiError::PayloadTooLarge(format!(
+                "backup request body exceeds the configured {limit_mib} MiB HTTP import request size limit"
+            ))
+        } else {
+            BackupApiError::Core(ZevanError::Validation(format!(
+                "failed to read backup request body: {err}"
+            )))
+        }
+    })
+}
+
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct BackupExportQuery {
     // Toggle redaction of sensitive fields
     redact: Option<bool>,
+    // Optional opt-in bundling of central library skills
+    #[serde(alias = "include_skills")]
+    include_skills: Option<bool>,
 }
 
 /// Exports a structured configuration backup bundle.
 pub(super) async fn backup_export(
     State(state): State<Arc<GatewayState>>,
     Query(q): Query<BackupExportQuery>,
-) -> impl IntoResponse {
+) -> ZevanResult<impl IntoResponse> {
     let snap = state.current_snapshot();
     let redact = q.redact.unwrap_or(true);
-    let bundle = crate::backup::build_export_bundle(&snap, redact);
-    Json(bundle)
+    let include_skills = q.include_skills.unwrap_or(false);
+    let _skill_guard = if include_skills {
+        Some(state.read_skill_storage().await)
+    } else {
+        None
+    };
+    let store = Arc::clone(&state.store);
+    let skills_dir = state.paths.effective_skills_dir(&snap.config.data.skills);
+    let body_limit = effective_backup_body_limit(&snap);
+    let limits = snap.config.data.remote_backup.skills_backup_limits();
+    let (bytes, skipped_count) = tokio::task::spawn_blocking(move || -> ZevanResult<_> {
+        let mut bundle = crate::backup::build_export_bundle(&snap, redact);
+        let mut skipped_count = 0usize;
+        if include_skills {
+            let outcome = crate::skills::backup::export_skills_bundle_with_limits(
+                &store,
+                &skills_dir,
+                limits,
+            )?;
+            bundle.skills = Some(outcome.bundle);
+            skipped_count = outcome.skipped_skills.len();
+        }
+        let json = serde_json::to_vec(&bundle)
+            .map_err(|err| ZevanError::Internal(format!("backup serialization failed: {err}")))?;
+        if json.len() > body_limit.saturating_sub(BACKUP_REQUEST_WRAPPER_BYTES) {
+            let limit_mib = body_limit / (1024 * 1024);
+            return Err(ZevanError::Validation(format!(
+                "backup exceeds the configured {limit_mib} MiB HTTP import request size limit"
+            )));
+        }
+        Ok((json, skipped_count))
+    })
+    .await
+    .map_err(|e| ZevanError::Internal(format!("backup export worker failed: {e}")))??;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    if skipped_count > 0
+        && let Ok(val) = HeaderValue::from_str(&skipped_count.to_string())
+    {
+        headers.insert(HeaderName::from_static("x-zevan-skipped-skills-count"), val);
+    }
+    Ok((headers, bytes))
 }
 
 /// Previews diffs for importing a backup bundle.
 pub(super) async fn backup_preview(
     State(state): State<Arc<GatewayState>>,
-    body: axum::body::Bytes,
-) -> ZevanResult<impl IntoResponse> {
-    let payload = crate::backup::parse_backup_action_payload(&body)?;
+    body: Body,
+) -> Result<impl IntoResponse, BackupApiError> {
     let snap = state.current_snapshot();
-    let preview = crate::backup::preview_backup(&snap, &payload.backup, payload.mode)?;
+    let body_limit = effective_backup_body_limit(&snap);
+    let body_bytes = read_backup_body(body, body_limit).await?;
+    let payload = crate::backup::parse_backup_action_payload(&body_bytes)?;
+    let _skill_guard = if payload.backup.skills.is_some() {
+        Some(state.read_skill_storage().await)
+    } else {
+        None
+    };
+    let snap = state.current_snapshot();
+    let limits = snap.config.data.remote_backup.skills_backup_limits();
+    let store = Arc::clone(&state.store);
+    let skills_dir = state.paths.effective_skills_dir(&snap.config.data.skills);
+    let preview = tokio::task::spawn_blocking(move || -> ZevanResult<_> {
+        let mut resp = crate::backup::preview_backup(&snap, &payload.backup, payload.mode)?;
+        let (skills_diff, skills_warn) = crate::skills::backup::preview_skills_backup_with_limits(
+            &store,
+            &skills_dir,
+            payload.backup.skills.as_ref(),
+            payload.mode,
+            limits,
+        )?;
+        resp.skills = skills_diff;
+        resp.warnings.extend(skills_warn);
+        Ok(resp)
+    })
+    .await
+    .map_err(|e| ZevanError::Internal(format!("backup preview worker failed: {e}")))??;
     Ok(Json(preview))
 }
 
 /// Applies a configuration backup bundle import.
 pub(super) async fn backup_import(
     State(state): State<Arc<GatewayState>>,
-    body: axum::body::Bytes,
-) -> ZevanResult<impl IntoResponse> {
-    let payload = crate::backup::parse_backup_action_payload(&body)?;
+    body: Body,
+) -> Result<impl IntoResponse, BackupApiError> {
     let snap = state.current_snapshot();
-    let outcome =
-        crate::backup::execute_backup_import(&state.paths, &snap, &payload.backup, payload.mode)?;
+    let body_limit = effective_backup_body_limit(&snap);
+    let body_bytes = read_backup_body(body, body_limit).await?;
+    let payload = crate::backup::parse_backup_action_payload(&body_bytes)?;
+    let limits = snap.config.data.remote_backup.skills_backup_limits();
+    let response = tokio::spawn(apply_backup_import_with_limits(
+        Arc::clone(&state),
+        payload,
+        limits,
+    ))
+    .await
+    .map_err(|e| ZevanError::Internal(format!("backup import task failed: {e}")))??;
+    state.notify_remote_backup_change();
+    Ok(Json(response))
+}
+
+/// Holds the skill mutation lock through commit and event publication independently of the request.
+pub(crate) async fn apply_backup_import_with_limits(
+    state: Arc<GatewayState>,
+    payload: BackupActionPayload,
+    limits: SkillsBackupLimits,
+) -> ZevanResult<BackupImportResponse> {
+    let _skill_guard = state.write_skill_storage().await;
+    apply_locked_import(Arc::clone(&state), payload, limits).await
+}
+
+pub(crate) async fn apply_locked_import(
+    state: Arc<GatewayState>,
+    payload: BackupActionPayload,
+    limits: SkillsBackupLimits,
+) -> ZevanResult<BackupImportResponse> {
+    let import_mode = payload.mode;
+    let has_skill_group_notes = payload
+        .backup
+        .skills
+        .as_ref()
+        .is_some_and(|skills| !skills.group_notes.is_empty());
+    let snap = state.current_snapshot();
+    let old_project_roots: HashMap<String, String> = snap
+        .projects
+        .iter()
+        .map(|(id, p)| (id.clone(), p.data.root.clone()))
+        .collect();
+    let paths = state.paths.clone();
+    let store = Arc::clone(&state.store);
+    let outcome = tokio::task::spawn_blocking(move || -> ZevanResult<_> {
+        let prepared_skills = crate::skills::backup::prepare_skills_import_with_limits(
+            payload.backup.skills.as_ref(),
+            payload.mode,
+            limits,
+        )?;
+        let skills_dir = paths.effective_skills_dir(&snap.config.data.skills);
+        let staged_skills = prepared_skills
+            .map(|prepared| prepared.prepare_commit(&store, &skills_dir))
+            .transpose()?;
+        let res =
+            crate::backup::commit_import(&paths, &snap, &payload.backup, payload.mode, || {
+                staged_skills
+                    .map(|s| s.commit(&store))
+                    .transpose()
+                    .map(Option::unwrap_or_default)
+            })?;
+        Ok(res)
+    })
+    .await
+    .map_err(|e| ZevanError::Internal(format!("backup import worker failed: {e}")))??;
+    state.reload_from_disk().await?;
+
+    if import_mode == crate::backup::BackupMode::Overwrite {
+        let fresh_snap = state.current_snapshot();
+        for (pid, old_root) in old_project_roots {
+            let Some(new_proj) = fresh_snap.projects.get(&pid) else {
+                continue;
+            };
+            if !crate::skills::fs_links::paths_overlap(
+                Path::new(&old_root),
+                Path::new(&new_proj.data.root),
+            ) {
+                let store_clean = Arc::clone(&state.store);
+                let snap_clean = Arc::clone(&fresh_snap);
+                let old_path = PathBuf::from(&old_root);
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::skills::installer::cleanup_project_skill_installs(
+                        &store_clean,
+                        &snap_clean,
+                        &pid,
+                        Some(&old_path),
+                    )
+                })
+                .await;
+            }
+        }
+    }
 
     // Clear stale unregistered-rejection records for newly added projects
     if !outcome.projects.added.is_empty() {
@@ -76,8 +303,7 @@ pub(super) async fn backup_import(
         .await;
     }
 
-    // Reload snapshot, spawn always-on managed services, and reconcile active session views once
-    state.reload_from_disk().await?;
+    // Reload snapshot already completed when disk config committed; spawn managed services and reconcile probes.
     state.spawn_always_on_managed_services();
 
     // Dispatch probes for enabled remote upstreams
@@ -89,15 +315,25 @@ pub(super) async fn backup_import(
         }
     }
 
-    Ok(Json(crate::backup::BackupImportResponse {
+    if !outcome.skills.added.is_empty()
+        || !outcome.skills.overwritten.is_empty()
+        || has_skill_group_notes
+    {
+        let _ = state.event_tx.send(dto::GatewayEvent::SkillsChanged {
+            ts: crate::store::now_unix_secs(),
+        });
+    }
+
+    Ok(BackupImportResponse {
         ok: true,
         mode: outcome.mode,
         backup_dir: outcome.backup_dir,
         global: outcome.global,
         projects: outcome.projects,
         project_upstreams: outcome.project_upstreams,
+        skills: outcome.skills,
         probed_count,
-    }))
+    })
 }
 
 /// Request payload for scanning local client configurations.
@@ -254,6 +490,7 @@ pub(super) async fn import_apply(
         let mut def = item.definition.clone();
         def.description = normalize_optional_text(def.description.as_deref());
         def.icon = normalize_optional_text(def.icon.as_deref());
+        def.note = normalize_optional_text(def.note.as_deref());
         def.normalize_visibility_rules(&snap.config.data);
         let dup_scope = if let Some(pid) = target_pid {
             def.project_scope = ProjectScope::selected(vec![pid.clone()]);
@@ -303,43 +540,58 @@ pub(super) async fn import_apply(
 
     // Verify write protection and check manifest revision conflicts before persisting
     snap.ensure_writable()?;
-    precheck_manifest_revisions(
-        &state.paths,
-        &snap,
-        global_dirty,
-        referenced_projects.iter().map(String::as_str),
-    )?;
-
-    if global_dirty {
-        save_versioned_json(
-            &state.paths.global_file,
-            &state.paths.backups_dir,
-            "global",
-            Some(snap.global.revision.as_str()),
-            &global_manifest,
+    let paths = state.paths.clone();
+    let store = Arc::clone(&state.store);
+    let persist_snap = Arc::clone(&snap);
+    let referenced_for_persist = referenced_projects.clone();
+    let dirty_for_persist = dirty_projects.clone();
+    let added_for_persist = added_projects.clone();
+    tokio::task::spawn_blocking(move || -> ZevanResult<()> {
+        precheck_manifest_revisions(
+            &paths,
+            &persist_snap,
+            global_dirty,
+            referenced_for_persist.iter().map(String::as_str),
         )?;
-    }
 
-    for pid in &dirty_projects {
-        if let Some(manifest) = project_manifests.get(pid) {
-            let expected_rev = snap.projects.get(pid).map(|doc| doc.revision.as_str());
+        if global_dirty {
             save_versioned_json(
-                &state.paths.project_file(pid),
-                &state.paths.backups_dir,
-                &format!("projects_{pid}"),
-                expected_rev,
-                manifest,
+                &paths.global_file,
+                &paths.backups_dir,
+                "global",
+                Some(persist_snap.global.revision.as_str()),
+                &global_manifest,
             )?;
         }
-    }
 
-    for pid in &added_projects {
-        let _ = state
-            .store
-            .clear_rejected("unregistered_project", Some(pid));
-    }
+        for pid in &dirty_for_persist {
+            if let Some(manifest) = project_manifests.get(pid) {
+                let expected_rev = persist_snap
+                    .projects
+                    .get(pid)
+                    .map(|doc| doc.revision.as_str());
+                save_versioned_json(
+                    &paths.project_file(pid),
+                    &paths.backups_dir,
+                    &format!("projects_{pid}"),
+                    expected_rev,
+                    manifest,
+                )?;
+            }
+        }
+
+        for pid in &added_for_persist {
+            let _ = store.clear_rejected("unregistered_project", Some(pid));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|err| ZevanError::Internal(format!("import persist worker failed: {err}")))??;
 
     state.reload_from_disk().await?;
+    if created > 0 || updated > 0 {
+        state.notify_remote_backup_change();
+    }
     for (scope, name) in probe_targets {
         state.reset_offline_recheck_backoff(&scope, &name);
         state.spawn_upstream_auto_probe(scope, name);
@@ -1072,4 +1324,62 @@ mod tests {
 
         state.shutdown_ct.cancel();
     }
+
+    #[test]
+    fn config_import_rollback_restores_modified_and_deletes_newly_added_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        std::fs::write(&paths.config_file, b"{\"language\":\"en\"}\n").unwrap();
+        std::fs::write(&paths.global_file, b"{\"upstreams\":{}}\n").unwrap();
+        std::fs::write(paths.project_file("keep"), b"{\"name\":\"Keep\"}\n").unwrap();
+        std::fs::write(paths.backups_dir.join("old.json"), b"{}\n").unwrap();
+
+        let mut journal = crate::backup::journal::Journal::default();
+        let failed: crate::error::ZevanResult<()> = journal.run(|j| {
+            let owned = paths.backups_dir.join("pre-import-test");
+            std::fs::create_dir(&owned)?;
+            j.own_backup(owned.clone());
+            for path in [
+                paths.config_file.clone(),
+                paths.global_file.clone(),
+                paths.project_file("keep"),
+                paths.project_file("newproj"),
+            ] {
+                let rev = std::fs::read(&path)
+                    .ok()
+                    .map(|b| crate::config::sha256_hex(&b));
+                j.save(&path, &owned, "test", rev.as_deref(), &"mutated")?;
+            }
+            let rotation = paths.backups_dir.join("new-rot.json");
+            std::fs::write(&rotation, b"{}")?;
+            j.own_backup(rotation);
+            std::fs::write(paths.project_file("concurrent"), b"other")?;
+            Err(crate::error::ZevanError::RevisionConflict)
+        });
+        assert!(failed.is_err());
+        assert_eq!(
+            std::fs::read(paths.project_file("concurrent")).unwrap(),
+            b"other"
+        );
+        assert_eq!(
+            std::fs::read(&paths.config_file).unwrap(),
+            b"{\"language\":\"en\"}\n"
+        );
+        assert_eq!(
+            std::fs::read(&paths.global_file).unwrap(),
+            b"{\"upstreams\":{}}\n"
+        );
+        assert_eq!(
+            std::fs::read(paths.project_file("keep")).unwrap(),
+            b"{\"name\":\"Keep\"}\n"
+        );
+        assert!(!paths.project_file("newproj").exists());
+        assert!(!paths.backups_dir.join("pre-import-test").exists());
+        assert!(!paths.backups_dir.join("new-rot.json").exists());
+        assert!(paths.backups_dir.join("old.json").is_file());
+    }
 }
+
+#[cfg(test)]
+mod skill_backup_tests;

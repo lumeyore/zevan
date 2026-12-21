@@ -1,14 +1,17 @@
 import type { CommonMessages, MotionLocaleMessages } from '@/locales/types';
 
 export const koCommon: CommonMessages = {
-  'app.windowTitle': 'Zevan · 로컬 MCP 게이트웨이',
+  'app.windowTitle': 'Zevan',
 
   'common.global': '전역',
   'common.unbound': '미바인딩',
   'common.close': '닫기',
+  'common.back': '뒤로',
+  'common.backToTop': '맨 위로',
   'common.closeDialog': '대화 상자 닫기',
   'common.cancel': '취소',
   'common.save': '저장',
+  'common.refresh': '새로고침',
   'common.retry': '다시 시도',
   'common.resetDefault': '기본값 복원',
   'common.defaultBadge': '기본값',
@@ -20,17 +23,19 @@ export const koCommon: CommonMessages = {
   'common.copiedToClipboard': '클립보드에 복사되었습니다',
   'common.copyFailed': '복사에 실패했습니다. 텍스트를 직접 복사해 주세요',
 
-  'nav.group.workbench': '워크스페이스',
-  'nav.group.ops': '연결 및 관측',
+  'nav.group.manage': '관리',
+  'nav.group.connect': '연결',
   'nav.overview': '개요',
-  'nav.upstreams': 'MCP 서비스',
+  'nav.upstreams': 'MCP',
+  'nav.skills': '스킬',
   'nav.projects': '프로젝트',
-  'nav.tokens': '클라이언트 연결',
-  'nav.import': '설정 가져오기',
-  'nav.calls': '호출 로그',
+  'nav.tokens': '클라이언트',
+  'nav.import': '가져오기',
+  'nav.mcpLocalDiscovery': 'MCP · 로컬 검색',
+  'nav.calls': '로그',
   'nav.settings': '설정',
   'nav.projectsWithId': '프로젝트 · {projectId}',
-  'nav.projectsTooltipAria': '프로젝트 관리 안내',
+  'nav.projectsTooltipAria': '프로젝트 안내',
   'nav.projectsTooltip':
     '디렉터리별로 프로젝트 연결 MCP 서비스를 관리합니다. /gateway는 자동 라우팅되며 ?project=<id>는 단일 프로젝트로 고정됩니다.',
   'nav.upstreamAlertTip': '{count}개 오프라인 또는 이상',
@@ -73,10 +78,9 @@ export const koCommon: CommonMessages = {
   'shell.tokenDialog.saveAndConnect': '저장 및 연결',
   'shell.tokenDialog.tokenLabel': '관리 토큰',
 
-  'shell.dirtyNav.title': '기본 실행 설정에 저장되지 않은 변경 {count}건',
-  'shell.dirtyNav.titleOne': '기본 실행 설정에 저장되지 않은 변경 {count}건',
-  'shell.dirtyNav.description':
-    '설정 페이지를 떠나면 저장되지 않은 초안이 폐기됩니다. 계속 이동하시겠습니까?',
+  'shell.dirtyNav.title': '저장되지 않은 변경 {count}건',
+  'shell.dirtyNav.titleOne': '저장되지 않은 변경 {count}건',
+  'shell.dirtyNav.description': '나가면 변경 사항이 폐기됩니다. 계속할까요?',
   'shell.dirtyNav.confirm': '폐기하고 이동',
   'shell.dirtyNav.cancel': '현재 페이지 유지',
 
@@ -128,14 +132,12 @@ export const koCommon: CommonMessages = {
   'terms.memory': '메모리 사용량',
 
   'time.justNow': '방금',
-  'time.activeJustNow': '방금 활동함',
   'time.minutesAgoOne': '{count}분 전',
   'time.minutesAgoOther': '{count}분 전',
   'time.hoursAgoOne': '{count}시간 전',
   'time.hoursAgoOther': '{count}시간 전',
   'time.daysAgoOne': '{count}일 전',
   'time.daysAgoOther': '{count}일 전',
-  'time.connected': '연결됨',
   'time.daysUnit': '일',
 
   'import.scope.user': '사용자',
@@ -179,6 +181,7 @@ export const koCommon: CommonMessages = {
 
   'palette.keywords.overview': '개요 홈 대시보드',
   'palette.keywords.upstreams': '서비스 업스트림 관리형',
+  'palette.keywords.skills': '스킬 라이브러리 공용 디렉터리',
   'palette.keywords.projects': '프로젝트 라우팅 디렉터리',
   'palette.keywords.tokens': '토큰 클라이언트 연결',
   'palette.keywords.import': '가져오기 스캔 설정',
@@ -286,7 +289,7 @@ export const koMotion: MotionLocaleMessages = {
     more: '{count}개 더 있음',
   },
   commandPalette: {
-    placeholder: '페이지, MCP 서비스, 프로젝트 또는 빠른 작업 검색…',
+    placeholder: '페이지, MCP 서비스, 스킬, 프로젝트 또는 빠른 작업 검색…',
     empty: '일치하는 명령이나 리소스를 찾을 수 없습니다',
     close: '명령 팔레트 닫기',
     dialog: '전역 명령 팔레트',

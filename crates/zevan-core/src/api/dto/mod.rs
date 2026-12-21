@@ -1,6 +1,9 @@
 //! Shared, overview, and call audit response DTOs plus TypeScript contract exports.
 
 mod config;
+mod skills;
+mod skills_ops;
+mod skills_v030;
 mod store;
 mod upstreams;
 
@@ -18,9 +21,49 @@ use crate::{
 };
 
 pub(super) use config::*;
+pub(super) use skills::*;
+pub(super) use skills_ops::*;
+pub(super) use skills_v030::*;
 pub(super) use store::*;
 pub(super) use upstreams::*;
 
+/// Live topology and retained business calls for the admin console.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(TS), ts(optional_fields = nullable))]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ClientActivityResponse {
+    pub clients: Vec<OverviewClientDto>,
+    pub live: Vec<ClientPresence>,
+    pub history: Vec<AgentActivity>,
+}
+
+/// One confirmed session or an independently observed stream.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(TS), ts(optional_fields = nullable))]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ClientPresence {
+    pub entry: Option<String>,
+    pub project: Option<String>,
+    pub source: Option<String>,
+    pub stateful: bool,
+    pub subscription: bool,
+    pub stream: bool,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub last_active_ts: i64,
+}
+
+/// Agent-wide audit result associated with a configured entry.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(TS), ts(optional_fields = nullable))]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AgentActivity {
+    pub entry: String,
+    pub agent: String,
+    #[cfg_attr(test, ts(optional = nullable, type = "number | null"))]
+    pub last_call_at: Option<i64>,
+    pub result: Option<String>,
+    pub source: Option<String>,
+}
 /// Generic success response.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(test, derive(TS))]
@@ -122,6 +165,9 @@ pub(super) enum OverviewClientStatus {
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(TS), ts(optional_fields = nullable))]
 pub(super) struct RecentCallSummary {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(type = "number", optional))]
+    pub log_id: Option<i64>,
     pub client_id: String,
     pub client_name: String,
     pub client_kind: Option<String>,
@@ -566,7 +612,14 @@ pub enum GatewayEvent {
         ts: i64,
     },
     #[serde(rename_all = "camelCase")]
-    ResyncRequired { skipped: u64 },
+    SkillsChanged {
+        ts: i64,
+    },
+    ClientActivityChanged,
+    #[serde(rename_all = "camelCase")]
+    ResyncRequired {
+        skipped: u64,
+    },
 }
 
 impl GatewayEvent {
@@ -583,6 +636,8 @@ impl GatewayEvent {
             Self::ToolOverridesChanged { .. } => "tool_overrides_changed",
             Self::SessionsSyncChanged { .. } => "sessions_sync_changed",
             Self::LocaleChanged { .. } => "locale_changed",
+            Self::SkillsChanged { .. } => "skills_changed",
+            Self::ClientActivityChanged => "client_activity_changed",
             Self::ResyncRequired { .. } => "resync_required",
         }
     }
@@ -774,10 +829,13 @@ mod tests {
         OkResponse::export_all(&cfg).unwrap();
         HealthResponse::export_all(&cfg).unwrap();
         OverviewResponse::export_all(&cfg).unwrap();
+        ClientActivityResponse::export_all(&cfg).unwrap();
         RuntimeMemoryResponse::export_all(&cfg).unwrap();
         UpstreamsListResponse::export_all(&cfg).unwrap();
         UpstreamDetail::export_all(&cfg).unwrap();
         SaveUpstreamResponse::export_all(&cfg).unwrap();
+        UpdateUpstreamNotePayload::export_all(&cfg).unwrap();
+        UpdateUpstreamNoteResponse::export_all(&cfg).unwrap();
         DeleteUpstreamResponse::export_all(&cfg).unwrap();
         RedactUpstreamPreviewResponse::export_all(&cfg).unwrap();
         UpstreamLogsResponse::export_all(&cfg).unwrap();
@@ -852,6 +910,91 @@ mod tests {
         StopInstancePayload::export_all(&cfg).unwrap();
         RedactUpstreamPreviewPayload::export_all(&cfg).unwrap();
         UpdatePinnedToolsRequest::export_all(&cfg).unwrap();
+
+        // Skill management config and API DTOs
+        crate::config::SkillInstallMode::export_all(&cfg).unwrap();
+        crate::config::SkillsConfig::export_all(&cfg).unwrap();
+        crate::skills::backup::SkillBackupRecord::export_all(&cfg).unwrap();
+        crate::skills::backup::SkillsBackupBundle::export_all(&cfg).unwrap();
+        crate::skills::backup::SkippedBackupSkill::export_all(&cfg).unwrap();
+        crate::remote_backup::types::RemoteBackupConfigView::export_all(&cfg).unwrap();
+        crate::remote_backup::types::UpdateRemoteBackupConfigPayload::export_all(&cfg).unwrap();
+        crate::remote_backup::types::RemoteBackupUploadResult::export_all(&cfg).unwrap();
+        SkillVersionStatsResponse::export_all(&cfg).unwrap();
+        ClearSkillVersionsResponse::export_all(&cfg).unwrap();
+        SkillsListResponse::export_all(&cfg).unwrap();
+        SetSkillGroupNotePayload::export_all(&cfg).unwrap();
+        SetSkillGroupNoteResponse::export_all(&cfg).unwrap();
+        SkillDetailResponse::export_all(&cfg).unwrap();
+        UnmanagedSkillLocationDto::export_all(&cfg).unwrap();
+        CreateBlankSkillPayload::export_all(&cfg).unwrap();
+        UpdateSkillMetaPayload::export_all(&cfg).unwrap();
+        InspectGitSkillPayload::export_all(&cfg).unwrap();
+        InspectLocalSkillPayload::export_all(&cfg).unwrap();
+        InspectArchiveSkillPayload::export_all(&cfg).unwrap();
+        SkillImportInspectionDto::export_all(&cfg).unwrap();
+        CommitSkillImportPayload::export_all(&cfg).unwrap();
+        CommitSkillImportResponse::export_all(&cfg).unwrap();
+        CheckSkillUpdatesResponse::export_all(&cfg).unwrap();
+        PullSkillUpdateResponse::export_all(&cfg).unwrap();
+        SkillTagsListResponse::export_all(&cfg).unwrap();
+        SetSkillTagsPayload::export_all(&cfg).unwrap();
+        BatchUpdateSkillTagsPayload::export_all(&cfg).unwrap();
+        RenameSkillTagPayload::export_all(&cfg).unwrap();
+        SkillFileContentDto::export_all(&cfg).unwrap();
+        SaveSkillFilePayload::export_all(&cfg).unwrap();
+        SaveSkillFileResponse::export_all(&cfg).unwrap();
+        DeleteSkillFileResponse::export_all(&cfg).unwrap();
+        SkillVersionDiffResponse::export_all(&cfg).unwrap();
+        RestoreSkillVersionResponse::export_all(&cfg).unwrap();
+        InstallSkillPayload::export_all(&cfg).unwrap();
+        InstallSkillResponse::export_all(&cfg).unwrap();
+        UninstallSkillPayload::export_all(&cfg).unwrap();
+        ToggleAllClientsPayload::export_all(&cfg).unwrap();
+        ToggleAllClientsResponse::export_all(&cfg).unwrap();
+        BatchInstallSharedPayload::export_all(&cfg).unwrap();
+        BatchInstallSharedResponse::export_all(&cfg).unwrap();
+        BatchDeleteSkillsPayload::export_all(&cfg).unwrap();
+        SyncAllStalePayload::export_all(&cfg).unwrap();
+        SyncStaleSkillsResponse::export_all(&cfg).unwrap();
+        SkillClientsResponse::export_all(&cfg).unwrap();
+        SkillScopeConflictDto::export_all(&cfg).unwrap();
+        UpsertSkillClientOverridePayload::export_all(&cfg).unwrap();
+        InstalledClientsOverviewResponse::export_all(&cfg).unwrap();
+        ProjectSkillsResponse::export_all(&cfg).unwrap();
+        ScanSkillsResponse::export_all(&cfg).unwrap();
+        AdoptSkillsPayload::export_all(&cfg).unwrap();
+        AdoptSkillsResponse::export_all(&cfg).unwrap();
+        CompareSkillDriftPayload::export_all(&cfg).unwrap();
+        SkillDriftDiffResponse::export_all(&cfg).unwrap();
+        ResolveSkillDriftPayload::export_all(&cfg).unwrap();
+        ResolveSkillDriftResponse::export_all(&cfg).unwrap();
+        UnmanagedFilesResponse::export_all(&cfg).unwrap();
+        RemoveUnmanagedSkillPayload::export_all(&cfg).unwrap();
+        MigrateSkillToSharedPayload::export_all(&cfg).unwrap();
+        MigrateToSharedOutcome::export_all(&cfg).unwrap();
+        MigrateSkillToSharedResponse::export_all(&cfg).unwrap();
+        UnifiedSkillCatalogResponse::export_all(&cfg).unwrap();
+        SkillDiscoveryEventDto::export_all(&cfg).unwrap();
+        ScanCancelPayload::export_all(&cfg).unwrap();
+        ScanCancelResponse::export_all(&cfg).unwrap();
+        RetryDiscoverySourcePayload::export_all(&cfg).unwrap();
+        RetryDiscoverySourceResponse::export_all(&cfg).unwrap();
+        SelectionConflictPlanPayload::export_all(&cfg).unwrap();
+        SelectionConflictPlanResponse::export_all(&cfg).unwrap();
+        CompareSkillDirsPayload::export_all(&cfg).unwrap();
+        SkillSemanticCompareResponse::export_all(&cfg).unwrap();
+        AdoptPlanPayload::export_all(&cfg).unwrap();
+        AdoptPlanPreviewResponse::export_all(&cfg).unwrap();
+        RecognizeGitSourcePayload::export_all(&cfg).unwrap();
+        RecognizeGitSourceResponse::export_all(&cfg).unwrap();
+        InstallSkillTargetsPayload::export_all(&cfg).unwrap();
+        MultiTargetInstallResponse::export_all(&cfg).unwrap();
+        CommitAndInstallPayload::export_all(&cfg).unwrap();
+        CommitAndInstallResponse::export_all(&cfg).unwrap();
+        AdoptAndInstallPayload::export_all(&cfg).unwrap();
+        PreviewProjectGitExcludePayload::export_all(&cfg).unwrap();
+        ProjectGitExcludeReportDto::export_all(&cfg).unwrap();
 
         let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ui/src/lib/generated");
         sync_dir_lf(tmp.path(), &out_dir);
@@ -952,6 +1095,8 @@ mod tests {
                 resolved_language: ResolvedLanguage::En,
                 ts: 10,
             },
+            GatewayEvent::SkillsChanged { ts: 11 },
+            GatewayEvent::ClientActivityChanged,
             GatewayEvent::ResyncRequired { skipped: 3 },
         ];
 
@@ -969,7 +1114,9 @@ mod tests {
                 GatewayEvent::ToolOverridesChanged { .. } => 7,
                 GatewayEvent::SessionsSyncChanged { .. } => 8,
                 GatewayEvent::LocaleChanged { .. } => 9,
-                GatewayEvent::ResyncRequired { .. } => 10,
+                GatewayEvent::SkillsChanged { .. } => 10,
+                GatewayEvent::ClientActivityChanged => 12,
+                GatewayEvent::ResyncRequired { .. } => 11,
             };
             let json = serde_json::to_value(ev).expect("serialize GatewayEvent");
             let tag = json.get("type").and_then(serde_json::Value::as_str);

@@ -5,7 +5,7 @@ export const enIcons = {
   'icons.category.work': 'Workplace',
 
   'icons.item.bridge.name': 'Protocol Bridge',
-  'icons.item.bridge.keywords': 'bridge protocol mcp default connect link gateway',
+  'icons.item.bridge.keywords': 'bridge protocol mcp default connect link gateway protocol-bridge',
   'icons.item.spark.name': 'AI Spark',
   'icons.item.spark.keywords': 'spark sparkle ai llm agent assistant',
   'icons.item.cpu.name': 'Model Engine',
@@ -49,7 +49,7 @@ export const enIcons = {
   'icons.item.doc.name': 'Documents',
   'icons.item.doc.keywords': 'doc document markdown pdf wiki notes',
   'icons.item.book.name': 'Tech Manual',
-  'icons.item.book.keywords': 'book docs manual reference guide tutorial',
+  'icons.item.book.keywords': 'book docs manual reference guide tutorial context7',
   'icons.item.browser.name': 'Browser',
   'icons.item.browser.keywords': 'browser playwright puppeteer chrome dom page',
   'icons.item.calendar.name': 'Calendar',

@@ -21,8 +21,26 @@ use crate::{
 use super::{
     ActiveSession, HttpRequestTrackOutcome, SessionContext, SessionKind, SessionRegistration,
     SessionRegistry, build_client_id, build_inline_session_id, canonical_client_identity,
-    sessions::{alloc_activity_seq, fill_client_meta, remove_inline_session_locked},
+    sessions::{alloc_activity_seq, remove_inline_session_locked},
 };
+
+/// Fills missing client metadata fields on an existing session.
+fn fill_client_meta(
+    sess: &mut ActiveSession,
+    client_kind: Option<&str>,
+    client_name: &str,
+    client_version: &str,
+) {
+    if sess.client_kind.is_none() {
+        sess.client_kind = client_kind.map(String::from);
+    }
+    if sess.client_name.is_empty() && !client_name.is_empty() {
+        sess.client_name = client_name.to_string();
+    }
+    if sess.client_version.is_empty() && !client_version.is_empty() {
+        sess.client_version = client_version.to_string();
+    }
+}
 
 /// Constructs a stateless inline session record.
 pub(super) fn make_inline_session(
@@ -42,6 +60,7 @@ pub(super) fn make_inline_session(
         agent: reg.ctx.agent,
         token_name: reg.ctx.token_name,
         client_kind: reg.ctx.client_kind,
+        reported_at_registration: false,
         client_name: reg.client_name,
         client_version: reg.client_version,
         started_at: now_ts,

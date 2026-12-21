@@ -161,7 +161,7 @@ export function ProjectIsolatedAccessDialog({
                   {t('projects.isolated.targetClient')}
                 </span>
                 <Select value={selectedClientId} onValueChange={setSelectedClientId}>
-                  <SelectTrigger className="h-8 rounded-[8px] bg-card px-2.5 text-[0.75rem]">
+                  <SelectTrigger className="h-8 rounded-lg px-2.5 text-[13px]">
                     <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
                       {selectedClient && (
                         <ClientIcon id={selectedClient.id} className="size-3.5 shrink-0" />
@@ -187,7 +187,7 @@ export function ProjectIsolatedAccessDialog({
                   {t('projects.isolated.entryToken')}
                 </span>
                 <Select value={selectedTokenId} onValueChange={setSelectedTokenId}>
-                  <SelectTrigger className="h-8 rounded-[8px] bg-card px-2.5 text-[0.75rem]">
+                  <SelectTrigger className="h-8 rounded-lg px-2.5 text-[13px]">
                     <span className="truncate">
                       {selectedTokenId === '__placeholder__'
                         ? t('projects.isolated.envPlaceholder')

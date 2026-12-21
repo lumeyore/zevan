@@ -6,23 +6,27 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 
+mod backdrop;
+mod cli_path;
 mod clipboard;
 mod directory_picker;
 mod fonts;
 mod icons;
 mod locale;
+mod main_window;
+mod permissions;
 mod port_conflict;
 mod tray;
 mod updater;
 mod updater_policy;
 
 use parking_lot::Mutex;
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, WindowEvent};
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 use zevan_core::{
     CancellationToken, DataPaths, GatewayEvent, GatewayState, ResolvedLanguage, RunningGateway,
@@ -31,16 +35,26 @@ use zevan_core::{
 };
 
 use crate::{
+    backdrop::WindowBackdropSupport,
+    cli_path::{get_cli_path_status, install_cli_to_path, uninstall_cli_from_path},
     clipboard::copy_to_clipboard,
-    directory_picker::{pick_compose_files, pick_directory},
+    directory_picker::{
+        open_skill_path, pick_compose_files, pick_directory, pick_skill_archive, reveal_directory,
+    },
     fonts::{SystemFontOption, list_system_fonts_cached},
-    icons::load_app_icon,
-    locale::{desktop_strings, read_configured_resolved_language},
+    locale::read_configured_resolved_language,
+    main_window::{
+        DesktopThemeState, MainWindowCoordinator, hide_main_window_to_tray_impl,
+        is_authorized_main_window_caller, reveal_main_window_on_ready,
+        set_window_theme_appearance_impl, show_or_recreate_main_window_impl,
+        sync_desktop_theme_mode_impl,
+    },
+    permissions::register_main_window_capability,
     port_conflict::{
         DIAG_URI_SCHEME, PortConflictInfo, RetryPortResult, apply_new_port_and_start_gateway,
         build_port_conflict_info, format_conflict_clipboard_text,
-        format_gateway_start_failed_error, is_addr_in_use_error, read_configured_listen_target,
-        serve_diagnostic_page, show_or_create_port_conflict_window,
+        format_gateway_start_failed_error, is_addr_in_use_error, quit_port_conflict_app,
+        read_configured_listen_target, serve_diagnostic_page, show_or_create_port_conflict_window,
     },
     tray::{
         TRAY_ID, TrayMenuHandles, TrayRenderedState, setup_tray, spawn_sync_desktop_shell,
@@ -50,60 +64,12 @@ use crate::{
         PendingUpdate, UpdateCheckResult, check_app_update_impl, compile_time_updater_pubkey,
         download_app_update_impl, install_downloaded_update_impl, open_whitelisted_url,
     },
+    updater_policy::open_web_url,
 };
 
 pub(crate) const MAIN_WIN_LABEL: &str = "main";
 pub(crate) const PORT_CONFLICT_WIN_LABEL: &str = "port-conflict";
 const IDLE_TRIM_DELAY: Duration = Duration::from_millis(500);
-const MAIN_WINDOW_RUNTIME_PERMISSIONS: &[&str] = &[
-    "core:default",
-    "core:window:allow-start-dragging",
-    "core:window:allow-start-resize-dragging",
-    "core:window:allow-minimize",
-    "core:window:allow-maximize",
-    "core:window:allow-unmaximize",
-    "core:window:allow-toggle-maximize",
-    "core:window:allow-internal-toggle-maximize",
-    "core:window:allow-is-maximized",
-    "core:window:allow-close",
-    "core:window:allow-hide",
-    "core:window:allow-show",
-    "core:window:allow-set-focus",
-    "allow-get-desktop-admin-token",
-    "allow-check-app-update",
-    "allow-download-app-update",
-    "allow-install-downloaded-update",
-    "allow-open-external-url",
-    "allow-list-system-fonts",
-    "allow-pick-directory",
-    "allow-pick-compose-files",
-    "allow-refresh-desktop-locale",
-];
-
-/// Builds a runtime Capability allowing only the currently bound port for the main window.
-fn build_main_window_runtime_capability(port: u16) -> tauri::ipc::CapabilityBuilder {
-    let mut builder = tauri::ipc::CapabilityBuilder::new(format!("main-origin-{port}"))
-        .local(false)
-        .remote(format!("http://127.0.0.1:{port}/*"))
-        .window(MAIN_WIN_LABEL);
-    for perm in MAIN_WINDOW_RUNTIME_PERMISSIONS {
-        builder = builder.permission(*perm);
-    }
-    builder
-}
-
-/// Registers exact origin permissions for the main window after the gateway binds its port.
-fn register_main_window_capability(app: &AppHandle, port: u16) -> bool {
-    match app.add_capability(build_main_window_runtime_capability(port)) {
-        Ok(()) => true,
-        Err(err) => {
-            tracing::error!(
-                "failed to register main window runtime capability (port={port}): {err}"
-            );
-            false
-        }
-    }
-}
 
 /// Close-action decision for the main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,7 +123,7 @@ fn should_trim_idle_working_set(
 }
 
 /// Verifies a main-window navigation or caller URL targets the bound local `/ui/` page.
-fn is_allowed_main_window_url(url: &url::Url, bound_port: u16) -> bool {
+pub(crate) fn is_allowed_main_window_url(url: &url::Url, bound_port: u16) -> bool {
     url.scheme() == "http"
         && url.username().is_empty()
         && url.password().is_none()
@@ -196,8 +162,10 @@ pub(crate) struct DesktopState {
     tray_initialized: AtomicBool,
     pub(crate) quitting: AtomicBool,
     registered_capability_port: Mutex<Option<u16>>,
-    main_window_generation: AtomicU64,
-    recreate_main_window_on_destroy: AtomicBool,
+    pub(crate) main_window: Mutex<MainWindowCoordinator>,
+    pub(crate) desktop_theme: Mutex<DesktopThemeState>,
+    applied_immersive_dark: AtomicU8,
+    pub(crate) recreate_main_window_on_destroy: AtomicBool,
     pub(crate) tray_handles: Mutex<Option<TrayMenuHandles>>,
     pub(crate) tray_rendered: Mutex<TrayRenderedState>,
     pub(crate) tray_sync_seq: AtomicU64,
@@ -220,7 +188,9 @@ impl DesktopState {
             tray_initialized: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
             registered_capability_port: Mutex::new(None),
-            main_window_generation: AtomicU64::new(0),
+            main_window: Mutex::new(MainWindowCoordinator::default()),
+            desktop_theme: Mutex::new(DesktopThemeState::default()),
+            applied_immersive_dark: AtomicU8::new(0),
             recreate_main_window_on_destroy: AtomicBool::new(false),
             tray_handles: Mutex::new(None),
             tray_rendered: Mutex::new(TrayRenderedState::default()),
@@ -265,7 +235,18 @@ impl DesktopState {
         self.quitting.load(Ordering::SeqCst)
     }
 
-    fn has_running_gateway(&self) -> bool {
+    /// Updates the last applied DWM dark-mode polarity and returns whether it changed
+    pub(crate) fn update_applied_immersive_dark(&self, dark: bool) -> bool {
+        let next = if dark { 2 } else { 1 };
+        self.applied_immersive_dark.swap(next, Ordering::Relaxed) != next
+    }
+
+    /// Clears cached DWM dark-mode polarity when the main window is destroyed or recreated
+    pub(crate) fn clear_applied_immersive_dark(&self) {
+        self.applied_immersive_dark.store(0, Ordering::Relaxed);
+    }
+
+    pub(crate) fn has_running_gateway(&self) -> bool {
         self.gateway.lock().is_some()
     }
 
@@ -275,7 +256,7 @@ impl DesktopState {
     }
 
     /// Idempotently registers the main-window runtime Capability for the current bound port.
-    fn ensure_main_window_capability(&self, app: &AppHandle, port: u16) {
+    pub(crate) fn ensure_main_window_capability(&self, app: &AppHandle, port: u16) {
         let mut guard = self.registered_capability_port.lock();
         if *guard == Some(port) {
             return;
@@ -297,7 +278,7 @@ impl DesktopState {
             .unwrap_or(true)
     }
 
-    fn current_admin_url(&self) -> String {
+    pub(crate) fn current_admin_url(&self) -> String {
         self.with_gateway(|gw| {
             let snap = gw.state.current_snapshot();
             format_admin_ui_url(gw.listen_addr.port(), &snap.config.data.admin_token)
@@ -310,7 +291,7 @@ impl DesktopState {
             .unwrap_or_else(|| self.fallback.lock().mcp_entry_url.clone())
     }
 
-    fn current_bound_port(&self) -> Option<u16> {
+    pub(crate) fn current_bound_port(&self) -> Option<u16> {
         self.with_gateway(|gw| gw.listen_addr.port())
     }
 
@@ -489,6 +470,48 @@ async fn list_system_fonts() -> Result<Vec<SystemFontOption>, String> {
     list_system_fonts_cached().await
 }
 
+/// Reveals the hidden main window after the UI commits its first painted frame.
+#[tauri::command]
+fn notify_main_window_ready(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<DesktopState>>,
+) {
+    if !is_authorized_main_window_caller(&window, &state) {
+        return;
+    }
+    reveal_main_window_on_ready(&app, &state);
+}
+
+/// Syncs persisted desktop theme mode from the UI and updates the active window backdrop
+#[tauri::command]
+fn set_desktop_theme_mode(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<DesktopState>>,
+    mode: String,
+) {
+    sync_desktop_theme_mode_impl(&window, &state, &mode);
+}
+
+/// Syncs explicit light or dark native DWM appearance for the active main window
+#[tauri::command]
+fn set_window_theme_appearance(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<DesktopState>>,
+    dark: bool,
+) {
+    set_window_theme_appearance_impl(&window, &state, dark);
+}
+
+/// Reports whether a native Windows 11 DWM backdrop is active on the main window
+#[tauri::command]
+fn get_window_backdrop_support(
+    _window: tauri::WebviewWindow,
+    _state: tauri::State<'_, Arc<DesktopState>>,
+) -> WindowBackdropSupport {
+    WindowBackdropSupport::opaque()
+}
+
 /// Refreshes all tray menu items, tray tooltip, and window titles without blocking the main thread.
 #[tauri::command]
 async fn refresh_desktop_locale(
@@ -596,12 +619,6 @@ async fn copy_conflict_process_info(
     Ok(())
 }
 
-/// Gracefully quits the application from the port conflict diagnostic window.
-#[tauri::command]
-fn quit_port_conflict_app(app: AppHandle) {
-    graceful_quit_app(&app);
-}
-
 /// Finalizes gateway recovery on the main thread by setting up tray, main window, and closing dialog.
 async fn finalize_gateway_activation_from_dialog(
     app: &AppHandle,
@@ -668,10 +685,21 @@ fn run_tauri_app() {
             download_app_update,
             install_downloaded_update,
             open_external_url,
+            open_web_url,
             list_system_fonts,
             pick_directory,
             pick_compose_files,
+            pick_skill_archive,
+            open_skill_path,
+            reveal_directory,
             refresh_desktop_locale,
+            get_cli_path_status,
+            install_cli_to_path,
+            uninstall_cli_from_path,
+            notify_main_window_ready,
+            set_desktop_theme_mode,
+            set_window_theme_appearance,
+            get_window_backdrop_support,
             get_port_conflict_info,
             retry_gateway_port,
             save_new_gateway_port,
@@ -703,12 +731,7 @@ fn run_tauri_app() {
                     setup_tray(app.handle(), &desktop_state)?;
                     let setup_tray_ms = tray_start.elapsed().as_millis() as u64;
                     desktop_state.tray_initialized.store(true, Ordering::SeqCst);
-                    spawn_tray_status_watcher(
-                        app.handle().clone(),
-                        desktop_state,
-                        event_rx,
-                        shutdown_ct,
-                    );
+                    spawn_tray_status_watcher(app.handle().clone(), desktop_state, event_rx, shutdown_ct);
 
                     // Stay in the tray without creating the main window when launched silently
                     let minimized = should_start_minimized(std::env::args());
@@ -777,15 +800,7 @@ fn run_tauri_app() {
                     }
                     MainWindowCloseAction::DestroyToTray => {
                         api.prevent_close();
-                        let _ = window.hide();
-                        let app_handle = window.app_handle().clone();
-                        let _ = window.app_handle().run_on_main_thread(move || {
-                            if let Some(win) = app_handle.get_webview_window(MAIN_WIN_LABEL)
-                                && !win.is_visible().unwrap_or(false)
-                            {
-                                let _ = win.destroy();
-                            }
-                        });
+                        hide_main_window_to_tray_impl(window.app_handle(), window, &state);
                     }
                 }
             }
@@ -799,6 +814,7 @@ fn run_tauri_app() {
                 if state.is_quitting() {
                     return;
                 }
+                state.clear_applied_immersive_dark();
                 if state
                     .recreate_main_window_on_destroy
                     .swap(false, Ordering::SeqCst)
@@ -809,7 +825,7 @@ fn run_tauri_app() {
                         .run_on_main_thread(move || show_or_recreate_main_window(&app_handle));
                     return;
                 }
-                let generation = state.main_window_generation.fetch_add(1, Ordering::SeqCst) + 1;
+                let generation = state.main_window.lock().on_window_destroyed();
                 schedule_idle_working_set_trim(
                     window.app_handle().clone(),
                     Arc::clone(&state),
@@ -955,7 +971,7 @@ fn schedule_idle_working_set_trim(
 ) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(IDLE_TRIM_DELAY).await;
-        let current_generation = state.main_window_generation.load(Ordering::SeqCst);
+        let current_generation = state.main_window.lock().current_generation();
         let main_exists = app.get_webview_window(MAIN_WIN_LABEL).is_some();
         if should_trim_idle_working_set(
             state.is_quitting(),
@@ -981,100 +997,17 @@ fn activate_active_window(app: &AppHandle) {
 
 /// Shows the main window or recreates it with the latest gateway port and token if destroyed or moved.
 pub(crate) fn show_or_recreate_main_window(app: &AppHandle) {
-    let wake_start = Instant::now();
-    let Some(state) = app.try_state::<Arc<DesktopState>>() else {
-        return;
-    };
-    if state.is_quitting() || !state.has_running_gateway() {
-        return;
-    }
-
-    state.main_window_generation.fetch_add(1, Ordering::SeqCst);
-
-    let Some(bound_port) = state.current_bound_port() else {
-        return;
-    };
-    state.ensure_main_window_capability(app, bound_port);
-
-    if let Some(win) = app.get_webview_window(MAIN_WIN_LABEL) {
-        let port_matches = win
-            .url()
-            .ok()
-            .is_some_and(|u| is_allowed_main_window_url(&u, bound_port));
-        if port_matches {
-            let focus_start = Instant::now();
-            focus_existing_window(&win);
-            tracing::debug!(
-                mode = "focus_existing",
-                focus_ms = focus_start.elapsed().as_millis() as u64,
-                total_ms = wake_start.elapsed().as_millis() as u64,
-                "main window focus completed"
-            );
-            return;
-        }
-        state
-            .recreate_main_window_on_destroy
-            .store(true, Ordering::SeqCst);
-        if win.destroy().is_err() {
-            state
-                .recreate_main_window_on_destroy
-                .store(false, Ordering::SeqCst);
-        }
-        return;
-    }
-
-    let target_url_str = state.current_admin_url();
-    let Ok(parsed_url) = url::Url::parse(&target_url_str) else {
-        return;
-    };
-
-    let main_title = desktop_strings(state.resolve_effective_language()).main_window_title;
-    let build_base = || {
-        WebviewWindowBuilder::new(
-            app,
-            MAIN_WIN_LABEL,
-            WebviewUrl::External(parsed_url.clone()),
-        )
-        .title(main_title)
-        .decorations(false)
-        .shadow(true)
-        .resizable(true)
-        .inner_size(1260.0, 820.0)
-        .min_inner_size(920.0, 600.0)
-        .center()
-        .on_navigation(move |url| is_allowed_main_window_url(url, bound_port))
-    };
-
-    let mut builder = build_base();
-    let icon_start = Instant::now();
-    if let Ok(win_icon) = load_app_icon() {
-        builder = match builder.icon(win_icon) {
-            Ok(with_icon) => with_icon,
-            Err(_) => build_base(),
-        };
-    }
-    let icon_ms = icon_start.elapsed().as_millis() as u64;
-
-    let build_start = Instant::now();
-    if let Ok(win) = builder.build() {
-        let build_ms = build_start.elapsed().as_millis() as u64;
-        let focus_start = Instant::now();
-        focus_existing_window(&win);
-        tracing::debug!(
-            mode = "recreate",
-            icon_ms,
-            build_ms,
-            focus_ms = focus_start.elapsed().as_millis() as u64,
-            total_ms = wake_start.elapsed().as_millis() as u64,
-            "main window recreate completed"
-        );
-    }
+    show_or_recreate_main_window_impl(app);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{icons::load_tray_icon, tray::compute_tray_status_text_for_target};
+    use crate::{
+        icons::{load_app_icon, load_tray_icon},
+        permissions::{MAIN_WINDOW_RUNTIME_PERMISSIONS, build_main_window_runtime_capability},
+        tray::compute_tray_status_text_for_target,
+    };
     use zevan_core::{
         ConfigSnapshot, UpstreamReadinessSummary, format_tray_status_summary, save_versioned_json,
     };
@@ -1226,7 +1159,10 @@ mod tests {
             .collect();
         let actual_set: std::collections::BTreeSet<&str> = perms.iter().copied().collect();
         let expected_set: std::collections::BTreeSet<&str> =
-            MAIN_WINDOW_RUNTIME_PERMISSIONS.iter().copied().collect();
+            crate::permissions::MAIN_WINDOW_RUNTIME_PERMISSIONS
+                .iter()
+                .copied()
+                .collect();
         assert_eq!(
             perms.len(),
             actual_set.len(),

@@ -39,7 +39,7 @@ export function Badge({ className, variant, dot, children, ...props }: BadgeProp
         <span
           className={cn(
             'size-1.5 rounded-full shrink-0',
-            variant === 'success' && 'bg-emerald-500',
+            variant === 'success' && 'bg-[#19c5b1]',
             variant === 'warning' && 'bg-amber-500',
             variant === 'blocked' && 'bg-orange-500',
             variant === 'danger' && 'bg-red-500',

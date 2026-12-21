@@ -22,9 +22,20 @@
     "allow-download-app-update",
     "allow-install-downloaded-update",
     "allow-open-external-url",
+    "allow-open-web-url",
     "allow-list-system-fonts",
     "allow-pick-directory",
     "allow-pick-compose-files",
-    "allow-refresh-desktop-locale"
+    "allow-pick-skill-archive",
+    "allow-open-skill-path",
+    "allow-reveal-directory",
+    "allow-refresh-desktop-locale",
+    "allow-get-cli-path-status",
+    "allow-install-cli-to-path",
+    "allow-uninstall-cli-from-path",
+    "allow-notify-main-window-ready",
+    "allow-set-desktop-theme-mode",
+    "allow-set-window-theme-appearance",
+    "allow-get-window-backdrop-support"
   ]
 }

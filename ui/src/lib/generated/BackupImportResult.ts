@@ -5,4 +5,4 @@ import type { BackupMode } from "./BackupMode";
 /**
  * Import API response payload.
  */
-export type BackupImportResult = { ok: boolean, mode: BackupMode, backupDir: string, global: BackupDiffBucket, projects: BackupDiffBucket, projectUpstreams: BackupDiffBucket, probedCount: number, };
+export type BackupImportResult = { ok: boolean, mode: BackupMode, backupDir: string, global: BackupDiffBucket, projects: BackupDiffBucket, projectUpstreams: BackupDiffBucket, skills: BackupDiffBucket, probedCount: number, };

@@ -18,14 +18,13 @@ export const esImport: ImportMessages = {
   'import.apply.duplicateTargets':
     'Se detectó un par «ámbito / nombre de servicio» duplicado; cámbialo o desmárcalo antes de importar',
 
-  'import.card.scanTitle': 'Escanear configuraciones locales',
+  'import.card.scanTitle': 'Escanear configuraciones MCP locales',
   'import.card.includeUserAria': 'Incluir archivos de configuración de usuario',
   'import.card.includeUserLabel': 'Incluir configs de usuario',
   'import.card.scanning': 'Escaneando',
   'import.card.scanBtn': 'Iniciar escaneo',
   'import.card.extraDirs': 'Directorios de proyecto adicionales',
   'import.card.extraDirsPlaceholder': 'Una ruta de proyecto por línea, p. ej. D:/Projects/my-app',
-  'import.card.supportedClients': 'Configuraciones de clientes detectadas automáticamente',
   'import.card.supportedClientsSummary':
     'Detecta automáticamente {count} clientes, incluidos Claude Code, Cursor y Codex',
 
@@ -94,4 +93,6 @@ export const esImport: ImportMessages = {
   'import.helper.normalizedTip': 'Nombre normalizado: {raw} → {suggested}',
   'import.helper.versionedPathWarn':
     'La ruta cambia con las versiones de la app; se recomienda probar antes de importar',
+  'import.localSkillsHint': '¿Buscas importar skills locales?',
+  'import.goToLocalSkills': 'Ir a Skills → Skills locales',
 };

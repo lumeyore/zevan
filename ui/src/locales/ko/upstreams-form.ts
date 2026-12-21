@@ -173,6 +173,7 @@ export const koUpstreamsForm: UpstreamsFormMessages = {
   'upstreamsForm.form.managedByZevanBadge': 'Zevan 로컬 관리',
   'upstreamsForm.form.urlLabel': '서비스 URL',
   'upstreamsForm.form.urlTip': '표준 mcpServers JSON을 바로 붙여넣어 자동 입력할 수 있습니다',
+  'upstreamsForm.form.headersLabel': '헤더',
   'upstreamsForm.form.headersTip': `여러 줄 Key: Value 또는 JSON 붙여넣기를 지원하며 \${env:변수} 참조는 평문으로 표시됩니다`,
   'upstreamsForm.form.addHeaderBtn': '헤더 추가',
   'upstreamsForm.form.visibilityLabel': '클라이언트 공개 범위',
@@ -300,8 +301,8 @@ export const koUpstreamsForm: UpstreamsFormMessages = {
   'upstreamsForm.sheet.discardConfirmBtn': '변경 버리기',
   'upstreamsForm.sheet.deleteTitle': '{name} 삭제 확인',
   'upstreamsForm.sheet.deleteDesc':
-    '삭제하면 실행 중인 인스턴스가 중지되고 이전 구성은 자동 백업됩니다.',
-  'upstreamsForm.sheet.deleteConfirmBtn': '삭제 확인',
+    '인스턴스를 중지하고 이 서비스와 사용자 지정 설정을 제거합니다(이전 설정 자동 백업).',
+  'upstreamsForm.sheet.deleteConfirmBtn': '서비스 삭제',
   'upstreamsForm.sheet.deletingBtn': '삭제 중…',
 
   'upstreamsForm.actions.preflightPassedToast': '관리형 환경 사전 점검 통과',

@@ -46,6 +46,9 @@ pub(crate) struct ProjectServiceSummary {
     pub title: Option<String>,
     pub description: Option<String>,
     pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub note: Option<String>,
     pub transport: TransportKind,
     pub enabled: bool,
     pub project_scope: ProjectScope,

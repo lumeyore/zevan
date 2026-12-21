@@ -6,10 +6,18 @@ use axum::{Json, extract::State, response::IntoResponse};
 use serde::Deserialize;
 
 use crate::{
-    config::{AppConfig, generate_random_token},
+    config::{AppConfig, ConfigSnapshot, generate_random_token, sha256_hex},
+    config_io::save_versioned_json,
     error::{ZevanError, ZevanResult},
     i18n::UiLanguage,
-    state::GatewayState,
+    skills::{
+        registry::resolve_user_home_dir,
+        store_migration::{
+            StoreDirMigrationCommit, prepare_store_dir_migration, recover_store_dir_migration,
+        },
+    },
+    state::{GatewayEvent, GatewayState},
+    store::now_unix_secs,
 };
 
 use super::{dto, save_and_reload_config};
@@ -82,6 +90,16 @@ pub(super) async fn update_settings(
     State(state): State<Arc<GatewayState>>,
     Json(payload): Json<UpdateSettingsPayload>,
 ) -> ZevanResult<impl IntoResponse> {
+    tokio::spawn(update_settings_locked(state, payload))
+        .await
+        .map_err(|err| ZevanError::Internal(format!("settings update task failed: {err}")))?
+}
+
+/// Keeps the skill storage guard through configuration save and migration finalization.
+async fn update_settings_locked(
+    state: Arc<GatewayState>,
+    payload: UpdateSettingsPayload,
+) -> ZevanResult<Json<dto::UpdateSettingsResult>> {
     let raw_obj = payload.config.as_object();
     let has_tool_overrides = raw_obj.is_some_and(|m| m.contains_key("toolOverrides"));
     let has_pinned_tools = raw_obj.is_some_and(|m| m.contains_key("pinnedTools"));
@@ -89,12 +107,18 @@ pub(super) async fn update_settings(
     let has_freeze_session_tools = raw_obj.is_some_and(|m| m.contains_key("freezeSessionTools"));
     let has_on_demand_discovery = raw_obj.is_some_and(|m| m.contains_key("onDemandToolDiscovery"));
     let has_on_demand_threshold = raw_obj.is_some_and(|m| m.contains_key("onDemandToolThreshold"));
+    let has_skills = raw_obj.is_some_and(|m| m.contains_key("skills"));
+    let has_max_versions = raw_obj
+        .and_then(|m| m.get("skills"))
+        .and_then(|s| s.as_object())
+        .is_some_and(|s| s.contains_key("maxVersionsPerSkill"));
     let explicit_language = match raw_obj.and_then(|m| m.get("language")) {
         Some(raw_lang) => Some(serde_json::from_value::<UiLanguage>(raw_lang.clone())?),
         None => None,
     };
 
     let mut next_cfg: AppConfig = serde_json::from_value(payload.config)?;
+    let _skill_storage_guard = state.write_skill_storage().await;
     let snap = state.current_snapshot();
     snap.ensure_writable()?;
     let prev = snap.config.data.clone();
@@ -120,17 +144,150 @@ pub(super) async fn update_settings(
     if !has_on_demand_threshold {
         next_cfg.on_demand_tool_threshold = prev.on_demand_tool_threshold;
     }
+    if !has_skills {
+        next_cfg.skills = prev.skills.clone();
+    } else if !has_max_versions {
+        next_cfg.skills.max_versions_per_skill = prev.skills.max_versions_per_skill;
+    }
     next_cfg.language = explicit_language.unwrap_or(prev.language);
+    next_cfg.validate()?;
+    next_cfg.skills.validate(Some(&state.paths.root))?;
 
+    if let Some(expected_rev) = payload.revision.as_deref() {
+        let current_rev = std::fs::read(&state.paths.config_file)
+            .ok()
+            .map(|bytes| sha256_hex(&bytes));
+        if current_rev.as_deref() != Some(expected_rev) {
+            return Err(ZevanError::RevisionConflict);
+        }
+    }
+
+    let old_skills_dir = state.paths.effective_skills_dir(&prev.skills);
+    let new_skills_dir = state.paths.effective_skills_dir(&next_cfg.skills);
+    let prev_max_versions = prev.skills.max_versions_per_skill;
+    let next_max_versions = next_cfg.skills.max_versions_per_skill;
+    let active_skills_dir = new_skills_dir.clone();
     let restart_required = prev.listen != next_cfg.listen;
     let resolved_language = next_cfg.language.resolve();
-    let rev = save_and_reload_config(&state, payload.revision.as_deref(), &next_cfg).await?;
+    let rev = if old_skills_dir == new_skills_dir {
+        let store = Arc::clone(&state.store);
+        let root = state.paths.root.clone();
+        tokio::task::spawn_blocking(move || {
+            recover_store_dir_migration(&store, &root, &old_skills_dir)
+        })
+        .await
+        .map_err(|err| ZevanError::Internal(format!("storeDir recovery task failed: {err}")))??;
+        save_and_reload_config(&state, payload.revision.as_deref(), &next_cfg).await?
+    } else {
+        migrate_and_save_settings(&state, &snap, next_cfg).await?
+    };
+    if next_max_versions < prev_max_versions && !state.store.is_read_only() {
+        let store = Arc::clone(&state.store);
+        let skills_dir = active_skills_dir;
+        match tokio::task::spawn_blocking(move || {
+            let unreferenced = store.prune_all_skill_versions_to_limit(next_max_versions)?;
+            crate::skills::versions::remove_unreferenced_snapshot_blobs(&skills_dir, &unreferenced);
+            Ok::<(), ZevanError>(())
+        })
+        .await
+        {
+            Ok(Ok(())) => {
+                state.emit_event(GatewayEvent::SkillsChanged {
+                    ts: now_unix_secs(),
+                });
+            }
+            Ok(Err(err)) => {
+                tracing::warn!(%err, "failed to prune existing skill versions after lowering retention cap");
+            }
+            Err(err) => {
+                tracing::warn!(%err, "skill version prune task failed after lowering retention cap");
+            }
+        }
+    }
     Ok(Json(dto::UpdateSettingsResult {
         ok: true,
         revision: rev,
         restart_required,
         resolved_language,
     }))
+}
+
+/// Persists the settings after staging paths, rolling back only if config persistence fails.
+async fn migrate_and_save_settings(
+    state: &Arc<GatewayState>,
+    previous: &ConfigSnapshot,
+    next_cfg: AppConfig,
+) -> ZevanResult<String> {
+    let old_dir = state
+        .paths
+        .effective_skills_dir(&previous.config.data.skills);
+    let new_dir = state.paths.effective_skills_dir(&next_cfg.skills);
+    let paths = state.paths.clone();
+    let store = Arc::clone(&state.store);
+    let home_dir = state
+        .skill_staging
+        .home_override()
+        .unwrap_or_else(|| resolve_user_home_dir(&paths.root));
+    let revision = previous.config.revision.clone();
+    let (fallback, pending) = tokio::task::spawn_blocking(move || {
+        let mut fallback = ConfigSnapshot::load_strict(&paths)?;
+        if fallback.config.revision != revision {
+            return Err(ZevanError::RevisionConflict);
+        }
+        let pending =
+            prepare_store_dir_migration(&store, &paths.root, &old_dir, &new_dir, &home_dir)?;
+        let rev = match save_versioned_json(
+            &paths.config_file,
+            &paths.backups_dir,
+            "config",
+            Some(&revision),
+            &next_cfg,
+        ) {
+            Ok(rev) => rev,
+            Err(err) => {
+                if let Some(pending) = pending {
+                    pending.rollback(&store, &paths.root)?;
+                }
+                return Err(err);
+            }
+        };
+        fallback.config.data = next_cfg;
+        fallback.config.revision = rev;
+        fallback.derived_cache = Default::default();
+        Ok((fallback, pending))
+    })
+    .await
+    .map_err(|err| ZevanError::Internal(format!("storeDir migration task failed: {err}")))??;
+
+    let rev = fallback.config.revision.clone();
+    publish_saved_settings(state, fallback, pending).await;
+    Ok(rev)
+}
+
+/// Publishes and finalizes committed settings even if unrelated config files fail to reload.
+async fn publish_saved_settings(
+    state: &GatewayState,
+    mut fallback: ConfigSnapshot,
+    pending: Option<StoreDirMigrationCommit>,
+) {
+    if let Err(err) = state.reload_from_disk().await {
+        tracing::warn!(%err, "reloading saved settings failed, applying validated snapshot");
+        fallback.reload_errors = vec![err.to_string()];
+        state.apply_new_snapshot(fallback).await;
+    }
+    if let Some(pending) = pending {
+        let root = state.paths.root.clone();
+        let cleanup = tokio::task::spawn_blocking(move || pending.commit(&root)).await;
+        match cleanup {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::warn!(%err, "saved skill migration cleanup is pending"),
+            Err(err) => tracing::warn!(%err, "saved skill migration cleanup task failed"),
+        }
+        state.emit_event(GatewayEvent::SkillsChanged {
+            ts: now_unix_secs(),
+        });
+    }
+    state.notify_remote_backup_change();
 }
 
 #[derive(Deserialize)]
@@ -209,6 +366,66 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::{api::admin_api_routes, config::DataPaths, state::GatewayState};
+
+    #[tokio::test]
+    async fn saved_store_dir_remains_active_if_reload_fails() {
+        use super::{prepare_store_dir_migration, publish_saved_settings, save_versioned_json};
+        use crate::skills::{fs_util::format_posix_path, workbench::create_blank_library_skill};
+
+        let temp = tempfile::tempdir().unwrap();
+        let paths = DataPaths::from_root(temp.path().join("data"));
+        let state = GatewayState::initialize_with_executable(paths.clone(), None).unwrap();
+        let new_dir = temp.path().join("new-store");
+        let skill = create_blank_library_skill(
+            &state.store,
+            &paths.skills_dir,
+            "demo",
+            None,
+            None,
+            "Test skill",
+            &[],
+        )
+        .unwrap();
+        let mut fallback = state.current_snapshot().as_ref().clone();
+        let pending = prepare_store_dir_migration(
+            &state.store,
+            &paths.root,
+            &paths.skills_dir,
+            &new_dir,
+            temp.path(),
+        )
+        .unwrap();
+        assert!(pending.is_some());
+        fallback.config.data.skills.store_dir = Some(format_posix_path(&new_dir));
+        fallback.config.revision = save_versioned_json(
+            &paths.config_file,
+            &paths.backups_dir,
+            "config",
+            Some(&fallback.config.revision),
+            &fallback.config.data,
+        )
+        .unwrap();
+        let good_global = std::fs::read(&paths.global_file).unwrap();
+        std::fs::write(&paths.global_file, b"invalid global config").unwrap();
+
+        publish_saved_settings(&state, fallback, pending).await;
+        assert_eq!(state.current_snapshot().reload_errors.len(), 1);
+        assert_eq!(
+            paths.effective_skills_dir(&state.current_snapshot().config.data.skills),
+            new_dir
+        );
+        assert!(new_dir.join(&skill.id).is_dir());
+        assert!(!paths.skills_dir.join(&skill.id).exists());
+        assert!(!paths.root.join("skill-store-migration.json").exists());
+
+        std::fs::write(&paths.global_file, good_global).unwrap();
+        state.reload_from_disk().await.unwrap();
+        assert!(state.current_snapshot().reload_errors.is_empty());
+        assert_eq!(
+            paths.effective_skills_dir(&state.current_snapshot().config.data.skills),
+            new_dir
+        );
+    }
 
     /// Verifies version metadata exposure and `autoCheckUpdates` persistence on settings endpoints.
     #[tokio::test]

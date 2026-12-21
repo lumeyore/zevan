@@ -15,14 +15,13 @@ export const zhTWImport: ImportMessages = {
   'import.apply.selectAtLeastOne': '請至少勾選一項要匯入的服務',
   'import.apply.duplicateTargets': '存在重複的「作用域 / 服務名稱」，請修改名稱或取消勾選後再匯入',
 
-  'import.card.scanTitle': '掃描本機設定',
+  'import.card.scanTitle': '掃描本機 MCP 設定',
   'import.card.includeUserAria': '包含使用者級設定檔',
   'import.card.includeUserLabel': '包含使用者級設定',
   'import.card.scanning': '掃描中',
   'import.card.scanBtn': '開始掃描',
   'import.card.extraDirs': '附加專案目錄',
   'import.card.extraDirsPlaceholder': '每行一個專案路徑，如 D:/Projects/my-app',
-  'import.card.supportedClients': '支援自動識別的用戶端設定',
   'import.card.supportedClientsSummary':
     '支援自動識別 Claude Code、Cursor、Codex 等 {count} 款用戶端',
 
@@ -55,7 +54,7 @@ export const zhTWImport: ImportMessages = {
   'import.row.testPassed': '通過',
   'import.row.testFailed': '失敗',
   'import.row.test': '測試',
-  'import.row.scopeLabel': '作用域',
+  'import.row.scopeLabel': '生效範圍',
   'import.row.scopePlaceholder': 'global 或專案 ID',
   'import.row.nameLabel': '服務名稱',
   'import.row.shareLabel': '共用範圍',
@@ -79,11 +78,13 @@ export const zhTWImport: ImportMessages = {
   'import.diff.incomingTitle': '待匯入設定 · {source}',
   'import.diff.renameToImport': '改名或改作用域後可匯入',
 
-  'import.helper.scopeRequired': '請填寫作用域',
+  'import.helper.scopeRequired': '請填寫生效範圍',
   'import.helper.clientsOverflow': '{clients} 等 {count} 端',
   'import.helper.pathsSame': '{path} 等 {count} 處相同',
   'import.helper.conflictBadge': '{count} 端差異',
   'import.helper.mergedBadge': '合併 {count} 端定義',
   'import.helper.normalizedTip': '名稱已正規化：{raw} → {suggested}',
   'import.helper.versionedPathWarn': '路徑隨應用程式版本變動，匯入前建議先測試',
+  'import.localSkillsHint': '需要匯入本機技能？',
+  'import.goToLocalSkills': '前往「技能 → 本機技能」',
 };

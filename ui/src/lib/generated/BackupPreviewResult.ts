@@ -5,4 +5,4 @@ import type { BackupMode } from "./BackupMode";
 /**
  * Import preview response payload.
  */
-export type BackupPreviewResult = { mode: BackupMode, global: BackupDiffBucket, projects: BackupDiffBucket, projectUpstreams: BackupDiffBucket, redactedFieldCount: number, warnings: Array<string>, };
+export type BackupPreviewResult = { mode: BackupMode, global: BackupDiffBucket, projects: BackupDiffBucket, projectUpstreams: BackupDiffBucket, skills: BackupDiffBucket, redactedFieldCount: number, warnings: Array<string>, };

@@ -1,5 +1,20 @@
 import { type ComponentProps, type ComponentType, createElement, lazy } from 'react';
+import type { SettingsSectionId } from '@/components/settings/settings-nav';
 import type { NavTab } from '@/components/zevan-glyph';
+import type { ProjectDetailTab } from '@/lib/project-helpers';
+import type { SkillsNavigationRequest } from '@/pages/skills-page';
+import type { McpSubTab } from '@/pages/upstreams-page';
+
+export type NavTarget = {
+  tab: NavTab;
+  projectId?: string;
+  callId?: number | null;
+  projectTab?: ProjectDetailTab;
+  upstream?: { scope: string; name: string };
+  upstreamsSubTab?: McpSubTab;
+  settingsSection?: SettingsSectionId;
+  skills?: Omit<SkillsNavigationRequest, 'nonce'>;
+};
 
 /** Build a type-stable lazy tab entry that renders synchronously once preloaded */
 function createLazyEntry<P extends object>(loader: () => Promise<ComponentType<P>>) {
@@ -35,14 +50,14 @@ function createLazyEntry<P extends object>(loader: () => Promise<ComponentType<P
 export const upstreamsEntry = createLazyEntry(() =>
   import('@/pages/upstreams-page').then((m) => m.UpstreamsPage),
 );
+export const skillsEntry = createLazyEntry(() =>
+  import('@/pages/skills-page').then((m) => m.SkillsPage),
+);
 export const projectsEntry = createLazyEntry(() =>
   import('@/pages/projects-page').then((m) => m.ProjectsPage),
 );
 export const tokensEntry = createLazyEntry(() =>
   import('@/pages/tokens-page').then((m) => m.TokensPage),
-);
-export const importEntry = createLazyEntry(() =>
-  import('@/pages/import-page').then((m) => m.ImportPage),
 );
 export const callsEntry = createLazyEntry(() =>
   import('@/pages/calls-page').then((m) => m.CallsPage),
@@ -53,12 +68,24 @@ export const settingsEntry = createLazyEntry(() =>
 export const commandPaletteEntry = createLazyEntry(() =>
   import('@/components/app-command-palette').then((m) => m.AppCommandPalette),
 );
+export const adminTokenDialogEntry = createLazyEntry(() =>
+  import('@/components/admin-token-dialog').then((m) => m.AdminTokenDialog),
+);
+export const confirmDialogEntry = createLazyEntry(() =>
+  import('@/components/confirm-dialog').then((m) => m.ConfirmDialog),
+);
+export const infoTooltipEntry = createLazyEntry(() =>
+  import('@/components/info-tooltip').then((m) => m.InfoTooltip),
+);
+export const skillBatchJobCardEntry = createLazyEntry(() =>
+  import('@/components/skills/SkillBatchJobCard').then((m) => m.SkillBatchJobCard),
+);
 
 export const TAB_PRELOADERS: Partial<Record<NavTab, () => Promise<unknown>>> = {
   upstreams: upstreamsEntry.preload,
+  skills: skillsEntry.preload,
   projects: projectsEntry.preload,
   tokens: tokensEntry.preload,
-  import: importEntry.preload,
   calls: callsEntry.preload,
   settings: settingsEntry.preload,
 };
@@ -74,11 +101,12 @@ type IdleWindow = Window & {
 
 /** Idempotently preload a specific view chunk */
 export function preloadTab(key: NavTab): void {
-  const loader = TAB_PRELOADERS[key];
-  if (!loader || preloadedTabs.has(key)) return;
-  preloadedTabs.add(key);
+  const resolvedKey: NavTab = key === 'import' ? 'upstreams' : key;
+  const loader = TAB_PRELOADERS[resolvedKey];
+  if (!loader || preloadedTabs.has(resolvedKey)) return;
+  preloadedTabs.add(resolvedKey);
   void loader().catch(() => {
-    preloadedTabs.delete(key);
+    preloadedTabs.delete(resolvedKey);
   });
 }
 

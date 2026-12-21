@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 
-use chrono::{Local, Utc};
+use chrono::Utc;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -16,12 +16,13 @@ use crate::{
         DataPaths, GlobalManifest, ManagedDockerConfig, ManagedUpstreamConfig, ProjectManifest,
         ProjectScopeMode, SchemaMigrationFn, UpstreamDef, dedup_trimmed_strings,
         migrate_backup_v1_to_v2, normalize_optional_text, normalize_token_color,
-        run_value_migrations, sanitize_imported_project_scope, save_versioned_json, sha256_hex,
-        validate_project_id, validate_project_manifest,
+        run_value_migrations, sanitize_imported_project_scope, sha256_hex, validate_project_id,
+        validate_project_manifest,
     },
     error::{ZevanError, ZevanResult},
     i18n::UiLanguage,
     redact::{REDACTED_PLACEHOLDER, UpstreamRedactMode, redact_upstream_def},
+    skills::backup::SkillsBackupBundle,
 };
 
 /// Current backup bundle schema version.
@@ -66,6 +67,10 @@ pub(crate) struct BackupBundle {
     pub global: GlobalManifest,
     #[serde(default)]
     pub projects: IndexMap<String, ProjectManifest>,
+    /// Optional bundled central skill library metadata and zipped files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub skills: Option<SkillsBackupBundle>,
 }
 
 /// Preview and import request payload.
@@ -98,6 +103,8 @@ pub(crate) struct BackupPreviewResponse {
     pub global: DiffBucket,
     pub projects: DiffBucket,
     pub project_upstreams: DiffBucket,
+    #[serde(default)]
+    pub skills: DiffBucket,
     pub redacted_field_count: usize,
     pub warnings: Vec<String>,
 }
@@ -110,6 +117,7 @@ pub(crate) struct BackupImportOutcome {
     pub global: DiffBucket,
     pub projects: DiffBucket,
     pub project_upstreams: DiffBucket,
+    pub skills: DiffBucket,
     pub changed_upstreams: Vec<(String, String)>,
 }
 
@@ -124,6 +132,8 @@ pub(crate) struct BackupImportResponse {
     pub global: DiffBucket,
     pub projects: DiffBucket,
     pub project_upstreams: DiffBucket,
+    #[serde(default)]
+    pub skills: DiffBucket,
     pub probed_count: usize,
 }
 
@@ -164,6 +174,7 @@ pub(crate) fn build_export_bundle(snap: &ConfigSnapshot, redact: bool) -> Backup
             ..GlobalManifest::default()
         },
         projects,
+        skills: None,
     }
 }
 
@@ -289,6 +300,7 @@ fn count_upstream_redacted_fields(def: &UpstreamDef) -> usize {
         title: _,
         description: _,
         icon: _,
+        note: _,
         transport: _,
         command: _,
         args,
@@ -467,6 +479,7 @@ pub(crate) fn preview_backup(
         global: global_diff,
         projects: proj_diff,
         project_upstreams: proj_up_diff,
+        skills: DiffBucket::default(),
         redacted_field_count,
         warnings,
     })
@@ -477,46 +490,26 @@ fn normalize_backup_project_color(raw: Option<&str>) -> Option<String> {
     normalize_optional_text(raw).map(|text| normalize_token_color(&text).unwrap_or(text))
 }
 
+fn normalize_imported_project_manifest(incoming: &ProjectManifest) -> ProjectManifest {
+    ProjectManifest {
+        schema_version: CURRENT_PROJECT_SCHEMA_VERSION,
+        name: incoming.name.trim().to_string(),
+        root: incoming.root.trim().replace('\\', "/"),
+        description: normalize_optional_text(incoming.description.as_deref()),
+        note: normalize_optional_text(incoming.note.as_deref()),
+        color: normalize_backup_project_color(incoming.color.as_deref()),
+        disabled_tools: dedup_trimmed_strings(&incoming.disabled_tools),
+        pinned_tools: crate::tool_search::canonicalize_pinned_tools(&incoming.pinned_tools),
+    }
+}
+
 /// Normalizes optional text and visibility rules on an imported upstream definition.
 fn normalize_upstream(mut def: UpstreamDef, cfg: &AppConfig) -> UpstreamDef {
     def.description = normalize_optional_text(def.description.as_deref());
     def.icon = normalize_optional_text(def.icon.as_deref());
+    def.note = normalize_optional_text(def.note.as_deref());
     def.normalize_visibility_rules(cfg);
     def
-}
-
-/// Creates a directory snapshot of current manifests before importing a backup.
-fn create_pre_import_snapshot(paths: &DataPaths) -> ZevanResult<String> {
-    // Generate a unique snapshot directory name
-    fs::create_dir_all(&paths.backups_dir)?;
-    let base_name = format!("pre-import-{}", Local::now().format("%Y%m%d-%H%M%S"));
-    let mut folder_name = base_name.clone();
-    let mut suffix = 2u32;
-    while paths.backups_dir.join(&folder_name).exists() {
-        folder_name = format!("{base_name}-{suffix}");
-        suffix += 1;
-    }
-
-    // Copy global and project manifest files
-    let snapshot_dir = paths.backups_dir.join(&folder_name);
-    let snapshot_projects_dir = snapshot_dir.join("projects");
-    fs::create_dir_all(&snapshot_projects_dir)?;
-
-    if paths.global_file.exists() {
-        fs::copy(&paths.global_file, snapshot_dir.join("global.json"))?;
-    }
-    if paths.projects_dir.exists() {
-        for entry in fs::read_dir(&paths.projects_dir)?.flatten() {
-            let src = entry.path();
-            if src.extension().and_then(|s| s.to_str()) == Some("json")
-                && let Some(fname) = src.file_name()
-            {
-                fs::copy(&src, snapshot_projects_dir.join(fname))?;
-            }
-        }
-    }
-
-    Ok(format!("backups/{folder_name}"))
 }
 
 /// Checks whether the projects directory already contains a case-colliding manifest file.
@@ -607,12 +600,25 @@ pub(crate) fn push_import_probe_targets(
     }
 }
 
+pub(crate) mod journal;
+
+#[cfg(test)]
 /// Executes a backup bundle import and persists updated manifests to disk.
 pub(crate) fn execute_backup_import(
     paths: &DataPaths,
     snap: &ConfigSnapshot,
     bundle: &BackupBundle,
     mode: BackupMode,
+) -> ZevanResult<BackupImportOutcome> {
+    commit_import(paths, snap, bundle, mode, || Ok(DiffBucket::default()))
+}
+
+pub(crate) fn commit_import(
+    paths: &DataPaths,
+    snap: &ConfigSnapshot,
+    bundle: &BackupBundle,
+    mode: BackupMode,
+    commit_skills: impl FnOnce() -> ZevanResult<DiffBucket>,
 ) -> ZevanResult<BackupImportOutcome> {
     validate_backup_bundle(bundle)?;
 
@@ -665,24 +671,13 @@ pub(crate) fn execute_backup_import(
         let pid = raw_pid.trim();
         if let Some((local_pid_ref, local_doc)) = snap.find_project_case_insensitive(pid) {
             let local_pid = local_pid_ref.to_string();
-            let mut merged_proj = local_doc.data.clone();
             match mode {
                 BackupMode::Merge => {
                     proj_diff.skipped.push(local_pid);
                 }
                 BackupMode::Overwrite => {
                     let old_root = local_doc.data.root.clone();
-                    merged_proj.name = incoming_proj.name.trim().to_string();
-                    merged_proj.root = incoming_proj.root.trim().replace('\\', "/");
-                    merged_proj.description =
-                        normalize_optional_text(incoming_proj.description.as_deref());
-                    merged_proj.note = normalize_optional_text(incoming_proj.note.as_deref());
-                    merged_proj.color =
-                        normalize_backup_project_color(incoming_proj.color.as_deref());
-                    merged_proj.disabled_tools =
-                        dedup_trimmed_strings(&incoming_proj.disabled_tools);
-                    merged_proj.pinned_tools =
-                        crate::tool_search::canonicalize_pinned_tools(&incoming_proj.pinned_tools);
+                    let merged_proj = normalize_imported_project_manifest(incoming_proj);
                     proj_diff.overwritten.push(local_pid.clone());
                     if merged_proj.root != old_root {
                         for (uname, def) in &next_global.upstreams {
@@ -705,18 +700,7 @@ pub(crate) fn execute_backup_import(
                 }
             }
         } else {
-            let new_manifest = ProjectManifest {
-                schema_version: CURRENT_PROJECT_SCHEMA_VERSION,
-                name: incoming_proj.name.trim().to_string(),
-                root: incoming_proj.root.trim().replace('\\', "/"),
-                description: normalize_optional_text(incoming_proj.description.as_deref()),
-                note: normalize_optional_text(incoming_proj.note.as_deref()),
-                color: normalize_backup_project_color(incoming_proj.color.as_deref()),
-                disabled_tools: dedup_trimmed_strings(&incoming_proj.disabled_tools),
-                pinned_tools: crate::tool_search::canonicalize_pinned_tools(
-                    &incoming_proj.pinned_tools,
-                ),
-            };
+            let new_manifest = normalize_imported_project_manifest(incoming_proj);
             validate_project_manifest(pid, &new_manifest)?;
             proj_diff.added.push(pid.to_string());
             pending_projects.insert(pid.to_string(), new_manifest);
@@ -749,44 +733,51 @@ pub(crate) fn execute_backup_import(
     )?;
 
     // Snapshot existing files, then write with revision checks.
-    let backup_dir = create_pre_import_snapshot(paths)?;
-    if let Some(lang) = next_lang {
-        let mut next_cfg = snap.config.data.clone();
-        next_cfg.language = lang;
-        save_versioned_json(
-            &paths.config_file,
-            &paths.backups_dir,
-            "config",
-            Some(snap.config.revision.as_str()),
-            &next_cfg,
-        )?;
-    }
-    if global_dirty {
-        save_versioned_json(
-            &paths.global_file,
-            &paths.backups_dir,
-            "global",
-            Some(snap.global.revision.as_str()),
-            &next_global,
-        )?;
-    }
-    for (pid, manifest) in &pending_projects {
-        let expected_rev = snap.projects.get(pid).map(|doc| doc.revision.as_str());
-        save_versioned_json(
-            &paths.project_file(pid),
-            &paths.backups_dir,
-            &format!("projects_{pid}"),
-            expected_rev,
-            manifest,
-        )?;
-    }
+    let backup_dir = journal::create_pre_import_snapshot(paths)?;
+    let mut journal = journal::Journal::default();
+    let snapshot = paths.root.join(&backup_dir);
+    journal.own_backup(snapshot.clone());
+    let skills = journal.run(|journal| {
+        if let Some(lang) = next_lang {
+            let mut next_cfg = snap.config.data.clone();
+            next_cfg.language = lang;
+            journal.save(
+                &paths.config_file,
+                &snapshot,
+                "config",
+                Some(snap.config.revision.as_str()),
+                &next_cfg,
+            )?;
+        }
+        if global_dirty {
+            journal.save(
+                &paths.global_file,
+                &snapshot,
+                "global",
+                Some(snap.global.revision.as_str()),
+                &next_global,
+            )?;
+        }
+        for (pid, manifest) in &pending_projects {
+            let expected_rev = snap.projects.get(pid).map(|doc| doc.revision.as_str());
+            journal.save(
+                &paths.project_file(pid),
+                &snapshot,
+                &format!("projects_{pid}"),
+                expected_rev,
+                manifest,
+            )?;
+        }
 
+        commit_skills()
+    })?;
     Ok(BackupImportOutcome {
         mode,
         backup_dir,
         global: global_diff,
         projects: proj_diff,
         project_upstreams: proj_up_diff,
+        skills,
         changed_upstreams,
     })
 }
@@ -942,6 +933,7 @@ mod tests {
             language: None,
             global: GlobalManifest::default(),
             projects: IndexMap::new(),
+            skills: None,
         };
         assert!(preview_backup(&snap, &bad_ver, BackupMode::Merge).is_err());
         assert!(execute_backup_import(&paths, &snap, &bad_ver, BackupMode::Merge).is_err());
@@ -953,6 +945,7 @@ mod tests {
             language: None,
             global: GlobalManifest::default(),
             projects: IndexMap::new(),
+            skills: None,
         };
         assert!(preview_backup(&snap, &missing_ver, BackupMode::Merge).is_err());
 
@@ -979,6 +972,7 @@ mod tests {
                 language: None,
                 global: GlobalManifest::default(),
                 projects,
+                skills: None,
             };
             assert!(matches!(
                 validate_backup_bundle(&bad_manifest_bundle),
@@ -1112,6 +1106,7 @@ mod tests {
             language: None,
             global: bkp_global,
             projects: bkp_projects,
+            skills: None,
         };
 
         // Run incremental merge and verify
@@ -1349,6 +1344,7 @@ mod tests {
                 ..GlobalManifest::default()
             },
             projects: IndexMap::new(),
+            skills: None,
         };
         assert!(validate_backup_bundle(&dup_bundle).is_err());
 
@@ -1367,6 +1363,7 @@ mod tests {
                 ..GlobalManifest::default()
             },
             projects: IndexMap::new(),
+            skills: None,
         };
         execute_backup_import(&paths, &snap, &bundle, BackupMode::Merge).unwrap();
         let reloaded = ConfigSnapshot::load_strict(&paths).unwrap();
@@ -1464,6 +1461,7 @@ mod tests {
             language: None,
             global: GlobalManifest::default(),
             projects: overwrite_projects,
+            skills: None,
         };
 
         let conflict = execute_backup_import(
@@ -1512,6 +1510,7 @@ mod tests {
             language: None,
             global: GlobalManifest::default(),
             projects: IndexMap::new(),
+            skills: None,
         };
         bundle.global.schema_version = CURRENT_GLOBAL_SCHEMA_VERSION + 1;
         let err = validate_backup_bundle(&bundle).expect_err("newer global schema must fail");
@@ -1673,6 +1672,7 @@ mod tests {
                 upstreams,
             },
             projects,
+            skills: None,
         };
         let outcome = execute_backup_import(&paths, &snap, &bundle, BackupMode::Overwrite).unwrap();
         assert!(

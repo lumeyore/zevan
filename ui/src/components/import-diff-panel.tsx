@@ -106,7 +106,7 @@ export function ImportDiffPanel({
               className={cn(
                 'rounded-[6px] px-2.5 py-1 text-[0.71875rem] font-medium transition-colors cursor-pointer',
                 activeDiffTab === 'conflict'
-                  ? 'bg-card text-foreground shadow-[var(--nav-shadow)]'
+                  ? 'bg-card text-foreground'
                   : 'text-ink-2 hover:text-foreground',
               )}
             >
@@ -118,7 +118,7 @@ export function ImportDiffPanel({
               className={cn(
                 'rounded-[6px] px-2.5 py-1 text-[0.71875rem] font-medium transition-colors cursor-pointer',
                 activeDiffTab === 'managed'
-                  ? 'bg-card text-foreground shadow-[var(--nav-shadow)]'
+                  ? 'bg-card text-foreground'
                   : 'text-ink-2 hover:text-foreground',
               )}
             >
@@ -164,7 +164,7 @@ export function ImportDiffPanel({
                     className={cn(
                       'flex min-w-0 flex-col gap-2 rounded-[10px] border p-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
                       picked
-                        ? 'border-primary bg-card shadow-[inset_0_0_0_1px_var(--primary)]'
+                        ? 'border-primary bg-card'
                         : 'border-border bg-card/65 hover:border-border-strong hover:bg-card cursor-pointer',
                     )}
                   >

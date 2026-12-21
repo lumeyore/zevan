@@ -3,14 +3,16 @@
 use std::sync::Arc;
 
 use axum::{
-    Json,
+    Json, Router,
     extract::{Path, State},
     response::IntoResponse,
+    routing::{patch, post},
 };
 
 use crate::{
     config::{
-        ConfigSnapshot, ProjectScopeMode, TransportKind, UpstreamDef, catalog_scope_key,
+        ConfigSnapshot, GlobalManifest, MAX_UPSTREAM_NOTE_CHARS, ProjectScopeMode, TransportKind,
+        UpstreamDef, catalog_scope_key, normalize_optional_text, save_versioned_json,
         validate_project_id,
     },
     error::{ZevanError, ZevanResult},
@@ -138,10 +140,14 @@ async fn build_lifecycle_action_response(
     let fp = def.catalog_fingerprint(project_root);
     state.emit_upstream_status_changed(scope, name, def.enabled, &fp);
 
-    let has_catalog = state
-        .store
-        .get_catalog_cached(name, catalog_scope_key(scope), &fp)?
-        .is_some();
+    let name_owned = name.to_string();
+    let scope_key = catalog_scope_key(scope).to_string();
+    let has_catalog = super::run_store_read(&state.store, move |store| {
+        Ok(store
+            .get_catalog_cached(&name_owned, &scope_key, &fp)?
+            .is_some())
+    })
+    .await?;
     let (_, memory_map) = state.upstream_pool.sample_running_memory_with_self().await;
     let (lifecycle, status_enum) = state.upstream_pool.lifecycle_snapshot_and_status(
         scope,
@@ -150,12 +156,15 @@ async fn build_lifecycle_action_response(
         has_catalog,
         Some(&memory_map),
     );
+    let last_error =
+        super::servers::resolve_concise_last_error(state, scope, name, status_enum, &lifecycle);
     Ok(dto::UpstreamLifecycleActionResponse {
         ok: true,
         scope: scope.to_string(),
         name: name.to_string(),
         status: status_enum,
         health: status_enum.health(),
+        last_error,
         lifecycle,
         was_running,
     })
@@ -256,6 +265,89 @@ pub(super) async fn sleep_upstream_handler(
         )
         .await?,
     ))
+}
+
+/// Builds upstream lifecycle and note routes.
+pub(super) fn upstream_lifecycle_routes() -> Router<Arc<GatewayState>> {
+    Router::new()
+        .route(
+            "/upstreams/{scope}/{name}/start",
+            post(start_upstream_handler),
+        )
+        .route(
+            "/upstreams/{scope}/{name}/sleep",
+            post(sleep_upstream_handler),
+        )
+        .route(
+            "/upstreams/{scope}/{name}/restart",
+            post(restart_upstream_handler),
+        )
+        .route("/upstreams/{scope}/{name}/note", patch(patch_upstream_note))
+}
+
+/// Updates only an upstream's UI-only display note without re-probing or restarting the service.
+pub(super) async fn patch_upstream_note(
+    State(state): State<Arc<GatewayState>>,
+    Path((scope, name)): Path<(String, String)>,
+    Json(payload): Json<dto::UpdateUpstreamNotePayload>,
+) -> ZevanResult<impl IntoResponse> {
+    let normalized_note = normalize_optional_text(payload.note.as_deref());
+    if let Some(ref text) = normalized_note
+        && text.chars().count() > MAX_UPSTREAM_NOTE_CHARS
+    {
+        return Err(ZevanError::Validation(format!(
+            "upstream `{name}` note cannot exceed {MAX_UPSTREAM_NOTE_CHARS} characters"
+        )));
+    }
+
+    let snap = state.current_snapshot();
+    snap.ensure_writable()?;
+    state.store.ensure_writable()?;
+
+    let canonical_scope = if scope.eq_ignore_ascii_case("global") {
+        "global"
+    } else {
+        snap.find_project_case_insensitive(&scope)
+            .map(|(cid, _)| cid)
+            .unwrap_or(scope.as_str())
+    };
+    let ScopedUpstream {
+        mut def,
+        runtime_scope,
+        project_root,
+        ..
+    } = load_scoped_upstream(&snap, canonical_scope, &name)?;
+
+    let mut manifest: GlobalManifest = snap.global.data.clone();
+    let Some(entry) = manifest.upstreams.get_mut(&name) else {
+        return Err(ZevanError::NotFound(format!("upstream `{name}` not found")));
+    };
+    entry.note = normalized_note.clone();
+    def.note = normalized_note.clone();
+    let paths = state.paths.clone();
+    let expected_rev = snap.global.revision.clone();
+    let new_rev = tokio::task::spawn_blocking(move || {
+        save_versioned_json(
+            &paths.global_file,
+            &paths.backups_dir,
+            "global",
+            Some(expected_rev.as_str()),
+            &manifest,
+        )
+    })
+    .await
+    .map_err(|err| ZevanError::Internal(format!("upstream note save worker failed: {err}")))??;
+
+    state.reload_from_disk().await?;
+    state.notify_remote_backup_change();
+    let fp = def.catalog_fingerprint(project_root.as_deref());
+    state.emit_upstream_status_changed(&runtime_scope, &name, def.enabled, &fp);
+
+    Ok(Json(dto::UpdateUpstreamNoteResponse {
+        ok: true,
+        revision: new_rev,
+        note: normalized_note,
+    }))
 }
 
 /// Manually restarts a single upstream service.

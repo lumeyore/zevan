@@ -30,14 +30,29 @@ const SAMPLE_FONTS: SystemFontOption[] = [
 describe('fonts and font stack', () => {
   it('uses locale-aware default stacks and prepends sanitized custom font', () => {
     expect(DEFAULT_FONT_STACK).toBe(getDefaultFontStack('en'));
-    expect(getDefaultFontStack('en').startsWith('"Segoe UI", -apple-system')).toBe(true);
-    expect(getDefaultFontStack('zh-CN').startsWith('"Microsoft YaHei UI", "PingFang SC"')).toBe(
-      true,
-    );
-    expect(getDefaultFontStack('ja').startsWith('"Yu Gothic UI", "Hiragino Sans"')).toBe(true);
-    expect(getDefaultFontStack('ko').startsWith('"Malgun Gothic", "Apple SD Gothic Neo"')).toBe(
-      true,
-    );
+    expect(
+      getDefaultFontStack('en').startsWith('"Segoe UI Variable Text", "Segoe UI", -apple-system'),
+    ).toBe(true);
+    expect(
+      getDefaultFontStack('zh-CN').startsWith(
+        '"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC"',
+      ),
+    ).toBe(true);
+    expect(
+      getDefaultFontStack('zh-TW').startsWith(
+        '"Segoe UI Variable Text", "Segoe UI", "Microsoft JhengHei UI", "PingFang TC"',
+      ),
+    ).toBe(true);
+    expect(
+      getDefaultFontStack('ja').startsWith(
+        '"Segoe UI Variable Text", "Segoe UI", "Yu Gothic UI", "Hiragino Sans"',
+      ),
+    ).toBe(true);
+    expect(
+      getDefaultFontStack('ko').startsWith(
+        '"Segoe UI Variable Text", "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo"',
+      ),
+    ).toBe(true);
     expect(buildFontStack('')).toBe(DEFAULT_FONT_STACK);
     expect(buildFontStack('   ')).toBe(DEFAULT_FONT_STACK);
     expect(sanitizeCustomFontName(' "KaiTi"; ')).toBe('KaiTi');

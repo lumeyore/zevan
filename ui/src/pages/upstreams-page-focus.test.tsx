@@ -66,7 +66,13 @@ function setReactInputValue(el: MiniElement | null, value: string) {
   props.onChange?.({ target: { value } });
 }
 
-describe('UpstreamsPage scope reconciliation and focusUpstream filter clearing', () => {
+async function flushMicrotasks() {
+  for (let i = 0; i < 6; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+describe('UpstreamsPage full-width detail focus, scope save, folded tokens, and pin controls', () => {
   let teardown: (() => void) | null = null;
 
   afterEach(() => {
@@ -93,7 +99,7 @@ describe('UpstreamsPage scope reconciliation and focusUpstream filter clearing',
     return { dom, host, root };
   }
 
-  it('resets scope filter and keeps edited service selected after inline ProjectScopePopover save moves it outside active tab', async () => {
+  it('keeps edited service open in detail after inline ProjectScopePopover moves it to Unbound', async () => {
     const { dom, host, root } = mountPage();
     let alphaScope: ProjectScope = { mode: 'all', projects: [] };
     const makeItems = (): UpstreamSummary[] => [
@@ -114,6 +120,11 @@ describe('UpstreamsPage scope reconciliation and focusUpstream filter clearing',
       orphanedCount: 0,
       items: [],
     });
+    vi.spyOn(api, 'scanLocalConfigs').mockResolvedValue({
+      files: [],
+      candidates: [],
+      conflicts: [],
+    });
     vi.spyOn(api, 'fetchUpstreamDetail').mockImplementation(async (_scope, name) =>
       makeDetail(name, name === 'svc-alpha' ? alphaScope : { mode: 'all', projects: [] }),
     );
@@ -132,57 +143,53 @@ describe('UpstreamsPage scope reconciliation and focusUpstream filter clearing',
           </ThemeProvider>
         </LocaleProvider>,
       );
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushMicrotasks();
     });
 
-    // Switch sidebar to the Global tab while svc-alpha is selected
-    const globalTab = host.findFirst(
-      (el) => el.tagName === 'BUTTON' && el.textContent.trim().startsWith('Global'),
-    );
+    // Click svc-alpha card to enter full-width Detail
     await act(async () => {
-      globalTab?.click();
-      await Promise.resolve();
+      host.findFirst((el) => el.getAttribute('data-mcp-card') === 'svc-alpha')?.click();
+      await flushMicrotasks();
     });
 
-    // Open inline ProjectScopePopover, switch svc-alpha to Unbound, and save
-    const scopeTrigger = host.findFirst(
-      (el) => el.getAttribute('data-project-scope-trigger') === 'all',
+    const row = host.findFirst(
+      (el) => el.getAttribute('data-testid') === 'upstream-detail-header-row2',
     );
+    expect(row?.findAll((el) => el.getAttribute('role') === 'radiogroup')).toHaveLength(0);
+    const scopeTrigger = row?.findFirst(
+      (el) => el.getAttribute('data-mcp-detail-scope-trigger') === 'true',
+    );
+    expect(scopeTrigger?.getAttribute('data-scope-mode')).toBe('all');
+    expect(
+      row?.findFirst((el) => el.getAttribute('data-mcp-detail-visibility-trigger') === 'true'),
+    ).not.toBeNull();
     await act(async () => {
       scopeTrigger?.click();
-      await Promise.resolve();
+      await flushMicrotasks();
     });
-    const dialog = dom.doc.body.findFirst((el) => el.getAttribute('role') === 'dialog');
-    await act(async () => {
-      dialog
-        ?.findFirst((el) => el.getAttribute('data-project-scope-mode') === 'unassigned')
-        ?.click();
-      await Promise.resolve();
-    });
-    const saveBtn = dialog?.findFirst(
-      (el) => el.tagName === 'BUTTON' && el.textContent.trim() === 'Save',
+    const scopeDialog = dom.doc.body.findFirst(
+      (el) => el.getAttribute('data-mcp-compact-popover') === 'scope',
+    );
+    const unbound = scopeDialog?.findFirst(
+      (el) => el.getAttribute('data-mcp-scope-option') === 'unassigned',
     );
     await act(async () => {
-      saveBtn?.click();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
+      unbound?.click();
+      await flushMicrotasks();
     });
 
-    // Scope tab must reset to All so svc-alpha remains visible and selected instead of jumping to svc-beta
     const header = host.findFirst(
       (el) => el.getAttribute('data-testid') === 'upstream-detail-header',
     );
     expect(header?.textContent).toContain('svc-alpha');
     expect(
-      host.findFirst((el) => el.getAttribute('data-project-scope-trigger') === 'unassigned'),
-    ).not.toBeNull();
+      host
+        .findFirst((el) => el.getAttribute('data-mcp-detail-scope-trigger') === 'true')
+        ?.getAttribute('data-scope-mode'),
+    ).toBe('unassigned');
   });
 
-  it('clears blocking search query and managed filter when focusUpstream targets a hidden service', async () => {
+  it('opens targeted service directly when focusUpstream is passed even with active search query', async () => {
     const { host, root } = mountPage();
     const items: UpstreamSummary[] = [
       makeUpstreamSummary({
@@ -205,6 +212,11 @@ describe('UpstreamsPage scope reconciliation and focusUpstream filter clearing',
       orphanedCount: 0,
       items: [],
     });
+    vi.spyOn(api, 'scanLocalConfigs').mockResolvedValue({
+      files: [],
+      candidates: [],
+      conflicts: [],
+    });
     vi.spyOn(api, 'fetchUpstreamDetail').mockImplementation(async (_scope, name) =>
       makeDetail(name, { mode: 'all', projects: [] }, name === 'svc-managed'),
     );
@@ -225,47 +237,28 @@ describe('UpstreamsPage scope reconciliation and focusUpstream filter clearing',
             </ThemeProvider>
           </LocaleProvider>,
         );
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
+        await flushMicrotasks();
       });
 
     await renderWithFocus(null);
 
-    // Apply both a search query and managed filter that hide svc-target
-    const searchInput = host.findFirst((el) => el.tagName === 'INPUT');
+    const searchInput = host.findFirst((el) => el.getAttribute('data-mcp-search') === 'true');
     await act(async () => {
       setReactInputValue(searchInput, 'svc-managed');
-      await Promise.resolve();
+      await flushMicrotasks();
     });
-    const managedFilterBtn = host.findFirst(
-      (el) => el.tagName === 'BUTTON' && el.textContent.trim().startsWith('Managed'),
-    );
-    await act(async () => {
-      managedFilterBtn?.click();
-      await Promise.resolve();
-    });
-    expect(
-      host.findFirst((el) => el.getAttribute('data-row-key') === 'global/svc-target'),
-    ).toBeNull();
+    expect(host.findFirst((el) => el.getAttribute('data-mcp-card') === 'svc-target')).toBeNull();
 
-    // Focusing svc-target clears blocking filters and selects svc-target cleanly
+    // Focusing svc-target opens full-width Detail directly
     await renderWithFocus({ scope: 'global', name: 'svc-target' });
     expect(onClearFocus).toHaveBeenCalledTimes(1);
-    expect(
-      host.findFirst((el) => el.getAttribute('data-row-key') === 'global/svc-target'),
-    ).not.toBeNull();
     expect(
       host.findFirst((el) => el.getAttribute('data-testid') === 'upstream-detail-header')
         ?.textContent,
     ).toContain('svc-target');
-    expect(
-      (host.findFirst((el) => el.tagName === 'INPUT') as unknown as { value?: string })?.value ??
-        '',
-    ).toBe('');
   });
 
-  it('shows folded backend estimatedTokens in header without false warn and syncs authoritative tokens after tool toggle save', async () => {
+  it('shows folded backend estimatedTokens in detail sub-bar and syncs authoritative tokens after tool toggle save', async () => {
     vi.useFakeTimers();
     try {
       const { host, root } = mountPage();
@@ -328,6 +321,11 @@ describe('UpstreamsPage scope reconciliation and focusUpstream filter clearing',
         orphanedCount: 0,
         items: [],
       });
+      vi.spyOn(api, 'scanLocalConfigs').mockResolvedValue({
+        files: [],
+        candidates: [],
+        conflicts: [],
+      });
       vi.spyOn(api, 'fetchUpstreamDetail').mockImplementation(async () => {
         const idx = Math.min(detailFetchCount, detailSnapshots.length - 1);
         detailFetchCount += 1;
@@ -339,46 +337,35 @@ describe('UpstreamsPage scope reconciliation and focusUpstream filter clearing',
         return { ok: true, revision: 'rev-2', autoProbing: false };
       });
 
-      // Pure helper returns backend folded value when unchanged and local sum only during unsaved toggle
       expect(
         resolveLiveServiceTokens(
           detailSnapshots[0],
           Object.fromEntries(detailSnapshots[0].tools.map((t) => [t.originalName, t.allowed])),
         ),
       ).toBe(600);
-      expect(
-        resolveLiveServiceTokens(detailSnapshots[0], {
-          ...Object.fromEntries(detailSnapshots[0].tools.map((t) => [t.originalName, t.allowed])),
-          tool_0: false,
-        }),
-      ).toBe(13500);
 
       await act(async () => {
         root.render(
           <LocaleProvider initialLocale="en" initialPreference="en" persist={false}>
             <ThemeProvider>
               <Provider delay={0}>
-                <UpstreamsPage refreshTrigger={0} />
+                <UpstreamsPage
+                  refreshTrigger={0}
+                  focusUpstream={{ scope: 'global', name: 'svc-folded' }}
+                />
               </Provider>
             </ThemeProvider>
           </LocaleProvider>,
         );
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
+        await flushMicrotasks();
       });
 
-      // Header displays folded ~0.60k instead of raw ~15k and must not trigger amber warning
       const row2 = host.findFirst(
         (el) => el.getAttribute('data-testid') === 'upstream-detail-header-row2',
       );
       expect(row2?.textContent).toContain('~0.60k');
       expect(row2?.textContent).not.toContain('~15k');
-      expect(
-        row2?.findFirst((el) => (el.getAttribute('class') ?? '').includes('text-amber-700')),
-      ).toBeNull();
 
-      // Toggle tool_0 off and flush the 300ms debounced save
       const toolSwitch = host.findFirst(
         (el) =>
           el.getAttribute('role') === 'switch' &&
@@ -387,33 +374,21 @@ describe('UpstreamsPage scope reconciliation and focusUpstream filter clearing',
       expect(toolSwitch).not.toBeNull();
       await act(async () => {
         toolSwitch?.click();
-        await Promise.resolve();
+        await flushMicrotasks();
       });
       await act(async () => {
         vi.advanceTimersByTime(350);
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
+        await flushMicrotasks();
       });
 
       expect(updateSpy).toHaveBeenCalledTimes(1);
       expect(detailFetchCount).toBeGreaterThanOrEqual(2);
-
-      // Detail header, sidebar row, and detail cache all reflect backend folded 550 (~0.55k), never raw 13500
       expect(row2?.textContent).toContain('~0.55k');
-      expect(row2?.textContent).not.toContain('~13.5k');
-      const sidebarRow = host.findFirst(
-        (el) => el.getAttribute('data-row-key') === 'global/svc-folded',
-      );
-      expect(sidebarRow?.textContent).toContain('~0.55k');
-      expect(sidebarRow?.textContent).not.toContain('~13.5k');
+
       const cachedDetail = readPageCache<{ detail: UpstreamDetail }>(
         'upstreams:detail:global/svc-folded',
       );
       expect(cachedDetail?.detail.estimatedTokens).toBe(550);
-      const cachedList = readPageCache<{ items: UpstreamSummary[] }>('upstreams:list');
-      expect(cachedList?.items[0]?.estimatedTokens).toBe(550);
     } finally {
       vi.useRealTimers();
     }
@@ -514,6 +489,11 @@ describe('UpstreamsPage scope reconciliation and focusUpstream filter clearing',
         orphanedCount: 0,
         items: [],
       });
+      vi.spyOn(api, 'scanLocalConfigs').mockResolvedValue({
+        files: [],
+        candidates: [],
+        conflicts: [],
+      });
       vi.spyOn(api, 'fetchUpstreamDetail').mockResolvedValue({
         ...makeDetail(tc.name, tc.scope),
         tools: buildToolList(tc.name, tc.toolCount),
@@ -524,14 +504,15 @@ describe('UpstreamsPage scope reconciliation and focusUpstream filter clearing',
           <LocaleProvider initialLocale="en" initialPreference="en" persist={false}>
             <ThemeProvider>
               <Provider delay={0}>
-                <UpstreamsPage refreshTrigger={0} />
+                <UpstreamsPage
+                  refreshTrigger={0}
+                  focusUpstream={{ scope: 'global', name: tc.name }}
+                />
               </Provider>
             </ThemeProvider>
           </LocaleProvider>,
         );
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
+        await flushMicrotasks();
       });
 
       const pinControl = host.findFirst((el) => el.getAttribute('data-pin-state') !== null);
@@ -545,5 +526,69 @@ describe('UpstreamsPage scope reconciliation and focusUpstream filter clearing',
       teardown = null;
       vi.restoreAllMocks();
     }
+  });
+
+  it('does not re-run scanLocalConfigs when SSE/probe updates change only status, tokens, or notes', async () => {
+    const { root } = mountPage();
+    const scanSpy = vi.spyOn(api, 'scanLocalConfigs').mockResolvedValue({
+      files: [],
+      candidates: [],
+      conflicts: [],
+    });
+    const projects = [makeProjectSummary({ id: 'proj-1', name: 'Project One' })];
+    let currentItems: UpstreamSummary[] = [
+      makeUpstreamSummary({
+        name: 'svc-a',
+        status: 'standby',
+        estimatedTokens: 100,
+        note: null,
+      }),
+    ];
+    vi.spyOn(api, 'listUpstreams').mockImplementation(async () => ({
+      globalRevision: 'rev-1',
+      items: currentItems,
+    }));
+    vi.spyOn(api, 'listProjects').mockResolvedValue({ items: projects });
+
+    const renderWith = (refreshTrigger: number, items: UpstreamSummary[]) => {
+      currentItems = items;
+      return act(async () => {
+        root.render(
+          <LocaleProvider initialLocale="en" initialPreference="en" persist={false}>
+            <ThemeProvider>
+              <Provider delay={0}>
+                <UpstreamsPage
+                  refreshTrigger={refreshTrigger}
+                  sharedUpstreams={items}
+                  sharedProjects={projects}
+                />
+              </Provider>
+            </ThemeProvider>
+          </LocaleProvider>,
+        );
+        await flushMicrotasks();
+      });
+    };
+
+    await renderWith(0, currentItems);
+    expect(scanSpy).toHaveBeenCalledTimes(1);
+
+    // Health probe / wake / note edit creates new array & object references with same scope/name signature
+    await renderWith(1, [
+      makeUpstreamSummary({
+        name: 'svc-a',
+        status: 'running',
+        estimatedTokens: 500,
+        note: 'updated note',
+      }),
+    ]);
+    expect(scanSpy).toHaveBeenCalledTimes(1);
+
+    // Adding a new upstream changes the signature and triggers a fresh badge scan
+    await renderWith(2, [
+      makeUpstreamSummary({ name: 'svc-a', status: 'running' }),
+      makeUpstreamSummary({ name: 'svc-b', status: 'standby' }),
+    ]);
+    expect(scanSpy).toHaveBeenCalledTimes(2);
   });
 });

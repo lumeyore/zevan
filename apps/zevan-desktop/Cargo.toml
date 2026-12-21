@@ -36,6 +36,7 @@ tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
+winreg.workspace = true
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 rfd.workspace = true

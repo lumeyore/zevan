@@ -28,6 +28,9 @@ pub(crate) struct UpstreamSummary {
     pub title: Option<String>,
     pub description: Option<String>,
     pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub note: Option<String>,
     pub transport: TransportKind,
     pub share: ShareScope,
     pub enabled: bool,
@@ -37,6 +40,9 @@ pub(crate) struct UpstreamSummary {
     pub idle_sleep_sec: u64,
     pub status: UpstreamStatus,
     pub health: UpstreamHealth,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub last_error: Option<String>,
     pub lifecycle: ServiceLifecycleSnapshot,
     pub exposed_tools: usize,
     pub total_tools: usize,
@@ -116,9 +122,15 @@ pub(crate) struct UpstreamDetail {
     pub scope: String,
     pub name: String,
     pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub note: Option<String>,
     pub revision: String,
     pub status: UpstreamStatus,
     pub health: UpstreamHealth,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub last_error: Option<String>,
     pub lifecycle: ServiceLifecycleSnapshot,
     pub estimated_tokens: usize,
     pub original_estimated_tokens: usize,
@@ -143,6 +155,26 @@ pub(crate) struct SaveUpstreamResponse {
     pub ok: bool,
     pub revision: String,
     pub auto_probing: bool,
+}
+
+/// Request body for updating an upstream's UI-only display note.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UpdateUpstreamNotePayload {
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub note: Option<String>,
+}
+
+/// Response for updating an upstream's UI-only display note.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UpdateUpstreamNoteResponse {
+    pub ok: bool,
+    pub revision: String,
+    pub note: Option<String>,
 }
 
 /// Response for deleting an upstream.
@@ -187,6 +219,9 @@ pub(crate) struct UpstreamLifecycleActionResponse {
     pub name: String,
     pub status: UpstreamStatus,
     pub health: UpstreamHealth,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub last_error: Option<String>,
     pub lifecycle: ServiceLifecycleSnapshot,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]

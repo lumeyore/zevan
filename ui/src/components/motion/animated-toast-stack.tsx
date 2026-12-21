@@ -74,10 +74,9 @@ export interface AnimatedToastStackProps {
 
 // The island blooms out of a compact square and settles into a restrained desktop radius.
 const DOT = 36;
-const RADIUS = 10;
-// The card and the open list share one width, so swapping between them only
-// moves the height.
-const CARD = 'w-[19rem] max-w-[calc(100vw-2rem)]';
+const RADIUS = 9;
+// The card and the open list share natural horizontal bounds, keeping single-row toasts compact.
+const CARD = 'w-max min-w-[260px] max-w-[min(420px,calc(100vw-2rem))]';
 // Closing waits a beat, so a shell resizing under the pointer never flaps.
 const COLLAPSE_DELAY = 120;
 const ISLAND_SPRING = { type: 'spring', duration: 0.24, bounce: 0 } as const;
@@ -96,9 +95,9 @@ const POSITION_CLASS: Record<ToastPosition, string> = {
   'top-left': 'left-4 top-4 justify-start',
   'top-center': 'left-1/2 top-4 -translate-x-1/2 justify-center',
   'top-right': 'right-4 top-4 justify-end',
-  'bottom-left': 'bottom-6 left-4 justify-start',
-  'bottom-center': 'bottom-6 left-1/2 -translate-x-1/2 justify-center',
-  'bottom-right': 'bottom-6 right-4 justify-end',
+  'bottom-left': 'bottom-5 left-4 justify-start',
+  'bottom-center': 'bottom-5 left-1/2 -translate-x-1/2 justify-center',
+  'bottom-right': 'bottom-5 right-4 justify-end',
 };
 
 // Content pins to the corner the island grows from: it holds still while the
@@ -151,7 +150,7 @@ export function AnimatedToastStack({
         // below tooltips and popovers (z-[9999]).
         resolvedPlacement === 'fixed' && 'fixed z-[200]',
         resolvedPlacement === 'absolute' && 'absolute z-20',
-        resolvedPlacement !== 'static' && cn(CARD, POSITION_CLASS[position]),
+        resolvedPlacement !== 'static' && cn('max-w-[calc(100vw-2rem)]', POSITION_CLASS[position]),
         classNames?.root,
         className,
       )}
@@ -344,9 +343,7 @@ function Island({
       }}
       style={{ borderRadius: RADIUS }}
       className={cn(
-        // A ring, not a border: the shell's box stays exactly the content's
-        // size, so leaving content is pinned where it was drawn.
-        'pointer-events-auto relative flex touch-pan-y overflow-hidden rounded-[10px] bg-card text-foreground shadow-[0_8px_24px_-10px_rgb(0_0_0/0.14)] ring-1 ring-border outline-none',
+        'pointer-events-auto relative flex touch-pan-y overflow-hidden rounded-[9px] bg-card text-foreground shadow-[0_8px_24px_-4px_rgba(15,23,42,0.12),0_2px_6px_rgba(15,23,42,0.05)] ring-1 ring-border outline-none dark:bg-popover dark:ring-border-strong/80 dark:shadow-[0_10px_28px_-6px_rgba(0,0,0,0.52)]',
         'focus-visible:ring-2 focus-visible:ring-ring',
         PIN_CLASS[position],
         classNames?.surface,
@@ -497,7 +494,7 @@ function Row({
         setFlung(info.offset.x < 0 ? -1 : 1);
         onDismiss?.(toast.id);
       }}
-      className={cn('relative bg-card', classNames?.item)}
+      className={cn('relative bg-transparent', classNames?.item)}
     >
       <ToastBody
         toast={toast}

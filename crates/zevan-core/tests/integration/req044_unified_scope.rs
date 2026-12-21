@@ -343,8 +343,18 @@ async fn req044_managed_single_instance_sharing_and_project_expanded_stdio() {
     global.upstreams.insert("shared-mng".into(), managed_def);
     global.upstreams.insert("proj-stdio".into(), stdio_def);
 
-    let expected_alpha = path_posix(&alpha_root).to_ascii_lowercase();
-    let expected_beta = path_posix(&beta_root).to_ascii_lowercase();
+    let alpha_canon = fs::canonicalize(&alpha_root).unwrap_or_else(|_| alpha_root.clone());
+    let beta_canon = fs::canonicalize(&beta_root).unwrap_or_else(|_| beta_root.clone());
+    let strip_win_verbatim = |p: &std::path::Path| -> String {
+        let s = path_posix(p);
+        s.strip_prefix("//?/UNC/")
+            .map(|unc| format!("//{unc}"))
+            .or_else(|| s.strip_prefix("//?/").map(String::from))
+            .unwrap_or(s)
+            .to_ascii_lowercase()
+    };
+    let expected_alpha = strip_win_verbatim(&alpha_canon);
+    let expected_beta = strip_win_verbatim(&beta_canon);
 
     let h = TestGatewayHarness::start_custom(
         temp_dir,

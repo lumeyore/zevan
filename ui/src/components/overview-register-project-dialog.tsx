@@ -135,10 +135,7 @@ export function OverviewRegisterProjectDialog({
       <DialogContent className="w-[min(92vw,468px)] max-w-[468px] overflow-visible">
         <DialogHeader>
           <DialogTitle>{t('overview.page.registerTitle', { id: projectId })}</DialogTitle>
-          <DialogDescription>
-            {t('overview.page.registerDescPrefix')}{' '}
-            <code className="font-mono">projects/{projectId}.json</code>
-          </DialogDescription>
+          <DialogDescription>{t('overview.page.registerDescPrefix')}</DialogDescription>
         </DialogHeader>
         <div className="space-y-3 py-1">
           <div className="space-y-1.5">

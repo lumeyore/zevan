@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   isImeComposingEvent,
   isModalOrOverlayOpen,
+  resolveDirtyNavDialog,
+  resolveDirtyNavSource,
   resolveGlobalShortcutAction,
   shouldToggleCommandPalette,
 } from '@/lib/keyboard-guards';
@@ -175,6 +177,20 @@ describe('global keyboard shortcuts, IME and modal overlay guards (P1-15)', () =
     ).toEqual({ type: 'navigate-tab', index: 2 });
 
     expect(
+      resolveGlobalShortcutAction(
+        { key: '6', ctrlKey: true },
+        { paletteOpen: false, tokenDialogOpen: false, authenticated: true, modalOpen: false },
+      ),
+    ).toEqual({ type: 'navigate-tab', index: 5 });
+
+    expect(
+      resolveGlobalShortcutAction(
+        { key: '7', ctrlKey: true },
+        { paletteOpen: false, tokenDialogOpen: false, authenticated: true, modalOpen: false },
+      ),
+    ).toBeNull();
+
+    expect(
       shouldToggleCommandPalette(
         { key: 'k', ctrlKey: true },
         { shortcut: 'k', open: false, authenticated: true, modalOpen: false },
@@ -188,5 +204,56 @@ describe('global keyboard shortcuts, IME and modal overlay guards (P1-15)', () =
         { shortcut: 'k', open: true, authenticated: true, modalOpen: true },
       ),
     ).toBe(true);
+  });
+
+  it('guards dirty SkillDetailView and Settings leaves and builds localized dialog copy', () => {
+    expect(
+      resolveDirtyNavSource({
+        currentTab: 'skills',
+        nextTab: 'overview',
+        hasSkillsSubTarget: false,
+        settingsDirtyCount: 0,
+        skillsDirty: true,
+      }),
+    ).toBe('skills');
+    expect(
+      resolveDirtyNavSource({
+        currentTab: 'skills',
+        nextTab: 'skills',
+        hasSkillsSubTarget: true,
+        settingsDirtyCount: 0,
+        skillsDirty: true,
+      }),
+    ).toBe('skills');
+    expect(
+      resolveDirtyNavSource({
+        currentTab: 'skills',
+        nextTab: 'skills',
+        hasSkillsSubTarget: false,
+        resetSkills: true,
+        settingsDirtyCount: 0,
+        skillsDirty: true,
+      }),
+    ).toBe('skills');
+    expect(
+      resolveDirtyNavSource({
+        currentTab: 'settings',
+        nextTab: 'skills',
+        hasSkillsSubTarget: false,
+        settingsDirtyCount: 2,
+        skillsDirty: false,
+      }),
+    ).toBe('settings');
+
+    const t = (key: string, params?: Record<string, string | number>) =>
+      `${key}:${JSON.stringify(params ?? {})}`;
+    const plural = (n: number, forms: { one?: string; other: string }) =>
+      n === 1 ? (forms.one ?? forms.other) : forms.other;
+    expect(
+      resolveDirtyNavDialog({ source: 'skills', settingsDirtyCount: 0, t, plural }).confirmText,
+    ).toBe('skills.files.discardConfirm:{}');
+    expect(
+      resolveDirtyNavDialog({ source: 'settings', settingsDirtyCount: 2, t, plural }).title,
+    ).toBe('shell.dirtyNav.title:{"count":2}');
   });
 });

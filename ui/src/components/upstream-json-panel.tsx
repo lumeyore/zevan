@@ -110,7 +110,7 @@ export function UpstreamJsonPanel({
                   className={cn(
                     'inline-flex items-center gap-1.5 rounded-[6px] border px-2.5 py-1 font-mono text-[0.71875rem] font-medium transition-colors cursor-pointer',
                     active
-                      ? 'border-primary bg-primary text-primary-foreground shadow-xs'
+                      ? 'border-primary bg-primary text-primary-foreground'
                       : 'border-border-strong bg-card text-foreground hover:bg-surface-hover',
                   )}
                 >

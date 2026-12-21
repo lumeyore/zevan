@@ -296,16 +296,20 @@ pub(super) async fn get_call_detail(
 pub(super) struct ClearCallsQuery {
     #[serde(default)]
     reset_usage_stats: bool,
+    #[serde(default)]
+    reset_stats: bool,
+    #[serde(default)]
+    reset_frequency: bool,
 }
 
-/// Clears persisted call audit records, preserving `tool_usage_daily` unless `resetUsageStats=true`.
+/// Clears persisted call audit records, preserving usage and hourly stats unless reset is requested.
 pub(super) async fn clear_calls(
     State(state): State<Arc<GatewayState>>,
     Query(q): Query<ClearCallsQuery>,
 ) -> ZevanResult<impl IntoResponse> {
-    let reset_usage_stats = q.reset_usage_stats;
+    let reset_stats = q.reset_usage_stats || q.reset_stats || q.reset_frequency;
     let deleted = super::run_store_read(&state.store, move |s| {
-        s.clear_all_calls_with_options(reset_usage_stats)
+        s.clear_all_calls_with_options(reset_stats)
     })
     .await?;
     Ok(Json(ClearCallsResult { ok: true, deleted }))

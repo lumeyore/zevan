@@ -438,6 +438,7 @@ pub(super) async fn update_pinned_tools(
 
     if changed {
         state.reload_from_disk().await?;
+        state.notify_remote_backup_change();
     }
     Ok(Json(UpdatePinnedToolsResponse {
         project: project_id,

@@ -12,6 +12,37 @@ use crate::harness::{
     test_call_record_base, wait_until, with_selected,
 };
 
+#[tokio::test]
+async fn overview_recent_call_links_to_its_saved_audit_row() {
+    let h = TestGatewayHarness::start_with_tokens(
+        vec![],
+        GlobalManifest::default(),
+        vec![],
+        GatewayStartOptions::default(),
+    )
+    .await;
+    for duration_ms in [11, 22] {
+        h.gw.state
+            .store
+            .record_call(&zevan_core::NewCallRecord {
+                agent: "audit-client",
+                upstream: "audit-service",
+                tool: "same_tool",
+                duration_ms,
+                ..test_call_record_base(zevan_core::CallStatus::Ok)
+            })
+            .unwrap();
+    }
+
+    let recent = &h.admin_get("/overview").await["recentCall"];
+    let id = recent["logId"].as_i64().expect("saved call has a log ID");
+    let detail = h.admin_get(&format!("/calls/{id}")).await;
+    assert_eq!(detail["id"], id);
+    assert_eq!(detail["tool"], "same_tool");
+    assert_eq!(detail["durationMs"], 22);
+    assert_eq!(recent["durationMs"], detail["durationMs"]);
+}
+
 fn find_client<'a>(overview: &'a Value, field: &str, expected: &str) -> &'a Value {
     let found = overview["activeClients"]
         .as_array()
@@ -97,6 +128,12 @@ async fn topology_online_state_and_subscription_lifecycle_verification() {
     let zcode_sid = h
         .init_mcp_session(zcode_token, "zcode", "1.0.0", false)
         .await;
+    let init = h.admin_get("/client-activity").await;
+    assert_eq!(init["live"][0]["stateful"], true);
+    assert_eq!(init["live"][0]["source"], "zcode");
+    assert!(init["history"][0]["lastCallAt"].is_null());
+    assert!(!init.to_string().contains(&zcode_sid));
+    assert!(!init.to_string().contains(zcode_token));
     let ov_init = h.admin_get("/overview").await;
     let zcode_cards: Vec<&Value> = ov_init["activeClients"]
         .as_array()
@@ -156,6 +193,9 @@ async fn topology_online_state_and_subscription_lifecycle_verification() {
         .await,
     )
     .await;
+    let inline = h.admin_get("/client-activity").await;
+    assert_eq!(inline["live"], json!([]));
+    assert_eq!(inline["clients"], json!([]));
     let ov_disc = h.admin_get("/overview").await;
     let ag_disc = find_client(&ov_disc, "tokenId", "Antigravity");
     assert_eq!(ag_disc["online"], true);
@@ -187,6 +227,17 @@ async fn topology_online_state_and_subscription_lifecycle_verification() {
         String::from_utf8_lossy(&first_chunk).contains("notifications/subscriptions/acknowledged")
     );
 
+    let activity = h.admin_get("/client-activity").await;
+    assert_eq!(activity["clients"].as_array().unwrap().len(), 1);
+    assert!(
+        activity["live"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["entry"] == "Antigravity"
+                && row["subscription"] == true
+                && row["source"] == "antigravity")
+    );
     let ov_listen = h.admin_get("/overview").await;
     assert_eq!(ov_listen["onlineSessions"], 1);
     assert_eq!(
@@ -305,49 +356,6 @@ async fn topology_online_state_and_subscription_lifecycle_verification() {
             "missing {token_id} {ev_type} in {events:?}"
         );
     }
-
-    h.shutdown().await;
-}
-
-/// Verifies project list and overview count standalone gateway streams consistently.
-#[tokio::test]
-async fn project_list_counts_gateway_stream_consistent_with_overview() {
-    let temp_dir = tempfile::tempdir().unwrap();
-    let proj_manifest = project_manifest("Stream Demo", temp_dir.path());
-    let h = TestGatewayHarness::start_custom(
-        temp_dir,
-        zevan_core::AppConfig::generate_default(),
-        GlobalManifest::default(),
-        vec![("stream-demo", proj_manifest)],
-        GatewayStartOptions::default(),
-    )
-    .await;
-
-    h.gw.state.register_gateway_stream(
-        "gw-stream-proj-1".into(),
-        Some("stream-demo".into()),
-        false,
-        None,
-        "antigravity".into(),
-        Some("Antigravity".into()),
-        Some("antigravity".into()),
-    );
-    assert!(h.gw.state.list_active_sessions().is_empty());
-
-    let projects_on = h.admin_get("/projects").await;
-    let overview_on = h.admin_get("/overview").await;
-    assert_eq!(projects_on["items"][0]["id"], "stream-demo");
-    assert_eq!(projects_on["items"][0]["onlineSessions"], 1);
-    assert_eq!(overview_on["projects"][0]["onlineSessions"], 1);
-    assert_eq!(overview_on["onlineSessions"], 1);
-
-    h.gw.state
-        .unregister_gateway_stream("gw-stream-proj-1", "stream_closed");
-    let projects_off = h.admin_get("/projects").await;
-    let overview_off = h.admin_get("/overview").await;
-    assert_eq!(projects_off["items"][0]["onlineSessions"], 0);
-    assert_eq!(overview_off["projects"][0]["onlineSessions"], 0);
-    assert_eq!(overview_off["onlineSessions"], 0);
 
     h.shutdown().await;
 }

@@ -34,9 +34,9 @@ export function WindowControls({ closeToTray = true }: { closeToTray?: boolean }
           type="button"
           aria-label={t('shell.window.minimizeAria')}
           onClick={() => void minimizeDesktopWindow()}
-          className="grid h-full w-[44px] place-items-center text-ink-2 transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/35 cursor-pointer"
+          className="zv-win-ctrl-btn h-full focus-visible:ring-2"
         >
-          <Minus className="size-3.5" weight="regular" />
+          <Minus className="size-3" weight="regular" />
         </button>
       </Tooltip>
 
@@ -51,12 +51,12 @@ export function WindowControls({ closeToTray = true }: { closeToTray?: boolean }
           onClick={() => {
             void toggleMaximizeDesktopWindow().then(setMaximized);
           }}
-          className="grid h-full w-[44px] place-items-center text-ink-2 transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/35 cursor-pointer"
+          className="zv-win-ctrl-btn h-full focus-visible:ring-2"
         >
           {maximized ? (
-            <CopySimple className="size-3.5" weight="regular" />
+            <CopySimple className="size-3" weight="regular" />
           ) : (
-            <Square className="size-[0.8125rem]" weight="regular" />
+            <Square className="size-[11px]" weight="regular" />
           )}
         </button>
       </Tooltip>
@@ -66,9 +66,9 @@ export function WindowControls({ closeToTray = true }: { closeToTray?: boolean }
           type="button"
           aria-label={closeAriaLabel}
           onClick={() => void closeDesktopWindow()}
-          className="grid h-full w-[46px] place-items-center text-ink-2 transition-colors hover:bg-[#e81123] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/35 cursor-pointer"
+          className="zv-win-ctrl-btn zv-win-ctrl-close h-full focus-visible:ring-2"
         >
-          <X className="size-3.5" weight="regular" />
+          <X className="size-3" weight="regular" />
         </button>
       </Tooltip>
     </div>

@@ -13,9 +13,37 @@ use crate::redact::redact_error_text;
 pub(crate) const DEFAULT_SERVICE_LOG_CAPACITY: usize = 2000;
 /// Default maximum byte budget per service log ring buffer (2 MiB).
 pub(crate) const MAX_SERVICE_LOG_RING_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum line count per service stderr diagnostic ring buffer.
+pub(crate) const STDERR_RING_MAX_LINES: usize = 200;
+/// Maximum byte budget per service stderr diagnostic ring buffer (32 KiB).
+pub(crate) const STDERR_RING_MAX_BYTES: usize = 32 * 1024;
+/// Maximum byte length for a concise single-line error summary.
+const MAX_LAST_ERROR_BYTES: usize = 240;
 /// Maximum byte length for a single service log line (16 KiB).
 pub(crate) const MAX_LOG_LINE_BYTES: usize = 16 * 1024;
 pub(crate) const LOG_TRUNCATED_SUFFIX: &str = " [truncated]";
+
+/// Snapshot of a service's bounded stderr ring buffer and single-line error summary.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct StderrRingSnapshot {
+    pub lines: Vec<String>,
+    pub last_error: Option<String>,
+    pub updated_at: Option<i64>,
+}
+
+/// Condenses raw error or stderr text into a concise redacted single-line summary.
+pub(crate) fn summarize_single_line_error(raw: &str) -> Option<String> {
+    let redacted = redact_error_text(raw);
+    let first_line = redacted
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    let collapsed: String = first_line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    Some(truncate_utf8_log_line(&collapsed, MAX_LAST_ERROR_BYTES))
+}
 
 /// Stream channel for a service log entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,9 +165,51 @@ impl ServiceLogBuffer {
     }
 }
 
+struct StderrRingBuffer {
+    lines: VecDeque<String>,
+    total_bytes: usize,
+    last_error: Option<String>,
+    updated_at: Option<i64>,
+}
+
+impl StderrRingBuffer {
+    fn new() -> Self {
+        Self {
+            lines: VecDeque::with_capacity(32),
+            total_bytes: 0,
+            last_error: None,
+            updated_at: None,
+        }
+    }
+
+    fn pop_front(&mut self) {
+        if let Some(removed) = self.lines.pop_front() {
+            self.total_bytes = self.total_bytes.saturating_sub(removed.len());
+        }
+    }
+
+    fn push_line(&mut self, line: String, ts_secs: i64, max_lines: usize, max_bytes: usize) {
+        let bounded = truncate_utf8_log_line(&line, max_bytes);
+        if let Some(summary) = summarize_single_line_error(&bounded) {
+            self.last_error = Some(summary);
+        }
+        let line_len = bounded.len();
+        while self.lines.len() >= max_lines {
+            self.pop_front();
+        }
+        while !self.lines.is_empty() && self.total_bytes.saturating_add(line_len) > max_bytes {
+            self.pop_front();
+        }
+        self.total_bytes = self.total_bytes.saturating_add(line_len);
+        self.lines.push_back(bounded);
+        self.updated_at = Some(ts_secs);
+    }
+}
+
 struct ServiceLogStoreInner {
     next_seq: u64,
     buffers: HashMap<(String, String), ServiceLogBuffer>,
+    stderr_rings: HashMap<(String, String), StderrRingBuffer>,
 }
 
 /// In-memory per-service ring-buffer log store.
@@ -178,6 +248,7 @@ impl ServiceLogStore {
             inner: Mutex::new(ServiceLogStoreInner {
                 next_seq: 0,
                 buffers: HashMap::new(),
+                stderr_rings: HashMap::new(),
             }),
         }
     }
@@ -213,16 +284,30 @@ impl ServiceLogStore {
         stream: LogStreamKind,
         safe_line: String,
     ) {
-        let ts = Utc::now().timestamp_millis();
+        let ts_ms = Utc::now().timestamp_millis();
+        let ts_secs = ts_ms / 1000;
         let line_len = safe_line.len();
         let mut inner = self.inner.lock();
         inner.next_seq += 1;
         let seq = inner.next_seq;
         let cap = self.capacity;
         let max_bytes = self.max_bytes;
+        let key = (scope.to_string(), name.to_string());
+        if stream == LogStreamKind::Stderr {
+            let stderr_ring = inner
+                .stderr_rings
+                .entry(key.clone())
+                .or_insert_with(StderrRingBuffer::new);
+            stderr_ring.push_line(
+                safe_line.clone(),
+                ts_secs,
+                STDERR_RING_MAX_LINES,
+                STDERR_RING_MAX_BYTES,
+            );
+        }
         let buf = inner
             .buffers
-            .entry((scope.to_string(), name.to_string()))
+            .entry(key)
             .or_insert_with(|| ServiceLogBuffer::with_capacity(cap.min(256)));
         while buf.entries.len() >= cap {
             buf.pop_front();
@@ -232,7 +317,7 @@ impl ServiceLogStore {
         }
         buf.push_back(ServiceLogEntry {
             seq,
-            ts,
+            ts: ts_ms,
             stream,
             line: safe_line,
         });
@@ -277,12 +362,53 @@ impl ServiceLogStore {
         (matched, total)
     }
 
+    /// Returns a snapshot of the bounded stderr ring buffer and last error for a service.
+    pub(crate) fn snapshot_stderr(&self, scope: &str, name: &str) -> StderrRingSnapshot {
+        let inner = self.inner.lock();
+        let Some(ring) = inner
+            .stderr_rings
+            .get(&(scope.to_string(), name.to_string()))
+        else {
+            return StderrRingSnapshot::default();
+        };
+        StderrRingSnapshot {
+            lines: ring.lines.iter().cloned().collect(),
+            last_error: ring.last_error.clone(),
+            updated_at: ring.updated_at,
+        }
+    }
+
+    /// Updates the concise single-line last error summary for a service without pushing a log line.
+    pub(crate) fn record_stderr_error(&self, scope: &str, name: &str, raw_err: &str) {
+        let Some(summary) = summarize_single_line_error(raw_err) else {
+            return;
+        };
+        let mut inner = self.inner.lock();
+        let ring = inner
+            .stderr_rings
+            .entry((scope.to_string(), name.to_string()))
+            .or_insert_with(StderrRingBuffer::new);
+        ring.last_error = Some(summary);
+        ring.updated_at = Some(Utc::now().timestamp());
+    }
+
+    /// Clears the single-line last error summary for a service after a healthy reconnect.
+    pub(crate) fn clear_stderr_error(&self, scope: &str, name: &str) {
+        let mut inner = self.inner.lock();
+        if let Some(ring) = inner
+            .stderr_rings
+            .get_mut(&(scope.to_string(), name.to_string()))
+        {
+            ring.last_error = None;
+        }
+    }
+
     /// Clears the in-memory ring buffer for a single service.
     pub fn clear(&self, scope: &str, name: &str) {
-        self.inner
-            .lock()
-            .buffers
-            .remove(&(scope.to_string(), name.to_string()));
+        let mut inner = self.inner.lock();
+        let key = (scope.to_string(), name.to_string());
+        inner.buffers.remove(&key);
+        inner.stderr_rings.remove(&key);
     }
 
     /// Retains only log buffers matching the predicate, reclaiming memory for removed upstreams.
@@ -290,9 +416,10 @@ impl ServiceLogStore {
     where
         F: FnMut(&str, &str) -> bool,
     {
-        self.inner
-            .lock()
-            .buffers
+        let mut inner = self.inner.lock();
+        inner.buffers.retain(|(scope, name), _| keep(scope, name));
+        inner
+            .stderr_rings
             .retain(|(scope, name), _| keep(scope, name));
     }
 }
@@ -320,5 +447,52 @@ mod tests {
         assert_eq!(dropped_total, 0);
         assert!(dropped.is_empty());
         assert_eq!(store.query("global", "a", None, None, 50).1, 3);
+    }
+
+    #[test]
+    fn stderr_ring_enforces_200_line_32kib_budget_and_last_error_lifecycle() {
+        let store = ServiceLogStore::new(500);
+        for idx in 0..250 {
+            store.push(
+                "global",
+                "svc",
+                LogStreamKind::Stderr,
+                &format!("err-line-{idx}"),
+            );
+        }
+        let snap = store.snapshot_stderr("global", "svc");
+        assert_eq!(snap.lines.len(), STDERR_RING_MAX_LINES);
+        assert_eq!(snap.lines.first().map(String::as_str), Some("err-line-50"));
+        assert_eq!(snap.lines.last().map(String::as_str), Some("err-line-249"));
+        assert_eq!(snap.last_error.as_deref(), Some("err-line-249"));
+        assert!(snap.updated_at.is_some());
+
+        // Byte budget evicts old entries cleanly
+        let big = "x".repeat(4000);
+        for _ in 0..12 {
+            store.push("global", "big", LogStreamKind::Stderr, &big);
+        }
+        let big_snap = store.snapshot_stderr("global", "big");
+        let total_bytes: usize = big_snap.lines.iter().map(String::len).sum();
+        assert!(total_bytes <= STDERR_RING_MAX_BYTES);
+        assert!(big_snap.lines.len() <= 8);
+
+        // Clearing error on healthy reconnect leaves lines intact while resetting last_error
+        store.clear_stderr_error("global", "svc");
+        let after_clear = store.snapshot_stderr("global", "svc");
+        assert_eq!(after_clear.last_error, None);
+        assert_eq!(after_clear.lines.len(), STDERR_RING_MAX_LINES);
+
+        // Explicit single-line summary redacts secrets and collapses multi-line errors
+        store.record_stderr_error(
+            "global",
+            "svc",
+            "   Authorization: Bearer sk-test-secret-9999\nsecond line ignored",
+        );
+        let summarized = store.snapshot_stderr("global", "svc");
+        let err = summarized.last_error.unwrap();
+        assert!(err.contains("<REDACTED>"));
+        assert!(!err.contains("sk-test-secret-9999"));
+        assert!(!err.contains('\n'));
     }
 }

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 
-export type ToastStatus = 'neutral' | 'info' | 'loading' | 'success' | 'error';
+export type ToastStatus = 'neutral' | 'info' | 'warning' | 'loading' | 'success' | 'error';
 export type ToastPosition =
   | 'top-left'
   | 'top-center'

@@ -66,8 +66,8 @@ export interface HubRippleSnapshot {
 
 export const HUB_RIPPLE_WINDOW_SEC = 0.32;
 export const HUB_RIPPLE_MAX_EXPAND = 22;
-export const TOPOLOGY_CANVAS_BG_LIGHT = '#F8F9FA';
-export const TOPOLOGY_CANVAS_BG_DARK = '#171920';
+export const TOPOLOGY_CANVAS_BG_LIGHT = '#F8F9FD';
+export const TOPOLOGY_CANVAS_BG_DARK = '#23252A';
 export const HIGHLIGHT_WIRE_BLEND_LIGHT = 0.8;
 export const HIGHLIGHT_WIRE_BLEND_DARK = 0.85;
 export const HIGHLIGHT_WIRE_WIDTH = 1.5;
@@ -312,9 +312,6 @@ export function drawHubRipples(
     ctx.globalAlpha = 0.32;
     ctx.stroke();
     ctx.restore();
-    if (hubEl) {
-      hubEl.style.boxShadow = `0 0 0 1.5px ${withHexAlpha(color, '4d')}`;
-    }
     return;
   }
 
@@ -334,9 +331,6 @@ export function drawHubRipples(
 
   if (hubEl) {
     hubEl.style.transform = `scale(${snap.hubScale.toFixed(4)})`;
-    if (snap.hubShadowActive) {
-      hubEl.style.boxShadow = `0 0 0 1.5px ${withHexAlpha(color, '55')}`;
-    }
   }
 }
 
@@ -859,15 +853,10 @@ export function paintTopologyFlights<T extends FlightJobBase>(
   const { entries: preparedEntries, activeWires } = prepared;
 
   const glowClientNode = (
-    card: HTMLElement | undefined,
+    _card: HTMLElement | undefined,
     port: HTMLElement | undefined,
     col: string,
   ) => {
-    if (card) {
-      card.style.boxShadow = isDark
-        ? '0 6px 16px -10px rgba(0,0,0,0.65)'
-        : '0 6px 16px -10px rgba(15,23,42,0.16)';
-    }
     if (port) {
       port.style.borderColor = col;
       port.style.background = col;
@@ -882,7 +871,6 @@ export function paintTopologyFlights<T extends FlightJobBase>(
   ) => {
     if (card) {
       card.style.borderColor = withHexAlpha(col, isDark ? '59' : '4d');
-      card.style.boxShadow = `0 6px 16px -12px ${withHexAlpha(col, '2e')}`;
     }
     if (port) {
       port.style.borderColor = portCol;

@@ -1,52 +1,23 @@
-import {
-  ArrowCounterClockwise,
-  ArrowsClockwise,
-  CaretLeft,
-  CaretRight,
-  MagnifyingGlass,
-  Trash,
-  X,
-} from '@phosphor-icons/react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CallAuditInspector } from '@/components/call-audit-inspector';
 import { ClearCallsConfirmDialog } from '@/components/clear-calls-confirm-dialog';
-import { ClientAvatar, PRESET_CLIENT_OPTIONS } from '@/components/client-icon';
-import { REDACTED_MARKER } from '@/components/code-snippet';
+import { PRESET_CLIENT_OPTIONS } from '@/components/client-icon';
 import { ConfirmDialog } from '@/components/confirm-dialog';
-import { DesktopSwitch } from '@/components/desktop-switch';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/motion/select';
-import { Tooltip } from '@/components/motion/tooltip';
-import { MultiFilterCombobox, type MultiFilterOption } from '@/components/multi-filter-combobox';
-import { formatPlaygroundOutput, validateArgsJson } from '@/components/tool-playground-dialog';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import type { MultiFilterOption } from '@/components/multi-filter-combobox';
 import { AppDrawer } from '@/components/ui/overlays';
 import {
-  type CallDetailRecord,
   type CallRecord,
   type CallStatusCounts,
-  type CallUpstreamToolResult,
-  callUpstreamTool,
   clearCallLogs,
   fetchTokens,
-  fetchUpstreamDetail,
   GLOBAL_PROJECT_SENTINEL,
-  getCallDetail,
   listCalls,
   listProjects,
   listUpstreams,
-  normalizeCallProjectQueryValue,
   type OverviewResponse,
   type ProjectSummary,
   type TokensResponse,
-  type ToolAnnotations,
   type UpstreamSummary,
 } from '@/lib/api';
 import {
@@ -58,54 +29,26 @@ import {
   DEFAULT_PAGE_SIZE,
   DEFAULT_RANGE_SEC,
   formatCallCombinedToolName,
-  formatCallTimeCompact,
-  formatPayloadText,
-  getCallStatusLabel,
-  isBuiltinGatewayUpstream,
-  isWriteReplayTool,
   normalizeClientQueryInput,
-  normalizeUpstreamQueryInput,
-  PAGE_SIZE_OPTIONS,
-  resolveCallDurationClassName,
-  resolveCallOriginalToolName,
-  resolveCallUpstreamTarget,
   resolveDrilldownErrorStatus,
-  STATUS_DOT_CLASSES,
-  STATUS_VARIANTS,
-  shouldBlockCallListArrowNavigation,
 } from '@/lib/call-helpers';
-import {
-  formatDuration,
-  formatDurationExactMs,
-  formatTime,
-  getErrorMessage,
-  normalizeVisibilityClientId,
-} from '@/lib/format';
+import { EASE_OUT } from '@/lib/ease';
+import { getErrorMessage, normalizeVisibilityClientId } from '@/lib/format';
 import { useI18n } from '@/lib/i18n';
 import { translate } from '@/lib/locale-store';
 import { clearPageCache, readPageCache, writePageCache } from '@/lib/page-cache';
 import { resolveProjectColorHex, resolveProjectTagStyle } from '@/lib/palette';
 import { useTheme } from '@/lib/theme';
-import { appToast, useCopyFeedback } from '@/lib/toast';
+import { appToast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
+import { CallsFilterToolbar } from '@/pages/calls/calls-filter-toolbar';
+import { CallsTableCard } from '@/pages/calls/calls-table-card';
+import { useCallAuditInspector } from '@/pages/calls/use-call-audit-inspector';
 
-const KEYBOARD_NAV_DEBOUNCE_MS = 90;
 const KEYWORD_DEBOUNCE_MS = 260;
-const CALLS_TH_CLS = 'truncate whitespace-nowrap py-2 font-semibold';
-
-/** Render upstream name or localized built-in gateway badge. */
-function renderCallUpstreamLabel(upstream: string | null | undefined, builtinLabel: string) {
-  const clean = (upstream || '').trim();
-  if (!clean) return <span className="text-[0.75rem] text-ink-3">—</span>;
-  if (isBuiltinGatewayUpstream(clean)) {
-    return (
-      <span className="inline-flex max-w-full items-center truncate rounded-[6px] border border-indigo-500/25 bg-indigo-500/10 px-1.5 py-0.5 text-[0.6875rem] font-medium leading-snug text-indigo-700 dark:border-indigo-400/25 dark:bg-indigo-500/15 dark:text-indigo-300 select-none">
-        {builtinLabel}
-      </span>
-    );
-  }
-  return <span className="truncate font-medium text-foreground">{clean}</span>;
-}
+const INSPECTOR_ENTER_TRANSITION = { duration: 0.18, ease: EASE_OUT } as const;
+const INSPECTOR_EXIT_TRANSITION = { duration: 0.13, ease: EASE_OUT } as const;
+const ZERO_TRANSITION = { duration: 0 } as const;
 
 export interface CallsInitialFilter {
   seq: number;
@@ -121,22 +64,27 @@ export interface CallsPageProps {
   projects?: OverviewResponse['projects'];
   sharedUpstreams?: UpstreamSummary[];
   initialFilter?: CallsInitialFilter | null;
+  /** undefined: ordinary log navigation; null: the linked call has no saved identity. */
+  initialCallId?: number | null;
   onClearInitialFilter?: () => void;
   onCleared?: () => void;
   onOpenUpstream?: (scope: string, name: string) => void;
 }
 
+/** Full-bleed Call Logs audit view with borderless single-row tag/icon toolbar, table, and split inspector */
 export function CallsPage({
   refreshTrigger,
   projects,
   sharedUpstreams,
   initialFilter,
+  initialCallId,
   onClearInitialFilter,
   onCleared,
   onOpenUpstream,
 }: CallsPageProps) {
   const { resolved } = useTheme();
-  const { locale, t, plural } = useI18n();
+  const { t, plural } = useI18n();
+  const reduce = useReducedMotion();
   const isDark = resolved === 'dark';
   const [isWideScreen, setIsWideScreen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true,
@@ -165,9 +113,6 @@ export function CallsPage({
   const [selectedProjects, setSelectedProjects] = useState<string[]>([]);
   const [selectedClients, setSelectedClients] = useState<string[]>([]);
   const [selectedUpstreams, setSelectedUpstreams] = useState<string[]>([]);
-  const [projectDraft, setProjectDraft] = useState('');
-  const [clientDraft, setClientDraft] = useState('');
-  const [upstreamDraft, setUpstreamDraft] = useState('');
   const [keyword, setKeyword] = useState('');
 
   const [status, setStatus] = useState('all');
@@ -177,28 +122,24 @@ export function CallsPage({
   const [clearDialogOpen, setClearDialogOpen] = useState(false);
   const [clearing, setClearing] = useState(false);
 
-  // Audit detail and in-place replay state
-  const [selectedSummary, setSelectedSummary] = useState<CallRecord | null>(null);
-  const [detail, setDetail] = useState<CallDetailRecord | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [detailError, setDetailError] = useState<string | null>(null);
+  const inspector = useCallAuditInspector({
+    items,
+    upstreamsList,
+    upstreamsLoaded,
+    upstreamsLoadError,
+  });
+  const { syncSelectedSummary, selectCallRecord, closeCallInspector, openLinkedCall } = inspector;
 
-  const [replayMode, setReplayMode] = useState(false);
-  const [replayArgsText, setReplayArgsText] = useState('{}');
-  const [replayRunning, setReplayRunning] = useState(false);
-  const [replayResult, setReplayResult] = useState<CallUpstreamToolResult | null>(null);
-  const [replayToolAnnotations, setReplayToolAnnotations] = useState<ToolAnnotations | null>(null);
-  const [confirmWriteReplayOpen, setConfirmWriteReplayOpen] = useState(false);
-  const {
-    copied: replayCopied,
-    copy: copyReplayResult,
-    reset: resetReplayCopied,
-  } = useCopyFeedback();
-  const {
-    copied: sessionCopied,
-    copy: copySessionId,
-    reset: resetSessionCopied,
-  } = useCopyFeedback();
+  const hadLinkedCallRef = useRef(false);
+  useEffect(() => {
+    if (initialCallId !== undefined) {
+      hadLinkedCallRef.current = true;
+      openLinkedCall(initialCallId);
+    } else if (hadLinkedCallRef.current) {
+      hadLinkedCallRef.current = false;
+      closeCallInspector();
+    }
+  }, [initialCallId, openLinkedCall, closeCallInspector]);
 
   const currentQuery: CallQueryState = {
     projects: selectedProjects,
@@ -214,11 +155,7 @@ export function CallsPage({
   queryRef.current = currentQuery;
 
   const listSeqRef = useRef(0);
-  const detailSeqRef = useRef(0);
-  const replaySeqRef = useRef(0);
-  const replayMetaSeqRef = useRef(0);
   const metaSeqRef = useRef(0);
-  const navDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const keywordDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lastInitialFilterSeqRef = useRef<number | null>(null);
   const hasFetchedOnceRef = useRef(false);
@@ -231,10 +168,6 @@ export function CallsPage({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      detailSeqRef.current += 1;
-      replaySeqRef.current += 1;
-      replayMetaSeqRef.current += 1;
-      clearTimeout(navDebounceTimerRef.current);
       clearTimeout(keywordDebounceTimerRef.current);
     };
   }, []);
@@ -340,11 +273,7 @@ export function CallsPage({
         setPage(nextPage);
         setPageSize(nextPageSize);
         if (!options?.autoExpandFirstError) {
-          setSelectedSummary((cur) => {
-            if (!cur) return null;
-            const hit = nextItems.find((item) => item.id === cur.id);
-            return hit ?? cur;
-          });
+          syncSelectedSummary(nextItems);
         }
         return { items: nextItems, statusCounts: nextStatusCounts };
       } catch (err: unknown) {
@@ -360,7 +289,7 @@ export function CallsPage({
         }
       }
     },
-    [],
+    [syncSelectedSummary],
   );
 
   useEffect(() => {
@@ -447,93 +376,6 @@ export function CallsPage({
     return opts;
   }, [upstreamsList, t]);
 
-  const loadCallDetailById = useCallback(async (callId: number, seq: number) => {
-    try {
-      const full = await getCallDetail(callId);
-      if (!mountedRef.current || seq !== detailSeqRef.current) return;
-      setDetail(full);
-    } catch (err: unknown) {
-      if (!mountedRef.current || seq !== detailSeqRef.current) return;
-      setDetailError(getErrorMessage(err, translate('calls.error.loadDetailFailed')));
-    } finally {
-      if (mountedRef.current && seq === detailSeqRef.current) {
-        setDetailLoading(false);
-      }
-    }
-  }, []);
-
-  const resetReplayState = useCallback(() => {
-    replaySeqRef.current += 1;
-    replayMetaSeqRef.current += 1;
-    setReplayMode(false);
-    setReplayRunning(false);
-    setReplayResult(null);
-    setReplayToolAnnotations(null);
-    setConfirmWriteReplayOpen(false);
-    resetReplayCopied();
-  }, [resetReplayCopied]);
-
-  const selectCallRecord = useCallback(
-    (record: CallRecord, debounced = false) => {
-      clearTimeout(navDebounceTimerRef.current);
-      const seq = ++detailSeqRef.current;
-      setSelectedSummary(record);
-      resetReplayState();
-      resetSessionCopied();
-      setDetail(null);
-      setDetailError(null);
-      setDetailLoading(true);
-
-      if (debounced) {
-        navDebounceTimerRef.current = setTimeout(() => {
-          void loadCallDetailById(record.id, seq);
-        }, KEYBOARD_NAV_DEBOUNCE_MS);
-      } else {
-        void loadCallDetailById(record.id, seq);
-      }
-    },
-    [loadCallDetailById, resetReplayState, resetSessionCopied],
-  );
-
-  const closeCallInspector = useCallback(() => {
-    clearTimeout(navDebounceTimerRef.current);
-    detailSeqRef.current += 1;
-    setSelectedSummary(null);
-    setDetail(null);
-    setDetailError(null);
-    setDetailLoading(false);
-    resetReplayState();
-    resetSessionCopied();
-  }, [resetReplayState, resetSessionCopied]);
-
-  // Support Up/Down arrow navigation across records with debounced detail fetches when not typing
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
-      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-      if (items.length === 0) return;
-
-      const active = document.activeElement as HTMLElement | null;
-      if (shouldBlockCallListArrowNavigation(active)) {
-        return;
-      }
-
-      e.preventDefault();
-      const curIdx = selectedSummary ? items.findIndex((x) => x.id === selectedSummary.id) : -1;
-      const nextIdx =
-        curIdx === -1
-          ? 0
-          : Math.max(0, Math.min(items.length - 1, curIdx + (e.key === 'ArrowDown' ? 1 : -1)));
-      const target = items[nextIdx];
-      if (target && target.id !== selectedSummary?.id) {
-        selectCallRecord(target, true);
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [items, selectedSummary, selectCallRecord]);
-
   // Respond to drill-down filter from MCP tool failures by switching to error status and opening the first failure
   useEffect(() => {
     if (!initialFilter || initialFilter.seq === lastInitialFilterSeqRef.current) return;
@@ -553,9 +395,6 @@ export function CallsPage({
     setSelectedProjects([]);
     setSelectedClients([]);
     setSelectedUpstreams(nextUpstreams);
-    setProjectDraft('');
-    setClientDraft('');
-    setUpstreamDraft('');
     setKeyword(nextKeyword);
     setStatus(initialStatus);
     setRangeSec(DEFAULT_RANGE_SEC);
@@ -600,9 +439,6 @@ export function CallsPage({
     selectedClients.length > 0 ||
     selectedUpstreams.length > 0 ||
     keyword.trim() !== '' ||
-    projectDraft.trim() !== '' ||
-    clientDraft.trim() !== '' ||
-    upstreamDraft.trim() !== '' ||
     status !== 'all' ||
     rangeSec !== DEFAULT_RANGE_SEC;
 
@@ -634,9 +470,6 @@ export function CallsPage({
     setSelectedProjects([]);
     setSelectedClients([]);
     setSelectedUpstreams([]);
-    setProjectDraft('');
-    setClientDraft('');
-    setUpstreamDraft('');
     setKeyword('');
     setStatus('all');
     setRangeSec(DEFAULT_RANGE_SEC);
@@ -701,784 +534,205 @@ export function CallsPage({
     }
   };
 
-  const activeCall = detail ?? selectedSummary;
-  const inspectorOpen = selectedSummary !== null;
-  const isSplitInspectorActive = isWideScreen && inspectorOpen;
+  const isSplitInspectorActive = isWideScreen && inspector.inspectorOpen;
+  const showSplitInspector = isSplitInspectorActive && Boolean(inspector.activeCall);
+  const showSplitInspectorRef = useRef(showSplitInspector);
+  showSplitInspectorRef.current = showSplitInspector;
+  const [holdSplitColumns, setHoldSplitColumns] = useState(showSplitInspector);
 
-  const formattedRequest = useMemo(
-    () => (detail?.requestJson ? formatPayloadText(detail.requestJson) : null),
-    [detail?.requestJson],
-  );
-  const formattedResponse = useMemo(
-    () => (detail?.responseJson ? formatPayloadText(detail.responseJson) : null),
-    [detail?.responseJson],
-  );
-
-  const upstreamTarget = useMemo(
-    () =>
-      resolveCallUpstreamTarget(
-        activeCall,
-        upstreamsList,
-        upstreamsLoaded,
-        upstreamsLoadError,
-        locale,
-      ),
-    [activeCall, upstreamsList, upstreamsLoaded, upstreamsLoadError, locale],
-  );
-
-  const replayValidation = useMemo(
-    () => validateArgsJson(replayArgsText, locale),
-    [replayArgsText, locale],
-  );
-  const replayHasRedacted = replayArgsText.includes(REDACTED_MARKER);
-  const replayFormattedOutput = useMemo(
-    () => (replayResult ? formatPlaygroundOutput(replayResult, locale) : ''),
-    [replayResult, locale],
-  );
-
-  const handleEnterReplay = () => {
-    if (!activeCall || !upstreamTarget.canReplay) return;
-    const initialJson =
-      formattedRequest?.language === 'json'
-        ? formattedRequest.text
-        : detail?.requestJson?.trim() || '{}';
-    setReplayArgsText(initialJson);
-    setReplayResult(null);
-    setReplayToolAnnotations(null);
-    resetReplayCopied();
-    setReplayMode(true);
-    const metaSeq = ++replayMetaSeqRef.current;
-    const targetToolName = resolveCallOriginalToolName(activeCall.upstream, activeCall.tool);
-    void fetchUpstreamDetail(upstreamTarget.scope, activeCall.upstream)
-      .then((upDetail) => {
-        if (!mountedRef.current || metaSeq !== replayMetaSeqRef.current) return;
-        const matchedTool = upDetail.tools?.find((t) => t.originalName === targetToolName);
-        setReplayToolAnnotations(matchedTool?.annotations ?? null);
-      })
-      .catch(() => {
-        if (!mountedRef.current || metaSeq !== replayMetaSeqRef.current) return;
-        setReplayToolAnnotations(null);
-      });
-  };
-
-  const handleRequestReplay = () => {
-    if (!activeCall || !upstreamTarget.canReplay || replayRunning || !replayValidation.valid) {
-      return;
+  useEffect(() => {
+    if (showSplitInspector) {
+      setHoldSplitColumns(true);
+    } else if (reduce) {
+      setHoldSplitColumns(false);
     }
-    const toolName = resolveCallOriginalToolName(activeCall.upstream, activeCall.tool);
-    if (isWriteReplayTool(toolName, replayToolAnnotations)) {
-      setConfirmWriteReplayOpen(true);
-      return;
-    }
-    void handleExecuteReplay();
-  };
+  }, [reduce, showSplitInspector]);
 
-  const handleExecuteReplay = async () => {
-    if (!activeCall || !upstreamTarget.canReplay || replayRunning || !replayValidation.valid) {
-      return;
-    }
-    const seq = ++replaySeqRef.current;
-    setReplayRunning(true);
-    resetReplayCopied();
-    try {
-      const toolName = resolveCallOriginalToolName(activeCall.upstream, activeCall.tool);
-      const res = await callUpstreamTool(upstreamTarget.scope, activeCall.upstream, {
-        toolName,
-        arguments: replayValidation.value,
-      });
-      if (!mountedRef.current || seq !== replaySeqRef.current) return;
-      setReplayResult(res);
-      if (res.ok) {
-        appToast.success(t('calls.toast.replayDone', { duration: formatDuration(res.durationMs) }));
-      }
-    } catch (err: unknown) {
-      if (!mountedRef.current || seq !== replaySeqRef.current) return;
-      setReplayResult({
-        ok: false,
-        isError: false,
-        durationMs: 0,
-        content: [],
-        error: getErrorMessage(err, t('calls.error.replayFailed')),
-      });
-    } finally {
-      if (mountedRef.current && seq === replaySeqRef.current) {
-        setReplayRunning(false);
-      }
-    }
-  };
+  const hasSplitColumns = showSplitInspector || holdSplitColumns;
 
   const renderAuditInspectorContent = (inDrawer: boolean) => {
-    if (!activeCall) return null;
+    if (!inspector.activeCall) return null;
     return (
       <CallAuditInspector
         inDrawer={inDrawer}
-        activeCall={activeCall}
-        detail={detail}
-        detailLoading={detailLoading}
-        detailError={detailError}
-        formattedRequest={formattedRequest}
-        formattedResponse={formattedResponse}
-        upstreamTarget={upstreamTarget}
+        activeCall={inspector.activeCall}
+        detail={inspector.detail}
+        detailLoading={inspector.detailLoading}
+        detailError={inspector.detailError}
+        formattedRequest={inspector.formattedRequest}
+        formattedResponse={inspector.formattedResponse}
+        upstreamTarget={inspector.upstreamTarget}
         upstreamsLoaded={upstreamsLoaded}
         upstreamsLoadError={upstreamsLoadError}
-        sessionCopied={sessionCopied}
-        replayMode={replayMode}
-        replayArgsText={replayArgsText}
-        replayValidation={replayValidation}
-        replayHasRedacted={replayHasRedacted}
-        replayRunning={replayRunning}
-        replayResult={replayResult}
-        replayFormattedOutput={replayFormattedOutput}
-        replayCopied={replayCopied}
+        sessionCopied={inspector.sessionCopied}
+        replayMode={inspector.replayMode}
+        replayArgsText={inspector.replayArgsText}
+        replayValidation={inspector.replayValidation}
+        replayHasRedacted={inspector.replayHasRedacted}
+        replayRunning={inspector.replayRunning}
+        replayResult={inspector.replayResult}
+        replayFormattedOutput={inspector.replayFormattedOutput}
+        replayCopied={inspector.replayCopied}
         onClose={closeCallInspector}
-        onEnterReplay={handleEnterReplay}
-        onResetReplay={resetReplayState}
-        onChangeReplayArgs={setReplayArgsText}
-        onRequestReplay={handleRequestReplay}
+        onEnterReplay={inspector.handleEnterReplay}
+        onResetReplay={inspector.resetReplayState}
+        onChangeReplayArgs={inspector.setReplayArgsText}
+        onRequestReplay={inspector.handleRequestReplay}
         onReloadAuxMeta={() => void loadAuxMeta()}
-        onCopySessionId={(id, notice) => void copySessionId(id, notice)}
-        onCopyReplayResult={(text, notice) => void copyReplayResult(text, notice)}
+        onCopySessionId={(id, notice) => void inspector.copySessionId(id, notice)}
+        onCopyReplayResult={(text, notice) => void inspector.copyReplayResult(text, notice)}
         onOpenUpstream={onOpenUpstream}
       />
     );
   };
 
   return (
-    <div className="space-y-4">
-      {/* Top two-row filter bar */}
-      <div className="rounded-[11px] border border-border bg-card-subtle">
-        {/* Row 1: [Project] [Client] [Service] [Time Range] [Search] */}
-        <div className="flex flex-wrap items-center gap-2 p-3">
-          <MultiFilterCombobox
-            variant="project"
-            placeholder={t('calls.filter.projectPlaceholder')}
-            ariaLabel={t('calls.filter.projectAria')}
-            values={selectedProjects}
-            options={projectOptions}
-            draftValue={projectDraft}
-            onDraftChange={setProjectDraft}
-            isDark={isDark}
-            normalizeFreeInput={normalizeCallProjectQueryValue}
-            onChange={(next) => {
-              setSelectedProjects(next);
-              setPage(1);
-              void fetchCalls({ projects: next, page: 1 });
-            }}
-          />
-
-          <MultiFilterCombobox
-            variant="client"
-            placeholder={t('calls.filter.clientPlaceholder')}
-            ariaLabel={t('calls.filter.clientAria')}
-            values={selectedClients}
-            options={clientOptions}
-            draftValue={clientDraft}
-            onDraftChange={setClientDraft}
-            isDark={isDark}
-            normalizeFreeInput={normalizeClientQueryInput}
-            onChange={(next) => {
-              setSelectedClients(next);
-              setPage(1);
-              void fetchCalls({ clients: next, page: 1 });
-            }}
-          />
-
-          <MultiFilterCombobox
-            variant="upstream"
-            placeholder={t('calls.filter.upstreamPlaceholder')}
-            ariaLabel={t('calls.filter.upstreamAria')}
-            values={selectedUpstreams}
-            options={upstreamOptions}
-            draftValue={upstreamDraft}
-            onDraftChange={setUpstreamDraft}
-            isDark={isDark}
-            normalizeFreeInput={normalizeUpstreamQueryInput}
-            onChange={(next) => {
-              setSelectedUpstreams(next);
-              setPage(1);
-              void fetchCalls({ upstreams: next, page: 1 });
-            }}
-          />
-
-          <Select
-            value={rangeSec}
-            onValueChange={(nextRange) => {
-              setRangeSec(nextRange);
-              setPage(1);
-              void fetchCalls({ rangeSec: nextRange, page: 1 });
-            }}
-          >
-            <SelectTrigger className="h-8 min-w-32 w-auto shrink-0 rounded-[7px] bg-card px-2.5 text-[0.75rem]">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="3600">{t('calls.filter.range1h')}</SelectItem>
-              <SelectItem value="86400">{t('calls.filter.range24h')}</SelectItem>
-              <SelectItem value="604800">{t('calls.filter.range7d')}</SelectItem>
-              <SelectItem value="2592000">{t('calls.filter.range30d')}</SelectItem>
-              <SelectItem value="0">{t('calls.filter.rangeAll')}</SelectItem>
-            </SelectContent>
-          </Select>
-
-          <div className="relative min-w-[11rem] flex-1 max-w-[18rem]">
-            <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-2 size-4 text-ink-3" />
-            <Input
-              value={keyword}
-              onChange={(e) => handleKeywordChange(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  clearTimeout(keywordDebounceTimerRef.current);
-                  setPage(1);
-                  void fetchCalls({ keyword, page: 1 });
-                }
-              }}
-              placeholder={t('calls.filter.searchPlaceholder')}
-              aria-label={t('calls.filter.searchAria')}
-              className={cn('h-8 rounded-[7px] bg-card pl-8 text-[0.75rem]', keyword && 'pr-7')}
-            />
-            {keyword && (
-              <button
-                type="button"
-                aria-label={t('calls.filter.clearSearchAria')}
-                onClick={() => {
-                  clearTimeout(keywordDebounceTimerRef.current);
-                  setKeyword('');
-                  setPage(1);
-                  void fetchCalls({ keyword: '', page: 1 });
-                }}
-                className="absolute right-1.5 top-1.5 inline-flex size-5 items-center justify-center rounded-[5px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-1.5"
-              >
-                <X className="size-3.5" />
-              </button>
-            )}
-          </div>
-
-          {hasActiveFilters && (
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={loading}
-              onClick={handleResetFilters}
-              className="h-8 shrink-0 rounded-[7px] px-2.5 text-[0.75rem] text-ink-2 hover:text-foreground"
-            >
-              <ArrowCounterClockwise className="size-3.5" />
-              {t('calls.filter.reset')}
-            </Button>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-border px-3 py-2.5">
-          <div
-            role="tablist"
-            aria-label={t('calls.filter.statusTabsAria')}
-            className="inline-flex flex-wrap items-center gap-0.5 rounded-[7px] border border-border bg-card p-0.5 text-[0.75rem]"
-          >
-            {(
-              [
-                {
-                  value: 'all',
-                  label: t('calls.status.tabAll'),
-                  count: statusCounts?.all,
-                  danger: false,
-                },
-                {
-                  value: 'ok',
-                  label: t('calls.status.tabOk'),
-                  count: statusCounts?.ok,
-                  danger: false,
-                },
-                {
-                  value: 'tool_error',
-                  label: t('calls.status.toolError'),
-                  count: statusCounts?.toolError,
-                  danger: true,
-                },
-                {
-                  value: 'failed',
-                  label: t('calls.status.failed'),
-                  count: statusCounts?.failed,
-                  danger: true,
-                },
-                {
-                  value: 'blocked',
-                  label: t('calls.status.blocked'),
-                  count: statusCounts?.blocked,
-                  danger: false,
-                },
-                {
-                  value: 'cancelled',
-                  label: t('calls.status.cancelled'),
-                  count: statusCounts?.cancelled,
-                  danger: false,
-                },
-              ] as const
-            ).map((tab) => {
-              const active = status === tab.value;
-              return (
-                <button
-                  key={tab.value}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => {
-                    setStatus(tab.value);
-                    setPage(1);
-                    void fetchCalls({ status: tab.value, page: 1 });
-                  }}
-                  className={cn(
-                    'inline-flex items-center rounded-[5px] border px-2.5 py-1 tabular-nums transition-colors cursor-pointer select-none',
-                    active
-                      ? 'border-border/70 bg-card-subtle font-semibold text-foreground shadow-[var(--nav-shadow)] dark:border-white/[0.12] dark:bg-[#242730] dark:text-[#f4f5f7]'
-                      : 'border-transparent text-ink-2 hover:text-foreground',
-                  )}
-                >
-                  <span>{tab.label}</span>
-                  {tab.count != null && tab.count > 0 && (
-                    <span
-                      className={cn(
-                        'ml-1 text-[0.6875rem]',
-                        tab.danger ? 'font-semibold text-destructive' : 'text-ink-3',
-                      )}
-                    >
-                      {tab.count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="flex items-center gap-1.5">
-              <DesktopSwitch
-                checked={autoRefresh}
-                onCheckedChange={(checked) => {
-                  setAutoRefresh(checked);
-                  if (checked) void fetchCalls();
-                }}
-                ariaLabel={t('calls.filter.autoRefreshAria')}
-              />
-              <span className="text-[0.75rem] font-medium text-ink-2 select-none">
-                {t('calls.filter.autoRefreshLabel')}
-              </span>
-            </div>
-            {!autoRefresh && (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={loading}
-                onClick={() => void fetchCalls()}
-                className="h-7 rounded-[7px] px-2 text-[0.71875rem]"
-              >
-                <ArrowsClockwise className={cn('size-3', loading && 'animate-spin')} />
-                {t('calls.filter.refresh')}
-              </Button>
-            )}
-
-            <span className="h-3.5 w-px bg-border" aria-hidden="true" />
-            <Button
-              variant="destructive"
-              size="sm"
-              disabled={total === 0 || clearing}
-              onClick={() => setClearDialogOpen(true)}
-              className="h-7 rounded-[7px] px-2.5 text-[0.71875rem]"
-            >
-              <Trash className="size-3.5" />
-              {t('calls.filter.clearLogs')}
-            </Button>
-          </div>
-        </div>
-      </div>
-
+    <div
+      data-calls-layout="full-bleed"
+      className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[var(--zv-canvas)]"
+    >
       <div
-        className={cn(
-          'grid grid-cols-1 items-start gap-3',
-          isSplitInspectorActive &&
-            'lg:grid-cols-[minmax(0,1fr)_396px] xl:grid-cols-[minmax(0,1fr)_416px]',
-        )}
+        data-calls-scrollport="true"
+        className="zv-canvas-surface min-h-0 flex-1 overflow-y-auto bg-[var(--zv-canvas)] p-0"
       >
-        <section className="min-w-0 rounded-[11px] border border-border bg-card">
-          <div className={cn('rounded-t-[11px]', !isSplitInspectorActive && 'overflow-x-auto')}>
-            <table
-              className={cn(
-                'w-full table-fixed border-collapse text-left',
-                !isSplitInspectorActive && 'min-w-[820px]',
+        <CallsFilterToolbar
+          selectedProjects={selectedProjects}
+          selectedClients={selectedClients}
+          selectedUpstreams={selectedUpstreams}
+          projectOptions={projectOptions}
+          clientOptions={clientOptions}
+          upstreamOptions={upstreamOptions}
+          keyword={keyword}
+          status={status}
+          statusCounts={statusCounts}
+          rangeSec={rangeSec}
+          autoRefresh={autoRefresh}
+          loading={loading}
+          total={total}
+          clearing={clearing}
+          hasActiveFilters={hasActiveFilters}
+          onProjectsChange={(next) => {
+            setSelectedProjects(next);
+            setPage(1);
+            void fetchCalls({ projects: next, page: 1 });
+          }}
+          onClientsChange={(next) => {
+            setSelectedClients(next);
+            setPage(1);
+            void fetchCalls({ clients: next, page: 1 });
+          }}
+          onUpstreamsChange={(next) => {
+            setSelectedUpstreams(next);
+            setPage(1);
+            void fetchCalls({ upstreams: next, page: 1 });
+          }}
+          onKeywordChange={handleKeywordChange}
+          onKeywordSubmit={() => {
+            clearTimeout(keywordDebounceTimerRef.current);
+            setPage(1);
+            void fetchCalls({ keyword, page: 1 });
+          }}
+          onClearKeyword={() => {
+            clearTimeout(keywordDebounceTimerRef.current);
+            setKeyword('');
+            setPage(1);
+            void fetchCalls({ keyword: '', page: 1 });
+          }}
+          onStatusChange={(nextStatus) => {
+            setStatus(nextStatus);
+            setPage(1);
+            void fetchCalls({ status: nextStatus, page: 1 });
+          }}
+          onRangeChange={(nextRange) => {
+            setRangeSec(nextRange);
+            setPage(1);
+            void fetchCalls({ rangeSec: nextRange, page: 1 });
+          }}
+          onResetFilters={handleResetFilters}
+          onAutoRefreshChange={(checked) => {
+            setAutoRefresh(checked);
+            if (checked) void fetchCalls();
+          }}
+          onManualRefresh={() => void fetchCalls()}
+          onOpenClearDialog={() => setClearDialogOpen(true)}
+        />
+
+        <div className="px-5 pt-2 pb-6">
+          {inspector.linkedCallNotice && (
+            <p role="status" className="mb-2 text-[0.75rem] text-ink-3">
+              {t(
+                inspector.linkedCallNotice === 'missing'
+                  ? 'calls.error.linkedCallMissing'
+                  : inspector.linkedCallNotice === 'opening'
+                    ? 'calls.table.loading'
+                    : 'calls.error.loadDetailFailed',
               )}
-            >
-              <thead>
-                <tr className="border-b border-border bg-card-subtle/70 text-[0.71875rem] font-semibold text-ink-3 select-none">
-                  {(
-                    [
-                      [
-                        t('calls.table.colTime'),
-                        cn('pl-2.5 pr-2', isSplitInspectorActive ? 'w-[5rem]' : 'w-[9.5rem]'),
-                      ],
-                      [
-                        t('calls.table.colProject'),
-                        cn('px-2', isSplitInspectorActive ? 'w-[64px]' : 'w-[78px]'),
-                      ],
-                      [
-                        isSplitInspectorActive
-                          ? t('calls.table.colClientShort')
-                          : t('calls.table.colClient'),
-                        cn('px-2', isSplitInspectorActive ? 'w-[44px]' : 'w-[116px]'),
-                      ],
-                      ...(!isSplitInspectorActive
-                        ? [[t('calls.table.colService'), 'w-[98px] px-2'] as const]
-                        : []),
-                      [
-                        isSplitInspectorActive
-                          ? t('calls.table.colServiceTool')
-                          : t('calls.table.colTool'),
-                        'px-2',
-                      ],
-                      [
-                        t('calls.table.colDuration'),
-                        cn('w-[70px] text-right', isSplitInspectorActive ? 'pl-2 pr-2.5' : 'px-2'),
-                      ],
-                      ...(!isSplitInspectorActive
-                        ? ([
-                            [t('calls.table.colStatus'), 'w-[102px] px-2'],
-                            [t('calls.table.colError'), 'w-[10%] pl-2 pr-2.5'],
-                          ] as const)
-                        : []),
-                    ] as const
-                  ).map(([label, cls]) => (
-                    <th key={label} title={label} className={cn(CALLS_TH_CLS, cls)}>
-                      {label}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-
-              <tbody
-                className={cn(
-                  'divide-y divide-border transition-opacity',
-                  loading && items.length > 0 && 'opacity-65',
-                )}
-              >
-                {items.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={isSplitInspectorActive ? 5 : 8}
-                      className="py-12 text-center text-[0.78125rem] text-ink-3"
-                    >
-                      {loading ? t('calls.table.loading') : t('calls.table.empty')}
-                    </td>
-                  </tr>
-                ) : (
-                  items.map((c) => {
-                    const isSelected = selectedSummary?.id === c.id;
-                    const toolLabel = isSplitInspectorActive
-                      ? formatCallCombinedToolName(c.upstream, c.tool)
-                      : c.tool;
-                    const fullTimeText = formatTime(c.ts);
-                    const dotClass = STATUS_DOT_CLASSES[c.status] || 'bg-ink-3';
-                    const statusLabel = getCallStatusLabel(c.status);
-                    const exactMs = formatDurationExactMs(c.durationMs);
-                    const durationTitle = isSplitInspectorActive
-                      ? exactMs
-                        ? `${statusLabel} · ${exactMs}`
-                        : statusLabel
-                      : exactMs;
-
-                    return (
-                      <tr
-                        key={c.id}
-                        tabIndex={0}
-                        onClick={() => selectCallRecord(c, false)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            selectCallRecord(c, false);
-                          }
-                        }}
-                        className={cn(
-                          'text-[0.78125rem] transition-colors cursor-pointer outline-none',
-                          isSelected
-                            ? 'bg-indigo-500/[0.08] dark:bg-indigo-400/[0.12]'
-                            : 'hover:bg-card-subtle/70 focus-visible:bg-card-subtle',
-                        )}
-                      >
-                        <td
-                          title={fullTimeText}
-                          className="overflow-hidden truncate py-2 pl-2.5 pr-2 align-middle font-mono text-[0.71875rem] tabular-nums text-ink-2 whitespace-nowrap"
-                        >
-                          {isSplitInspectorActive ? formatCallTimeCompact(c.ts) : fullTimeText}
-                        </td>
-
-                        <td className="px-2 py-2 align-middle">
-                          <div className="min-w-0">
-                            {c.project ? (
-                              (() => {
-                                const tagStyle = resolveProjectTagStyle(
-                                  projectColorMap.get(c.project),
-                                  isDark,
-                                );
-                                return (
-                                  <span
-                                    title={c.project}
-                                    className="inline-flex max-w-full items-center gap-1 rounded-[5px] border px-1.5 py-[1px] text-[0.6875rem] font-medium"
-                                    style={{
-                                      backgroundColor: tagStyle.backgroundColor,
-                                      borderColor: tagStyle.borderColor,
-                                      color: tagStyle.color,
-                                    }}
-                                  >
-                                    <span
-                                      className="size-1.5 shrink-0 rounded-full"
-                                      style={{ backgroundColor: tagStyle.hex }}
-                                    />
-                                    <span className="truncate">{c.project}</span>
-                                  </span>
-                                );
-                              })()
-                            ) : (
-                              <span className="inline-block max-w-full truncate rounded-[5px] bg-secondary px-1.5 py-[1px] text-[0.6875rem] font-medium text-ink-2">
-                                {t('common.global')}
-                              </span>
-                            )}
-                          </div>
-                        </td>
-
-                        <td className="px-2 py-2 align-middle">
-                          <div className="min-w-0">
-                            {c.agent ? (
-                              isSplitInspectorActive ? (
-                                <Tooltip
-                                  content={t('calls.table.clientClickFilterTip', {
-                                    agent: c.agent,
-                                  })}
-                                  side="top"
-                                  sideOffset={6}
-                                >
-                                  <button
-                                    type="button"
-                                    aria-label={t('calls.table.clientAddFilterAria', {
-                                      agent: c.agent,
-                                    })}
-                                    onClick={(e) =>
-                                      handleQuickAddClientFilter(e, c.clientKind || c.agent || '')
-                                    }
-                                    className="inline-flex size-6 items-center justify-center rounded-[6px] bg-secondary/80 transition-colors hover:bg-secondary cursor-pointer"
-                                  >
-                                    <ClientAvatar
-                                      name={c.agent}
-                                      clientKind={c.clientKind}
-                                      isDark={isDark}
-                                      size="xs"
-                                    />
-                                  </button>
-                                </Tooltip>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={(e) =>
-                                    handleQuickAddClientFilter(e, c.clientKind || c.agent || '')
-                                  }
-                                  className="inline-flex max-w-full items-center gap-1 rounded-[6px] bg-secondary/80 py-[2px] pr-1.5 pl-[3px] text-[0.6875rem] font-medium text-foreground transition-colors hover:bg-secondary cursor-pointer"
-                                  title={t('calls.table.clientAddFilterAria', { agent: c.agent })}
-                                >
-                                  <ClientAvatar
-                                    name={c.agent}
-                                    clientKind={c.clientKind}
-                                    isDark={isDark}
-                                    size="xs"
-                                  />
-                                  <span className="truncate">{c.agent}</span>
-                                </button>
-                              )
-                            ) : (
-                              <span className="text-[0.75rem] text-ink-3">—</span>
-                            )}
-                          </div>
-                        </td>
-
-                        {!isSplitInspectorActive && (
-                          <td title={c.upstream || undefined} className="px-2 py-2 align-middle">
-                            <div className="flex min-w-0 items-center">
-                              {renderCallUpstreamLabel(c.upstream, t('common.builtinGateway'))}
-                            </div>
-                          </td>
-                        )}
-
-                        <td className="px-2 py-2 align-middle">
-                          <div
-                            title={toolLabel}
-                            className={cn(
-                              'truncate font-mono text-[0.71875rem]',
-                              c.status === 'blocked' ? 'text-ink-3' : 'text-foreground/95',
-                            )}
-                          >
-                            {toolLabel}
-                          </div>
-                        </td>
-
-                        <td
-                          title={durationTitle}
-                          className={cn(
-                            'py-2 align-middle text-right font-mono text-[0.71875rem] tabular-nums whitespace-nowrap',
-                            isSplitInspectorActive ? 'pl-2 pr-2.5' : 'px-2',
-                            resolveCallDurationClassName(c.status),
-                          )}
-                        >
-                          {isSplitInspectorActive ? (
-                            <span className="inline-flex items-center justify-end gap-1.5">
-                              <span
-                                aria-hidden="true"
-                                className={cn('size-[6px] shrink-0 rounded-full', dotClass)}
-                              />
-                              <span>{formatDuration(c.durationMs)}</span>
-                            </span>
-                          ) : (
-                            formatDuration(c.durationMs)
-                          )}
-                        </td>
-
-                        {!isSplitInspectorActive && (
-                          <>
-                            <td className="px-2 py-2 align-middle">
-                              <Badge
-                                variant={STATUS_VARIANTS[c.status] || 'secondary'}
-                                dot
-                                title={statusLabel}
-                                className="max-w-full"
-                              >
-                                <span className="min-w-0 truncate">{statusLabel}</span>
-                              </Badge>
-                            </td>
-                            <td className="py-2 pl-2 pr-2.5 align-middle">
-                              <div
-                                title={c.error || undefined}
-                                className="truncate font-mono text-[0.71875rem] text-ink-3"
-                              >
-                                {c.error || '—'}
-                              </div>
-                            </td>
-                          </>
-                        )}
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Table footer pagination bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-b-[11px] border-t border-border bg-card-subtle/60 px-3.5 py-2.5">
-            <div className="flex items-center gap-2 text-[0.75rem] tabular-nums text-ink-3">
-              {total > 0 ? (
-                <span>
-                  {t('calls.table.paginationSummary', {
-                    total,
-                    start: rangeStart,
-                    end: rangeEnd,
-                    page: safePage,
-                    totalPages,
-                  })}
-                </span>
-              ) : (
-                <span>{t('calls.table.paginationEmpty')}</span>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <Select
-                value={String(pageSize)}
-                disabled={loading}
-                onValueChange={handlePageSizeChange}
-              >
-                <SelectTrigger className="h-7 min-w-[104px] w-auto whitespace-nowrap rounded-[7px] border-border bg-card px-2 text-[0.75rem] tabular-nums">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent className="min-w-[7.5rem]">
-                  {PAGE_SIZE_OPTIONS.map((size) => (
-                    <SelectItem
-                      key={size}
-                      value={String(size)}
-                      className="h-7 text-[0.75rem] tabular-nums"
-                    >
-                      {t('calls.table.perPage', { size })}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-
-              <nav
-                aria-label={t('calls.table.paginationAria')}
-                className="flex shrink-0 flex-nowrap items-center gap-1"
-              >
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  disabled={loading || safePage <= 1}
-                  onClick={() => handlePageChange(safePage - 1)}
-                  className="h-7 shrink-0 whitespace-nowrap rounded-[7px] border-border bg-card px-2 text-[0.75rem] text-ink-2 hover:text-foreground"
-                >
-                  <CaretLeft className="size-3.5" />
-                  {t('calls.table.prevPage')}
-                </Button>
-
-                {paginationTokens.map((token) =>
-                  typeof token === 'number' ? (
-                    <button
-                      key={token}
-                      type="button"
-                      disabled={loading}
-                      aria-label={t('calls.table.pageAria', { page: token })}
-                      aria-current={token === safePage ? 'page' : undefined}
-                      onClick={() => handlePageChange(token)}
-                      className={cn(
-                        'press inline-flex h-7 min-w-7 items-center justify-center rounded-[7px] border px-1.5 text-[0.75rem] tabular-nums cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 disabled:pointer-events-none disabled:opacity-45',
-                        token === safePage
-                          ? 'border-transparent bg-primary font-medium text-primary-foreground'
-                          : 'border-border bg-card text-ink-2 hover:bg-surface-hover hover:text-foreground',
-                      )}
-                    >
-                      {token}
-                    </button>
-                  ) : (
-                    <span
-                      key={token}
-                      aria-hidden="true"
-                      className="inline-flex h-7 min-w-6 items-center justify-center px-1 text-[0.75rem] text-ink-3 select-none"
-                    >
-                      …
-                    </span>
-                  ),
-                )}
-
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  disabled={loading || safePage >= totalPages}
-                  onClick={() => handlePageChange(safePage + 1)}
-                  className="h-7 shrink-0 whitespace-nowrap rounded-[7px] border-border bg-card px-2 text-[0.75rem] text-ink-2 hover:text-foreground"
-                >
-                  {t('calls.table.nextPage')}
-                  <CaretRight className="size-3.5" />
-                </Button>
-              </nav>
-            </div>
-          </div>
-        </section>
-
-        {isSplitInspectorActive && activeCall && (
-          <aside
-            aria-label={t('calls.inspector.panelAria')}
-            className="sticky top-0 min-w-0 rounded-[11px] border border-border-strong bg-card-subtle p-4"
+            </p>
+          )}
+          <div
+            className={cn(
+              'grid grid-cols-1 items-start gap-3',
+              hasSplitColumns &&
+                'min-[1024px]:grid-cols-[minmax(0,1fr)_396px] min-[1280px]:grid-cols-[minmax(0,1fr)_416px]',
+            )}
           >
-            {renderAuditInspectorContent(false)}
-          </aside>
-        )}
+            <CallsTableCard
+              items={items}
+              loading={loading}
+              total={total}
+              safePage={safePage}
+              totalPages={totalPages}
+              pageSize={pageSize}
+              rangeStart={rangeStart}
+              rangeEnd={rangeEnd}
+              paginationTokens={paginationTokens}
+              selectedCallId={inspector.selectedSummary?.id ?? null}
+              isSplitInspectorActive={isSplitInspectorActive}
+              isDark={isDark}
+              hasActiveFilters={hasActiveFilters}
+              projectColorMap={projectColorMap}
+              onSelectRecord={(record) => selectCallRecord(record, false)}
+              onQuickAddClientFilter={handleQuickAddClientFilter}
+              onResetFilters={handleResetFilters}
+              onPageChange={handlePageChange}
+              onPageSizeChange={handlePageSizeChange}
+            />
+
+            <AnimatePresence
+              onExitComplete={() => {
+                if (!showSplitInspectorRef.current) setHoldSplitColumns(false);
+              }}
+            >
+              {showSplitInspector ? (
+                <motion.aside
+                  key="calls-split-inspector"
+                  data-calls-inspector-aside="true"
+                  aria-label={t('calls.inspector.panelAria')}
+                  initial={reduce ? { opacity: 0 } : { opacity: 0, x: 14 }}
+                  animate={{
+                    opacity: 1,
+                    x: 0,
+                    transition: reduce ? ZERO_TRANSITION : INSPECTOR_ENTER_TRANSITION,
+                  }}
+                  exit={
+                    reduce
+                      ? { opacity: 0, transition: ZERO_TRANSITION }
+                      : { opacity: 0, x: 10, transition: INSPECTOR_EXIT_TRANSITION }
+                  }
+                  className="zv-panel sticky top-2 min-w-0 overflow-hidden rounded-[10px] px-5 py-4"
+                >
+                  <div data-calls-inspector-body="true" className="min-w-0 overflow-hidden">
+                    {renderAuditInspectorContent(false)}
+                  </div>
+                </motion.aside>
+              ) : null}
+            </AnimatePresence>
+          </div>
+        </div>
       </div>
 
       <AppDrawer
-        open={!isWideScreen && inspectorOpen}
+        open={!isWideScreen && inspector.inspectorOpen}
         onOpenChange={(open) => {
           if (!open) closeCallInspector();
         }}
@@ -1487,7 +741,10 @@ export function CallsPage({
         labels={{ close: t('common.close') }}
         className="w-[min(520px,calc(100%-24px))]"
       >
-        <div data-calls-inspector-drawer="" className="flex min-h-0 flex-1 flex-col">
+        <div
+          data-calls-inspector-drawer=""
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+        >
           {renderAuditInspectorContent(true)}
         </div>
       </AppDrawer>
@@ -1500,19 +757,21 @@ export function CallsPage({
       />
 
       <ConfirmDialog
-        open={confirmWriteReplayOpen}
-        onOpenChange={setConfirmWriteReplayOpen}
+        open={inspector.confirmWriteReplayOpen}
+        onOpenChange={inspector.setConfirmWriteReplayOpen}
         title={t('calls.confirm.writeReplayTitle', {
-          tool: activeCall ? formatCallCombinedToolName(activeCall.upstream, activeCall.tool) : '',
+          tool: inspector.activeCall
+            ? formatCallCombinedToolName(inspector.activeCall.upstream, inspector.activeCall.tool)
+            : '',
         })}
         description={t('calls.confirm.writeReplayDesc')}
         confirmText={t('calls.confirm.writeReplayConfirm')}
         destructive={false}
         busyText={t('calls.inspector.sending')}
-        busy={replayRunning}
+        busy={inspector.replayRunning}
         onConfirm={async () => {
-          setConfirmWriteReplayOpen(false);
-          await handleExecuteReplay();
+          inspector.setConfirmWriteReplayOpen(false);
+          await inspector.handleExecuteReplay();
         }}
       />
     </div>

@@ -59,7 +59,7 @@ describe('sidebar minimal brand header', () => {
     return { host, tooltips: [...capturedTooltips] };
   }
 
-  it('renders frameless single-row header without endpoint text row in expanded state', () => {
+  it('renders 44px WeChat-style brand row with 32px glyph, bold Zevan, and inline status badge in expanded state', () => {
     const html = renderToStaticMarkup(
       createElement(
         Provider,
@@ -75,17 +75,18 @@ describe('sidebar minimal brand header', () => {
       ),
     );
 
-    expect(SIDEBAR_EXPANDED_WIDTH_PX).toBe(244);
+    expect(SIDEBAR_EXPANDED_WIDTH_PX).toBe(216);
     expect(SIDEBAR_COLLAPSED_WIDTH_PX).toBe(56);
     expect(html).toContain('data-testid="sidebar-brand-header"');
+    expect(html).toContain('h-[44px]');
+    expect(html).toContain('width="32"');
+    expect(html).toContain('height="32"');
     expect(html).toContain('data-testid="sidebar-brand-status-badge"');
     expect(html).toContain('data-tauri-drag-region');
     expect(html).toContain('data-tauri-no-drag');
-    expect(html).toContain('Zevan');
+    expect(html).toContain('>Zevan<');
     expect(html).toContain('运行中');
     expect(html).not.toContain('data-testid="sidebar-brand-address-row"');
-    expect(html).not.toContain('bg-white/[0.68]');
-    expect(html).not.toContain('border-black/[0.09]');
     expect(html).not.toContain(`>${DEFAULT_GATEWAY_URL}<`);
   });
 
@@ -136,10 +137,9 @@ describe('sidebar minimal brand header', () => {
       onCopyGatewayUrl,
     });
 
-    expect(tooltips).toHaveLength(2);
-    expect(tooltips[0]?.disabled).toBe(true);
-    expect(tooltips[1]?.content).toBe(`${DEFAULT_GATEWAY_URL} · 点击复制`);
-    expect(tooltips[1]?.disabled).toBeUndefined();
+    expect(tooltips).toHaveLength(1);
+    expect(tooltips[0]?.content).toBe(`${DEFAULT_GATEWAY_URL} · 点击复制`);
+    expect(tooltips[0]?.disabled).toBeUndefined();
 
     const badge = host.findFirst(
       (el) =>
@@ -172,6 +172,10 @@ describe('sidebar minimal brand header', () => {
 
     expect(html).not.toContain('data-testid="sidebar-brand-status-badge"');
     expect(html).toContain('data-testid="sidebar-brand-collapsed-copy"');
+    expect(html).toContain('h-[44px]');
+    expect(html).toContain('width="32"');
+    expect(html).toContain('data-sidebar-brand-status-dot="true"');
+    expect(html).toContain('size-[10px]');
     expect(html).not.toContain('>Zevan<');
 
     const { host: connectedHost, tooltips: connectedTooltips } = mountHeader({
@@ -183,7 +187,7 @@ describe('sidebar minimal brand header', () => {
       onCopyGatewayUrl,
     });
     expect(connectedTooltips).toHaveLength(1);
-    expect(connectedTooltips[0]?.disabled).toBe(false);
+    expect(connectedTooltips[0]?.disabled).toBeUndefined();
     expect(connectedTooltips[0]?.content).toBe(`Zevan · 运行中 · ${DEFAULT_GATEWAY_URL}`);
 
     const collapsedButton = connectedHost.findFirst(

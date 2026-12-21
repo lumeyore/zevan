@@ -314,6 +314,8 @@ test('multi-platform icon headers, dimensions, and ICNS container structure are 
     ['128x128@2x.png', 256],
     ['icon.png', 512],
     ['tray.png', 32],
+    ['tray-win-light.png', 32],
+    ['tray-win-dark.png', 32],
   ]) {
     const buf = fs.readFileSync(path.join(iconsDir, file));
     assert.deepEqual(readPngSize(buf), [expectedSize, expectedSize], file);
@@ -376,4 +378,52 @@ test('tauri.conf.json and platform bundle configs have valid metadata', () => {
     const plat = JSON.parse(fs.readFileSync(path.join(desktopDir, file), 'utf8'));
     assert.deepEqual(plat.bundle?.targets, expectedTargets, file);
   }
+});
+
+test('Windows NSIS installer follows system display language across all 8 locales without selector dialogs', () => {
+  const desktopDir = path.join(REPO_ROOT, 'apps', 'zevan-desktop');
+  const winConf = JSON.parse(fs.readFileSync(path.join(desktopDir, 'tauri.windows.conf.json'), 'utf8'));
+  const nsis = winConf.bundle?.windows?.nsis;
+  const expectedLanguages = [
+    'English',
+    'SimpChinese',
+    'TradChinese',
+    'Japanese',
+    'Korean',
+    'German',
+    'French',
+    'Spanish',
+  ];
+
+  assert.equal(nsis?.displayLanguageSelector, false);
+  assert.deepEqual(nsis?.languages, expectedLanguages);
+  assert.equal(nsis?.installerHooks, './nsis/hooks.nsh');
+
+  const hooksBytes = fs.readFileSync(path.join(desktopDir, 'nsis', 'hooks.nsh'));
+  assert.ok(
+    hooksBytes[0] === 0xef && hooksBytes[1] === 0xbb && hooksBytes[2] === 0xbf,
+    'hooks.nsh must be UTF-8 with BOM',
+  );
+  const hooksText = hooksBytes.toString('utf8');
+  assert.equal(hooksText.includes('\r'), false, 'hooks.nsh must use LF line endings');
+  assert.equal(hooksText.includes('$LANGUAGE = 2052'), false, 'hooks.nsh must use LangString instead of LCID branches');
+  assert.ok(hooksText.includes('$(ZevanAddCliToPath)'), 'hooks.nsh must reference $(ZevanAddCliToPath)');
+  assert.ok(
+    hooksText.includes('!macroundef MUI_UNGETLANGUAGE') && hooksText.includes('"${DISPLAYLANGUAGESELECTOR}" == "true"'),
+    'hooks.nsh must guard MUI_UNGETLANGUAGE behind DISPLAYLANGUAGESELECTOR',
+  );
+
+  for (const lang of expectedLanguages) {
+    const macroName = `LANG_${lang.toUpperCase()}`;
+    assert.match(hooksText, new RegExp(`^!define /ifndef ${macroName} \\d+$`, 'm'), `missing ${macroName} define`);
+    assert.match(
+      hooksText,
+      new RegExp(`^LangString ZevanAddCliToPath \\$\\{${macroName}\\} "[^"]+"$`, 'm'),
+      `missing ${macroName} ZevanAddCliToPath translation`,
+    );
+  }
+
+  const releaseYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'release.yml'), 'utf8');
+  assert.equal(releaseYml.includes('displayLanguageSelector'), false, 'release.yml must not override displayLanguageSelector');
+  assert.equal(releaseYml.includes('languages ='), false, 'release.yml must not override nsis languages');
 });

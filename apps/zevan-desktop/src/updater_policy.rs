@@ -167,11 +167,57 @@ pub(crate) fn validate_external_url(raw: &str) -> Result<url::Url, String> {
     Ok(parsed)
 }
 
-/// Opens a whitelisted external URL in the default system browser.
-pub(crate) fn open_whitelisted_url(raw: &str) -> Result<(), String> {
-    let parsed = validate_external_url(raw)?;
-    let target = parsed.as_str();
+/// Validates an http/https external web URL without credentials or unsafe characters
+pub(crate) fn validate_web_url(raw: &str) -> Result<url::Url, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(updater_error(ERR_INVALID_URL, "web URL cannot be empty"));
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '\\'))
+    {
+        return Err(updater_error(
+            ERR_INVALID_URL,
+            "web URL contains illegal characters",
+        ));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let after_scheme = if let Some(rest) = lower.strip_prefix("https://") {
+        rest
+    } else if let Some(rest) = lower.strip_prefix("http://") {
+        rest
+    } else {
+        return Err(updater_error(
+            ERR_INVALID_URL,
+            "only HTTP and HTTPS links are allowed",
+        ));
+    };
+    if after_scheme.is_empty() || after_scheme.starts_with(['/', '?', '#']) {
+        return Err(updater_error(ERR_INVALID_URL, "web URL missing host"));
+    }
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|_| updater_error(ERR_INVALID_URL, "invalid web URL format"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(updater_error(
+            ERR_INVALID_URL,
+            "only HTTP and HTTPS links are allowed",
+        ));
+    }
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err(updater_error(ERR_INVALID_URL, "web URL missing host"));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(updater_error(
+            ERR_INVALID_URL,
+            "web URL must not contain credentials",
+        ));
+    }
+    Ok(parsed)
+}
 
+/// Spawns the OS default browser handler directly without shell invocation
+fn launch_url_in_browser(target: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
         let mut cmd = Command::new("rundll32.exe");
@@ -200,6 +246,19 @@ pub(crate) fn open_whitelisted_url(raw: &str) -> Result<(), String> {
             });
         Ok(())
     }
+}
+
+/// Opens a whitelisted external URL in the default system browser.
+pub(crate) fn open_whitelisted_url(raw: &str) -> Result<(), String> {
+    let parsed = validate_external_url(raw)?;
+    launch_url_in_browser(parsed.as_str())
+}
+
+/// Validates an external http/https web URL and opens it in the default system browser
+#[tauri::command]
+pub(crate) fn open_web_url(url: String) -> Result<(), String> {
+    let parsed = validate_web_url(&url)?;
+    launch_url_in_browser(parsed.as_str())
 }
 
 /// Determines whether the current OS and bundle format support in-app auto-install.
@@ -431,5 +490,46 @@ pub(crate) fn format_updater_download_error(err: &tauri_plugin_updater::Error) -
             ERR_DOWNLOAD_FAILED,
             format!("update download failed: {other}"),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_web_url;
+
+    /// Verifies web URL validation accepts clean http/https repo links and blocks unsafe inputs
+    #[test]
+    fn validate_web_url_accepts_git_repos_and_rejects_unsafe_inputs() {
+        for valid in [
+            "https://github.com/vercel-labs/agent-skills",
+            "https://github.com/vercel-labs/agent-skills/tree/main/skills/my-skill",
+            "https://gitlab.com/team/sub/my-skills/-/tree/main/skills/alpha",
+            "http://git.internal.local:3000/team/skills",
+        ] {
+            assert!(validate_web_url(valid).is_ok(), "should accept {valid}");
+        }
+
+        for invalid in [
+            "",
+            "   ",
+            "javascript:alert(1)",
+            "file:///C:/Windows/System32/calc.exe",
+            "data:text/html,<script>alert(1)</script>",
+            "ftp://example.com/repo",
+            "ssh://git@github.com/acme/skills",
+            "https:///missing-host",
+            "https://user:pass@github.com/acme/skills",
+            "https://user@github.com/acme/skills",
+            "https://github.com/acme/skills\" & calc",
+            "https://github.com/acme/skills'quote",
+            "https://github.com/acme/skills\\bad",
+            "https://github.com/acme/skills\ncalc",
+            "https://github.com/acme/skills space",
+        ] {
+            assert!(
+                validate_web_url(invalid).is_err(),
+                "should reject {invalid}"
+            );
+        }
     }
 }

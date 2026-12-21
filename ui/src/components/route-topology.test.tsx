@@ -201,14 +201,22 @@ describe('RouteTopology cold-start and real-time flight DOM reconciliation regre
     expect(consoleErrSpy).not.toHaveBeenCalled();
   });
 
-  it('renders inline gateway url, compact 0-client canvas, disabled replay, clean server cards and clickable footer', () => {
+  it('renders frameless single-layer canvas without duplicate title or gateway url, a stable minimum height with or without clients, disabled replay, clean server cards and clickable footer', () => {
     const env = installMiniDom({ rafMode: 'manual' });
     teardownDom = env.cleanup;
     const container = env.doc.createElement('div');
     env.doc.body.appendChild(container);
-    const navigated: string[] = [];
+    const navigated: Array<[string, number | null | undefined]> = [];
+    let sseListener: ((ev: GatewayEvent) => void) | undefined;
+    const subscribe = (listener: (ev: GatewayEvent) => void) => {
+      sseListener = listener;
+      return () => {
+        sseListener = undefined;
+      };
+    };
 
     const sampleRecentCall = {
+      logId: 37,
       ts: 1_700_000_000,
       clientId: 'antigravity',
       clientName: 'Antigravity',
@@ -221,7 +229,7 @@ describe('RouteTopology cold-start and real-time flight DOM reconciliation regre
     };
 
     const root = createRoot(container as unknown as HTMLElement);
-    const renderWithClients = (clients: OverviewClientItem[]) => {
+    const renderWithClients = (clients: OverviewClientItem[], saved = sampleRecentCall) => {
       act(() => {
         root.render(
           <ThemeProvider>
@@ -230,10 +238,10 @@ describe('RouteTopology cold-start and real-time flight DOM reconciliation regre
               servers={[makeOverviewServer({ status: 'ready' })]}
               upstreams={[]}
               entryTokens={[]}
-              mcpBaseUrl="http://127.0.0.1:18765/gateway"
-              recentCall={sampleRecentCall}
+              recentCall={saved}
+              onSubscribeGatewayEvent={subscribe}
               onRefresh={() => {}}
-              onNavigateTab={(tab) => navigated.push(tab)}
+              onNavigateTab={(tab, _projectId, options) => navigated.push([tab, options?.callId])}
               onOpenUpstream={() => {}}
             />
           </ThemeProvider>,
@@ -241,34 +249,117 @@ describe('RouteTopology cold-start and real-time flight DOM reconciliation regre
       });
     };
 
-    renderWithClients([]);
-    expect(container.textContent).toContain('http://127.0.0.1:18765/gateway');
-    expect(container.textContent).toContain('暂无客户端连接');
-    expect(container.textContent).toContain('暂无活跃服务');
-    expect(
-      container.findAll((el) => el.className.includes('min-h-[140px]')).length,
-    ).toBeGreaterThan(0);
-    expect(
-      container.findFirst(
-        (el) => el.tagName === 'BUTTON' && el.textContent.includes('回放最近调用'),
-      )?.disabled,
-    ).toBe(true);
-    expect(
-      container.findFirst((el) => el.tagName === 'BUTTON' && el.textContent.includes('查看日志')),
-    ).not.toBeNull();
+    try {
+      renderWithClients([]);
+      const stage = container.findFirst(
+        (el) => el.getAttribute('data-route-topology-stage') === 'frameless',
+      );
+      expect(stage).not.toBeNull();
+      expect(stage?.className).not.toContain('border');
+      expect(stage?.className).not.toContain('rounded-');
+      expect(stage?.className).not.toContain('shadow-');
+      expect(stage?.className).not.toContain('bg-white');
+      expect(stage?.className).not.toContain('bg-[#131418]');
+      const toolbar = container.findFirst(
+        (el) => el.getAttribute('data-route-topology-toolbar') === 'true',
+      );
+      expect(toolbar).not.toBeNull();
+      expect(
+        toolbar?.findFirst((el) => el.getAttribute('data-route-topology-status-badge') === 'true')
+          ?.textContent,
+      ).toContain('当前入口');
+      expect(container.textContent).not.toContain('实时路由');
+      expect(container.textContent).not.toContain('http://127.0.0.1:18765/gateway');
+      const canvasBox = container.findFirst(
+        (el) => el.getAttribute('data-route-topology-canvas') === 'true',
+      );
+      expect(canvasBox?.className).toContain('zv-surface-card');
+      expect(container.textContent).toContain('暂无客户端连接');
+      expect(container.textContent).toContain('暂无活跃服务');
+      expect(canvasBox?.className).toContain('min-h-[316px]');
+      expect(
+        container.findFirst(
+          (el) => el.tagName === 'BUTTON' && el.textContent.includes('回放最近调用'),
+        )?.disabled,
+      ).toBe(true);
+      expect(
+        container.findFirst((el) => el.tagName === 'BUTTON' && el.textContent.includes('查看日志')),
+      ).not.toBeNull();
 
-    renderWithClients([SAMPLE_CLIENT]);
-    expect(
-      container.findFirst(
-        (el) => el.tagName === 'BUTTON' && el.textContent.includes('回放最近调用'),
-      )?.disabled,
-    ).toBe(false);
-    expect(container.textContent).not.toContain('—');
-    expect(navigated).toEqual([]);
+      renderWithClients([SAMPLE_CLIENT]);
+      expect(
+        container.findFirst((el) => el.getAttribute('data-route-topology-canvas') === 'true')
+          ?.className,
+      ).toContain('min-h-[316px]');
+      expect(
+        container.findFirst(
+          (el) => el.tagName === 'BUTTON' && el.textContent.includes('回放最近调用'),
+        )?.disabled,
+      ).toBe(false);
+      expect(container.textContent).not.toContain('—');
+      expect(navigated).toEqual([]);
+      const recentCallButton = container.findFirst(
+        (el) => el.tagName === 'BUTTON' && el.textContent.includes('get_window_state'),
+      );
+      expect(recentCallButton).not.toBeNull();
+      act(() => recentCallButton?.click());
+      expect(navigated).toEqual([['calls', 37]]);
 
-    act(() => {
-      root.unmount();
-    });
+      // A transient SSE event has no saved log ID and must not relabel the live link.
+      act(() =>
+        sseListener?.({
+          type: 'call_finished',
+          callId: 'animation-only',
+          clientId: 'antigravity',
+          clientName: 'Antigravity',
+          serverId: 'cua-driver',
+          toolName: 'uncommitted',
+          ok: true,
+          durationMs: 12,
+          ts: Date.now(),
+        }),
+      );
+      env.flushRaf(performance.now() + 500);
+      expect(recentCallButton?.textContent).toContain('get_window_state');
+      expect(recentCallButton?.textContent).not.toContain('uncommitted');
+      act(() => recentCallButton?.click());
+      renderWithClients([SAMPLE_CLIENT], { ...sampleRecentCall, logId: 38 });
+      act(() => recentCallButton?.click());
+      expect(navigated).toEqual([
+        ['calls', 37],
+        ['calls', 37],
+        ['calls', 38],
+      ]);
+
+      // Center hub circle uses subtle neutral border instead of teal stroke ring and clips tip sparks
+      const hubCircle = container.findFirst(
+        (el) => el.getAttribute('data-topology-hub-circle') === 'true',
+      );
+      expect(hubCircle).not.toBeNull();
+      expect(hubCircle?.className).not.toContain('border-[#19C5B1]');
+      expect(hubCircle?.className).toContain('overflow-hidden');
+      expect(
+        hubCircle?.findFirst((el) => el.getAttribute('data-zevan-tip-sparks') === 'true'),
+      ).not.toBeNull();
+
+      // Dark mode keeps unified zv-surface-card canvas surface and dark text theme
+      act(() => {
+        env.setSystemDark(true);
+      });
+      renderWithClients([SAMPLE_CLIENT]);
+      const darkCanvas = container.findFirst(
+        (el) => el.getAttribute('data-route-topology-canvas') === 'true',
+      );
+      expect(darkCanvas?.className).toContain('zv-surface-card');
+      const darkStage = container.findFirst(
+        (el) => el.getAttribute('data-route-topology-stage') === 'frameless',
+      );
+      expect(darkStage?.className).toContain('text-[#f2f3f5]');
+    } finally {
+      act(() => {
+        root.unmount();
+      });
+    }
   });
 
   it('keeps Scheme A per-project grouping for shared services and opens unified global detail on click', () => {
@@ -320,65 +411,67 @@ describe('RouteTopology cold-start and real-time flight DOM reconciliation regre
     ];
 
     const root = createRoot(container as unknown as HTMLElement);
-    act(() => {
-      root.render(
-        <ThemeProvider>
-          <RouteTopology
-            clients={[client]}
-            servers={servers}
-            upstreams={[]}
-            projects={[
-              {
-                id: 'alpha',
-                name: 'Alpha',
-                root: 'D:/Workspaces/alpha',
-                rootExists: true,
-                upstreamCount: 2,
-                toolCount: 16,
-                toolsByAgent: {},
-                onlineSessions: 1,
-              },
-              {
-                id: 'beta',
-                name: 'Beta',
-                root: 'D:/Workspaces/beta',
-                rootExists: true,
-                upstreamCount: 1,
-                toolCount: 8,
-                toolsByAgent: {},
-                onlineSessions: 1,
-              },
-            ]}
-            entryTokens={[]}
-            recentCall={null}
-            onRefresh={() => {}}
-            onNavigateTab={() => {}}
-            onOpenUpstream={(scope, name) => opened.push([scope, name])}
-          />
-        </ThemeProvider>,
+    try {
+      act(() => {
+        root.render(
+          <ThemeProvider>
+            <RouteTopology
+              clients={[client]}
+              servers={servers}
+              upstreams={[]}
+              projects={[
+                {
+                  id: 'alpha',
+                  name: 'Alpha',
+                  root: 'D:/Workspaces/alpha',
+                  rootExists: true,
+                  upstreamCount: 2,
+                  toolCount: 16,
+                  toolsByAgent: {},
+                  onlineSessions: 1,
+                },
+                {
+                  id: 'beta',
+                  name: 'Beta',
+                  root: 'D:/Workspaces/beta',
+                  rootExists: true,
+                  upstreamCount: 1,
+                  toolCount: 8,
+                  toolsByAgent: {},
+                  onlineSessions: 1,
+                },
+              ]}
+              entryTokens={[]}
+              recentCall={null}
+              onRefresh={() => {}}
+              onNavigateTab={() => {}}
+              onOpenUpstream={(scope, name) => opened.push([scope, name])}
+            />
+          </ThemeProvider>,
+        );
+      });
+
+      // Global pinned on top, multi-service project Alpha collapsed, single-service Beta shows shared browser-tools
+      expect(container.textContent).toContain('cua-driver');
+      expect(container.textContent).toContain('Alpha');
+      expect(container.textContent).toContain('browser-tools');
+      expect(container.textContent).not.toContain('按需加载');
+      expect(container.textContent).not.toContain('按需发现');
+
+      const sharedCard = container.findFirst(
+        (el) =>
+          el.tagName === 'DIV' &&
+          el.textContent.includes('browser-tools') &&
+          el.className.includes('cursor-pointer'),
       );
-    });
-
-    // Global pinned on top, multi-service project Alpha collapsed, single-service Beta shows shared browser-tools
-    expect(container.textContent).toContain('cua-driver');
-    expect(container.textContent).toContain('Alpha');
-    expect(container.textContent).toContain('browser-tools');
-    expect(container.textContent).not.toContain('按需加载');
-    expect(container.textContent).not.toContain('按需发现');
-
-    const sharedCard = container.findFirst(
-      (el) =>
-        el.tagName === 'DIV' &&
-        el.textContent.includes('browser-tools') &&
-        el.className.includes('cursor-pointer'),
-    );
-    act(() => {
-      sharedCard?.click();
-    });
-    expect(opened).toEqual([['global', 'browser-tools']]);
-
-    act(() => {
-      root.unmount();
-    });
+      act(() => {
+        sharedCard?.click();
+      });
+      expect(opened).toEqual([['global', 'browser-tools']]);
+    } finally {
+      act(() => {
+        root.unmount();
+      });
+    }
   });
 });

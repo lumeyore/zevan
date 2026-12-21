@@ -4,9 +4,12 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ApiError,
+  apiRequest,
+  bootstrapTokenFromHash,
   fetchOverview,
   fetchProjectDetail,
   type GatewayEvent,
+  getAdminToken,
   resolveAdminToken,
   subscribeGatewayEvents,
 } from './api';
@@ -202,5 +205,23 @@ describe('T-08 structured errors and SSE resync_required', () => {
       .sort();
     expect(exportedVerbMethods.length).toBeGreaterThanOrEqual(20);
     expect(exportedVerbMethods.filter((name) => !fnDecls.has(name))).toEqual([]);
+  });
+
+  it('rejects unsafe admin API paths before fetch and survives malformed #token hash encoding', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    for (const badPath of ['//evil.example/steal', '/../gateway', 'https://evil.example/api']) {
+      await expect(apiRequest(badPath)).rejects.toThrow('Invalid admin API path');
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const replaceState = vi.fn();
+    vi.stubGlobal('window', {
+      location: { hash: '#token=%E0%A4%A', pathname: '/ui/', search: '' },
+      history: { replaceState },
+    });
+    expect(() => bootstrapTokenFromHash()).not.toThrow();
+    expect(replaceState).toHaveBeenCalledWith(null, '', '/ui/');
+    expect(getAdminToken()).toBe('%E0%A4%A');
   });
 });

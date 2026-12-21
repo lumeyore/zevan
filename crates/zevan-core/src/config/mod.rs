@@ -4,6 +4,7 @@ mod catalog_backfill;
 mod clients;
 mod manifest;
 mod migration;
+mod skills;
 mod snapshot;
 mod upstream;
 
@@ -13,6 +14,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use self::clients::{collapse_client_alias_key, default_agents};
+use self::skills::join_tilde_subpath;
 pub(crate) use self::{
     catalog_backfill::backfill_migrated_catalogs,
     clients::{
@@ -33,8 +35,8 @@ pub(crate) use self::{
         validate_project_manifest, validate_slug, validate_tool_alias_suffix,
     },
     upstream::{
-        ExpandContext, ExpandedUpstream, expand_template, expand_template_for_preview,
-        validate_compose_identifier, validate_compose_path_token,
+        ExpandContext, ExpandedUpstream, MAX_UPSTREAM_NOTE_CHARS, expand_template,
+        expand_template_for_preview, validate_compose_identifier, validate_compose_path_token,
     },
 };
 pub use self::{
@@ -44,6 +46,7 @@ pub use self::{
         ManagedRuntimeKind, ManagedUpstreamConfig, ProjectManifest, ProjectScope, ProjectScopeMode,
         ShareScope, SleepPolicy, ToolFilterRules, TransportKind,
     },
+    skills::{SkillInstallMode, SkillsConfig},
     snapshot::ConfigSnapshot,
     upstream::UpstreamDef,
 };
@@ -60,7 +63,7 @@ use crate::{
     secret::SecretToken,
 };
 
-pub(crate) const CURRENT_CONFIG_SCHEMA_VERSION: u32 = 3;
+pub(crate) const CURRENT_CONFIG_SCHEMA_VERSION: u32 = 5;
 pub(crate) const CURRENT_GLOBAL_SCHEMA_VERSION: u32 = 2;
 pub(crate) const CURRENT_PROJECT_SCHEMA_VERSION: u32 = 2;
 
@@ -68,6 +71,8 @@ pub(crate) type SchemaMigrationFn = fn(&mut serde_json::Value);
 pub(crate) const CONFIG_MIGRATIONS: &[SchemaMigrationFn] = &[
     migration::migrate_config_v1_to_v2,
     migration::migrate_config_v2_to_v3,
+    migration::migrate_config_v3_to_v4,
+    migration::migrate_config_v4_to_v5,
 ];
 pub(crate) const GLOBAL_MIGRATIONS: &[SchemaMigrationFn] = &[migration::migrate_global_v1_to_v2];
 pub(crate) const PROJECT_MIGRATIONS: &[SchemaMigrationFn] = &[migration::migrate_project_v1_to_v2];
@@ -97,6 +102,9 @@ pub struct DataPaths {
     pub logs_dir: PathBuf,
     pub upstream_logs_dir: PathBuf,
     pub services_dir: PathBuf,
+    pub skills_dir: PathBuf,
+    pub remote_backup_secrets_file: PathBuf,
+    pub remote_backup_state_file: PathBuf,
 }
 
 impl DataPaths {
@@ -122,16 +130,20 @@ impl DataPaths {
         let logs_dir = root.join("logs");
         let upstream_logs_dir = logs_dir.join("upstreams");
         let services_dir = root.join("services");
+        let skills_dir = root.join("skills");
         Self {
             config_file: root.join("config.json"),
             global_file: root.join("global.json"),
             db_file: root.join("zevan.db"),
+            remote_backup_secrets_file: root.join("remote-backup.secrets.bin"),
+            remote_backup_state_file: root.join("remote-backup.state.json"),
             root,
             projects_dir,
             backups_dir,
             logs_dir,
             upstream_logs_dir,
             services_dir,
+            skills_dir,
         }
     }
 
@@ -142,6 +154,7 @@ impl DataPaths {
         fs::create_dir_all(&self.logs_dir)?;
         fs::create_dir_all(&self.upstream_logs_dir)?;
         fs::create_dir_all(&self.services_dir)?;
+        fs::create_dir_all(&self.skills_dir)?;
         Ok(())
     }
 
@@ -157,6 +170,24 @@ impl DataPaths {
     /// Returns the isolated persistent data directory for a service.
     pub fn service_data_dir(&self, scope: &str, upstream: &str) -> PathBuf {
         self.services_dir.join(scope).join(upstream)
+    }
+
+    /// Resolves the active central skill library directory from config or default `<data_dir>/skills`.
+    pub fn effective_skills_dir(&self, skills: &SkillsConfig) -> PathBuf {
+        let Some(raw) = skills
+            .store_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return self.skills_dir.clone();
+        };
+        if raw == "~" || raw.starts_with("~/") || raw.starts_with(r"~\") {
+            return dirs::home_dir()
+                .and_then(|home| join_tilde_subpath(&home, raw).ok())
+                .unwrap_or_else(|| self.skills_dir.clone());
+        }
+        PathBuf::from(raw)
     }
 }
 
@@ -216,6 +247,16 @@ pub struct AppConfig {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub pinned_tools: Vec<String>,
+    /// Global preferences for skill library management.
+    #[serde(default)]
+    pub skills: SkillsConfig,
+    /// Non-secret configuration for remote snapshot backups (secrets stored separately).
+    #[serde(default)]
+    pub remote_backup: crate::remote_backup::RemoteBackupConfig,
+    /// Immutable credential generation selected by this configuration revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(skip))]
+    pub(crate) remote_credentials_id: Option<String>,
 }
 
 fn default_config_schema_version() -> u32 {
@@ -307,6 +348,9 @@ impl AppConfig {
             language: UiLanguage::System,
             tool_overrides: Vec::new(),
             pinned_tools: Vec::new(),
+            skills: SkillsConfig::default(),
+            remote_backup: crate::remote_backup::RemoteBackupConfig::default(),
+            remote_credentials_id: None,
         }
     }
 
@@ -452,7 +496,8 @@ impl AppConfig {
                 validate_tool_alias_suffix(alias)?;
             }
         }
-        Ok(())
+
+        self.skills.validate(None)
     }
 
     /// Resolves a client name to its canonical agent identifier.
@@ -941,5 +986,67 @@ mod tests {
             cfg.resolve_session_visibility_id(None, None, "   ", "codex"),
             "codex"
         );
+    }
+
+    #[test]
+    fn skills_config_blocks_tilde_hijacks_and_dangerous_store_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_paths = DataPaths::from_root(dir.path().join("data-root"));
+
+        for bad in [
+            "~",
+            "~/",
+            "~/C:/Windows",
+            r"~/D:\evil",
+            "~//etc",
+            "~/../outside",
+            "/",
+            r"C:\",
+            r"C:\Windows",
+            "/etc",
+            "/var",
+            "/System",
+        ] {
+            let mut cfg = AppConfig::generate_default();
+            cfg.skills.store_dir = Some(bad.into());
+            assert!(
+                cfg.validate().is_err(),
+                "expected store_dir `{bad}` to be rejected"
+            );
+        }
+
+        let hijacked = SkillsConfig {
+            store_dir: Some("~/C:/Windows".into()),
+            ..SkillsConfig::default()
+        };
+        assert_eq!(
+            data_paths.effective_skills_dir(&hijacked),
+            data_paths.skills_dir
+        );
+        let root_tilde = SkillsConfig {
+            store_dir: Some("~".into()),
+            ..SkillsConfig::default()
+        };
+        assert_eq!(
+            data_paths.effective_skills_dir(&root_tilde),
+            data_paths.skills_dir
+        );
+
+        let valid_tilde = SkillsConfig {
+            store_dir: Some("~/my-zevan-skills".into()),
+            ..SkillsConfig::default()
+        };
+        assert!(valid_tilde.validate(Some(&data_paths.root)).is_ok());
+        assert!(
+            data_paths
+                .effective_skills_dir(&valid_tilde)
+                .ends_with("my-zevan-skills")
+        );
+
+        let data_root_cfg = SkillsConfig {
+            store_dir: Some(data_paths.root.to_string_lossy().into_owned()),
+            ..SkillsConfig::default()
+        };
+        assert!(data_root_cfg.validate(Some(&data_paths.root)).is_err());
     }
 }

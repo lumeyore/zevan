@@ -232,28 +232,7 @@ export function LocaleProvider({
       options?: { writeStorage?: boolean },
     ): Promise<AtomicSwitchResult> => {
       const seq = ++reqSeqRef.current;
-      const cached = getCachedLocaleBundle(targetResolved);
-      if (cached) {
-        if (!mountedRef.current || seq !== reqSeqRef.current) {
-          return { status: 'stale', resolved: resolvedRef.current, seq };
-        }
-        preferenceRef.current = nextPreference;
-        resolvedRef.current = targetResolved;
-        setPreference(nextPreference);
-        setResolvedLanguage(targetResolved);
-        setBundle(cached);
-        setLoadingLocale(null);
-        setActiveLocaleState(nextPreference, targetResolved, cached, { hydrated: true });
-        applyLocaleDocumentAttrs(targetResolved, cached);
-        if (options?.writeStorage !== false) {
-          writeStoredLanguage(nextPreference, targetResolved);
-        }
-        return { status: 'committed', resolved: targetResolved, seq };
-      }
-
-      setLoadingLocale(targetResolved);
-      try {
-        const loaded = await loadLocaleBundle(targetResolved);
+      const commit = (loaded: LocaleBundle): AtomicSwitchResult => {
         if (!mountedRef.current || seq !== reqSeqRef.current) {
           return { status: 'stale', resolved: resolvedRef.current, seq };
         }
@@ -269,6 +248,13 @@ export function LocaleProvider({
           writeStoredLanguage(nextPreference, targetResolved);
         }
         return { status: 'committed', resolved: targetResolved, seq };
+      };
+      const cached = getCachedLocaleBundle(targetResolved);
+      if (cached) return commit(cached);
+
+      setLoadingLocale(targetResolved);
+      try {
+        return commit(await loadLocaleBundle(targetResolved));
       } catch (error) {
         if (mountedRef.current && seq === reqSeqRef.current) {
           setLoadingLocale(null);

@@ -6,8 +6,8 @@ use indexmap::IndexMap;
 
 use crate::{
     config::{ConfigSnapshot, ProjectScopeMode, UpstreamDef},
-    state::{AdminStaticAgg, GatewayState},
-    store::CallRecord,
+    state::{AdminStaticAgg, GatewayState, build_client_id},
+    store::{CallRecord, ClientLastSeenRow},
 };
 
 use super::dto::{OverviewServerItem, ProjectOverviewItem};
@@ -153,4 +153,23 @@ pub(super) fn compute_overview_token_summary(servers: &[OverviewServerItem]) -> 
         }
     }
     (global_enabled_tokens, selected_max_tokens.values().sum())
+}
+
+/// Aggregates last-seen timestamps by client identifier.
+pub(super) fn aggregate_client_last_seen(rows: &[ClientLastSeenRow]) -> HashMap<String, i64> {
+    let mut map: HashMap<String, i64> = HashMap::new();
+    for row in rows {
+        let proj_opt = (!row.project.trim().is_empty()).then_some(row.project.as_str());
+        let scoped_cid = build_client_id(&row.agent, proj_opt);
+        map.entry(scoped_cid)
+            .and_modify(|prev| *prev = (*prev).max(row.last_ts))
+            .or_insert(row.last_ts);
+        if proj_opt.is_some() {
+            let global_cid = build_client_id(&row.agent, None);
+            map.entry(global_cid)
+                .and_modify(|prev| *prev = (*prev).max(row.last_ts))
+                .or_insert(row.last_ts);
+        }
+    }
+    map
 }

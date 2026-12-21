@@ -4,6 +4,52 @@ All notable changes to Zevan are documented in this file. The format follows [Ke
 
 本文件记录 Zevan 的所有重要变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.0] - 2026-12-21
+
+### Added
+
+- Added unified Skills management with a central library, local client scanning, duplicate grouping, symlink adoption into the shared directory, batch installation across clients and projects, local notes and tags, and per-skill version history with diffing and rollback.
+- Added MCP and Skill marketplaces with 9 built-in sources, category icon strips for filterable catalogs, popularity counts, read-only skill file previews without writing to disk, and custom catalog source management.
+- Added the Call Statistics tab on Overview with 24h, 7d, and 30d call volume charts, Top 5 rankings across services, tools, and clients, and an MCP context distribution donut chart.
+- Added the bundled `zevan` CLI tool with optional PATH registration from Settings and the Windows installer, plus built-in `zevan-cli` skill installation and syncing.
+- Added encrypted remote snapshot backup for WebDAV, S3-compatible storage, and GitHub private repositories with optional client-side encryption, debounced auto-backup on change, scheduled sync, and configurable upload and per-skill size limits.
+- Added four orthogonal UI color styles—Minimal Mono as the default alongside Teal, Ocean Blue, and Indigo—with independent chart palettes and live memory threshold indicators.
+
+### Improved
+
+- Refreshed the desktop and embedded web console onto a flat opaque shell with borderless surfaces, flat single-layer MCP cards, palette-aware horizontal mist gradients on Skill and Project cards, synchronized single-frame theme switching, and the H1 refracted-lightning icon with adaptive Windows light and dark tray icons.
+- Upgraded skill history storage while keeping existing snapshots readable, noting that older Zevan releases open upgraded data read-only and original bytes already lost from earlier snapshots cannot be reconstructed.
+
+### Fixed
+
+- Preserved the original bytes of large text files in skill history, distinguishing LF and CRLF variants so restoring a snapshot writes back the selected version's exact bytes.
+- Detected concurrent edits and file deletions when saving a skill draft, kept the draft in the editor, and required renewed confirmation if the file changed again while the overwrite dialog was open.
+- Protected Git-tracked skill copies during project installation and removal on Windows, including directory names differing only in letter case.
+- Restored skill files, installation records, and Git exclude entries when installation, uninstallation, project relocation, or project deletion failed so operations can be retried cleanly.
+- Rebuilt managed skill links after backup overwrite renamed a skill directory, rejected duplicate skill IDs differing only in letter case, and preserved recovery files when an import rollback could not finish.
+
+### 新增
+
+- 新增统一技能管理能力，支持中央技能库、本机客户端扫描与同名去重、共享目录软链接纳管、跨客户端与项目批量安装、本地备注与标签，以及带差异对比和回退的版本历史。
+- 新增 MCP 与技能市场，内置 9 个数据源，支持分类图标筛选、热度统计、免落盘技能文件预览以及自定义数据源管理。
+- 总览页新增调用统计视图，提供 24 小时、7 天与 30 天调用趋势图、按服务/工具/客户端维度的 Top 5 排行，以及 MCP 上下文分布环形图。
+- 新增随安装包分发的 `zevan` 命令行工具，支持在设置页或 Windows 安装过程中加入 PATH，并提供内置 `zevan-cli` 技能的多目标安装与同步。
+- 新增支持可选端到端加密的远程快照备份，覆盖 WebDAV、S3 兼容存储与 GitHub 私有仓库，提供变更后自动备份、定时备份以及上传体积上限和超大技能跳过控制。
+- 新增四套独立于亮暗模式的配色风格（默认极简黑白，可选青绿、海蓝与靛紫），图表配色与侧栏内存阈值颜色保持独立解耦。
+
+### 改进
+
+- 界面更新为纯平不透明外框与无阴影卡片层级，MCP 卡片收拢为单层平铺样式，技能与项目卡片支持柔和横向渐变，主题切换改为同帧同步，并更新 H1 折光闪电品牌图标及适配深浅任务栏的 Windows 托盘图标。
+- 升级技能历史存储并兼容读取已有记录；旧版本 Zevan 访问升级后的数据时采用只读模式，旧快照中已经丢失的原始字节无法重建。
+
+### 错误修复
+
+- 修复技能历史中大文本文件的原始字节保存问题，区分归一化内容相同的 LF 与 CRLF 文件，恢复版本时写回所选快照的字节。
+- 修复保存技能草稿时的跨窗口覆盖问题，检测其他窗口的修改和文件删除并保留草稿，覆盖确认框打开后文件再次变化时要求重新确认。
+- 修复 Windows 项目技能安装与移除对 Git 已跟踪副本的保护，覆盖目录名仅字母大小写不同的情况。
+- 修复技能安装、卸载、项目目录迁移或项目删除失败后的状态恢复，还原技能文件、安装记录和 Git 忽略条目，使操作可以一致地重试。
+- 修复备份覆盖改变技能目录名后受管理链接失效的问题，拒绝仅字母大小写不同的重复技能 ID，并在导入回滚未能完成时保留恢复文件。
+
 ## [0.2.4] - 2026-12-11
 
 ### Changed

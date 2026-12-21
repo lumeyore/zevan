@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ClientSetupStatus, PreviewClientResult, previewClientSetup } from '@/lib/api';
 import {
   CLIENT_APPLY_SUCCESS_BUTTON_CLASS,
   CLIENT_APPLY_SUCCESS_CLOSE_DELAY_MS,
@@ -10,10 +9,11 @@ import {
   INITIAL_CLIENT_APPLY_FLOW_STATE,
   isClientApplyResultUnchanged,
   isClientApplySubmitDisabled,
-  OVERFLOW_CLIENT_PANEL_CLASS,
   prepareClientApplyDialogState,
   UNCHANGED_CLIENT_APPLY_FLOW_STATE,
-} from '@/pages/tokens-page';
+} from '@/components/client-apply-dialog';
+import type { ClientSetupStatus, PreviewClientResult, previewClientSetup } from '@/lib/api';
+import { OVERFLOW_CLIENT_PANEL_CLASS } from '@/pages/tokens-page';
 
 function createMockClientStatus(overrides: Partial<ClientSetupStatus> = {}): ClientSetupStatus {
   const defaultPath = overrides.defaultPath ?? '/mock/.claude.json';

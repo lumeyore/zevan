@@ -1,5 +1,5 @@
 import { CheckCircle, WarningCircle } from '@phosphor-icons/react';
-import { useEffect, useRef, useState } from 'react';
+import { type RefObject, useEffect, useRef, useState } from 'react';
 import { InfoTooltip } from '@/components/info-tooltip';
 import {
   Select,
@@ -216,7 +216,7 @@ export function TransportSegmented({
                 'flex h-7 min-w-0 items-center justify-center rounded-[6px] px-2 text-center whitespace-nowrap text-[0.75rem] leading-normal transition-colors cursor-pointer select-none',
                 SHEET_FOCUS_RING,
                 active
-                  ? 'bg-card font-semibold text-foreground shadow-[var(--nav-shadow)]'
+                  ? 'bg-card font-semibold text-foreground'
                   : 'font-medium text-ink-2 hover:text-foreground',
               )}
             >
@@ -349,31 +349,69 @@ export function RadioDotGroup<T extends string>({
   value,
   options,
   compact = false,
+  disabled = false,
+  popup,
   onChange,
 }: {
   ariaLabel: string;
   value: T;
   options: ReadonlyArray<{ value: T; label: string }>;
   compact?: boolean;
+  disabled?: boolean;
+  popup?: {
+    value: T;
+    triggerRef: RefObject<HTMLButtonElement | null>;
+    expanded: boolean;
+    savedTitle: string;
+  };
   onChange: (next: T) => void;
 }) {
+  const refs = useRef<Array<HTMLButtonElement | null>>([]);
   return (
     <div
       role="radiogroup"
       aria-label={ariaLabel}
-      className={cn('flex flex-wrap items-center', compact ? 'gap-3.5' : 'gap-5')}
+      className={cn(
+        'flex min-w-0 flex-wrap items-center gap-y-1',
+        compact ? 'gap-x-3.5' : 'gap-x-5',
+      )}
     >
-      {options.map((opt) => {
+      {options.map((opt, index) => {
         const active = value === opt.value;
+        const picker = popup?.value === opt.value ? popup : undefined;
         return (
           <button
             key={opt.value}
             type="button"
             role="radio"
             aria-checked={active}
+            data-radio-value={opt.value}
+            title={active && popup && !popup.expanded ? popup.savedTitle : opt.label}
+            aria-haspopup={picker ? 'dialog' : undefined}
+            data-expanded={picker?.expanded}
+            disabled={disabled}
+            tabIndex={active ? 0 : -1}
+            ref={(el) => {
+              refs.current[index] = el;
+              if (picker) picker.triggerRef.current = el;
+            }}
+            onKeyDown={(event) => {
+              let next = -1;
+              const count = options.length;
+              if (event.key === 'ArrowRight' || event.key === 'ArrowDown')
+                next = (index + 1) % count;
+              if (event.key === 'ArrowLeft' || event.key === 'ArrowUp')
+                next = (index + count - 1) % count;
+              if (event.key === 'Home') next = 0;
+              if (event.key === 'End') next = count - 1;
+              if (next < 0 || disabled) return;
+              event.preventDefault();
+              refs.current[next]?.focus();
+              if (next !== index) onChange(options[next].value);
+            }}
             onClick={() => onChange(opt.value)}
             className={cn(
-              'inline-flex items-center rounded-[6px] py-0.5 transition-colors cursor-pointer select-none',
+              'inline-flex min-w-0 items-center rounded-[6px] py-0.5 leading-normal transition-colors cursor-pointer select-none disabled:cursor-wait',
               SHEET_FOCUS_RING,
               compact ? 'gap-1.5 text-[0.71875rem]' : 'gap-2 text-[0.78125rem]',
               active ? 'font-medium text-foreground' : 'text-ink-2 hover:text-foreground',

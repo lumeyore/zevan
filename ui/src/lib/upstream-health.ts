@@ -49,13 +49,13 @@ export const UPSTREAM_HEALTH_META: Record<UpstreamHealth, UpstreamHealthMeta> = 
     get label() {
       return translate('status.running');
     },
-    dotClass: 'bg-emerald-500',
+    dotClass: 'bg-[#19c5b1] shadow-[0_0_0_2.5px_rgba(25,197,177,0.16)]',
   },
   ready: {
     get label() {
       return translate('status.ready');
     },
-    dotClass: 'border-[1.8px] border-emerald-500 bg-card dark:border-emerald-400',
+    dotClass: 'border-[1.8px] border-[#19c5b1] bg-card dark:border-[#2de0ca]',
   },
   unprobed: {
     get label() {

@@ -112,7 +112,7 @@ export function UpstreamIconPickerPanel({
             className={cn(
               'rounded-[6px] px-2.5 py-1 text-[0.71875rem] transition-colors cursor-pointer select-none',
               category === 'all'
-                ? 'bg-card font-semibold text-foreground shadow-[var(--nav-shadow)]'
+                ? 'bg-card font-semibold text-foreground'
                 : 'font-medium text-ink-2 hover:text-foreground',
             )}
           >
@@ -128,7 +128,7 @@ export function UpstreamIconPickerPanel({
               className={cn(
                 'rounded-[6px] px-2.5 py-1 text-[0.71875rem] transition-colors cursor-pointer select-none',
                 category === cat.id
-                  ? 'bg-card font-semibold text-foreground shadow-[var(--nav-shadow)]'
+                  ? 'bg-card font-semibold text-foreground'
                   : 'font-medium text-ink-2 hover:text-foreground',
               )}
             >
@@ -157,7 +157,7 @@ export function UpstreamIconPickerPanel({
                 className={cn(
                   'flex h-[54px] flex-col items-center justify-center gap-1 rounded-[8px] border px-0.5 py-1.5 transition-colors cursor-pointer select-none',
                   picked
-                    ? 'border-primary bg-card text-foreground shadow-[inset_0_0_0_1px_var(--primary)]'
+                    ? 'border-primary bg-card text-foreground'
                     : 'border-border bg-card-subtle text-ink-2 hover:border-border-strong hover:bg-surface-hover hover:text-foreground',
                 )}
               >

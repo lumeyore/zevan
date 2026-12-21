@@ -47,41 +47,45 @@ pub(super) async fn list_projects(
     let base_url = state.effective_mcp_base_url(&snap);
     // Online connection counts per project
     let online_by_project = state.count_online_connections_by_project();
-    // Collected project list items
-    let mut items = Vec::new();
+    tokio::task::spawn_blocking(move || {
+        // Collected project list items
+        let mut items = Vec::new();
 
-    // Assemble project summaries and online connection counts
-    for (pid, pdoc) in &snap.projects {
-        let service_names: Vec<String> = snap
-            .global
-            .data
-            .upstreams
-            .iter()
-            .filter(|(_, def)| def.project_scope.contains_project(pid))
-            .map(|(name, _)| name.clone())
-            .collect();
-        let upstream_count = service_names.len();
-        let online = online_by_project.get(pid).copied().unwrap_or(0);
+        // Assemble project summaries and online connection counts
+        for (pid, pdoc) in &snap.projects {
+            let service_names: Vec<String> = snap
+                .global
+                .data
+                .upstreams
+                .iter()
+                .filter(|(_, def)| def.project_scope.contains_project(pid))
+                .map(|(name, _)| name.clone())
+                .collect();
+            let upstream_count = service_names.len();
+            let online = online_by_project.get(pid).copied().unwrap_or(0);
 
-        items.push(dto::ProjectSummary {
-            id: pid.clone(),
-            name: pdoc.data.display_name(pid).to_string(),
-            raw_name: pdoc.data.name.clone(),
-            root: pdoc.data.root.clone(),
-            root_exists: std::path::Path::new(&pdoc.data.root).is_dir(),
-            description: pdoc.data.description.clone(),
-            note: pdoc.data.note.clone(),
-            color: pdoc.data.color.clone(),
-            revision: pdoc.revision.clone(),
-            upstream_count,
-            project_upstream_count: upstream_count,
-            service_names,
-            online_sessions: online,
-            entry_url: format!("{base_url}?project={pid}"),
-        });
-    }
+            items.push(dto::ProjectSummary {
+                id: pid.clone(),
+                name: pdoc.data.display_name(pid).to_string(),
+                raw_name: pdoc.data.name.clone(),
+                root: pdoc.data.root.clone(),
+                root_exists: std::path::Path::new(&pdoc.data.root).is_dir(),
+                description: pdoc.data.description.clone(),
+                note: pdoc.data.note.clone(),
+                color: pdoc.data.color.clone(),
+                revision: pdoc.revision.clone(),
+                upstream_count,
+                project_upstream_count: upstream_count,
+                service_names,
+                online_sessions: online,
+                entry_url: format!("{base_url}?project={pid}"),
+            });
+        }
 
-    Ok(Json(dto::ProjectsListResponse { items }))
+        Json(dto::ProjectsListResponse { items })
+    })
+    .await
+    .map_err(|e| ZevanError::Internal(e.to_string()))
 }
 
 #[derive(Deserialize)]
@@ -118,35 +122,39 @@ pub(super) async fn create_project(
         )));
     }
     let target = state.paths.project_file(&pid);
-    if target.exists() {
-        return Err(ZevanError::Conflict(format!(
-            "project `{pid}` already exists"
-        )));
-    }
+    let paths = state.paths.clone();
+    let (pid, rev) = super::run_store_read(&state.store, move |store| {
+        if target.try_exists()? {
+            return Err(ZevanError::Conflict(format!(
+                "project `{pid}` already exists"
+            )));
+        }
 
-    let color = parse_optional_project_color(payload.color.as_deref())?;
-    let manifest = ProjectManifest {
-        name: payload.name.trim().to_string(),
-        root: payload.root.trim().replace('\\', "/"),
-        description: normalize_optional_text(payload.description.as_deref()),
-        note: normalize_optional_text(payload.note.as_deref()),
-        color,
-        ..ProjectManifest::default()
-    };
-    validate_project_manifest(&pid, &manifest)?;
+        let color = parse_optional_project_color(payload.color.as_deref())?;
+        let manifest = ProjectManifest {
+            name: payload.name.trim().to_string(),
+            root: payload.root.trim().replace('\\', "/"),
+            description: normalize_optional_text(payload.description.as_deref()),
+            note: normalize_optional_text(payload.note.as_deref()),
+            color,
+            ..ProjectManifest::default()
+        };
+        validate_project_manifest(&pid, &manifest)?;
 
-    let rev = save_versioned_json(
-        &target,
-        &state.paths.backups_dir,
-        &format!("projects_{pid}"),
-        None,
-        &manifest,
-    )?;
+        let rev = save_versioned_json(
+            &target,
+            &paths.backups_dir,
+            &format!("projects_{pid}"),
+            None,
+            &manifest,
+        )?;
 
-    let _ = state
-        .store
-        .clear_rejected("unregistered_project", Some(&pid));
+        store.clear_rejected("unregistered_project", Some(&pid))?;
+        Ok((pid, rev))
+    })
+    .await?;
     state.reload_from_disk().await?;
+    state.notify_remote_backup_change();
     Ok(Json(dto::ProjectMutationResponse {
         ok: true,
         id: pid,
@@ -169,16 +177,18 @@ pub(super) async fn get_project_detail(
 
     let project_id = id.clone();
     let seven_days_ago = Utc::now().timestamp() - 7 * 86_400;
-    let (recent_project_calls, usage_rows) = super::run_store_read(&state.store, move |store| {
-        let calls = store.query_calls(&CallFilter {
-            projects: vec![project_id],
-            limit: Some(50),
-            ..Default::default()
-        })?;
-        let usage = store.usage_breakdown_since(seven_days_ago)?;
-        Ok((calls, usage))
-    })
-    .await?;
+    let root = pdoc.data.root.clone();
+    let (recent_project_calls, usage_rows, root_exists) =
+        super::run_store_read(&state.store, move |store| {
+            let calls = store.query_calls(&CallFilter {
+                projects: vec![project_id],
+                limit: Some(50),
+                ..Default::default()
+            })?;
+            let usage = store.usage_breakdown_since(seven_days_ago)?;
+            Ok((calls, usage, std::path::Path::new(&root).is_dir()))
+        })
+        .await?;
     let recent_call = find_latest_business_call(&recent_project_calls)
         .map(|rec| build_recent_call_summary(&snap.config.data, rec, Some(id.as_str())));
 
@@ -216,6 +226,7 @@ pub(super) async fn get_project_detail(
             title: def.title.clone(),
             description: def.description.clone(),
             icon: def.icon.clone(),
+            note: def.note.clone(),
             transport: def.transport,
             enabled: def.enabled,
             project_scope: def.project_scope.clone(),
@@ -231,7 +242,7 @@ pub(super) async fn get_project_detail(
         entry_url: format!("{base_url}?project={id}"),
         id,
         revision: pdoc.revision.clone(),
-        root_exists: std::path::Path::new(&pdoc.data.root).is_dir(),
+        root_exists,
         manifest: dto::ProjectManifestView {
             name: pdoc.data.name.clone(),
             root: pdoc.data.root.clone(),
@@ -283,6 +294,18 @@ pub(super) async fn update_project(
     Path(id): Path<String>,
     Json(payload): Json<UpdateProjectPayload>,
 ) -> ZevanResult<impl IntoResponse> {
+    tokio::spawn(apply_project_update(state, id, payload))
+        .await
+        .map_err(|err| ZevanError::Internal(format!("project update task failed: {err}")))?
+}
+
+/// Updates the project while the task owns the installation lock independently of the request.
+async fn apply_project_update(
+    state: Arc<GatewayState>,
+    id: String,
+    payload: UpdateProjectPayload,
+) -> ZevanResult<Json<dto::ProjectMutationResponse>> {
+    let skill_storage_guard = state.write_skill_storage().await;
     let snap = state.current_snapshot();
     let existing = snap
         .projects
@@ -356,45 +379,98 @@ pub(super) async fn update_project(
     validate_project_manifest(&target_id, &manifest)?;
     snap.ensure_writable()?;
 
-    let mut global_update_res: ZevanResult<bool> = Ok(false);
-    let rev = if is_renamed {
-        let rev = rename_and_save_project_json(
-            &state.paths.project_file(&id),
-            &state.paths.project_file(&target_id),
-            &state.paths.backups_dir,
-            &id,
-            &target_id,
-            payload.revision.as_deref(),
-            &manifest,
-        )?;
-        global_update_res = super::update_global_with_retry(&state.paths, |global| {
-            let mut changed = false;
-            for def in global.upstreams.values_mut() {
-                if def.project_scope.rename_project(&id, &target_id) {
-                    changed = true;
-                }
-            }
-            changed
-        });
-        state.store.rename_project(&id, &target_id)?;
-        state.on_project_renamed(&id, &target_id);
-        rev
-    } else {
-        save_versioned_json(
-            &state.paths.project_file(&id),
-            &state.paths.backups_dir,
-            &format!("projects_{id}"),
-            payload.revision.as_deref(),
-            &manifest,
-        )?
-    };
-
-    state.reload_from_disk().await?;
-    global_update_res?;
-
-    // Re-probe project-expanded remote services when the project root or ID changed.
     let new_root = manifest.root.as_str();
-    if is_renamed || new_root != old_root {
+    let root_changed =
+        crate::skills::fs_links::resolve_parent_symlinks(std::path::Path::new(&old_root))
+            != crate::skills::fs_links::resolve_parent_symlinks(std::path::Path::new(new_root));
+    let cleanup = if root_changed {
+        let store = Arc::clone(&state.store);
+        let snap = Arc::clone(&snap);
+        let id = id.clone();
+        let old_path = std::path::PathBuf::from(&old_root);
+        Some(
+            tokio::task::spawn_blocking(move || {
+                crate::skills::installer::prepare_project_skill_cleanup(
+                    &store,
+                    &snap,
+                    &id,
+                    Some(&old_path),
+                )
+            })
+            .await
+            .map_err(|err| {
+                ZevanError::Internal(format!("project cleanup worker failed: {err}"))
+            })??,
+        )
+    } else {
+        None
+    };
+    let write_state = Arc::clone(&state);
+    let write_id = id.clone();
+    let write_target = target_id.clone();
+    let write_manifest = manifest.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let persist = || -> ZevanResult<_> {
+            if !is_renamed {
+                return save_versioned_json(
+                    &write_state.paths.project_file(&write_id),
+                    &write_state.paths.backups_dir,
+                    &format!("projects_{write_id}"),
+                    payload.revision.as_deref(),
+                    &write_manifest,
+                );
+            }
+            rename_and_save_project_json(
+                &write_state.paths.project_file(&write_id),
+                &write_state.paths.project_file(&write_target),
+                &write_state.paths.backups_dir,
+                &write_id,
+                &write_target,
+                payload.revision.as_deref(),
+                &write_manifest,
+            )
+        };
+        match cleanup {
+            Some(cleanup) => cleanup.finish(&write_state.store, &write_id, persist),
+            None => persist(),
+        }
+    })
+    .await
+    .map_err(|err| ZevanError::Internal(format!("project update worker failed: {err}")))?;
+    let (global_update_res, store_rename_res) = if is_renamed && result.is_ok() {
+        let paths = state.paths.clone();
+        let store = Arc::clone(&state.store);
+        let old_id = id.clone();
+        let new_id = target_id.clone();
+        let (global_res, store_res) = tokio::task::spawn_blocking(move || {
+            let global_result = super::update_global_with_retry(&paths, |global| {
+                let mut changed = false;
+                for def in global.upstreams.values_mut() {
+                    if def.project_scope.rename_project(&old_id, &new_id) {
+                        changed = true;
+                    }
+                }
+                changed
+            });
+            let store_result = store.rename_project(&old_id, &new_id);
+            (global_result, store_result)
+        })
+        .await
+        .map_err(|err| ZevanError::Internal(format!("project rename worker failed: {err}")))?;
+        state.on_project_renamed(&id, &target_id);
+        (global_res, store_res)
+    } else {
+        (Ok(false), Ok(()))
+    };
+    state.reload_from_disk().await?;
+    state.notify_remote_backup_change();
+    let rev = result?;
+    global_update_res?;
+    store_rename_res?;
+    if is_renamed || root_changed {
+        state.emit_event(crate::state::GatewayEvent::SkillsChanged {
+            ts: crate::store::now_unix_secs(),
+        });
         let fresh_snap = state.current_snapshot();
         for (uname, def) in &fresh_snap.global.data.upstreams {
             if !def.enabled
@@ -415,6 +491,7 @@ pub(super) async fn update_project(
         }
     }
 
+    drop(skill_storage_guard);
     Ok(Json(dto::ProjectMutationResponse {
         ok: true,
         id: target_id,
@@ -494,14 +571,21 @@ pub(super) async fn update_project_services(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .or(Some(snap.global.revision.as_str()));
-    let new_global_rev = save_versioned_json(
-        &state.paths.global_file,
-        &state.paths.backups_dir,
-        "global",
-        expected_rev,
-        &next_global,
-    )?;
+        .unwrap_or(snap.global.revision.as_str())
+        .to_string();
+    let paths = state.paths.clone();
+    let manifest_to_save = next_global.clone();
+    let new_global_rev = tokio::task::spawn_blocking(move || {
+        save_versioned_json(
+            &paths.global_file,
+            &paths.backups_dir,
+            "global",
+            Some(expected_rev.as_str()),
+            &manifest_to_save,
+        )
+    })
+    .await
+    .map_err(|err| ZevanError::Internal(format!("project services save worker failed: {err}")))??;
 
     for uname in &removed {
         state.cancel_upstream_probes(&id, uname);
@@ -516,6 +600,7 @@ pub(super) async fn update_project_services(
         }
     }
     state.reload_from_disk().await?;
+    state.notify_remote_backup_change();
     if !added.is_empty() {
         state.spawn_always_on_managed_services();
         let fresh_snap = state.current_snapshot();
@@ -561,29 +646,66 @@ pub(super) async fn delete_project(
     Path(id): Path<String>,
     Query(q): Query<RevisionQuery>,
 ) -> ZevanResult<impl IntoResponse> {
+    tokio::spawn(apply_project_deletion(state, id, q.revision))
+        .await
+        .map_err(|err| ZevanError::Internal(format!("project deletion task failed: {err}")))?
+}
+
+/// Removes the installations and manifest while the task owns the installation lock.
+async fn apply_project_deletion(
+    state: Arc<GatewayState>,
+    id: String,
+    revision: Option<String>,
+) -> ZevanResult<Json<dto::OkResponse>> {
     validate_project_id(&id)?;
+    let skill_storage_guard = state.write_skill_storage().await;
     let snap = state.current_snapshot();
     snap.ensure_writable()?;
-    delete_project_file(
-        &state.paths.project_file(&id),
-        &state.paths.backups_dir,
-        &id,
-        q.revision.as_deref(),
-    )?;
-    let mut transitioned_unassigned: Vec<(String, UpstreamDef)> = Vec::new();
-    let global_update_res = super::update_global_with_retry(&state.paths, |global| {
-        let mut changed = false;
-        transitioned_unassigned.clear();
-        for (uname, def) in &mut global.upstreams {
-            if def.project_scope.remove_project(&id) {
-                changed = true;
-                if def.project_scope.is_unassigned() {
-                    transitioned_unassigned.push((uname.clone(), def.clone()));
+    let cleanup_state = Arc::clone(&state);
+    let cleanup_id = id.clone();
+    tokio::task::spawn_blocking(move || {
+        let root = snap
+            .projects
+            .get(&cleanup_id)
+            .map(|p| std::path::Path::new(&p.data.root));
+        let cleanup = crate::skills::installer::prepare_project_skill_cleanup(
+            &cleanup_state.store,
+            &snap,
+            &cleanup_id,
+            root,
+        )?;
+        cleanup.finish(&cleanup_state.store, &cleanup_id, || {
+            delete_project_file(
+                &cleanup_state.paths.project_file(&cleanup_id),
+                &cleanup_state.paths.backups_dir,
+                &cleanup_id,
+                revision.as_deref(),
+            )
+        })
+    })
+    .await
+    .map_err(|err| ZevanError::Internal(format!("project cleanup worker failed: {err}")))??;
+    let paths = state.paths.clone();
+    let deleted_id = id.clone();
+    let (global_update_res, transitioned_unassigned) = tokio::task::spawn_blocking(move || {
+        let mut transitioned: Vec<(String, UpstreamDef)> = Vec::new();
+        let res = super::update_global_with_retry(&paths, |global| {
+            let mut changed = false;
+            transitioned.clear();
+            for (uname, def) in &mut global.upstreams {
+                if def.project_scope.remove_project(&deleted_id) {
+                    changed = true;
+                    if def.project_scope.is_unassigned() {
+                        transitioned.push((uname.clone(), def.clone()));
+                    }
                 }
             }
-        }
-        changed
-    });
+            changed
+        });
+        (res, transitioned)
+    })
+    .await
+    .map_err(|err| ZevanError::Internal(format!("project delete global worker failed: {err}")))?;
     for (uname, def) in &transitioned_unassigned {
         state.cancel_upstream_probes("global", uname);
         state
@@ -593,7 +715,12 @@ pub(super) async fn delete_project(
     }
     state.on_project_deleted(&id);
     state.reload_from_disk().await?;
+    state.notify_remote_backup_change();
     global_update_res?;
+    state.emit_event(crate::state::GatewayEvent::SkillsChanged {
+        ts: crate::store::now_unix_secs(),
+    });
+    drop(skill_storage_guard);
     Ok(Json(dto::OkResponse { ok: true }))
 }
 
@@ -612,8 +739,11 @@ pub(super) async fn preview_project_tools(
     if !snap.projects.contains_key(&id) {
         return Err(ZevanError::NotFound(format!("project `{id}` not found")));
     }
-    let agent = q.agent.as_deref().unwrap_or("all");
-    let preview = build_view_preview(&snap, &state.store, Some(&id), agent);
+    let agent = q.agent.unwrap_or_else(|| "all".to_string());
+    let preview = super::run_store_read(&state.store, move |store| {
+        Ok(build_view_preview(&snap, store, Some(&id), &agent))
+    })
+    .await?;
     Ok(Json(preview))
 }
 
@@ -623,10 +753,17 @@ pub(super) async fn preview_global_tools(
     Query(q): Query<PreviewQuery>,
 ) -> ZevanResult<impl IntoResponse> {
     let snap = state.current_snapshot();
-    let agent = q.agent.as_deref().unwrap_or("all");
-    let preview = build_view_preview(&snap, &state.store, None, agent);
+    let agent = q.agent.unwrap_or_else(|| "all".to_string());
+    let preview = super::run_store_read(&state.store, move |store| {
+        Ok(build_view_preview(&snap, store, None, &agent))
+    })
+    .await?;
     Ok(Json(preview))
 }
+
+#[cfg(test)]
+#[path = "projects/skill_cleanup_tests.rs"]
+mod skill_cleanup_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1580,6 +1717,264 @@ mod tests {
             "renamed project remote upstream must be re-probed"
         );
 
+        state.shutdown_ct.cancel();
+    }
+
+    #[tokio::test]
+    async fn update_project_trailing_slash_and_case_preserves_skill_installs() {
+        use axum::{
+            body::Body,
+            http::{Method, Request, StatusCode},
+        };
+        use serde_json::json;
+        use tower::ServiceExt;
+
+        use crate::{
+            api::admin_api_routes,
+            config::{DataPaths, ProjectManifest, save_versioned_json},
+            skills::fs_util::format_posix_path,
+            state::GatewayState,
+            store::{SkillInstallRecord, SkillRecord, SkillVersionRecord},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let proj_dir = dir.path().join("MyProj");
+        let other_dir = dir.path().join("OtherProj");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        std::fs::create_dir_all(&other_dir).unwrap();
+
+        let paths = DataPaths::from_root(dir.path().join("data"));
+        let state = GatewayState::initialize_with_executable(paths.clone(), None).unwrap();
+        let norm_proj = format_posix_path(&proj_dir);
+        let rev = save_versioned_json(
+            &paths.project_file("p1"),
+            &paths.backups_dir,
+            "projects_p1",
+            None,
+            &ProjectManifest {
+                name: "P1".into(),
+                root: norm_proj.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        state.reload_from_disk().await.unwrap();
+
+        let sk = SkillRecord {
+            id: "sk_proj".into(),
+            dir_name: "demo".into(),
+            display_name: "Demo".into(),
+            variant_note: None,
+            description: String::new(),
+            source_type: "blank".into(),
+            source_ref: None,
+            source_subpath: None,
+            source_commit: None,
+            has_upstream_update: false,
+            content_hash: "h1".into(),
+            created_at: 1,
+            updated_at: 1,
+        };
+        let ver = SkillVersionRecord {
+            id: "v_proj".into(),
+            skill_id: "sk_proj".into(),
+            version_num: 1,
+            trigger: "import".into(),
+            note: None,
+            content_hash: "h1".into(),
+            file_count: 0,
+            total_bytes: 0,
+            created_at: 1,
+        };
+        state
+            .store
+            .insert_skill_with_tags_and_version(&sk, &[], &ver, &[])
+            .unwrap();
+        let inst_path = proj_dir.join(".agents/skills/demo");
+        std::fs::create_dir_all(&inst_path).unwrap();
+        std::fs::write(inst_path.join("SKILL.md"), b"---\nname: demo\n---\n").unwrap();
+        state
+            .store
+            .upsert_skill_install(&SkillInstallRecord {
+                id: "inst_p1".into(),
+                skill_id: "sk_proj".into(),
+                target_kind: "project".into(),
+                target_id: "p1".into(),
+                target_client_id: "claude-code".into(),
+                target_path: format_posix_path(&inst_path),
+                mode: "copy".into(),
+                fallback_reason: None,
+                content_hash: "h1".into(),
+                installed_at: 1,
+            })
+            .unwrap();
+
+        let equiv_root = if cfg!(windows) {
+            format!("{}/", norm_proj.to_ascii_lowercase())
+        } else {
+            format!("{norm_proj}/")
+        };
+        let app = admin_api_routes().with_state(state.clone());
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/projects/p1")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({
+                            "name": "P1",
+                            "root": equiv_root,
+                            "revision": rev
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            state
+                .store
+                .list_skill_installs_for_skill("sk_proj")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(inst_path.exists());
+
+        let rev2 = state
+            .current_snapshot()
+            .projects
+            .get("p1")
+            .unwrap()
+            .revision
+            .clone();
+        let manifest_before = std::fs::read(paths.project_file("p1")).unwrap();
+        let skill_reader = state.read_skill_storage().await;
+        let mut change_root = std::pin::pin!(
+            app.oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/projects/p1")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({
+                            "name": "P1",
+                            "root": format_posix_path(&other_dir),
+                            "revision": rev2
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+        );
+        assert!(futures::poll!(change_root.as_mut()).is_pending());
+        assert_eq!(
+            std::fs::read(paths.project_file("p1")).unwrap(),
+            manifest_before
+        );
+        drop(skill_reader);
+        let resp2 = change_root.await.unwrap();
+        assert_eq!(resp2.status(), StatusCode::OK);
+        assert!(
+            state
+                .store
+                .list_skill_installs_for_skill("sk_proj")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!inst_path.exists());
+        state.shutdown_ct.cancel();
+    }
+
+    #[tokio::test]
+    async fn rename_project_reloads_disk_state_even_when_store_rename_fails() {
+        use axum::{
+            body::Body,
+            http::{Method, Request},
+        };
+        use serde_json::json;
+        use tower::ServiceExt;
+
+        use crate::{
+            api::admin_api_routes,
+            config::{DataPaths, ProjectManifest, ProjectScope, UpstreamDef, save_versioned_json},
+            state::GatewayState,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let proj_dir = dir.path().join("alpha-dir");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let paths = DataPaths::from_root(dir.path().to_path_buf());
+        let state = GatewayState::initialize_with_executable(paths.clone(), None).unwrap();
+
+        let mut global = state.current_snapshot().global.data.clone();
+        let mut def = UpstreamDef::test_http("http://127.0.0.1:19876/mcp");
+        def.project_scope = ProjectScope::selected(["alpha"]);
+        global.upstreams.insert("svc".into(), def);
+        save_versioned_json(
+            &paths.global_file,
+            &paths.backups_dir,
+            "global",
+            None,
+            &global,
+        )
+        .unwrap();
+        save_versioned_json(
+            &paths.project_file("alpha"),
+            &paths.backups_dir,
+            "projects_alpha",
+            None,
+            &ProjectManifest {
+                name: "Alpha".into(),
+                root: proj_dir.to_string_lossy().replace('\\', "/"),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        state.reload_from_disk().await.unwrap();
+
+        // Break SQLite rename_project so it fails after the manifest rename succeeds on disk
+        rusqlite::Connection::open(&paths.db_file)
+            .unwrap()
+            .execute_batch("DROP TABLE tool_usage_daily;")
+            .unwrap();
+
+        let rev = state.current_snapshot().projects["alpha"].revision.clone();
+        let app = admin_api_routes().with_state(state.clone());
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/projects/alpha")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({
+                            "newId": "beta",
+                            "name": "Beta",
+                            "root": proj_dir.to_string_lossy().replace('\\', "/"),
+                            "revision": rev
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(!resp.status().is_success());
+
+        // In-memory snapshot must still reflect the renamed manifest and updated global projectScope
+        let fresh = state.current_snapshot();
+        assert!(!fresh.projects.contains_key("alpha"));
+        assert!(fresh.projects.contains_key("beta"));
+        assert!(
+            fresh.global.data.upstreams["svc"]
+                .project_scope
+                .contains_project("beta")
+        );
         state.shutdown_ct.cancel();
     }
 }

@@ -2,8 +2,10 @@
 
 use std::{
     sync::{Arc, atomic::Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+use parking_lot::Mutex;
 
 use tauri::{
     AppHandle, Manager,
@@ -25,6 +27,20 @@ use crate::{
 
 pub(crate) const TRAY_ID: &str = "zevan-tray";
 const TRAY_SYNC_INTERVAL: Duration = Duration::from_secs(20);
+const TRAY_ENTER_COOLDOWN: Duration = Duration::from_millis(300);
+
+/// Returns whether a tray hover-enter event is outside the cooldown window and updates `last_enter`.
+fn should_trigger_enter_sync(
+    last_enter: &mut Option<Instant>,
+    now: Instant,
+    cooldown: Duration,
+) -> bool {
+    if last_enter.is_some_and(|prev| now.saturating_duration_since(prev) < cooldown) {
+        return false;
+    }
+    *last_enter = Some(now);
+    true
+}
 
 /// Holds all 4 system tray menu item handles so language switches refresh in place.
 #[derive(Clone)]
@@ -223,7 +239,9 @@ fn resolve_tray_event_sync_action(ev: &GatewayEvent) -> TrayEventSyncAction {
         | GatewayEvent::SessionConnected { .. }
         | GatewayEvent::SessionDisconnected { .. }
         | GatewayEvent::ToolOverridesChanged { .. }
-        | GatewayEvent::SessionsSyncChanged { .. } => TrayEventSyncAction::Ignore,
+        | GatewayEvent::SessionsSyncChanged { .. }
+        | GatewayEvent::ClientActivityChanged
+        | GatewayEvent::SkillsChanged { .. } => TrayEventSyncAction::Ignore,
     }
 }
 
@@ -291,6 +309,8 @@ pub(crate) fn spawn_sync_desktop_shell(
         if state.is_quitting() {
             return None;
         }
+        #[cfg(windows)]
+        crate::icons::refresh_windows_tray_icon_if_theme_changed(&app);
         let (next_lang, next_status) = sample_tray_snapshot(&state);
         if state.is_quitting() {
             return None;
@@ -315,11 +335,15 @@ pub(crate) fn setup_tray(app: &AppHandle, state: &Arc<DesktopState>) -> tauri::R
 
     let icon = load_tray_icon()?;
 
-    TrayIconBuilder::with_id(TRAY_ID)
+    let tray_builder = TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
         .tooltip(format!("Zevan · {initial_status}"))
         .menu(&menu)
-        .show_menu_on_left_click(false)
+        .show_menu_on_left_click(false);
+    #[cfg(target_os = "macos")]
+    let tray_builder = tray_builder.icon_as_template(true);
+    let last_enter = Mutex::new(None::<Instant>);
+    tray_builder
         .on_menu_event(|app, event| {
             let Some(state) = app.try_state::<Arc<DesktopState>>() else {
                 return;
@@ -338,7 +362,7 @@ pub(crate) fn setup_tray(app: &AppHandle, state: &Arc<DesktopState>) -> tauri::R
                 _ => {}
             }
         })
-        .on_tray_icon_event(|tray, event| match event {
+        .on_tray_icon_event(move |tray, event| match event {
             TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
@@ -350,8 +374,19 @@ pub(crate) fn setup_tray(app: &AppHandle, state: &Arc<DesktopState>) -> tauri::R
             } => {
                 show_or_recreate_main_window(tray.app_handle());
             }
-            TrayIconEvent::Enter { .. }
-            | TrayIconEvent::Click {
+            TrayIconEvent::Enter { .. } => {
+                if !should_trigger_enter_sync(
+                    &mut last_enter.lock(),
+                    Instant::now(),
+                    TRAY_ENTER_COOLDOWN,
+                ) {
+                    return;
+                }
+                if let Some(state) = tray.app_handle().try_state::<Arc<DesktopState>>() {
+                    spawn_sync_desktop_shell(tray.app_handle().clone(), Arc::clone(&state), false);
+                }
+            }
+            TrayIconEvent::Click {
                 button: MouseButton::Right,
                 button_state: MouseButtonState::Down,
                 ..
@@ -655,6 +690,14 @@ mod tests {
                 },
                 TrayEventSyncAction::Ignore,
             ),
+            (
+                GatewayEvent::ClientActivityChanged,
+                TrayEventSyncAction::Ignore,
+            ),
+            (
+                GatewayEvent::SkillsChanged { ts: 12 },
+                TrayEventSyncAction::Ignore,
+            ),
         ];
 
         for (event, expected) in cases {
@@ -726,5 +769,26 @@ mod tests {
                 refresh_labels: true,
             })
         );
+    }
+
+    #[test]
+    fn tray_enter_cooldown_throttles_rapid_hovers() {
+        let mut last = None;
+        let t0 = Instant::now();
+        assert!(should_trigger_enter_sync(
+            &mut last,
+            t0,
+            TRAY_ENTER_COOLDOWN
+        ));
+        assert!(!should_trigger_enter_sync(
+            &mut last,
+            t0 + Duration::from_millis(100),
+            TRAY_ENTER_COOLDOWN
+        ));
+        assert!(should_trigger_enter_sync(
+            &mut last,
+            t0 + TRAY_ENTER_COOLDOWN,
+            TRAY_ENTER_COOLDOWN
+        ));
     }
 }

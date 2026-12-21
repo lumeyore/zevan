@@ -1,15 +1,22 @@
 //! Admin router assembly, embedded UI serving, and shared API helpers.
 
-mod backup;
+mod activity;
+pub(crate) mod backup;
 mod calls;
+mod cli;
 mod clients;
 pub(crate) mod dto;
+pub(crate) mod market;
 mod overrides;
 mod overview;
 mod overview_items;
 mod pinned_tools;
 mod projects;
+mod remote_backup;
+mod servers;
 mod settings;
+mod skills;
+mod stats;
 mod tokens;
 mod upstreams;
 mod upstreams_lifecycle;
@@ -45,8 +52,9 @@ use crate::{
     store::{CallRecord, ZevanStore},
 };
 
-const BACKUP_BODY_LIMIT_BYTES: usize = 16 * 1024 * 1024;
-const UI_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+const MAX_BACKUP_BODY_LIMIT_BYTES: usize = 513 * 1024 * 1024;
+const SKILL_ARCHIVE_BODY_LIMIT_BYTES: usize = 96 * 1024 * 1024;
+const UI_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://github.com https://avatars.githubusercontent.com; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 
 #[derive(Embed)]
 #[folder = "../../ui/dist"]
@@ -73,6 +81,8 @@ pub(crate) fn public_routes() -> Router<Arc<GatewayState>> {
 pub(crate) fn admin_api_routes() -> Router<Arc<GatewayState>> {
     Router::new()
         .route("/overview", get(overview::get_overview))
+        .route("/stats/overview", get(stats::get_stats_overview))
+        .route("/client-activity", get(activity::get_activity))
         .route("/runtime/memory", get(get_runtime_memory))
         .route("/events", get(stream_gateway_events))
         .route("/tokens", get(tokens::list_tokens))
@@ -101,6 +111,8 @@ pub(crate) fn admin_api_routes() -> Router<Arc<GatewayState>> {
             "/upstreams",
             get(upstreams::list_upstreams).post(upstreams::create_upstream),
         )
+        .route("/upstreams/batch", post(servers::batch_upstreams))
+        .route("/servers/{id}/stderr", get(servers::get_server_stderr))
         .route("/upstreams/test", post(upstreams_lifecycle::test_upstream))
         .route(
             "/upstreams/redact-preview",
@@ -124,21 +136,10 @@ pub(crate) fn admin_api_routes() -> Router<Arc<GatewayState>> {
                 .put(upstreams::update_upstream)
                 .delete(upstreams::delete_upstream),
         )
-        .route(
-            "/upstreams/{scope}/{name}/start",
-            post(upstreams_lifecycle::start_upstream_handler),
-        )
-        .route(
-            "/upstreams/{scope}/{name}/sleep",
-            post(upstreams_lifecycle::sleep_upstream_handler),
-        )
-        .route(
-            "/upstreams/{scope}/{name}/restart",
-            post(upstreams_lifecycle::restart_upstream_handler),
-        )
+        .merge(upstreams_lifecycle::upstream_lifecycle_routes())
         .route(
             "/upstreams/{scope}/{name}/logs",
-            get(upstreams::get_upstream_logs).delete(upstreams::clear_upstream_logs),
+            get(servers::get_upstream_logs).delete(servers::clear_upstream_logs),
         )
         .route(
             "/upstreams/{scope}/{name}/tools/call",
@@ -184,7 +185,95 @@ pub(crate) fn admin_api_routes() -> Router<Arc<GatewayState>> {
             "/projects/{id}/preview",
             get(projects::preview_project_tools),
         )
+        .route(
+            "/skills/project-counts",
+            get(skills::get_project_skill_counts),
+        )
+        .route("/projects/{id}/skills", get(skills::get_project_skills))
         .route("/preview/global", get(projects::preview_global_tools))
+        .merge(market::market_routes())
+        .route("/skills", get(skills::list_skills))
+        .route("/skills/count", get(skills::count_skills))
+        .route("/skills/logos/{logo_id}", get(market::installed_logo))
+        .route("/skills/blank", post(skills::create_blank_skill))
+        .route("/skills/inspect/git", post(skills::inspect_git_skills))
+        .route("/skills/inspect/local", post(skills::inspect_local_skills))
+        .route(
+            "/skills/inspect/archive",
+            post(skills::inspect_archive_skills)
+                .layer(DefaultBodyLimit::max(SKILL_ARCHIVE_BODY_LIMIT_BYTES)),
+        )
+        .route("/skills/import/commit", post(skills::commit_skill_import))
+        .route("/skills/updates/check", post(skills::check_git_updates))
+        .route("/skills/sync-stale", post(skills::sync_all_stale))
+        .route(
+            "/skills/batch-install-shared",
+            post(skills::batch_install_shared),
+        )
+        .route("/skills/batch-delete", post(skills::batch_delete_skills))
+        .route("/skills/scan", post(skills::scan_installed_skills))
+        .route("/skills/adopt", post(skills::adopt_skills))
+        .route("/skills/drift/compare", post(skills::compare_skill_drift))
+        .route("/skills/drift/resolve", post(skills::resolve_skill_drift))
+        .route("/skills/installed", get(skills::list_installed_clients))
+        .route("/skills/clients", get(skills::list_skill_clients))
+        .route(
+            "/skills/clients/override",
+            put(skills::upsert_skill_client_override),
+        )
+        .route(
+            "/skills/clients/{id}",
+            delete(skills::delete_custom_skill_client),
+        )
+        .route("/skills/tags", get(skills::list_skill_tags))
+        .route("/skills/tags/batch", put(skills::batch_update_tags))
+        .route(
+            "/skills/tags/{tagId}",
+            put(skills::rename_skill_tag).delete(skills::delete_skill_tag),
+        )
+        .route("/skills/unmanaged/files", get(skills::list_unmanaged_files))
+        .route("/skills/unmanaged/read", get(skills::read_unmanaged_file))
+        .route(
+            "/skills/unmanaged/remove",
+            post(skills::remove_unmanaged_skill),
+        )
+        .route(
+            "/skills/installs/{installId}/repair",
+            post(skills::repair_install),
+        )
+        .route(
+            "/skills/installs/{installId}/sync",
+            post(skills::sync_install),
+        )
+        .route(
+            "/skills/{id}",
+            get(skills::get_skill_detail)
+                .put(skills::update_skill_meta)
+                .delete(skills::delete_skill),
+        )
+        .route("/skills/{id}/update", post(skills::pull_git_update))
+        .route("/skills/{id}/tags", put(skills::set_skill_tags))
+        .route("/skills/{id}/files/read", get(skills::read_skill_file))
+        .route(
+            "/skills/{id}/files",
+            put(skills::save_skill_file).delete(skills::delete_skill_file),
+        )
+        .route(
+            "/skills/{id}/versions/{versionId}",
+            delete(skills::delete_skill_version),
+        )
+        .route(
+            "/skills/{id}/versions/{versionId}/diff",
+            get(skills::diff_skill_version),
+        )
+        .route(
+            "/skills/{id}/versions/{versionId}/restore",
+            post(skills::restore_skill_version),
+        )
+        .route("/skills/{id}/install", post(skills::install_skill))
+        .route("/skills/{id}/uninstall", post(skills::uninstall_skill))
+        .route("/skills/{id}/install-all", post(skills::toggle_all_clients))
+        .merge(skills::skill_v030_routes())
         .route(
             "/pinned-tools/recommendations",
             get(pinned_tools::get_pin_recommendations),
@@ -209,14 +298,40 @@ pub(crate) fn admin_api_routes() -> Router<Arc<GatewayState>> {
         .route("/backup/export", get(backup::backup_export))
         .route(
             "/backup/preview",
-            post(backup::backup_preview).layer(DefaultBodyLimit::max(BACKUP_BODY_LIMIT_BYTES)),
+            post(backup::backup_preview).layer(DefaultBodyLimit::max(MAX_BACKUP_BODY_LIMIT_BYTES)),
         )
         .route(
             "/backup/import",
-            post(backup::backup_import).layer(DefaultBodyLimit::max(BACKUP_BODY_LIMIT_BYTES)),
+            post(backup::backup_import).layer(DefaultBodyLimit::max(MAX_BACKUP_BODY_LIMIT_BYTES)),
+        )
+        .route(
+            "/backup/remote/config",
+            get(remote_backup::get_remote_config).put(remote_backup::put_remote_config),
+        )
+        .route(
+            "/backup/remote/test",
+            post(remote_backup::test_remote_connection),
+        )
+        .route(
+            "/backup/remote/snapshots",
+            get(remote_backup::list_remote_snapshots),
+        )
+        .route(
+            "/backup/remote/snapshots/{name}",
+            delete(remote_backup::delete_remote_snapshot),
+        )
+        .route(
+            "/backup/remote/upload",
+            post(remote_backup::upload_remote_snapshot),
+        )
+        .route(
+            "/backup/remote/restore",
+            post(remote_backup::restore_remote_snapshot),
         )
         .route("/import/scan", post(backup::import_scan))
         .route("/import/apply", post(backup::import_apply))
+        .route("/cli/status", get(cli::get_cli_status))
+        .route("/cli/install-skill", post(cli::install_cli_skill))
 }
 
 /// Generates a per-request trace ID and attaches it to response headers and tracing spans.
@@ -434,6 +549,7 @@ fn build_recent_call_summary(
     });
     let recent_client_kind = resolve_client_kind_for_agent(cfg, &rec.agent);
     dto::RecentCallSummary {
+        log_id: project_override.is_none().then_some(rec.id),
         client_id: crate::state::build_client_id(&rec.agent, proj_opt),
         client_name: rec.agent.clone(),
         client_kind: recent_client_kind,
@@ -462,6 +578,7 @@ pub(super) async fn save_and_reload_config(
         cfg,
     )?;
     state.reload_from_disk().await?;
+    state.notify_remote_backup_change();
     Ok(rev)
 }
 
@@ -741,5 +858,32 @@ mod tests {
         .unwrap();
         assert_eq!(latest.close_to_tray, !initial.close_to_tray);
         assert_eq!(latest.freeze_session_tools, !initial.freeze_session_tools);
+    }
+
+    #[tokio::test]
+    async fn inspect_archive_accepts_body_above_64_mib_for_base64_headroom() {
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::from_root(dir.path().to_path_buf());
+        let state = GatewayState::initialize(paths).unwrap();
+        let app = admin_api_routes().with_state(state);
+
+        // 65 MiB payload exceeds legacy 64 MiB limit yet fits inside 96 MiB Base64 headroom
+        let mut raw = Vec::with_capacity(65 * 1024 * 1024 + 64);
+        raw.extend_from_slice(br#"{"fileName":"big.zip","contentBase64":""#);
+        raw.resize(raw.len() + 65 * 1024 * 1024, b'!');
+        raw.extend_from_slice(br#""}"#);
+
+        let req = Request::builder()
+            .method("POST")
+            .uri("/skills/inspect/archive")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(raw))
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_ne!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
 }

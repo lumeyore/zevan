@@ -65,14 +65,12 @@ export interface UpstreamIconCategoryMeta {
 
 export interface UpstreamIconMeta {
   id: string;
-  enName: string;
   nameKey: MessageKey;
   category: UpstreamIconCategory;
   categoryLabelKey: MessageKey;
   keywordsKey: MessageKey;
   readonly name: string;
   readonly categoryLabel: string;
-  keywords: readonly string[];
   phosphor?: PhosphorIcon;
 }
 
@@ -96,9 +94,7 @@ function makeCategoryMeta(id: UpstreamIconCategory): UpstreamIconCategoryMeta {
 
 function makeIconMeta(
   id: string,
-  enName: string,
   category: UpstreamIconCategory,
-  keywords: readonly string[],
   phosphor?: PhosphorIcon,
 ): UpstreamIconMeta {
   const nameKey = `icons.item.${id}.name` as MessageKey;
@@ -106,7 +102,6 @@ function makeIconMeta(
   const categoryLabelKey = CATEGORY_LABEL_KEYS[category];
   return {
     id,
-    enName,
     nameKey,
     category,
     categoryLabelKey,
@@ -117,7 +112,6 @@ function makeIconMeta(
     get categoryLabel() {
       return translate(categoryLabelKey);
     },
-    keywords,
     phosphor,
   };
 }
@@ -130,184 +124,38 @@ export const UPSTREAM_ICON_CATEGORIES: readonly UpstreamIconCategoryMeta[] = [
 ];
 
 export const UPSTREAM_ICON_CATALOG: readonly UpstreamIconMeta[] = [
-  makeIconMeta('bridge', 'Protocol Bridge', 'ai', [
-    'bridge',
-    'protocol-bridge',
-    'mcp',
-    'protocol',
-    'default',
-    'connect',
-    'link',
-  ]),
-  makeIconMeta('spark', 'AI Spark', 'ai', ['spark', 'sparkle', 'ai', 'llm', 'agent'], Sparkle),
-  makeIconMeta('cpu', 'Model Engine', 'ai', ['cpu', 'chip', 'model', 'engine', 'compute'], Cpu),
-  makeIconMeta(
-    'search',
-    'Semantic Search',
-    'ai',
-    ['search', 'rag', 'query', 'vector', 'find'],
-    MagnifyingGlass,
-  ),
-  makeIconMeta(
-    'globe',
-    'Web Fetch',
-    'ai',
-    ['globe', 'web', 'fetch', 'http', 'crawl', 'scrape'],
-    Globe,
-  ),
-  makeIconMeta(
-    'bookmark',
-    'Knowledge Memory',
-    'ai',
-    ['bookmark', 'memory', 'knowledge', 'context'],
-    BookmarkSimple,
-  ),
-  makeIconMeta('key', 'Auth & Keys', 'ai', ['key', 'auth', 'token', 'secret', 'oauth'], Key),
-  makeIconMeta(
-    'bolt',
-    'Automation',
-    'ai',
-    ['bolt', 'lightning', 'trigger', 'automation', 'webhook'],
-    Lightning,
-  ),
-  makeIconMeta(
-    'db',
-    'Database',
-    'dev',
-    ['db', 'database', 'sql', 'postgres', 'mysql', 'sqlite', 'redis'],
-    Database,
-  ),
-  makeIconMeta('code', 'Code Repo', 'dev', ['code', 'repo', 'github', 'gitlab', 'source'], Code),
-  makeIconMeta(
-    'terminal',
-    'Terminal CLI',
-    'dev',
-    ['terminal', 'shell', 'cli', 'bash', 'cmd', 'stdio'],
-    TerminalWindow,
-  ),
-  makeIconMeta('git', 'Git Branch', 'dev', ['git', 'branch', 'commit', 'pr', 'merge'], GitBranch),
-  makeIconMeta(
-    'box',
-    'Containers',
-    'dev',
-    ['box', 'cube', 'docker', 'container', 'package', 'sandbox'],
-    Cube,
-  ),
-  makeIconMeta(
-    'cloud',
-    'Cloud API',
-    'dev',
-    ['cloud', 'api', 'serverless', 'cloudflare', 'aws', 'remote'],
-    Cloud,
-  ),
-  makeIconMeta('bug', 'Debugging', 'dev', ['bug', 'debug', 'test', 'qa', 'error', 'sentry'], Bug),
-  makeIconMeta(
-    'wrench',
-    'Ops Tools',
-    'dev',
-    ['wrench', 'ops', 'devops', 'tool', 'config', 'build'],
-    Wrench,
-  ),
-  makeIconMeta(
-    'image',
-    'Image Processing',
-    'media',
-    ['image', 'photo', 'picture', 'svg', 'png'],
-    Image,
-  ),
-  makeIconMeta(
-    'camera',
-    'Screen Vision',
-    'media',
-    ['camera', 'screenshot', 'capture', 'vision', 'ocr'],
-    Camera,
-  ),
-  makeIconMeta(
-    'video',
-    'Video Studio',
-    'media',
-    ['video', 'movie', 'media', 'stream', 'clip'],
-    VideoCamera,
-  ),
-  makeIconMeta(
-    'mic',
-    'Voice & Audio',
-    'media',
-    ['mic', 'audio', 'voice', 'speech', 'minutes'],
-    Microphone,
-  ),
-  makeIconMeta(
-    'design',
-    'Design Board',
-    'media',
-    ['design', 'figma', 'canva', 'ui', 'canvas', 'whiteboard'],
-    Shapes,
-  ),
-  makeIconMeta(
-    'doc',
-    'Documents',
-    'media',
-    ['doc', 'document', 'markdown', 'pdf', 'wiki'],
-    FileText,
-  ),
-  makeIconMeta(
-    'book',
-    'Tech Manual',
-    'media',
-    ['book', 'docs', 'manual', 'reference', 'context7'],
-    BookOpen,
-  ),
-  makeIconMeta(
-    'browser',
-    'Browser',
-    'media',
-    ['browser', 'playwright', 'puppeteer', 'chrome', 'dom'],
-    Browser,
-  ),
-  makeIconMeta(
-    'calendar',
-    'Calendar',
-    'work',
-    ['calendar', 'schedule', 'meeting', 'event'],
-    CalendarBlank,
-  ),
-  makeIconMeta(
-    'chat',
-    'Team Chat',
-    'work',
-    ['chat', 'message', 'im', 'slack', 'lark', 'dingtalk'],
-    ChatText,
-  ),
-  makeIconMeta('mail', 'Email', 'work', ['mail', 'email', 'inbox', 'smtp'], EnvelopeSimple),
-  makeIconMeta(
-    'todo',
-    'Tasks & To-Do',
-    'work',
-    ['todo', 'task', 'linear', 'jira', 'issue'],
-    CheckSquare,
-  ),
-  makeIconMeta(
-    'table',
-    'Data Table',
-    'work',
-    ['table', 'sheet', 'base', 'bitable', 'csv', 'excel'],
-    Table,
-  ),
-  makeIconMeta(
-    'folder',
-    'Cloud Drive',
-    'work',
-    ['folder', 'drive', 'fs', 'filesystem', 'storage'],
-    FolderSimple,
-  ),
-  makeIconMeta('users', 'Contacts', 'work', ['users', 'team', 'contact', 'org', 'member'], Users),
-  makeIconMeta(
-    'chart',
-    'Analytics',
-    'work',
-    ['chart', 'analytics', 'metrics', 'dashboard', 'stats'],
-    ChartBar,
-  ),
+  makeIconMeta('bridge', 'ai'),
+  makeIconMeta('spark', 'ai', Sparkle),
+  makeIconMeta('cpu', 'ai', Cpu),
+  makeIconMeta('search', 'ai', MagnifyingGlass),
+  makeIconMeta('globe', 'ai', Globe),
+  makeIconMeta('bookmark', 'ai', BookmarkSimple),
+  makeIconMeta('key', 'ai', Key),
+  makeIconMeta('bolt', 'ai', Lightning),
+  makeIconMeta('db', 'dev', Database),
+  makeIconMeta('code', 'dev', Code),
+  makeIconMeta('terminal', 'dev', TerminalWindow),
+  makeIconMeta('git', 'dev', GitBranch),
+  makeIconMeta('box', 'dev', Cube),
+  makeIconMeta('cloud', 'dev', Cloud),
+  makeIconMeta('bug', 'dev', Bug),
+  makeIconMeta('wrench', 'dev', Wrench),
+  makeIconMeta('image', 'media', Image),
+  makeIconMeta('camera', 'media', Camera),
+  makeIconMeta('video', 'media', VideoCamera),
+  makeIconMeta('mic', 'media', Microphone),
+  makeIconMeta('design', 'media', Shapes),
+  makeIconMeta('doc', 'media', FileText),
+  makeIconMeta('book', 'media', BookOpen),
+  makeIconMeta('browser', 'media', Browser),
+  makeIconMeta('calendar', 'work', CalendarBlank),
+  makeIconMeta('chat', 'work', ChatText),
+  makeIconMeta('mail', 'work', EnvelopeSimple),
+  makeIconMeta('todo', 'work', CheckSquare),
+  makeIconMeta('table', 'work', Table),
+  makeIconMeta('folder', 'work', FolderSimple),
+  makeIconMeta('users', 'work', Users),
+  makeIconMeta('chart', 'work', ChartBar),
 ];
 
 const ICON_BY_ID = new Map<string, UpstreamIconMeta>(
@@ -329,7 +177,7 @@ const GLYPH_SIZES: Record<UpstreamIconSize, string> = {
 };
 
 const STYLE_A_SURFACE =
-  'border border-border-strong bg-[#f3f4f6] text-ink-2 dark:bg-[#20232b] dark:text-foreground/90';
+  'border border-border-strong bg-[#f8f9fd] text-ink-2 dark:bg-[#23252a] dark:text-foreground/90';
 
 /** Resolve service icon metadata, falling back to protocol bridge for unknown or empty values */
 export function resolveUpstreamIconMeta(icon?: string | null): UpstreamIconMeta {
@@ -356,11 +204,11 @@ export function filterUpstreamIconCatalog(
     const localizedKeywords = translateForLocale(item.keywordsKey, undefined, locale).toLowerCase();
     return (
       item.id.includes(q) ||
-      item.enName.toLowerCase().includes(q) ||
+      translateForLocale(item.nameKey, undefined, 'en').toLowerCase().includes(q) ||
       localizedName.includes(q) ||
       localizedCategory.includes(q) ||
       localizedKeywords.includes(q) ||
-      item.keywords.some((kw) => kw.toLowerCase().includes(q))
+      translateForLocale(item.keywordsKey, undefined, 'en').toLowerCase().includes(q)
     );
   });
 }
@@ -542,7 +390,7 @@ export const UpstreamIconButton = forwardRef<HTMLButtonElement, UpstreamIconButt
                     'border-foreground bg-surface-hover text-foreground ring-2 ring-ring/20',
                 )
               : cn(
-                  'border border-border-strong bg-[#f3f4f6] text-foreground hover:border-foreground dark:bg-[#20232b]',
+                  'border border-border-strong bg-[#f8f9fd] text-foreground hover:border-foreground dark:bg-[#23252a]',
                   active && 'border-foreground ring-2 ring-ring/20',
                 ),
             CONTAINER_SIZES[size],
@@ -563,7 +411,7 @@ export const UpstreamIconButton = forwardRef<HTMLButtonElement, UpstreamIconButt
                 <span
                   aria-hidden="true"
                   data-upstream-icon-edit-badge="true"
-                  className="pointer-events-none absolute -right-1 -bottom-1 grid size-3.5 place-items-center rounded-[4px] border border-border-strong bg-card text-ink-2 shadow-xs"
+                  className="pointer-events-none absolute -right-1 -bottom-1 grid size-3.5 place-items-center rounded-[4px] border border-border-strong bg-card text-ink-2"
                 >
                   <PencilSimple weight="regular" className="size-2.5" />
                 </span>

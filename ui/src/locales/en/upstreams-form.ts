@@ -37,12 +37,13 @@ export const enUpstreamsForm = {
     'No valid {label} found in clipboard (supports KEY=VAL or JSON object)',
   'upstreamsForm.kv.pastedOne': 'Filled {count} {label} entry',
   'upstreamsForm.kv.pastedOther': 'Filled {count} {label} entries',
-  'upstreamsForm.kv.maskBtn': 'Mask',
-  'upstreamsForm.kv.plaintextBtn': 'Plaintext',
+  'upstreamsForm.kv.maskBtn': 'Hide Plaintext',
+  'upstreamsForm.kv.plaintextBtn': 'Show Plaintext',
   'upstreamsForm.kv.pasteBtn': 'Paste',
   'upstreamsForm.kv.keyInputAria': '{label} key {index}',
   'upstreamsForm.kv.valueInputAria': '{label} value {index}',
-  'upstreamsForm.kv.maskedValueTip': 'Click "Plaintext" above to view or edit sensitive values',
+  'upstreamsForm.kv.maskedValueTip':
+    'Click "Show Plaintext" above to view or edit sensitive values',
   'upstreamsForm.kv.deleteRowAria': 'Delete {label} row {index}',
 
   'upstreamsForm.json.placeholder':
@@ -53,17 +54,17 @@ export const enUpstreamsForm = {
   'upstreamsForm.json.multiGroupAria': 'Choose a single service to import',
   'upstreamsForm.json.fieldTip':
     'Supports mcpServers wrapper, named object, or bare command/url object; syncs live with the form',
-  'upstreamsForm.json.maskPreview': 'Masked Preview',
-  'upstreamsForm.json.editPlaintext': 'Edit Plaintext',
-  'upstreamsForm.json.copiedRedacted': 'Redacted JSON copied',
-  'upstreamsForm.json.copiedPlain': 'JSON config copied',
+  'upstreamsForm.json.maskPreview': 'Hide Plaintext',
+  'upstreamsForm.json.editPlaintext': 'Show Plaintext',
+  'upstreamsForm.json.copiedRedacted': 'Copied JSON (secrets hidden)',
+  'upstreamsForm.json.copiedPlain': 'Copied standard MCP JSON',
   'upstreamsForm.json.examplesBtn': 'Examples',
   'upstreamsForm.json.exampleStdio': 'STDIO Example',
   'upstreamsForm.json.exampleHttp': 'HTTP Example',
   'upstreamsForm.json.maskedErrorBanner':
-    'Current configuration has validation errors; click "Edit Plaintext" above to fix.',
+    'Configuration has validation errors; click "Show Plaintext" above to fix.',
   'upstreamsForm.json.maskedReadonlyNote':
-    'Credentials are redacted (read-only); click "Edit Plaintext" above to edit',
+    'Credentials hidden (read-only); click "Show Plaintext" above to edit',
   'upstreamsForm.json.recognizedService': 'Detected {transport} service',
   'upstreamsForm.json.editKeyIgnored':
     'Primary name stays "{name}" in edit mode; ignored JSON key "{rawName}"',
@@ -173,6 +174,7 @@ export const enUpstreamsForm = {
   'upstreamsForm.form.managedByZevanBadge': 'Managed locally by Zevan',
   'upstreamsForm.form.urlLabel': 'Service URL',
   'upstreamsForm.form.urlTip': 'Paste a standard mcpServers JSON snippet to auto-fill fields',
+  'upstreamsForm.form.headersLabel': 'Headers',
   'upstreamsForm.form.headersTip': `Supports pasting multi-line Key: Value or JSON; \${env:VAR} references stay plaintext`,
   'upstreamsForm.form.addHeaderBtn': 'Add Header',
   'upstreamsForm.form.visibilityLabel': 'Client Visibility',
@@ -301,10 +303,10 @@ export const enUpstreamsForm = {
   'upstreamsForm.sheet.discardDesc': 'Closing now will discard your current edits.',
   'upstreamsForm.sheet.keepEditingBtn': 'Keep Editing',
   'upstreamsForm.sheet.discardConfirmBtn': 'Discard',
-  'upstreamsForm.sheet.deleteTitle': 'Delete {name}',
+  'upstreamsForm.sheet.deleteTitle': 'Delete service {name}?',
   'upstreamsForm.sheet.deleteDesc':
-    'Running instances will be stopped and the previous configuration will be backed up automatically.',
-  'upstreamsForm.sheet.deleteConfirmBtn': 'Delete',
+    'Stops instances and removes this service and its custom config (previous config backed up).',
+  'upstreamsForm.sheet.deleteConfirmBtn': 'Delete Service',
   'upstreamsForm.sheet.deletingBtn': 'Deleting…',
 
   'upstreamsForm.actions.preflightPassedToast': 'Managed environment preflight passed',

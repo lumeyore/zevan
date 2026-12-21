@@ -6,8 +6,8 @@ import {
   ProjectRouteFooter,
   ProjectRouteHeader,
 } from '@/components/project-route-canvas-chrome';
+import { TopologyHubNode } from '@/components/topology-hub-node';
 import { UpstreamIcon } from '@/components/upstream-icon';
-import { ZevanGlyph } from '@/components/zevan-glyph';
 import {
   type GatewayEvent,
   type OverviewClientItem,
@@ -36,20 +36,18 @@ import {
   getTopologyWirePalette,
   HUB_RIPPLE_WINDOW_SEC,
   IDLE_DASHED_WIRE_WIDTH,
-  type Point,
   paintTopologyFlights,
   prepareTopologyFlights,
   resolveTopologyWireStyle,
   stripClientScope,
-  strokeTopologyWire,
-  type TopologyWireStyle,
-  wireEdgeKey,
 } from '@/lib/route-ripples';
 import { useTheme } from '@/lib/theme';
 import { appToast } from '@/lib/toast';
 import {
   type CanvasDevicePixelSize,
+  createLayeredWireDrawer,
   createStyledDomTracker,
+  highlightTopologyPort,
   observeTopologyCanvasViewport,
   pruneExpiredFlightJobs,
   resetStyledDomNodes,
@@ -297,12 +295,8 @@ export function ProjectRouteCanvas({
       const prevStyled = styledNodesRef.current;
       resetStyledDomNodes(prevStyled, hubCircle);
 
-      const highlightPort = (port: HTMLSpanElement | undefined, col: string) => {
-        if (!port) return;
-        port.style.borderColor = col;
-        port.style.background = col;
-        prevStyled.ports.add(port);
-      };
+      const highlightPort = (port: HTMLSpanElement | undefined, col: string) =>
+        highlightTopologyPort(prevStyled, port, col);
 
       const preparedFlights = prepareTopologyFlights({
         ctx,
@@ -429,22 +423,8 @@ export function ProjectRouteCanvas({
         },
       });
 
-      const deferredHighlightWires: Array<{ pts: Point[]; style: TopologyWireStyle }> = [];
-
-      const drawWireLayered = (
-        pts: Point[] | null,
-        style: TopologyWireStyle,
-        isHighlight: boolean,
-      ) => {
-        if (!pts || pts.length < 2) return;
-        const edgeKey = wireEdgeKey(pts);
-        if (edgeKey && preparedFlights.activeEdgeKeys.has(edgeKey)) return;
-        if (isHighlight) {
-          deferredHighlightWires.push({ pts, style });
-        } else {
-          strokeTopologyWire(ctx, pts, style);
-        }
-      };
+      const wireDrawer = createLayeredWireDrawer(ctx, preparedFlights.activeEdgeKeys);
+      const drawWireLayered = wireDrawer.draw;
 
       if (snap.boundClients.length === 0) {
         drawWireLayered(
@@ -499,9 +479,7 @@ export function ProjectRouteCanvas({
         }
       }
 
-      for (const item of deferredHighlightWires) {
-        strokeTopologyWire(ctx, item.pts, item.style);
-      }
+      wireDrawer.flush();
 
       if (bindWaveStartRef.current !== null) {
         const bindSec = (now - bindWaveStartRef.current) / 1000;
@@ -804,49 +782,31 @@ export function ProjectRouteCanvas({
     const matchedReplayServer = latestProjectCall
       ? (projectServers.find((s) => s.rawName === latestProjectCall.serverId && s.enabled) ?? null)
       : null;
-    const isExactReplay = Boolean(
-      latestProjectCall &&
-        matchedReplayClient &&
-        clientCardRefs.current.has(matchedReplayClient.id) &&
-        matchedReplayServer &&
-        serverCardRefs.current.has(matchedReplayServer.rawName),
-    );
-
-    const targetClient = isExactReplay
-      ? matchedReplayClient
-      : (matchedReplayClient ?? boundClients[0] ?? null);
-    const targetServer = isExactReplay
-      ? matchedReplayServer
-      : (matchedReplayServer ?? projectServers.find((s) => s.enabled) ?? null);
-
-    if (!targetServer) return;
-
-    const clientColorHex = targetClient
-      ? resolveTokenColorHex(targetClient.color, targetClient.name)
-      : projHex;
-
+    if (
+      !latestProjectCall ||
+      !matchedReplayClient ||
+      !matchedReplayServer ||
+      !clientCardRefs.current.has(matchedReplayClient.id) ||
+      !serverCardRefs.current.has(matchedReplayServer.rawName)
+    ) {
+      appToast.info(t('overview.topology.replayConnectHint'));
+      return;
+    }
     jobsRef.current.push({
-      id: `proj-preview-${Date.now()}`,
-      clientId: targetClient?.id || 'preview-client',
-      clientName: isExactReplay
-        ? (matchedReplayClient?.name ?? latestProjectCall?.clientName ?? 'Client')
-        : (targetClient?.name ?? 'Client'),
-      clientColorHex,
-      serverName: targetServer.rawName,
-      serverLabel: targetServer.rawName,
-      toolName: isExactReplay
-        ? (latestProjectCall?.toolName ??
-          targetServer.sampleTool ??
-          `zevan__use_project("${projectId}")`)
-        : (targetServer.sampleTool ?? `zevan__use_project("${projectId}")`),
+      id: `proj-replay-${Date.now()}`,
+      clientId: matchedReplayClient.id,
+      clientName: matchedReplayClient.name,
+      clientColorHex: resolveTokenColorHex(matchedReplayClient.color, matchedReplayClient.name),
+      serverName: matchedReplayServer.rawName,
+      serverLabel: matchedReplayServer.rawName,
+      toolName: latestProjectCall.toolName,
       start: performance.now(),
       ...DEFAULT_FLIGHT_TIMING,
       blocked: false,
-      preview: !isExactReplay,
+      preview: false,
       finished: true,
-      ok: isExactReplay && latestProjectCall ? latestProjectCall.ok : true,
-      durationMs:
-        isExactReplay && latestProjectCall ? Math.max(12, latestProjectCall.durationMs) : 148,
+      ok: latestProjectCall.ok,
+      durationMs: Math.max(12, latestProjectCall.durationMs),
       finishedElapsed: 0,
     });
     ensureAnimationLoop();
@@ -961,13 +921,7 @@ export function ProjectRouteCanvas({
                   }}
                   onMouseEnter={() => setHoverTarget({ kind: 'client', clientId: cli.id })}
                   onMouseLeave={() => setHoverTarget(null)}
-                  className={cn(
-                    'relative w-full rounded-[10px] border px-[11px] pt-[9px] pb-[8px] transition-[border-color,box-shadow,opacity] duration-180',
-                    isDark
-                      ? 'border-white/[0.07] bg-[#1b1d25] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] hover:border-white/[0.14]'
-                      : 'border-[#111214]/[0.07] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-[#111214]/[0.14]',
-                    dimmed && 'opacity-[0.28]',
-                  )}
+                  className={cn('zv-route-node-card', dimmed && 'opacity-[0.28]')}
                 >
                   <span
                     ref={(el) => {
@@ -996,13 +950,8 @@ export function ProjectRouteCanvas({
                           {cli.name}
                         </div>
                         <div className="mt-[3px] flex items-center gap-1 text-[0.59375rem] leading-[1.2]">
-                          <span
-                            className={cn(
-                              'inline-flex items-center gap-1 font-medium',
-                              isDark ? 'text-[#34d399]' : 'text-[#059669]',
-                            )}
-                          >
-                            <span className="size-[5px] shrink-0 rounded-full bg-[#10b981]" />
+                          <span className="inline-flex items-center gap-1 font-medium text-[var(--zv-accent-text)]">
+                            <span className="size-[5px] shrink-0 rounded-full bg-[#19c5b1]" />
                             {t('projects.route.boundBadge')}
                           </span>
                         </div>
@@ -1053,42 +1002,7 @@ export function ProjectRouteCanvas({
         </div>
 
         {/* Center: 52px Zevan Hub */}
-        <div className="pointer-events-none absolute top-1/2 left-1/2 z-[5] -translate-x-1/2 -translate-y-1/2">
-          <div
-            ref={hubTagRef}
-            className={cn(
-              'absolute bottom-[calc(100%+10px)] left-1/2 whitespace-nowrap rounded-[6px] border px-2 py-[2px] font-mono text-[0.625rem] font-medium tabular-nums shadow-[0_4px_12px_-4px_rgba(0,0,0,0.14)] transition-[opacity,transform,border-color,color] duration-180',
-              isDark
-                ? 'border-white/[0.19] bg-[#1b1d25] text-[#f3f4f6]'
-                : 'border-[#111214]/[0.18] bg-white text-[#111214]',
-            )}
-            style={{ opacity: 0, transform: 'translate(-50%, 4px) scale(0.96)' }}
-          />
-          <div
-            ref={hubCircleRef}
-            className={cn(
-              'relative grid size-[52px] place-items-center rounded-full transition-[box-shadow] duration-150',
-              isDark
-                ? 'bg-[#ffffff] text-[#111214] shadow-[0_6px_18px_-6px_rgba(0,0,0,0.42)]'
-                : 'border border-white/12 bg-[linear-gradient(180deg,#27292e_0%,#111214_100%)] text-white shadow-[0_8px_20px_-6px_rgba(17,18,20,0.3),inset_0_1px_0_rgba(255,255,255,0.18)]',
-            )}
-          >
-            <ZevanGlyph variant={isDark ? 'monochrome' : 'gloss'} className="size-[46px]" />
-          </div>
-          <div className="absolute top-full left-1/2 mt-1.5 flex -translate-x-1/2 flex-col items-center whitespace-nowrap">
-            <div className="text-[0.78125rem] leading-[1.15] font-bold tracking-[-0.02em]">
-              Zevan
-            </div>
-            <div
-              className={cn(
-                'mt-[2px] font-mono text-[0.625rem]',
-                isDark ? 'text-[#757e91]' : 'text-[#7d8494]',
-              )}
-            >
-              /gateway
-            </div>
-          </div>
-        </div>
+        <TopologyHubNode isDark={isDark} tagRef={hubTagRef} circleRef={hubCircleRef} />
 
         {/* Right column: compact project-scoped service nodes (single-line status without empty slots) */}
         <div
@@ -1132,11 +1046,8 @@ export function ProjectRouteCanvas({
                   }
                 }}
                 className={cn(
-                  'relative w-full rounded-[10px] border px-3 py-2.5 transition-[border-color,box-shadow,opacity] duration-180',
+                  'zv-route-server-node rounded-[10px] px-3 py-2.5',
                   onOpenUpstream && 'cursor-pointer',
-                  isDark
-                    ? 'border-white/[0.065] bg-[#1b1d25] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] hover:border-white/[0.14]'
-                    : 'border-[#111214]/[0.068] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-[#111214]/[0.14]',
                   dimmed && 'opacity-[0.38]',
                 )}
               >

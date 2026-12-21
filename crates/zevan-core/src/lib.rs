@@ -18,8 +18,10 @@ pub(crate) mod naming;
 pub(crate) mod naming_prompt;
 pub(crate) mod process_memory;
 pub(crate) mod redact;
+pub(crate) mod remote_backup;
 pub(crate) mod secret;
 pub(crate) mod service_log;
+pub(crate) mod skills;
 pub(crate) mod sse_client;
 pub(crate) mod state;
 pub(crate) mod store;
@@ -38,9 +40,9 @@ pub use crate::api::dto::UpstreamStatus;
 pub use crate::config::{
     AgentVisibilityRules, AppConfig, ConfigSnapshot, DataPaths, DockerManagedMode, EntryToken,
     GlobalManifest, ManagedDockerConfig, ManagedRuntimeKind, ManagedUpstreamConfig,
-    OverrideScopeType, ProjectManifest, ProjectScope, ProjectScopeMode, ShareScope, SleepPolicy,
-    ToolFilterRules, ToolOverrideRecord, ToolsModeOverride, TransportKind, UpstreamDef,
-    save_versioned_json, token_suffix,
+    OverrideScopeType, ProjectManifest, ProjectScope, ProjectScopeMode, ShareScope,
+    SkillInstallMode, SkillsConfig, SleepPolicy, ToolFilterRules, ToolOverrideRecord,
+    ToolsModeOverride, TransportKind, UpstreamDef, save_versioned_json, token_suffix,
 };
 pub use crate::desktop::{
     UpstreamReadinessSummary, format_tray_status_summary, heal_autostart_if_needed,
@@ -52,7 +54,9 @@ pub use crate::i18n::{ResolvedLanguage, UiLanguage, detect_system_locale, normal
 pub use crate::managed::{LifecycleState, ManagedRuntimeManager, ServiceLogStore};
 pub use crate::naming::{SessionView, build_session_view_for_context};
 pub use crate::process_memory::trim_current_process_working_set;
+pub use crate::remote_backup::types::RemoteBackupConfig;
 pub use crate::secret::SecretToken;
+pub use crate::skills::open_directory_in_file_manager;
 pub use crate::state::{
     AutoProjectSwitchParams, DEFAULT_OFFLINE_RECHECK_INTERVALS_SEC, DEFAULT_RECONCILE_DEBOUNCE,
     GatewayEvent, GatewayState, OfflineRecheckBackoff, RecheckOfflineStats,

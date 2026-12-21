@@ -1,6 +1,6 @@
 import { CaretRight, Info, X } from '@phosphor-icons/react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { useRef, useState } from 'react';
+import { type RefObject, useRef, useState } from 'react';
 import { ProjectTagChips, type ProjectTagMetaMap } from '@/components/project-tag-chips';
 import { getPopoverMotionProps } from '@/components/ui/overlays';
 import type { UpstreamSummary } from '@/lib/api';
@@ -26,6 +26,9 @@ export interface OverviewContextUsagePopoverProps {
   maxProjectTokens: number;
   projectMetaMap: OverviewProjectMetaMap;
   onDemandToolDiscovery?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  externalTriggerRef?: RefObject<HTMLElement | null>;
   formatUnboundCount: (count: number) => string;
   onOpenUpstream: (scope: string, name: string) => void;
 }
@@ -44,17 +47,28 @@ export function OverviewContextUsagePopover({
   maxProjectTokens,
   projectMetaMap,
   onDemandToolDiscovery = false,
+  open: controlledOpen,
+  onOpenChange,
+  externalTriggerRef,
   formatUnboundCount,
   onOpenUpstream,
 }: OverviewContextUsagePopoverProps) {
   const reduce = useReducedMotion();
   const { t } = useI18n();
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
+  const setOpen = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === 'function' ? next(open) : next;
+    if (controlledOpen === undefined) setInternalOpen(resolved);
+    onOpenChange?.(resolved);
+  };
   const [showZeroTokenRows, setShowZeroTokenRows] = useState(false);
   const popoverRef = useRef<HTMLDivElement | null>(null);
 
   // Coordinate outside presses and Escape through the shared overlay layer stack
-  useDismiss(open, () => setOpen(false), popoverRef);
+  useDismiss(open, () => setOpen(false), popoverRef, {
+    ignore: (target) => Boolean(externalTriggerRef?.current?.contains(target)),
+  });
 
   const summaryTooltip =
     projectEnabledTokens > 0
@@ -76,7 +90,7 @@ export function OverviewContextUsagePopover({
         type="button"
         onClick={() => {
           setOpen(false);
-          onOpenUpstream('global', u.name);
+          onOpenUpstream(u.scope || 'global', u.name);
         }}
         className="group flex w-full flex-col gap-1 rounded-[6px] px-1 py-0.5 text-left transition-colors hover:bg-surface-hover/70 cursor-pointer"
       >
@@ -136,7 +150,7 @@ export function OverviewContextUsagePopover({
         aria-haspopup="dialog"
         onClick={() => setOpen((v) => !v)}
         title={summaryTooltip}
-        className="inline-flex h-7 items-center gap-1 rounded-[8px] border border-border bg-card px-2.5 text-[0.71875rem] font-medium whitespace-nowrap text-foreground transition-colors hover:bg-surface-hover/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer select-none"
+        className="inline-flex h-[26px] items-center gap-1 rounded-[7px] border border-border bg-card px-2 text-[0.6875rem] font-medium whitespace-nowrap text-foreground transition-colors hover:bg-surface-hover/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer select-none"
       >
         <span className="font-mono tabular-nums">{formatTokensK(globalEnabledTokens)}</span>
         <Info className="size-3 shrink-0 text-ink-3" />
@@ -253,7 +267,7 @@ export function OverviewContextUsagePopover({
                           type="button"
                           onClick={() => {
                             setOpen(false);
-                            onOpenUpstream('global', u.name);
+                            onOpenUpstream(u.scope || 'global', u.name);
                           }}
                           className="flex w-full items-center justify-between gap-2 rounded-[5px] px-1.5 py-1 text-left text-[0.71875rem] text-ink-3 transition-colors hover:bg-surface-hover/70 hover:text-foreground cursor-pointer"
                         >

@@ -114,7 +114,7 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
       <div className="flex min-h-screen w-full items-center justify-center bg-background p-6 text-foreground">
         <div
           role="alert"
-          className="w-full max-w-md space-y-4 rounded-[11px] border border-border bg-card p-6 shadow-sm"
+          className="w-full max-w-md space-y-4 rounded-[11px] border border-border bg-card p-6 shadow-none"
         >
           <div className="flex items-start gap-3">
             <span className="mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-[8px] border border-destructive/25 bg-destructive/10 text-destructive">

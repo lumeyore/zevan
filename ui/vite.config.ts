@@ -1,8 +1,10 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import ts from 'typescript';
 import { defineConfig, type Plugin, transformWithEsbuild } from 'vite';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -25,22 +27,18 @@ function preserveDistGitkeep(): Plugin {
           minify: true,
         });
         writeFileSync(bootPath, res.code, 'utf8');
-      } catch {}
+      } catch (err) {
+        console.error('[preserve-dist-gitkeep] Failed to minify theme-boot.js:', err);
+        throw err;
+      }
     },
   };
 }
 
 const VALID_PHOSPHOR_WEIGHTS = new Set(['thin', 'light', 'regular', 'bold', 'fill', 'duotone']);
 const FALLBACK_PHOSPHOR_WEIGHTS = new Set(['regular']);
-// Allowed weights for icons passed across components (e.g. SidebarNavButton toggling active ? 'fill' : 'regular')
-export const CROSS_FILE_ICON_WEIGHTS: Record<string, readonly string[]> = {
-  SquaresFour: ['regular', 'fill'],
-  LinkSimpleHorizontal: ['regular', 'bold'],
-  FolderSimple: ['regular', 'fill'],
-  Key: ['regular', 'fill'],
-  DownloadSimple: ['regular', 'fill'],
-  ListBullets: ['regular', 'fill'],
-};
+// Allowed weights for Phosphor icons passed across components (currently none; sidebar uses custom dual-state SVGs)
+export const CROSS_FILE_ICON_WEIGHTS: Record<string, readonly string[]> = {};
 
 /** Recursively collect frontend TS/TSX source files, excluding tests */
 function collectUiSourceFiles(dir: string): string[] {
@@ -254,35 +252,122 @@ function pruneUnusedPhosphorWeights(): Plugin {
   };
 }
 
+const BUNDLED_LOCALES = ['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'de', 'fr', 'es'];
+
+/** Evaluates a pure TypeScript locale directory into a static JSON asset at build time */
+function evaluateLocaleBundleModule(entryAbs: string, srcRoot: string): unknown {
+  const cache = new Map<string, Record<string, unknown>>();
+  const context = vm.createContext();
+  const loadTs = (fileAbs: string): Record<string, unknown> => {
+    const cached = cache.get(fileAbs);
+    if (cached) return cached;
+    const source = readFileSync(fileAbs, 'utf8');
+    const transpiled = ts.transpileModule(source, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        esModuleInterop: true,
+      },
+      fileName: fileAbs,
+    });
+    const mod: { exports: Record<string, unknown> } = { exports: {} };
+    cache.set(fileAbs, mod.exports);
+    const localRequire = (spec: string): unknown => {
+      let resolved = spec.startsWith('@/')
+        ? path.resolve(srcRoot, spec.slice(2))
+        : path.resolve(path.dirname(fileAbs), spec);
+      if (!resolved.endsWith('.ts')) resolved += '.ts';
+      return loadTs(resolved);
+    };
+    vm.compileFunction(transpiled.outputText, ['exports', 'module', 'require'], {
+      parsingContext: context,
+    })(mod.exports, mod, localRequire);
+    cache.set(fileAbs, mod.exports);
+    return mod.exports;
+  };
+  const exportsObj = loadTs(entryAbs);
+  return exportsObj.default ?? exportsObj;
+}
+
+/** Emit 8 locale dictionaries as immutable JSON assets instead of JS chunks */
+export function externalizeLocaleBundles(): Plugin {
+  const srcRoot = path.resolve(__dirname, 'src');
+  return {
+    name: 'externalize-locale-bundles',
+    apply: 'build',
+    load(id) {
+      if (
+        id.split('?')[0].replaceAll('\\', '/') !==
+        path.join(srcRoot, 'locales/bundle-source.ts').replaceAll('\\', '/')
+      )
+        return null;
+      const entries = BUNDLED_LOCALES.map((locale) => {
+        const bundle = evaluateLocaleBundleModule(
+          path.join(srcRoot, 'locales', locale, 'index.ts'),
+          srcRoot,
+        );
+        const refId = this.emitFile({
+          type: 'asset',
+          name: `locale-${locale}.json`,
+          source: JSON.stringify(bundle),
+        });
+        return `${JSON.stringify(locale)}: import.meta.ROLLUP_FILE_URL_${refId}`;
+      });
+      return {
+        code: `import { fetchLocaleJson } from '@/lib/api';
+const urls = { ${entries.join(', ')} };
+export const loadBundledLocale = (locale) => fetchLocaleJson(urls[locale]);`,
+        map: null,
+      };
+    },
+  };
+}
+
 export default defineConfig({
   base: '/ui/',
-  plugins: [react(), tailwindcss(), pruneUnusedPhosphorWeights(), preserveDistGitkeep()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    pruneUnusedPhosphorWeights(),
+    externalizeLocaleBundles(),
+    preserveDistGitkeep(),
+  ],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
     },
+  },
+  esbuild: {
+    legalComments: 'none',
   },
   build: {
     target: 'es2022',
     outDir: 'dist',
     emptyOutDir: true,
     sourcemap: false,
+    modulePreload: {
+      resolveDependencies: (_filename, dependencies, { hostType }) =>
+        hostType === 'js'
+          ? dependencies.filter((dependency) => !/\/(?:react|ui)-vendor-/.test(dependency))
+          : dependencies,
+    },
     rollupOptions: {
       output: {
+        hoistTransitiveImports: false,
         manualChunks(id) {
           const norm = id.replace(/\\/g, '/');
           if (!norm.includes('/node_modules/')) return undefined;
           if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(norm)) {
             return 'react-vendor';
           }
-          if (/\/node_modules\/(?:motion|motion-dom|motion-utils|framer-motion)\//.test(norm)) {
-            return 'motion-vendor';
-          }
           if (
+            /\/node_modules\/(?:motion|motion-dom|motion-utils|framer-motion)\//.test(norm) ||
             norm.includes('/node_modules/@radix-ui/') ||
-            norm.includes('/node_modules/@floating-ui/')
+            norm.includes('/node_modules/@floating-ui/') ||
+            norm.includes('/node_modules/@phosphor-icons/react/') ||
+            /\/node_modules\/(?:tailwind-merge|class-variance-authority)\//.test(norm)
           ) {
-            return 'radix-vendor';
+            return 'ui-vendor';
           }
           return undefined;
         },

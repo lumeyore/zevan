@@ -81,12 +81,14 @@ describe('LazyRoutingRuleSection', () => {
 
       const expectedTitle = bundle.messages['tokens.lazyRule.title'];
       const expectedDesc = bundle.messages['tokens.lazyRule.desc'];
+      const expectedSnippetTitle = bundle.messages['tokens.lazyRule.snippetTitle'];
       const expectedSnippet = bundle.messages['tokens.lazyRule.snippet'];
       const decoded = decodeHtmlEntities(html);
 
       expect(decoded, `${locale} title`).toContain(expectedTitle);
       expect(decoded, `${locale} tip aria`).toContain(bundle.messages['tokens.lazyRule.tipAria']);
-      expect(decoded, `${locale} desc`).toContain(expectedDesc);
+      expect(decoded, `${locale} snippet title`).toContain(expectedSnippetTitle);
+      expect(decoded, `${locale} no duplicate desc`).not.toContain(expectedDesc);
       expect(decoded, `${locale} snippet`).toContain(expectedSnippet);
       expect(decoded, `${locale} zevan__use_project`).toContain('zevan__use_project');
       expect(decoded, `${locale} zevan__call_tool`).toContain('zevan__call_tool');
@@ -152,7 +154,8 @@ describe('LazyRoutingRuleSection', () => {
       });
 
       expect(headerToggle?.getAttribute('aria-expanded')).toBe('true');
-      expect(host.textContent).toContain(enBundle.messages['tokens.lazyRule.desc']);
+      expect(host.textContent).toContain(enBundle.messages['tokens.lazyRule.snippetTitle']);
+      expect(host.textContent).not.toContain(enBundle.messages['tokens.lazyRule.desc']);
       expect(host.textContent).toContain(enBundle.messages['tokens.lazyRule.snippet']);
     } finally {
       await act(async () => {

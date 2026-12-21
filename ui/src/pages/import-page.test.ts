@@ -557,6 +557,6 @@ describe('import-page deduplication, mtime preselection, diff redaction and coll
     );
     expect(diffSrc).toContain("t('import.diff.renameToImport')");
     expect(zhCNImport['import.diff.renameToImport']).not.toContain('勾选导入后将覆盖');
-    expect(zhCNImport['import.diff.renameToImport']).toContain('改名或改作用域后可导入');
+    expect(zhCNImport['import.diff.renameToImport']).toContain('改名或改生效范围后可导入');
   });
 });

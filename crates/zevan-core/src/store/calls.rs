@@ -1,5 +1,6 @@
 //! Call log filter compilation, LIKE escaping, status count aggregation, and bounded async write queue.
 
+mod activity;
 use std::{
     collections::VecDeque,
     sync::{

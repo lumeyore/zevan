@@ -1,8 +1,10 @@
-import { CaretUp, Cpu, Moon } from '@phosphor-icons/react';
+import { CaretUp, Moon } from '@phosphor-icons/react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Tooltip } from '@/components/motion/tooltip';
+import { SIDEBAR_EXPANDED_WIDTH_PX } from '@/components/sidebar-brand-header';
+import { SidebarMemoryIcon } from '@/components/sidebar-nav-icons';
 import { Button } from '@/components/ui/button';
 import { OVERLAY_ENTER_TRANSITION, OVERLAY_EXIT_TRANSITION } from '@/components/ui/overlays';
 import { UpstreamIcon } from '@/components/upstream-icon';
@@ -64,12 +66,8 @@ export function buildResourceUsageSummary(
   }
 
   const liveServiceMemMap = new Map<string, number | null>();
-  const liveServiceMemByName = new Map<string, number | null>();
   for (const item of liveMemory?.services ?? []) {
-    const bytes = item.memoryBytes ?? null;
-    liveServiceMemMap.set(`${item.scope}/${item.name}`, bytes);
-    const prev = liveServiceMemByName.get(item.name);
-    liveServiceMemByName.set(item.name, bytes != null ? (prev ?? 0) + bytes : (prev ?? null));
+    liveServiceMemMap.set(`${item.scope}/${item.name}`, item.memoryBytes ?? null);
   }
 
   const rawSelf = liveMemory ? liveMemory.selfMemoryBytes : overview?.selfMemoryBytes;
@@ -95,9 +93,7 @@ export function buildResourceUsageSummary(
     const svcKey = `${u.scope}/${u.name}`;
     const rawMem = liveServiceMemMap.has(svcKey)
       ? liveServiceMemMap.get(svcKey)
-      : u.scope === 'global' && liveServiceMemByName.has(u.name)
-        ? liveServiceMemByName.get(u.name)
-        : u.lifecycle?.memoryBytes;
+      : u.lifecycle?.memoryBytes;
     const memoryBytes = rawMem != null && Number.isFinite(rawMem) && rawMem >= 0 ? rawMem : null;
     const boundPid =
       u.scope !== 'global'
@@ -166,6 +162,7 @@ export const COLLAPSED_POPOVER_WIDTH_PX = 248;
 export const POPOVER_REFRESH_INTERVAL_MS = 5000;
 export const COLLAPSED_REFRESH_INTERVAL_MS = 15000;
 const MIN_EXPANDED_POPOVER_WIDTH_PX = 180;
+const MAX_EXPANDED_POPOVER_WIDTH_PX = SIDEBAR_EXPANDED_WIDTH_PX;
 const POPOVER_GAP_PX = 8;
 const VIEWPORT_PADDING_PX = 8;
 
@@ -193,9 +190,10 @@ export function computeResourcePopoverLayout(
     const bottom = Math.max(VIEWPORT_PADDING_PX, viewport.height - rect.bottom);
     return { left, bottom, width, transformOrigin: 'bottom left' };
   }
+  const maxExpandedWidth = Math.min(MAX_EXPANDED_POPOVER_WIDTH_PX, maxViewportWidth);
   const width = Math.min(
     Math.max(MIN_EXPANDED_POPOVER_WIDTH_PX, Math.round(rect.width)),
-    maxViewportWidth,
+    maxExpandedWidth,
   );
   const maxLeft = Math.max(VIEWPORT_PADDING_PX, viewport.width - width - VIEWPORT_PADDING_PX);
   const left = Math.max(VIEWPORT_PADDING_PX, Math.min(rect.left, maxLeft));
@@ -204,7 +202,7 @@ export function computeResourcePopoverLayout(
 }
 
 const MEMORY_USAGE_TONES: Record<MemoryUsageLevel, { textClass: string; dotClass: string }> = {
-  normal: { textClass: 'text-emerald-600 dark:text-emerald-400', dotClass: 'bg-emerald-500' },
+  normal: { textClass: 'text-[#0e8a7c] dark:text-[#2de0ca]', dotClass: 'bg-[#19c5b1]' },
   warn: { textClass: 'text-amber-600 dark:text-amber-400', dotClass: 'bg-amber-500' },
   high: { textClass: 'text-rose-600 dark:text-rose-400', dotClass: 'bg-rose-500' },
   unknown: { textClass: 'text-ink-3', dotClass: 'bg-ink-3/55' },
@@ -240,7 +238,7 @@ export function SidebarResourceUsage({
   const [anchorPos, setAnchorPos] = useState<ResourcePopoverLayout>({
     left: VIEWPORT_PADDING_PX,
     bottom: 56,
-    width: 228,
+    width: 200,
     transformOrigin: 'bottom left',
   });
 
@@ -248,6 +246,7 @@ export function SidebarResourceUsage({
   const panelRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
   const pollingInFlightRef = useRef(false);
+  const memoryEpochRef = useRef(0);
   const customUsageRefreshRef = useRef(onRefreshUsage);
   customUsageRefreshRef.current = onRefreshUsage;
 
@@ -261,6 +260,7 @@ export function SidebarResourceUsage({
   // Clear live memory snapshot when auth resets or overview clears; keep latest reading when popover closes
   useEffect(() => {
     if (!overview) {
+      memoryEpochRef.current += 1;
       setLiveMemory(null);
     }
   }, [overview]);
@@ -272,9 +272,10 @@ export function SidebarResourceUsage({
     }
     if (pollingInFlightRef.current) return;
     pollingInFlightRef.current = true;
+    const epoch = memoryEpochRef.current;
     void fetchRuntimeMemory()
       .then((res) => {
-        if (mountedRef.current) {
+        if (mountedRef.current && memoryEpochRef.current === epoch) {
           setLiveMemory(res);
         }
       })
@@ -504,14 +505,11 @@ export function SidebarResourceUsage({
                   width: `${anchorPos.width}px`,
                   transformOrigin: anchorPos.transformOrigin,
                 }}
-                className="fixed z-50 overflow-hidden rounded-[10px] border border-border-strong bg-popover text-popover-foreground shadow-[0_12px_32px_-8px_rgba(15,23,42,0.2)] dark:shadow-[0_14px_36px_-8px_rgba(0,0,0,0.62)]"
+                className="zv-popover-shell fixed rounded-[10px]"
               >
                 {/* Popover header and total memory summary */}
                 <div className="flex items-center justify-between gap-2 border-b border-border px-2.5 py-2">
-                  <span
-                    title={memoryTitle}
-                    className="min-w-0 truncate text-[0.75rem] font-semibold text-foreground"
-                  >
+                  <span className="min-w-0 truncate text-[0.75rem] font-semibold text-foreground">
                     {memoryTitle}
                   </span>
                   <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[0.6875rem] tabular-nums text-ink-3">
@@ -530,8 +528,8 @@ export function SidebarResourceUsage({
                 {/* Zevan main gateway process row */}
                 <div className="flex items-center justify-between gap-2 px-2.5 py-2">
                   <div className="flex min-w-0 items-center gap-2">
-                    <div className="grid size-5.5 shrink-0 place-items-center rounded-[5px] bg-[linear-gradient(180deg,#27292e_0%,#111214_100%)] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.12)] dark:bg-none dark:bg-[#ffffff]">
-                      <ZevanGlyph variant="adaptive" className="size-full" />
+                    <div className="grid size-5.5 shrink-0 place-items-center">
+                      <ZevanGlyph variant="adaptive" size={22} className="size-full" />
                     </div>
                     <div className="flex min-w-0 items-center gap-1.5">
                       <span className="truncate text-[0.75rem] font-semibold text-foreground">
@@ -594,7 +592,7 @@ export function SidebarResourceUsage({
                                 setOpen(false);
                                 onOpenUpstream(child.scope, child.name);
                               }}
-                              className="flex min-w-0 flex-1 items-start gap-2 rounded-[5px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer"
+                              className="zv-focus-ring flex min-w-0 flex-1 items-start gap-2 rounded-[5px] text-left cursor-pointer"
                             >
                               <UpstreamIcon
                                 icon={child.icon}
@@ -670,7 +668,7 @@ export function SidebarResourceUsage({
                                     name: child.displayName,
                                   })}
                                   onClick={() => void handleSleepOne(child)}
-                                  className="relative inline-flex size-6 shrink-0 items-center justify-center rounded-[5px] border border-border bg-card text-ink-2 transition-colors hover:border-border-strong hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 disabled:opacity-50 cursor-pointer after:content-[''] after:absolute after:-inset-1"
+                                  className="zv-focus-ring relative inline-flex size-6 shrink-0 items-center justify-center rounded-[5px] border border-border bg-card text-ink-2 transition-colors hover:border-border-strong hover:bg-surface-hover hover:text-foreground disabled:opacity-50 cursor-pointer after:content-[''] after:absolute after:-inset-1"
                                 >
                                   <Moon className="size-3" />
                                 </button>
@@ -721,20 +719,21 @@ export function SidebarResourceUsage({
             aria-label={memoryTitle}
             aria-expanded={open}
             aria-haspopup="dialog"
+            data-sidebar-memory-btn="true"
             onClick={() => setOpen((v) => !v)}
             className={cn(
-              'relative grid h-8 w-full place-items-center rounded-[8px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/35 cursor-pointer',
+              'zv-focus-ring relative mx-auto grid size-[36px] place-items-center rounded-[8px] transition-colors cursor-pointer',
               open
-                ? 'bg-sidebar-active text-foreground shadow-[var(--nav-shadow)]'
-                : 'text-ink-2 hover:bg-sidebar-hover hover:text-foreground',
+                ? 'bg-sidebar-active text-foreground'
+                : 'text-[#52525b] hover:bg-sidebar-hover hover:text-foreground dark:text-[#a1a1aa]',
             )}
           >
-            <Cpu weight={open ? 'fill' : 'regular'} className="size-4" />
+            <SidebarMemoryIcon active={open} className="size-[20px]" />
             {(summary.totalMemoryBytes != null || runningCount > 0) && (
               <span
                 aria-hidden="true"
                 className={cn(
-                  'absolute top-1.5 right-2.5 size-[6px] rounded-full ring-2 ring-frame',
+                  'absolute top-1.5 right-1.5 size-[6px] rounded-full ring-2 ring-frame-solid',
                   totalTone.dotClass,
                 )}
               />
@@ -749,9 +748,9 @@ export function SidebarResourceUsage({
           aria-haspopup="dialog"
           onClick={() => setOpen((v) => !v)}
           className={cn(
-            'group flex h-8 w-full items-center justify-between gap-2 rounded-[8px] px-2 text-[0.75rem] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/35 cursor-pointer',
+            'zv-focus-ring group flex h-8 w-full items-center justify-between gap-2 rounded-[8px] px-2 text-[0.75rem] transition-colors cursor-pointer',
             open
-              ? 'bg-sidebar-active text-foreground shadow-[var(--nav-shadow)]'
+              ? 'bg-sidebar-active text-foreground'
               : 'text-ink-2 hover:bg-sidebar-hover hover:text-foreground',
           )}
         >
@@ -760,9 +759,7 @@ export function SidebarResourceUsage({
               aria-hidden="true"
               className={cn('size-[6px] shrink-0 rounded-full', totalTone.dotClass)}
             />
-            <span title={memoryTitle} className="min-w-0 truncate font-medium">
-              {memoryTitle}
-            </span>
+            <span className="min-w-0 truncate font-medium">{memoryTitle}</span>
           </span>
           <span className="flex shrink-0 items-center gap-1 whitespace-nowrap">
             <span
@@ -776,7 +773,7 @@ export function SidebarResourceUsage({
             <CaretUp
               weight="bold"
               className={cn(
-                'size-2.5 shrink-0 text-ink-3 transition-transform',
+                'size-2.5 shrink-0 text-ink-3 transition-transform duration-150 ease-[var(--ease-out)] motion-reduce:transition-none',
                 open && 'rotate-180',
               )}
             />

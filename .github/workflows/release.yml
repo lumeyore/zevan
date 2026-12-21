@@ -237,29 +237,43 @@ jobs:
           pnpm --dir ui install --frozen-lockfile
           pnpm --dir ui run build
 
+      - name: Build zevan CLI binary
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build -p zevan-cli --locked --target $env:TARGET --profile dist
+
       - name: Build Tauri NSIS installer
         shell: pwsh
         working-directory: apps/zevan-desktop
         env:
           TARGET: ${{ matrix.target }}
+          GITHUB_REF: ${{ github.ref }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $hasSigningKey = -not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)
           $hasPubkey = -not [string]::IsNullOrWhiteSpace($env:ZEVAN_UPDATER_PUBKEY)
+          $isTagBuild = $env:GITHUB_REF -like 'refs/tags/v*'
+          $cliResource = @{
+            "../../target/$($env:TARGET)/dist/zevan.exe" = "zevan.exe"
+          }
+          if ($hasSigningKey -and -not $hasPubkey -and $isTagBuild) {
+            throw "TAURI_SIGNING_PRIVATE_KEY is set on tag build $env:GITHUB_REF, but ZEVAN_UPDATER_PUBKEY is missing; refusing to downgrade to unsigned Windows bundles."
+          }
           if ($hasSigningKey -and $hasPubkey) {
             $overridePath = Join-Path $env:RUNNER_TEMP "tauri-updater-pubkey.json"
-            $overrideJson = @{
+            $overrideConfig = @{
+              bundle = @{
+                resources = $cliResource
+              }
               plugins = @{
                 updater = @{
                   pubkey = $env:ZEVAN_UPDATER_PUBKEY.Trim()
                 }
               }
-            } | ConvertTo-Json -Depth 4 -Compress
-            [System.IO.File]::WriteAllText(
-              $overridePath,
-              $overrideJson,
-              [System.Text.UTF8Encoding]::new($false)
-            )
+            }
           } else {
             if (-not $hasSigningKey) {
               Write-Warning "TAURI_SIGNING_PRIVATE_KEY is not configured; building unsigned Windows bundles."
@@ -269,12 +283,19 @@ jobs:
             $env:TAURI_SIGNING_PRIVATE_KEY = $null
             $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $null
             $overridePath = Join-Path $env:RUNNER_TEMP "tauri-unsigned.json"
-            [System.IO.File]::WriteAllText(
-              $overridePath,
-              '{"bundle":{"createUpdaterArtifacts":false}}',
-              [System.Text.UTF8Encoding]::new($false)
-            )
+            $overrideConfig = @{
+              bundle = @{
+                createUpdaterArtifacts = $false
+                resources = $cliResource
+              }
+            }
           }
+          $overrideJson = $overrideConfig | ConvertTo-Json -Depth 5 -Compress
+          [System.IO.File]::WriteAllText(
+            $overridePath,
+            $overrideJson,
+            [System.Text.UTF8Encoding]::new($false)
+          )
           node ../../ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target $env:TARGET --bundles nsis --config $overridePath -- --profile dist
 
       - name: Stage NSIS installer, standalone portable exe and updater metadata
@@ -422,11 +443,20 @@ jobs:
           pnpm --dir ui install --frozen-lockfile
           pnpm --dir ui run build
 
+      - name: Build zevan CLI binary
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          cargo build -p zevan-cli --locked --target "$TARGET" --profile dist
+
       - name: Build Tauri macOS bundles
         shell: bash
         working-directory: apps/zevan-desktop
         env:
           TARGET: ${{ matrix.target }}
+          GITHUB_REF: ${{ github.ref }}
         run: |
           set -euo pipefail
           for var in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
@@ -438,18 +468,50 @@ jobs:
 
           signing_key="${TAURI_SIGNING_PRIVATE_KEY:-}"
           updater_pubkey="${ZEVAN_UPDATER_PUBKEY:-}"
-          if [[ -n "${signing_key//[[:space:]]/}" && -n "${updater_pubkey//[[:space:]]/}" ]]; then
+          has_signing_key=false
+          has_pubkey=false
+          [[ -n "${signing_key//[[:space:]]/}" ]] && has_signing_key=true
+          [[ -n "${updater_pubkey//[[:space:]]/}" ]] && has_pubkey=true
+
+          if [[ "$has_signing_key" == "true" && "$has_pubkey" == "false" && "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            echo "TAURI_SIGNING_PRIVATE_KEY is set on tag build $GITHUB_REF, but ZEVAN_UPDATER_PUBKEY is missing; refusing to downgrade to unsigned macOS bundles." >&2
+            exit 1
+          fi
+
+          if [[ "$has_signing_key" == "true" && "$has_pubkey" == "true" ]]; then
             OVERRIDE_PATH="$RUNNER_TEMP/tauri-updater-pubkey.json"
-            node -e "const fs=require('node:fs'); fs.writeFileSync(process.argv[1], JSON.stringify({plugins:{updater:{pubkey:process.env.ZEVAN_UPDATER_PUBKEY.trim()}}}));" "$OVERRIDE_PATH"
+            node -e '
+              const fs = require("node:fs");
+              const [outPath, target] = process.argv.slice(1);
+              const config = {
+                bundle: {
+                  resources: { [`../../target/${target}/dist/zevan`]: "zevan" },
+                },
+                plugins: {
+                  updater: { pubkey: process.env.ZEVAN_UPDATER_PUBKEY.trim() },
+                },
+              };
+              fs.writeFileSync(outPath, JSON.stringify(config));
+            ' "$OVERRIDE_PATH" "$TARGET"
           else
-            if [[ -z "${signing_key//[[:space:]]/}" ]]; then
+            if [[ "$has_signing_key" == "false" ]]; then
               echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not configured; building unsigned macOS bundles."
             else
               echo "::warning::ZEVAN_UPDATER_PUBKEY is not configured; building unsigned macOS bundles."
             fi
             unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
             OVERRIDE_PATH="$RUNNER_TEMP/tauri-unsigned.json"
-            printf '%s' '{"bundle":{"createUpdaterArtifacts":false}}' > "$OVERRIDE_PATH"
+            node -e '
+              const fs = require("node:fs");
+              const [outPath, target] = process.argv.slice(1);
+              const config = {
+                bundle: {
+                  createUpdaterArtifacts: false,
+                  resources: { [`../../target/${target}/dist/zevan`]: "zevan" },
+                },
+              };
+              fs.writeFileSync(outPath, JSON.stringify(config));
+            ' "$OVERRIDE_PATH" "$TARGET"
           fi
 
           node ../../ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target "$TARGET" --bundles app,dmg --config "$OVERRIDE_PATH" -- --profile dist
@@ -613,29 +675,70 @@ jobs:
           pnpm --dir ui install --frozen-lockfile
           pnpm --dir ui run build
 
+      - name: Build zevan CLI binary
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          cargo build -p zevan-cli --locked --target "$TARGET" --profile dist
+
       - name: Build Tauri Linux bundles
         shell: bash
         working-directory: apps/zevan-desktop
         env:
           TARGET: ${{ matrix.target }}
+          GITHUB_REF: ${{ github.ref }}
           APPIMAGE_EXTRACT_AND_RUN: '1'
           NO_STRIP: 'true'
         run: |
           set -euo pipefail
           signing_key="${TAURI_SIGNING_PRIVATE_KEY:-}"
           updater_pubkey="${ZEVAN_UPDATER_PUBKEY:-}"
-          if [[ -n "${signing_key//[[:space:]]/}" && -n "${updater_pubkey//[[:space:]]/}" ]]; then
+          has_signing_key=false
+          has_pubkey=false
+          [[ -n "${signing_key//[[:space:]]/}" ]] && has_signing_key=true
+          [[ -n "${updater_pubkey//[[:space:]]/}" ]] && has_pubkey=true
+
+          if [[ "$has_signing_key" == "true" && "$has_pubkey" == "false" && "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            echo "TAURI_SIGNING_PRIVATE_KEY is set on tag build $GITHUB_REF, but ZEVAN_UPDATER_PUBKEY is missing; refusing to downgrade to unsigned Linux bundles." >&2
+            exit 1
+          fi
+
+          if [[ "$has_signing_key" == "true" && "$has_pubkey" == "true" ]]; then
             OVERRIDE_PATH="$RUNNER_TEMP/tauri-updater-pubkey.json"
-            node -e "const fs=require('node:fs'); fs.writeFileSync(process.argv[1], JSON.stringify({plugins:{updater:{pubkey:process.env.ZEVAN_UPDATER_PUBKEY.trim()}}}));" "$OVERRIDE_PATH"
+            node -e '
+              const fs = require("node:fs");
+              const [outPath, target] = process.argv.slice(1);
+              const config = {
+                bundle: {
+                  resources: { [`../../target/${target}/dist/zevan`]: "zevan" },
+                },
+                plugins: {
+                  updater: { pubkey: process.env.ZEVAN_UPDATER_PUBKEY.trim() },
+                },
+              };
+              fs.writeFileSync(outPath, JSON.stringify(config));
+            ' "$OVERRIDE_PATH" "$TARGET"
           else
-            if [[ -z "${signing_key//[[:space:]]/}" ]]; then
+            if [[ "$has_signing_key" == "false" ]]; then
               echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not configured; building unsigned Linux bundles."
             else
               echo "::warning::ZEVAN_UPDATER_PUBKEY is not configured; building unsigned Linux bundles."
             fi
             unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
             OVERRIDE_PATH="$RUNNER_TEMP/tauri-unsigned.json"
-            printf '%s' '{"bundle":{"createUpdaterArtifacts":false}}' > "$OVERRIDE_PATH"
+            node -e '
+              const fs = require("node:fs");
+              const [outPath, target] = process.argv.slice(1);
+              const config = {
+                bundle: {
+                  createUpdaterArtifacts: false,
+                  resources: { [`../../target/${target}/dist/zevan`]: "zevan" },
+                },
+              };
+              fs.writeFileSync(outPath, JSON.stringify(config));
+            ' "$OVERRIDE_PATH" "$TARGET"
           fi
 
           node ../../ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target "$TARGET" --bundles deb,rpm,appimage --config "$OVERRIDE_PATH" -- --profile dist

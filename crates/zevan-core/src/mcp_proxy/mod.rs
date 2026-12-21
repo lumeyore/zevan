@@ -373,14 +373,8 @@ impl ZevanMcpHandler {
         if sess.auto_mode && target.defined_in != "global" && sess.project.as_deref() != t_proj {
             self.switch_auto_session_project(
                 snap,
-                &sess.session_id,
-                &sess.agent,
-                &sess.raw_client_name,
-                sess.token_id.as_deref(),
-                sess.client_kind.as_deref(),
+                &sess,
                 Some(target.defined_in.clone()),
-                sess.tools_override,
-                sess.view.auto_project_index.as_ref(),
                 &context.peer,
             );
             sess.project = Some(target.defined_in.clone());
@@ -389,11 +383,7 @@ impl ZevanMcpHandler {
         self.execute_upstream_tool_call(
             snap,
             started,
-            sess.session_id,
-            sess.project,
-            sess.agent,
-            &visibility_agent,
-            sess.token_id,
+            sess,
             &target,
             Some(target_arguments),
             context,

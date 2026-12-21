@@ -6,9 +6,13 @@ import { zhTWImport } from '@/locales/zh-TW/import';
 import { zhTwOverview } from '@/locales/zh-TW/overview';
 import { zhTWProjects } from '@/locales/zh-TW/projects';
 import { zhTwSettings } from '@/locales/zh-TW/settings';
+import { zhTWSkills } from '@/locales/zh-TW/skills';
 import { zhTWTokens } from '@/locales/zh-TW/tokens';
 import { zhTWUpstreams } from '@/locales/zh-TW/upstreams';
 import { zhTWUpstreamsForm } from '@/locales/zh-TW/upstreams-form';
+import { zhTwMcpV3 } from './mcp-v3';
+import { zhTwOverviewV3 } from './overview-v3';
+import { zhTwSettingsV3 } from './settings-v3';
 
 const zhTwBundle: LocaleBundle = {
   messages: {
@@ -19,10 +23,14 @@ const zhTwBundle: LocaleBundle = {
     ...zhTwOverview,
     ...zhTWProjects,
     ...zhTwSettings,
+    ...zhTWSkills,
     ...zhTWTokens,
     ...zhTWUpstreams,
     ...zhTWUpstreamsForm,
   },
+  settingsV3: zhTwSettingsV3,
+  mcpV3: zhTwMcpV3,
+  overviewV3: zhTwOverviewV3,
   motion: zhTwMotion,
 };
 

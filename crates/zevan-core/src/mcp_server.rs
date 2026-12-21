@@ -28,7 +28,7 @@ use crate::{
     },
     mcp_session::{CurrentSessionId, SubscriptionSessionGuard, TrackingSessionManager},
     naming::{
-        AUTO_CALL_TOOL, AUTO_USE_PROJECT_TOOL, FrozenProjectIndex, SessionView, ToolTarget,
+        AUTO_CALL_TOOL, AUTO_USE_PROJECT_TOOL, SessionView, ToolTarget,
         build_session_view_with_options,
     },
     redact::{prepare_payload_for_storage, redact_error_text},
@@ -184,9 +184,9 @@ impl ZevanMcpHandler {
             agent: agent.to_string(),
             upstream: upstream.to_string(),
             tool: tool.to_string(),
+            error: Some(redact_error_text(reason)),
             duration_ms: started.elapsed().as_millis() as i64,
             status: CallStatus::Blocked,
-            error: Some(redact_error_text(reason)),
             request_json,
             response_json: None,
             request_bytes,
@@ -242,9 +242,9 @@ impl ZevanMcpHandler {
             agent: agent.to_string(),
             upstream: BUILTIN_GATEWAY_UPSTREAM.to_string(),
             tool: tool.to_string(),
+            error: error.map(redact_error_text),
             duration_ms: started.elapsed().as_millis() as i64,
             status,
-            error: error.map(redact_error_text),
             request_json,
             response_json,
             request_bytes,
@@ -272,46 +272,34 @@ impl ZevanMcpHandler {
 
     /// Updates the active project binding for an auto-routing session and its streams.
     /// Preserves the session's frozen project index while structure is unchanged and emits `list_changed`.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn switch_auto_session_project(
         &self,
         snap: &ConfigSnapshot,
-        session_id: &str,
-        agent: &str,
-        raw_client_name: &str,
-        token_name: Option<&str>,
-        client_kind: Option<&str>,
+        sess: &CallSessionMeta,
         target_project: Option<String>,
-        tools_override: ToolsModeOverride,
-        prev_frozen: Option<&FrozenProjectIndex>,
         fallback_peer: &rmcp::Peer<RoleServer>,
     ) -> Arc<SessionView> {
-        let visibility_agent = snap.config.data.resolve_session_visibility_id(
-            client_kind,
-            token_name,
-            raw_client_name,
-            agent,
-        );
+        let visibility_agent = Self::resolve_session_visibility_agent(snap, sess);
         let new_view = Arc::new(build_session_view_with_options(
             snap,
             &self.state.store,
             target_project.as_deref(),
             &visibility_agent,
             true,
-            tools_override,
-            prev_frozen,
+            sess.tools_override,
+            sess.view.auto_project_index.as_ref(),
         ));
         let probe_project = target_project.clone();
         let handles = self
             .state
             .set_auto_session_project(AutoProjectSwitchParams {
-                session_id,
-                agent,
-                raw_client_name,
-                token_name,
-                client_kind,
+                session_id: &sess.session_id,
+                agent: &sess.agent,
+                raw_client_name: &sess.raw_client_name,
+                token_name: sess.token_id.as_deref(),
+                client_kind: sess.client_kind.as_deref(),
                 target_project,
-                tools_override,
+                tools_override: sess.tools_override,
                 new_view: new_view.clone(),
             });
 
@@ -439,18 +427,8 @@ impl ZevanMcpHandler {
             })
             .await;
         let fresh_snap = self.state.current_snapshot();
-        let new_view = self.switch_auto_session_project(
-            &fresh_snap,
-            &sess.session_id,
-            &sess.agent,
-            &sess.raw_client_name,
-            sess.token_id.as_deref(),
-            sess.client_kind.as_deref(),
-            target_project.clone(),
-            sess.tools_override,
-            sess.view.auto_project_index.as_ref(),
-            peer,
-        );
+        let new_view =
+            self.switch_auto_session_project(&fresh_snap, sess, target_project.clone(), peer);
         let summary = format_auto_project_tools_summary_async(
             Arc::clone(&fresh_snap),
             Arc::clone(&self.state.store),
@@ -475,20 +453,23 @@ impl ZevanMcpHandler {
     }
 
     /// Executes an upstream tool call with live safety checks, timeout, result normalization, and audit logging.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn execute_upstream_tool_call(
         &self,
         snap: &ConfigSnapshot,
         started: Instant,
-        session_id: String,
-        session_project: Option<String>,
-        agent: String,
-        visibility_agent: &str,
-        token_id: Option<String>,
+        sess: CallSessionMeta,
         target: &ToolTarget,
         arguments: Option<rmcp::model::JsonObject>,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        let visibility_agent = Self::resolve_session_visibility_agent(snap, &sess);
+        let CallSessionMeta {
+            session_id,
+            project: session_project,
+            agent,
+            token_id,
+            ..
+        } = sess;
         // Project upstreams belong to that project; global upstreams belong to global
         let target_project = if target.defined_in == "global" {
             None
@@ -498,7 +479,7 @@ impl ZevanMcpHandler {
         let canonical_name = canonical_client_identity(token_id.as_deref(), &agent).to_string();
         let client_id = build_client_id(&canonical_name, target_project);
 
-        let def = match validate_tool_target_in_snapshot(snap, target, visibility_agent) {
+        let def = match validate_tool_target_in_snapshot(snap, target, &visibility_agent) {
             Ok(def) => def,
             Err((category, reason)) => {
                 self.record_blocked_call(
@@ -570,7 +551,6 @@ impl ZevanMcpHandler {
             })
             .await;
 
-        let duration_ms = started.elapsed().as_millis() as i64;
         let project_for_log = target_project.unwrap_or("");
         let finish_meta = ToolCallFinish {
             session_id: &session_id,
@@ -581,7 +561,7 @@ impl ZevanMcpHandler {
             upstream: &target.upstream,
             tool: &target.original_name,
             call_id: &call_id,
-            duration_ms,
+            started,
             prepared_request: prepared_request.as_ref(),
         };
 
@@ -673,8 +653,7 @@ struct ToolCallFinish<'a> {
     tool: &'a str,
     // Call ID
     call_id: &'a str,
-    // Elapsed duration in milliseconds
-    duration_ms: i64,
+    started: Instant,
     // Prepared request payload
     prepared_request: Option<&'a PreparedPayload>,
 }
@@ -689,7 +668,10 @@ impl ZevanMcpHandler {
         error: Option<&str>,
         prepared_response: Option<&PreparedPayload>,
     ) {
-        // Enqueue call audit record asynchronously to avoid blocking worker threads on the hot path
+        let error = error.map(redact_error_text);
+        let request_json = meta.prepared_request.map(|p| p.json.clone());
+        let response_json = prepared_response.map(|p| p.json.clone());
+        let duration_ms = meta.started.elapsed().as_millis() as i64;
         let _ = self.state.store.enqueue_call(OwnedCallRecord {
             ts: 0,
             session_id: meta.session_id.to_string(),
@@ -697,11 +679,11 @@ impl ZevanMcpHandler {
             agent: meta.agent.to_string(),
             upstream: meta.upstream.to_string(),
             tool: meta.tool.to_string(),
-            duration_ms: meta.duration_ms,
+            duration_ms,
             status,
-            error: error.map(redact_error_text),
-            request_json: meta.prepared_request.map(|p| p.json.clone()),
-            response_json: prepared_response.map(|p| p.json.clone()),
+            error,
+            request_json,
+            response_json,
             request_bytes: meta.prepared_request.map(|p| p.original_bytes),
             response_bytes: prepared_response.map(|p| p.original_bytes),
             request_truncated: meta.prepared_request.is_some_and(|p| p.truncated),
@@ -715,7 +697,7 @@ impl ZevanMcpHandler {
             server_id: meta.upstream.to_string(),
             tool_name: meta.tool.to_string(),
             ok,
-            duration_ms: meta.duration_ms,
+            duration_ms,
             ts: Utc::now().timestamp_millis(),
         });
     }
@@ -1114,32 +1096,15 @@ impl ServerHandler for ZevanMcpHandler {
         {
             self.switch_auto_session_project(
                 &snap,
-                &sess.session_id,
-                &sess.agent,
-                &sess.raw_client_name,
-                sess.token_id.as_deref(),
-                sess.client_kind.as_deref(),
+                &sess,
                 Some(target.defined_in.clone()),
-                sess.tools_override,
-                sess.view.auto_project_index.as_ref(),
                 &context.peer,
             );
             sess.project = Some(target.defined_in.clone());
         }
 
-        self.execute_upstream_tool_call(
-            &snap,
-            started,
-            sess.session_id,
-            sess.project,
-            sess.agent,
-            &visibility_agent,
-            sess.token_id,
-            &target,
-            request.arguments,
-            context,
-        )
-        .await
+        self.execute_upstream_tool_call(&snap, started, sess, &target, request.arguments, context)
+            .await
     }
 }
 

@@ -1,30 +1,21 @@
-import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom';
 import { CaretDown, Check } from '@phosphor-icons/react';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ClientAvatar } from '@/components/client-icon';
-import { Tooltip } from '@/components/motion/tooltip';
-import { Button } from '@/components/ui/button';
-import { FieldError } from '@/components/ui/input';
 import {
-  OVERLAY_ENTER_TRANSITION,
-  OVERLAY_EXIT_TRANSITION,
-  resolvePopoverTransformOrigin,
-} from '@/components/ui/overlays';
+  buildCompactClientOptions,
+  McpAnchoredPopover,
+  McpCompactClientsPopover,
+  visibilityEqual,
+} from '@/components/mcp-compact-popovers';
+import { Tooltip } from '@/components/motion/tooltip';
+import { FieldError } from '@/components/ui/input';
 import { RadioDotGroup } from '@/components/upstream-sheet-fields';
 import {
   ClientVisibilityIcons,
   resolveVisibilityIconSummary,
 } from '@/components/upstream-status-badge';
 import { fetchTokens, type TokensResponse } from '@/lib/api';
-import {
-  findPresetClient,
-  formatVisibilityClientLabel,
-  normalizeVisibilityClientId,
-  normalizeVisibilityClientList,
-  resolveTokenVisibilityId,
-} from '@/lib/format';
+import { normalizeVisibilityClientList } from '@/lib/format';
 import { useI18n } from '@/lib/i18n';
 import { translate } from '@/lib/locale-store';
 import { cn } from '@/lib/utils';
@@ -91,55 +82,10 @@ export function validateAgentVisibilityState(state: AgentVisibilityState): strin
 }
 
 /** Check whether two client visibility states are equivalent */
-export function areAgentVisibilityStatesEqual(
-  a: AgentVisibilityState,
-  b: AgentVisibilityState,
-): boolean {
-  if (a.mode !== b.mode) return false;
-  if (a.mode === 'all') return true;
-  const listA = [...normalizeVisibilityClientList(a.items)].sort();
-  const listB = [...normalizeVisibilityClientList(b.items)].sort();
-  if (listA.length !== listB.length) return false;
-  return listA.every((item, idx) => item === listB[idx]);
-}
+export const areAgentVisibilityStatesEqual = visibilityEqual;
 
 /** Merge registered tokens with any leftover selected clients */
-export function buildVisibilityClientOptions(
-  registeredTokens: TokensResponse['entryTokens'],
-  selectedAgents: string[],
-): VisibilityClientOption[] {
-  const seen = new Set<string>();
-  const list: VisibilityClientOption[] = [];
-
-  for (const tok of registeredTokens) {
-    if (tok.id === 'default') continue;
-    const visId = resolveTokenVisibilityId(tok);
-    if (!visId || seen.has(visId)) continue;
-    seen.add(visId);
-    const preset = findPresetClient(visId);
-    const label = preset ? preset.name : tok.name.trim() || formatVisibilityClientLabel(visId);
-    list.push({
-      id: visId,
-      label,
-      clientKind: tok.clientKind || visId,
-      isRegistered: true,
-    });
-  }
-
-  for (const rawId of selectedAgents) {
-    const clean = normalizeVisibilityClientId(rawId);
-    if (!clean || seen.has(clean)) continue;
-    seen.add(clean);
-    list.push({
-      id: clean,
-      label: formatVisibilityClientLabel(clean),
-      clientKind: clean,
-      isRegistered: false,
-    });
-  }
-
-  return list;
-}
+export const buildVisibilityClientOptions = buildCompactClientOptions;
 
 interface UpstreamVisibilityEditorProps {
   // Active visibility mode
@@ -217,7 +163,7 @@ export function UpstreamVisibilityEditor({
                       className={cn(
                         'relative grid size-9 shrink-0 place-items-center rounded-[8px] border transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
                         checked
-                          ? 'border-sky-500/70 bg-sky-500/12 ring-1 ring-sky-500/20 dark:border-sky-400/70 dark:bg-sky-400/16 dark:ring-sky-400/25'
+                          ? 'border-sky-500/70 bg-sky-500/12 dark:border-sky-400/70 dark:bg-sky-400/16'
                           : 'border-border bg-card-subtle opacity-70 hover:border-border-strong hover:bg-surface-hover/65 hover:opacity-100',
                         !opt.isRegistered && !checked && 'border-dashed',
                       )}
@@ -232,7 +178,7 @@ export function UpstreamVisibilityEditor({
                       {checked && (
                         <span
                           aria-hidden="true"
-                          className="pointer-events-none absolute -right-1 -bottom-1 grid size-3.5 place-items-center rounded-[4px] bg-sky-600 text-white shadow-xs dark:bg-sky-500"
+                          className="pointer-events-none absolute -right-1 -bottom-1 grid size-3.5 place-items-center rounded-[4px] bg-sky-600 text-white dark:bg-sky-500"
                         >
                           <Check weight="bold" className="size-2.5" />
                         </span>
@@ -262,16 +208,15 @@ interface UpstreamVisibilityPopoverProps {
   onSave: (nextAgents: { only: string[] }) => Promise<void>;
 }
 
-/** Render clickable client visibility popover in service detail header */
+/** Render compact clickable client visibility popover in service detail header */
 export function UpstreamVisibilityPopover({
   upstreamKey,
   agents,
-  isDark,
   onSave,
 }: UpstreamVisibilityPopoverProps) {
-  const { t, plural, locale } = useI18n();
-  const reduce = useReducedMotion();
+  const { t, locale } = useI18n();
   const [open, setOpen] = useState(false);
+  const [openSession, setOpenSession] = useState(0);
   const [saving, setSaving] = useState(false);
   const [registeredTokens, setRegisteredTokens] = useState<TokensResponse['entryTokens']>([]);
 
@@ -283,294 +228,107 @@ export function UpstreamVisibilityPopover({
         : { mode: 'all', items: [] },
     [savedItemsKey],
   );
-  const savedStateRef = useRef(savedState);
-  savedStateRef.current = savedState;
-  const [draftMode, setDraftMode] = useState<AgentVisibilityMode>(savedState.mode);
-  const [draftItems, setDraftItems] = useState<string[]>(savedState.items);
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const panelRef = useRef<HTMLDivElement | null>(null);
-  const [coords, setCoords] = useState<{ x: number; y: number; placement: string } | null>(null);
 
-  // Close popover and reset draft when switching selected upstream
+  // Close popover when switching selected upstream
   useEffect(() => {
     void upstreamKey;
     setOpen(false);
     setSaving(false);
-    setDraftMode(savedStateRef.current.mode);
-    setDraftItems(savedStateRef.current.items);
   }, [upstreamKey]);
 
-  // Initialize draft and fetch registered tokens on popover open edge
+  // Fetch registered tokens on popover open edge
   useEffect(() => {
     if (!open) return;
-    setDraftMode(savedStateRef.current.mode);
-    setDraftItems(savedStateRef.current.items);
     let cancelled = false;
     void fetchTokens()
       .then((res) => {
-        if (!cancelled) {
-          setRegisteredTokens(res.entryTokens || []);
-        }
+        if (!cancelled) setRegisteredTokens(res.entryTokens || []);
       })
       .catch(() => {
-        if (!cancelled) {
-          setRegisteredTokens([]);
-        }
+        if (!cancelled) setRegisteredTokens([]);
       });
     return () => {
       cancelled = true;
     };
   }, [open]);
 
-  // Compute viewport-clamped popover coordinates
-  useLayoutEffect(() => {
-    if (!open) return;
-    if (!triggerRef.current || !panelRef.current) return;
-    const referenceEl = triggerRef.current;
-    const floatingEl = panelRef.current;
-    const update = () => {
-      void computePosition(referenceEl, floatingEl, {
-        strategy: 'fixed',
-        placement: 'bottom-start',
-        middleware: [offset(6), flip({ padding: 12 }), shift({ padding: 12 })],
-      }).then(({ x, y, placement }) => setCoords({ x, y, placement }));
-    };
-    update();
-    return autoUpdate(referenceEl, floatingEl, update);
-  }, [open]);
-
-  // Close popover on outside click or Escape
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (ev: MouseEvent) => {
-      if (saving) return;
-      const target = ev.target as Node | null;
-      if (!target) return;
-      if (panelRef.current?.contains(target) || triggerRef.current?.contains(target)) return;
-      setOpen(false);
-    };
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape' && !saving) {
-        ev.stopPropagation();
-        setOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [open, saving]);
-
-  const draftState = useMemo<AgentVisibilityState>(
-    () => ({ mode: draftMode, items: draftItems }),
-    [draftMode, draftItems],
-  );
-  const isDirty = useMemo(
-    () => !areAgentVisibilityStatesEqual(savedState, draftState),
-    [savedState, draftState],
-  );
-  const validationError = useMemo(() => {
-    void locale;
-    return validateAgentVisibilityState(draftState);
-  }, [draftState, locale]);
   const iconSummary = useMemo(() => {
     void locale;
     return resolveVisibilityIconSummary(agents, 4);
   }, [agents, locale]);
 
-  const triggerToneClass =
-    iconSummary.kind === 'only'
-      ? 'border-border-strong/85 bg-card text-foreground hover:border-border-strong hover:bg-surface-hover/85 dark:border-border-strong/80 dark:bg-card dark:hover:bg-surface-hover'
-      : 'border-border bg-card text-ink-2 hover:border-border-strong hover:bg-surface-hover/80 hover:text-foreground';
-
-  // Toggle selection state for a single client
-  const handleToggleAgent = (clientId: string) => {
-    const clean = normalizeVisibilityClientId(clientId);
-    if (!clean) return;
-    setDraftItems((prev) =>
-      prev.includes(clean) ? prev.filter((item) => item !== clean) : [...prev, clean],
-    );
-  };
-
-  // Submit and persist visibility rule
-  const handleSave = async () => {
-    if (saving || !isDirty || validationError) return;
+  const handleApplyClients = async (nextAgents: { only: string[] }) => {
+    if (saving) return;
     setSaving(true);
     try {
-      await onSave(buildAgentVisibilityRules(draftState));
+      await onSave(nextAgents);
       setOpen(false);
     } finally {
       setSaving(false);
     }
   };
 
-  const triggerAriaLabel =
-    iconSummary.kind === 'only'
-      ? t('upstreams.visibility.triggerAriaOnly', { summary: iconSummary.tooltip })
-      : t('upstreams.visibility.triggerAriaAll');
-
-  const triggerButton = (
-    <button
-      ref={triggerRef}
-      type="button"
-      aria-label={triggerAriaLabel}
-      aria-expanded={open}
-      aria-haspopup="dialog"
-      data-visibility-mode={iconSummary.kind}
-      onClick={() => setOpen((prev) => !prev)}
-      className={cn(
-        'inline-flex h-6 shrink-0 items-center rounded-[6px] border text-[0.6875rem] font-medium transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
-        iconSummary.kind === 'only' ? 'gap-[5px] px-[7px]' : 'gap-1 px-2',
-        triggerToneClass,
-        open && 'border-border-strong bg-surface-hover/85 ring-1 ring-border-strong/45',
-      )}
-    >
-      {iconSummary.kind === 'only' ? (
-        <ClientVisibilityIcons
-          items={iconSummary.visible}
-          overflow={iconSummary.overflow}
-          size="sm"
-        />
-      ) : (
-        <span>{t('terms.allClients')}</span>
-      )}
-      <CaretDown
-        weight="bold"
-        className={cn(
-          'size-2.5 shrink-0 text-ink-3 transition-transform',
-          reduce ? 'duration-0' : 'duration-150',
-          open && 'rotate-180 text-foreground',
-        )}
-      />
-    </button>
-  );
-
   return (
     <>
-      {open ? (
-        triggerButton
-      ) : (
-        <Tooltip content={iconSummary.tooltip} side="top" sideOffset={6}>
-          {triggerButton}
-        </Tooltip>
-      )}
-
-      {typeof document !== 'undefined' &&
-        createPortal(
-          <AnimatePresence onExitComplete={() => setCoords(null)}>
-            {open && (
-              <motion.div
-                key="upstream-visibility-popover"
-                ref={panelRef}
-                role="dialog"
-                aria-label={t('upstreams.visibility.popoverAria')}
-                initial={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.97 }}
-                animate={
-                  coords
-                    ? {
-                        opacity: 1,
-                        scale: 1,
-                        transition: reduce ? { duration: 0 } : OVERLAY_ENTER_TRANSITION,
-                      }
-                    : reduce
-                      ? { opacity: 0 }
-                      : { opacity: 0, scale: 0.97 }
-                }
-                exit={
-                  reduce
-                    ? { opacity: 0, transition: { duration: 0 } }
-                    : { opacity: 0, scale: 0.97, transition: OVERLAY_EXIT_TRANSITION }
-                }
-                style={{
-                  position: 'fixed',
-                  left: coords ? `${coords.x}px` : 0,
-                  top: coords ? `${coords.y}px` : 0,
-                  visibility: coords ? 'visible' : 'hidden',
-                  transformOrigin: resolvePopoverTransformOrigin(coords?.placement),
-                }}
-                className="z-50 w-[372px] max-w-[calc(100vw-24px)] overflow-hidden rounded-[10px] border border-border-strong bg-popover text-popover-foreground shadow-[0_12px_30px_-8px_rgba(15,23,42,0.18)] dark:shadow-[0_14px_34px_-8px_rgba(0,0,0,0.58)]"
-              >
-                {/* Popover header title and count */}
-                <div className="flex items-center justify-between gap-2 border-b border-border px-3.5 py-2.5">
-                  <div className="min-w-0">
-                    <div className="text-[0.78125rem] font-semibold text-foreground">
-                      {t('upstreams.visibility.title')}
-                    </div>
-                    <div className="text-[0.6875rem] text-ink-3">
-                      {t('upstreams.visibility.subtitle')}
-                    </div>
-                  </div>
-                  {draftMode === 'only' && draftItems.length > 0 && (
-                    <span className="shrink-0 rounded-[6px] bg-secondary px-1.5 py-[1px] text-[0.65625rem] font-medium tabular-nums text-ink-2">
-                      {plural(
-                        draftItems.length,
-                        {
-                          one: t('upstreams.visibility.selectedCountOne'),
-                          other: t('upstreams.visibility.selectedCountOther'),
-                        },
-                        { count: draftItems.length },
-                      )}
-                    </span>
-                  )}
-                </div>
-
-                {/* Shared visibility editor area */}
-                <div className="px-3.5 py-3">
-                  <UpstreamVisibilityEditor
-                    mode={draftMode}
-                    selectedAgents={draftItems}
-                    registeredTokens={registeredTokens}
-                    isDark={isDark}
-                    compact
-                    onModeChange={setDraftMode}
-                    onToggleAgent={handleToggleAgent}
-                  />
-                </div>
-
-                {/* Footer validation hint and action bar */}
-                <div className="flex items-center justify-between gap-2 border-t border-border bg-card-subtle/60 px-3.5 py-2.5">
-                  <div className="min-w-0 text-[0.6875rem]">
-                    {validationError ? (
-                      <span className="text-destructive">
-                        {t('upstreams.visibility.minOneShort')}
-                      </span>
-                    ) : isDirty ? (
-                      <span className="text-ink-3">{t('upstreams.visibility.applyHint')}</span>
-                    ) : (
-                      <span className="text-ink-3">{t('upstreams.visibility.unchangedHint')}</span>
-                    )}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      disabled={saving}
-                      onClick={() => setOpen(false)}
-                      className="rounded-[6px]"
-                    >
-                      {t('common.cancel')}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="default"
-                      size="xs"
-                      disabled={saving || !isDirty || Boolean(validationError)}
-                      onClick={() => void handleSave()}
-                      className="rounded-[6px]"
-                    >
-                      {saving ? t('upstreams.visibility.saving') : t('common.save')}
-                    </Button>
-                  </div>
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>,
-          document.body,
+      <button
+        ref={triggerRef}
+        type="button"
+        disabled={saving}
+        aria-label={t('upstreamsForm.form.visibilityLabel')}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        data-mcp-detail-visibility-trigger="true"
+        data-visibility-mode={savedState.mode}
+        title={iconSummary.tooltip}
+        onClick={() => {
+          if (saving) return;
+          if (!open) setOpenSession((n) => n + 1);
+          setOpen((prev) => !prev);
+        }}
+        className={cn(
+          'zv-focus-ring zv-control-flat inline-flex h-7 max-w-[18rem] shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-[13px] font-medium text-[#0f172a] shadow-none transition-colors select-none disabled:cursor-not-allowed disabled:opacity-55 dark:text-foreground',
+          open && 'border-[var(--zv-control-border-focus)]',
         )}
+      >
+        {savedState.mode === 'only' && iconSummary.kind === 'only' && iconSummary.total > 0 ? (
+          <ClientVisibilityIcons
+            items={iconSummary.visible}
+            overflow={iconSummary.overflow}
+            size="xs"
+          />
+        ) : (
+          <span className="truncate">{t('terms.allClients')}</span>
+        )}
+        <CaretDown
+          aria-hidden="true"
+          className={cn(
+            'size-3 shrink-0 text-ink-3 transition-transform duration-150 ease-[var(--ease-out)] motion-reduce:transition-none',
+            open && 'rotate-180 text-foreground',
+          )}
+        />
+      </button>
+
+      <McpAnchoredPopover
+        open={open}
+        onDismiss={() => {
+          if (!saving) setOpen(false);
+        }}
+        anchorRef={triggerRef}
+        popoverKind="clients"
+        ariaLabel={t('upstreams.visibility.popoverAria')}
+        widthClass="w-[228px]"
+      >
+        <McpCompactClientsPopover
+          key={openSession}
+          savedMode={savedState.mode}
+          savedItems={savedState.items}
+          registeredTokens={registeredTokens}
+          saving={saving}
+          onApplyClients={handleApplyClients}
+        />
+      </McpAnchoredPopover>
     </>
   );
 }

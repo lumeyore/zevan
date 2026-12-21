@@ -41,7 +41,12 @@ fn normalize_path_lock_key(path: &Path) -> String {
         }
     });
     let raw = resolved.to_string_lossy();
-    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let unc = raw.starts_with(r"\\?\UNC\") || raw.starts_with(r"\\?\unc\");
+    let stripped = if unc {
+        format!(r"\\{}", &raw[8..])
+    } else {
+        raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
+    };
     let normalized = stripped.replace('\\', "/");
     if cfg!(windows) {
         normalized.to_ascii_lowercase()
@@ -77,7 +82,17 @@ pub fn save_versioned_json<T: Serialize>(
     let target_lock = acquire_path_lock(target);
     let _guard = target_lock.lock();
 
-    if target.exists() {
+    save_locked(target, backups_dir, backup_prefix, expected_revision, value)
+}
+
+pub(crate) fn save_locked<T: Serialize>(
+    target: &Path,
+    backups_dir: &Path,
+    backup_prefix: &str,
+    expected_revision: Option<&str>,
+    value: &T,
+) -> ZevanResult<String> {
+    if target.try_exists()? {
         let current_bytes = fs::read(target)?;
         check_disk_schema_writable(target, &current_bytes)?;
         let current_rev = sha256_hex(&current_bytes);
@@ -430,8 +445,21 @@ fn write_private_new_file(path: &Path, bytes: &[u8], final_mode: Option<u32>) ->
     Ok(())
 }
 
-/// Atomically writes file bytes and fsyncs to disk.
+/// Atomically writes file bytes and fsyncs to disk, preserving existing Unix file mode.
 pub(crate) fn atomic_write(target: &Path, bytes: &[u8]) -> ZevanResult<()> {
+    atomic_write_with_mode(target, bytes, None)
+}
+
+/// Atomically writes file bytes enforcing private `0600` mode on Unix before rename.
+pub(crate) fn atomic_write_private(target: &Path, bytes: &[u8]) -> ZevanResult<()> {
+    atomic_write_with_mode(target, bytes, Some(0o600))
+}
+
+fn atomic_write_with_mode(
+    target: &Path,
+    bytes: &[u8],
+    forced_mode: Option<u32>,
+) -> ZevanResult<()> {
     let effective_target = resolve_atomic_write_target(target)?;
     if let Some(parent) = effective_target.parent()
         && !parent.as_os_str().is_empty()
@@ -440,15 +468,18 @@ pub(crate) fn atomic_write(target: &Path, bytes: &[u8]) -> ZevanResult<()> {
     }
 
     #[cfg(unix)]
-    let target_mode: Option<u32> = {
+    let target_mode: Option<u32> = forced_mode.or_else(|| {
         use std::os::unix::fs::PermissionsExt;
         Some(match fs::metadata(&effective_target) {
             Ok(meta) => meta.permissions().mode() & 0o7777,
             Err(_) => 0o600,
         })
-    };
+    });
     #[cfg(not(unix))]
-    let target_mode: Option<u32> = None;
+    let target_mode: Option<u32> = {
+        let _ = forced_mode;
+        None
+    };
 
     let tmp_name = format!(
         ".{}.tmp.{}",
@@ -608,5 +639,11 @@ mod tests {
         // Acquiring any lock sweeps dropped weak entries
         let _other = acquire_path_lock(&dir.path().join("other.json"));
         assert!(!PATH_LOCKS.lock().contains_key(&key));
+    }
+
+    #[test]
+    fn path_lock_key_preserves_unc_shares_from_verbatim_prefix() {
+        let key = normalize_path_lock_key(Path::new(r"\\?\UNC\fileserver\share\zevan.json"));
+        assert_eq!(key, "//fileserver/share/zevan.json");
     }
 }

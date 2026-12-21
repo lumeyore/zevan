@@ -63,7 +63,7 @@ describe('formatConnectionError structured ErrorCode and English transport signa
     expect(
       formatConnectionError('raw socket error', { code: 'UPSTREAM_OFFLINE', locale: 'zh-CN' })
         .summary,
-    ).toBe('上游服务已离线');
+    ).toBe('目标服务已离线');
     expect(
       formatConnectionError('raw socket error', { code: 'UNAUTHORIZED', locale: 'de' }).summary,
     ).toBe('Authentifizierung erforderlich oder abgelehnt');

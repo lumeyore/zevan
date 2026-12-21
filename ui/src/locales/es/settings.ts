@@ -3,7 +3,7 @@ import type { SettingsMessages } from '@/locales/types';
 export const esSettings: SettingsMessages = {
   'settings.appearance.title': 'Apariencia',
   'settings.appearance.resetDefault': 'Restablecer',
-  'settings.appearance.resetToast': 'Apariencia predeterminada restablecida',
+  'settings.appearance.resetToast': 'Fuente y tamaño predeterminados restablecidos',
 
   'settings.language.label': 'Idioma',
   'settings.language.groupTitle': 'Idioma',
@@ -20,6 +20,11 @@ export const esSettings: SettingsMessages = {
   'settings.language.name.es': 'Español',
 
   'settings.theme.label': 'Tema',
+  'settings.palette.label': 'Estilo de color',
+  'settings.palette.mono': 'Mono minimalista',
+  'settings.palette.teal': 'Verde azulado',
+  'settings.palette.ocean': 'Azul océano',
+  'settings.palette.indigo': 'Índigo',
   'settings.fontSize.label': 'Tamaño de fuente',
   'settings.fontSize.decreaseAria': 'Reducir tamaño de fuente',
   'settings.fontSize.increaseAria': 'Aumentar tamaño de fuente',
@@ -123,7 +128,6 @@ export const esSettings: SettingsMessages = {
   'settings.runtime.syncCount': 'Sincronizar ({count})',
 
   'settings.loadFailed': 'No se pudo cargar la configuración',
-  'settings.desktop.title': 'Escritorio e inicio',
   'settings.desktop.closeToTrayTitle': 'Minimizar a la bandeja al cerrar la ventana',
   'settings.desktop.closeToTrayDesc': 'Mantiene la pasarela en segundo plano; sal desde la bandeja',
   'settings.desktop.closeToTrayEnabledToast': 'Minimizar a la bandeja activado',
@@ -131,16 +135,21 @@ export const esSettings: SettingsMessages = {
   'settings.desktop.closeToTrayEnabledDesc': 'Al cerrar la ventana Zevan seguirá en segundo plano',
   'settings.desktop.closeToTrayDisabledDesc': 'Al cerrar la ventana Zevan se cerrará por completo',
   'settings.desktop.closeToTrayFailed': 'No se pudo cambiar la opción de bandeja',
-  'settings.desktop.autostartTitle': 'Iniciar al encender (silencioso en bandeja)',
+  'settings.desktop.autostartTitle': 'Iniciar al encender',
+  'settings.desktop.autostartDesc': 'Se inicia en segundo plano en la bandeja del sistema',
   'settings.desktop.autostartEnabledToast': 'Inicio automático activado',
   'settings.desktop.autostartDisabledToast': 'Inicio automático desactivado',
   'settings.desktop.autostartEnabledDesc': 'Zevan se iniciará en la bandeja al iniciar sesión',
   'settings.desktop.autostartFailed': 'No se pudo configurar el inicio automático',
 
-  'settings.backup.title': 'Respaldo y migración',
-  'settings.backup.exportTitle': 'Exportar servicios y proyectos (sin tokens)',
-  'settings.backup.redactLabel':
-    'Ocultar campos sensibles (variables env, cabeceras y credenciales URL)',
+  'settings.backup.exportTitle': 'Exportar copia local',
+  'settings.backup.exportTooltipAria': 'Acerca de la exportación de copia local',
+  'settings.backup.exportTooltip':
+    'Exporta servicios, proyectos y skills sin incluir tokens de cliente ni de administrador.',
+  'settings.backup.redactLabel': 'Ocultar campos sensibles',
+  'settings.backup.redactTooltipAria': 'Acerca de ocultar campos sensibles',
+  'settings.backup.redactTooltip':
+    'Oculta automáticamente variables de entorno, cabeceras y credenciales de URL.',
   'settings.backup.exporting': 'Exportando…',
   'settings.backup.exportBtn': 'Exportar paquete',
   'settings.backup.exportSuccess': 'Paquete de configuración exportado',
@@ -149,7 +158,7 @@ export const esSettings: SettingsMessages = {
     '{file} (contiene secretos en texto plano; guárdalo con cuidado)',
   'settings.backup.exportFailed': 'Error al exportar el paquete',
   'settings.backup.importTitle': 'Importar respaldo',
-  'settings.backup.importDesc': 'Importa servicios y proyectos sin borrar los actuales',
+  'settings.backup.importDesc': 'Importa servicios, proyectos y skills sin borrar los actuales',
   'settings.backup.selectFileAria': 'Seleccionar archivo JSON de respaldo',
   'settings.backup.previewing': 'Comprobando…',
   'settings.backup.importBtn': 'Importar paquete',
@@ -161,6 +170,8 @@ export const esSettings: SettingsMessages = {
   'settings.backup.importComplete': 'Importación completada',
   'settings.backup.importCompleteDesc':
     '{services} servicios y {projects} proyectos actualizados (respaldo guardado en {dir})',
+  'settings.backup.importCompleteDescWithSkills':
+    '{services} servicios, {projects} proyectos y {skills} skills actualizados (respaldo guardado en {dir})',
   'settings.backup.importFailed': 'Error al importar el paquete',
   'settings.backup.dialogTitle': 'Confirmar importación de paquete',
   'settings.backup.dialogDescPrefix': 'Archivo analizado',
@@ -198,7 +209,7 @@ export const esSettings: SettingsMessages = {
   'settings.about.availableLabel': 'Actualización disponible',
   'settings.about.publishedAt': 'Publicado el {date}',
   'settings.about.unsignedHint':
-    'Esta compilación no incluye clave pública de firma; descarga el instalador desde Releases.',
+    'Esta versión no admite actualización automática; descarga el instalador desde Releases.',
   'settings.about.downloadBtn': 'Descargar actualización',
   'settings.about.downloadFromReleasesBtn': 'Descargar en Releases',
   'settings.about.viewReleaseNotesBtn': 'Ver notas de versión',
@@ -233,9 +244,8 @@ export const esSettings: SettingsMessages = {
   'settings.save.syncSuccessOne': '{count} conversación activa sincronizada',
   'settings.save.syncFailed': 'No se pudieron sincronizar las listas de herramientas',
   'settings.save.barSaved': 'Configuración de ejecución guardada',
-  'settings.save.barSyncing': 'Guardando configuración de ejecución',
-  'settings.save.discardBtn': 'Descartar',
-  'settings.save.savingBtn': 'Guardando',
+  'settings.save.barSyncing': 'Guardando configuración de ejecución…',
+  'settings.save.savingBtn': 'Guardando…',
   'settings.save.savedBtn': 'Guardado',
   'settings.save.saveErrorBtn': 'Error',
 
@@ -244,4 +254,27 @@ export const esSettings: SettingsMessages = {
     'Acerca de la carga de herramientas bajo demanda',
   'settings.basic.onDemandToolDiscoveryTooltip':
     'Al activarlo, los servicios con más de 8 herramientas se agrupan en una sola entrada y cargan los esquemas de parámetros bajo demanda, mientras que las herramientas fijadas y los servicios de hasta 8 herramientas siguen disponibles directamente. Claude Code, Codex, Antigravity, Cursor, Qoder, pi, OpenCode, Kiro CLI, Kimi y ZCode buscan herramientas de forma nativa y siempre reciben todas sin importar este interruptor; añade ?tools=on-demand para forzar la agrupación.',
+  'settings.resetFontOnly': 'Fuente predeterminada',
+
+  'settings.skills.versions.groupTitle': 'Historial de versiones',
+  'settings.skills.versions.retentionLabel': 'Máx. versiones por skill',
+  'settings.skills.versions.retentionTooltipAria': 'Acerca del límite por skill',
+  'settings.skills.versions.retentionTooltip':
+    'Las versiones antiguas que superen este límite se eliminan al actualizar y se excluyen de copias remotas.',
+  'settings.skills.versions.retentionAria': 'Seleccionar límite de versiones por skill',
+  'settings.skills.versions.retentionOption': '{count} versiones',
+  'settings.skills.versions.usageLabel': 'Espacio del historial',
+  'settings.skills.versions.loading': 'Calculando uso…',
+  'settings.skills.versions.empty': 'Sin historial de versiones',
+  'settings.skills.versions.summary': '{versions} versiones ({skills} skills), {size} en uso',
+  'settings.skills.versions.orphanSummary': '{size} en caché de historial',
+  'settings.skills.versions.loadFailed': 'No se pudo cargar el uso del historial',
+  'settings.skills.versions.clearBtn': 'Vaciar historial',
+  'settings.skills.versions.clearDialogTitle': '¿Vaciar todo el historial de versiones?',
+  'settings.skills.versions.clearDialogDesc':
+    'Elimina permanentemente todo el historial y la caché (no se puede deshacer). Los archivos actuales no se verán afectados.',
+  'settings.skills.versions.clearConfirmBtn': 'Vaciar historial',
+  'settings.skills.versions.clearingBtn': 'Vaciando…',
+  'settings.skills.versions.clearedToast': 'Se vaciaron {versions} versiones y se liberaron {size}',
+  'settings.skills.versions.clearFailed': 'No se pudo vaciar el historial',
 };

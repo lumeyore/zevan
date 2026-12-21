@@ -438,7 +438,7 @@ export function RouteColorPicker({
                 )}
                 <span
                   aria-hidden="true"
-                  className="size-5 shrink-0 rounded-full border border-black/12 shadow-2xs dark:border-white/18"
+                  className="size-5 shrink-0 rounded-full border border-black/12 dark:border-white/18"
                   style={{ backgroundColor: activeHex }}
                 />
               </div>

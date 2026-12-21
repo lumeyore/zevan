@@ -34,7 +34,7 @@ export function ThemeSegmented({ className }: { className?: string }) {
       role="radiogroup"
       aria-label={t('theme.ariaLabel')}
       className={cn(
-        'relative inline-grid min-w-[14rem] grid-cols-3 rounded-[9px] border border-border bg-card-subtle p-0.5',
+        'relative inline-grid min-w-[14rem] grid-cols-3 rounded-[9px] border border-border bg-card-subtle p-0.5 dark:border-white/[0.11] dark:bg-[#0f1015]',
         className,
       )}
     >
@@ -45,7 +45,7 @@ export function ThemeSegmented({ className }: { className?: string }) {
           transform: `translate3d(${activeIndex * 100}%, 0, 0)`,
           transition: reduce ? 'none' : `transform 150ms ${EASE_OUT_CSS}`,
         }}
-        className="pointer-events-none absolute inset-y-0.5 left-0.5 rounded-[7px] bg-card shadow-[var(--nav-shadow)]"
+        className="pointer-events-none absolute inset-y-0.5 left-0.5 rounded-[7px] bg-card dark:bg-[#2a2e39]"
       />
       {THEME_OPTIONS.map((opt) => {
         const selected = mode === opt.key;

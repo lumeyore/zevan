@@ -1,5 +1,4 @@
 import type {
-  OverviewClientItem,
   OverviewResponse,
   ProjectDetail,
   ProjectScope,
@@ -16,9 +15,19 @@ import {
   normalizeVisibilityClientId,
   resolveTokenVisibilityId,
 } from '@/lib/format';
+import type { ScannedInstalledEntryDto, SkillSummaryDto } from '@/lib/generated';
 import { formatPlural, translate } from '@/lib/locale-store';
-import { DEFAULT_ROUTE_COLOR_HEX } from '@/lib/palette';
 import { isToolAlwaysLoad } from '@/lib/pinned-tools-api';
+import {
+  fetchSkillDetail,
+  installSkill,
+  listUnmanagedSkillFiles,
+  readSkillFile,
+  readUnmanagedSkillFile,
+  repairSkillInstall,
+  syncSkillInstall,
+  uninstallSkill,
+} from '@/lib/skills-api';
 import {
   getUpstreamStatusMeta,
   isTrueOfflineRemoteUpstream,
@@ -48,7 +57,7 @@ export interface ProjectCanvasServerItem {
   status: UpstreamStatus;
 }
 
-export type ProjectDetailTab = 'services' | 'route' | 'tools';
+export type ProjectDetailTab = 'services' | 'skills' | 'tools' | 'route';
 
 /** Check whether an upstream summary is bound to a specific project */
 export function isUpstreamBoundToProject(
@@ -413,73 +422,6 @@ export function groupPreviewTools(params: {
   return Array.from(map.values()).filter((g) => g.tools.length > 0);
 }
 
-/** Merge active overview clients with project session bindings */
-export function mergeProjectOnlineClients(
-  overviewSnapshot: OverviewResponse | null,
-  detail: ProjectDetail | null,
-  projectId: string,
-): { mergedOnlineClients: OverviewClientItem[]; boundClientIds: Set<string> } {
-  const online = (overviewSnapshot?.activeClients || []).filter((c) => c.online);
-  const byId = new Map<string, OverviewClientItem>();
-  for (const cli of online) {
-    byId.set(cli.id, cli);
-  }
-  const bound = new Set<string>();
-  for (const cli of online) {
-    if (cli.scopes.some((sc) => sc.scope === projectId || sc.projectId === projectId)) {
-      bound.add(cli.id);
-    }
-  }
-  for (const sess of detail?.onlineSessions || []) {
-    const rawToken = sess.tokenName?.trim() || '';
-    const isNamedToken = Boolean(rawToken && rawToken.toLowerCase() !== 'default');
-    const tokenLower = rawToken.toLowerCase();
-    const agentLower = sess.agent?.trim().toLowerCase() || '';
-    const clientNameLower = sess.clientName?.trim().toLowerCase() || '';
-    const baseName =
-      (isNamedToken ? rawToken : '') ||
-      sess.clientName?.trim() ||
-      sess.agent?.trim() ||
-      'MCP Client';
-    const matched = online.find((c) => {
-      const cId = c.id.toLowerCase();
-      const cName = c.name.toLowerCase();
-      const cToken = c.tokenId?.trim().toLowerCase() || '';
-      if (isNamedToken) {
-        return cToken === tokenLower || cId === tokenLower || cName === tokenLower;
-      }
-      return (
-        (agentLower !== '' && (cId === agentLower || cName === agentLower)) ||
-        (clientNameLower !== '' && (cId === clientNameLower || cName === clientNameLower))
-      );
-    });
-    if (matched) {
-      bound.add(matched.id);
-    } else {
-      const syntheticId = `session-${sess.id}`;
-      if (!byId.has(syntheticId)) {
-        byId.set(syntheticId, {
-          id: syntheticId,
-          name: baseName,
-          clientKind: sess.clientKind ?? sess.agent,
-          tokenId: sess.tokenName ?? null,
-          color: detail?.manifest.color || DEFAULT_ROUTE_COLOR_HEX,
-          scopes: [{ scope: projectId, label: detail?.manifest.name || projectId, projectId }],
-          status: 'online',
-          online: true,
-          lastSeenAt: sess.lastActiveTs,
-          accessibleServerKeys: [],
-        });
-      }
-      bound.add(syntheticId);
-    }
-  }
-  return {
-    mergedOnlineClients: Array.from(byId.values()),
-    boundClientIds: bound,
-  };
-}
-
 /** Build upstream service item list for the project route canvas */
 export function buildProjectCanvasServers(params: {
   detail: ProjectDetail | null;
@@ -582,4 +524,79 @@ export function countOfflineProjectRemotes(
     }
   }
   return count;
+}
+
+/** Split a backend junction redirection summary ("src -> dst") when formatted with an arrow */
+export function parseJunctionRedirection(raw: string): { src: string; dst: string } | null {
+  const parts = raw.split('->').map((part) => part.trim());
+  return parts.length === 2 && parts[0] && parts[1] ? { src: parts[0], dst: parts[1] } : null;
+}
+
+/** Checks whether the current project owns the skill installation */
+export function isProjectManagedSkill(entry: ScannedInstalledEntryDto, projectId: string): boolean {
+  return entry.isManaged && entry.targetKind === 'project' && entry.targetId === projectId;
+}
+
+/** Load previewable file text for the primary doc of a project skill entry */
+export async function loadProjectSkillPrimaryPreview(entry: ScannedInstalledEntryDto): Promise<{
+  text: string | null;
+  isBinary: boolean;
+  isTooLarge: boolean;
+  isEmpty: boolean;
+}> {
+  const librarySkillId = entry.isManaged && entry.librarySkillId ? entry.librarySkillId : null;
+  const files = librarySkillId
+    ? (await fetchSkillDetail(librarySkillId)).files
+    : (await listUnmanagedSkillFiles(entry.path)).files;
+  const defaultPath =
+    files.find((f) => f.relPath.toLowerCase() === 'skill.md')?.relPath ?? files[0]?.relPath ?? null;
+  if (!defaultPath) {
+    return { text: null, isBinary: false, isTooLarge: false, isEmpty: true };
+  }
+  const res = librarySkillId
+    ? await readSkillFile(librarySkillId, defaultPath)
+    : await readUnmanagedSkillFile(entry.path, defaultPath);
+  return {
+    text: res.text ?? null,
+    isBinary: res.isBinary,
+    isTooLarge: Boolean(res.isTooLarge),
+    isEmpty: false,
+  };
+}
+
+/** Execute sync or repair action for one managed project skill entry */
+export async function executeProjectSkillAction(args: {
+  entry: ScannedInstalledEntryDto;
+  kind: 'sync' | 'repair';
+}) {
+  if (!args.entry.installId) return null;
+  return args.kind === 'repair'
+    ? repairSkillInstall(args.entry.installId)
+    : syncSkillInstall(args.entry.installId);
+}
+
+/** Attempt to install a library skill into a project and return conflict or fallback outcome */
+export async function installLibrarySkillToProject(args: {
+  skill: SkillSummaryDto;
+  projectId: string;
+  forceOverwrite: boolean;
+}) {
+  return installSkill(args.skill.id, {
+    targetKind: 'project',
+    targetId: args.projectId,
+    forceOverwrite: args.forceOverwrite,
+  });
+}
+
+/** Remove only the project-local symlink/copy of a library-managed skill */
+export async function uninstallProjectManagedSkill(
+  entry: ScannedInstalledEntryDto,
+  projectId: string,
+): Promise<void> {
+  if (!isProjectManagedSkill(entry, projectId) || !entry.librarySkillId) return;
+  await uninstallSkill(entry.librarySkillId, {
+    targetKind: 'project',
+    targetId: projectId,
+    targetClientId: entry.targetClientId,
+  });
 }

@@ -16,14 +16,13 @@ export const enImport = {
   'import.apply.duplicateTargets':
     'Duplicate "scope / service name" found; rename or uncheck before importing',
 
-  'import.card.scanTitle': 'Scan Local Configs',
+  'import.card.scanTitle': 'Scan local MCP configs',
   'import.card.includeUserAria': 'Include user-level config files',
   'import.card.includeUserLabel': 'Include user-level configs',
   'import.card.scanning': 'Scanning',
   'import.card.scanBtn': 'Start Scan',
   'import.card.extraDirs': 'Additional Project Directories',
   'import.card.extraDirsPlaceholder': 'One project path per line, e.g. D:/Projects/my-app',
-  'import.card.supportedClients': 'Auto-detected client configs',
   'import.card.supportedClientsSummary':
     'Auto-detects {count} clients including Claude Code, Cursor, and Codex',
 
@@ -90,4 +89,6 @@ export const enImport = {
   'import.helper.mergedBadge': 'Merged {count} defs',
   'import.helper.normalizedTip': 'Name normalized: {raw} → {suggested}',
   'import.helper.versionedPathWarn': 'Path changes with app versions; test before importing',
+  'import.localSkillsHint': 'Looking to import local skills?',
+  'import.goToLocalSkills': 'Go to Skills → Local skills',
 } as const;

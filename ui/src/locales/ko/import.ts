@@ -18,14 +18,13 @@ export const koImport: ImportMessages = {
   'import.apply.duplicateTargets':
     '중복된 「범위 / 서비스 이름」이 있습니다. 이름을 변경하거나 선택을 해제하세요',
 
-  'import.card.scanTitle': '로컬 구성 스캔',
+  'import.card.scanTitle': '로컬 MCP 구성 스캔',
   'import.card.includeUserAria': '사용자 수준 구성 파일 포함',
   'import.card.includeUserLabel': '사용자 구성 포함',
   'import.card.scanning': '스캔 중',
   'import.card.scanBtn': '스캔 시작',
   'import.card.extraDirs': '추가 프로젝트 디렉터리',
   'import.card.extraDirsPlaceholder': '한 줄에 하나씩 경로 입력 (예: D:/Projects/my-app)',
-  'import.card.supportedClients': '자동 감지되는 클라이언트 구성',
   'import.card.supportedClientsSummary':
     'Claude Code, Cursor, Codex 등 {count}개 클라이언트를 자동 감지',
 
@@ -90,4 +89,6 @@ export const koImport: ImportMessages = {
   'import.helper.normalizedTip': '이름 정규화됨: {raw} → {suggested}',
   'import.helper.versionedPathWarn':
     '앱 버전에 따라 경로가 바뀔 수 있어 가져오기 전 테스트를 권장합니다',
+  'import.localSkillsHint': '로컬 스킬을 가져오시겠습니까?',
+  'import.goToLocalSkills': '「스킬 → 로컬 스킬」로 이동',
 };

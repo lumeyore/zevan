@@ -121,7 +121,8 @@ pub(super) async fn create_entry_token(
         color: Some(resolved_color.clone()),
     };
     cfg.entry_tokens.push(created);
-    let rev = save_and_reload_config(&state, payload.revision.as_deref(), &cfg).await?;
+    let expected_rev = payload.revision.as_deref().unwrap_or(&snap.config.revision);
+    let rev = save_and_reload_config(&state, Some(expected_rev), &cfg).await?;
 
     Ok(Json(dto::CreateEntryTokenResponse {
         ok: true,
@@ -195,7 +196,8 @@ pub(super) async fn update_entry_token(
         };
     }
 
-    let rev = save_and_reload_config(&state, payload.revision.as_deref(), &cfg).await?;
+    let expected_rev = payload.revision.as_deref().unwrap_or(&snap.config.revision);
+    let rev = save_and_reload_config(&state, Some(expected_rev), &cfg).await?;
 
     let updated = &cfg.entry_tokens[target_idx];
     Ok(Json(dto::UpdateEntryTokenResponse {
@@ -229,7 +231,8 @@ pub(super) async fn delete_entry_token(
         )));
     }
 
-    let rev = save_and_reload_config(&state, q.revision.as_deref(), &cfg).await?;
+    let expected_rev = q.revision.as_deref().unwrap_or(&snap.config.revision);
+    let rev = save_and_reload_config(&state, Some(expected_rev), &cfg).await?;
     Ok(Json(dto::DeleteEntryTokenResponse {
         ok: true,
         revision: rev,
@@ -292,5 +295,93 @@ mod tests {
             state.current_snapshot().config.data.entry_tokens[0].color,
             None
         );
+    }
+
+    #[tokio::test]
+    async fn stale_token_and_override_writes_preserve_saved_store_dir() {
+        use crate::{
+            config::{ConfigSnapshot, TransportKind, UpstreamDef},
+            config_io::{atomic_write, save_versioned_json},
+            skills::fs_util::format_posix_path,
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let paths = DataPaths::from_root(temp.path().join("data"));
+        let mut initial = ConfigSnapshot::load_or_init(&paths).unwrap();
+        initial.global.data.upstreams.insert(
+            "demo".into(),
+            UpstreamDef {
+                transport: TransportKind::Stdio,
+                command: Some("example-command".into()),
+                enabled: false,
+                ..Default::default()
+            },
+        );
+        atomic_write(
+            &paths.global_file,
+            &serde_json::to_vec(&initial.global.data).unwrap(),
+        )
+        .unwrap();
+        let state = GatewayState::initialize_with_executable(paths.clone(), None).unwrap();
+        let stale = state.current_snapshot();
+        let mut migrated = stale.config.data.clone();
+        let store_dir = temp.path().join("migrated");
+        migrated.skills.store_dir = Some(format_posix_path(&store_dir));
+        // Pause at the migration's save-before-reload boundary.
+        let saved_revision = save_versioned_json(
+            &paths.config_file,
+            &paths.backups_dir,
+            "config",
+            Some(&stale.config.revision),
+            &migrated,
+        )
+        .unwrap();
+        let app = admin_api_routes().with_state(state.clone());
+        for (method, endpoint, body) in [
+            (Method::POST, "/tokens/entry", json!({"name": "demo"})),
+            (
+                Method::PUT,
+                "/upstreams/global/demo/tools/example/overrides",
+                json!({"scopeType": "default", "description": "Example"}),
+            ),
+        ] {
+            let request = |body: &Value| {
+                Request::builder()
+                    .method(method.clone())
+                    .uri(endpoint)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap()
+            };
+            let response = app.clone().oneshot(request(&body)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::CONFLICT, "{endpoint}");
+        }
+        let saved = ConfigSnapshot::load_strict(&paths).unwrap();
+        assert_eq!(saved.config.revision, saved_revision);
+        assert_eq!(
+            paths.effective_skills_dir(&saved.config.data.skills),
+            store_dir
+        );
+        assert!(saved.config.data.entry_tokens.is_empty());
+        assert!(saved.config.data.tool_overrides.is_empty());
+
+        state.reload_from_disk().await.unwrap();
+        let response = app
+            .oneshot(
+                Request::post("/tokens/entry")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "name": "demo",
+                            "revision": stale.config.revision,
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(state.current_snapshot().config.revision, saved_revision);
     }
 }

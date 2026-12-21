@@ -1,0 +1,340 @@
+/* Flat opaque cool-white-gray shell (#f8f9fd light / #23252a dark) */
+:root {
+  --zv-shadow-panel: none;
+  --zv-shadow-panel-hover: none;
+  --zv-shadow-control: none;
+  --zv-shadow-action: none;
+  --zv-shadow-focus: none;
+  --zv-sidebar-seam: rgba(15, 23, 42, 0.08);
+}
+
+.dark {
+  --zv-shadow-panel: none;
+  --zv-shadow-panel-hover: none;
+  --zv-shadow-control: none;
+  --zv-shadow-action: none;
+  --zv-shadow-focus: none;
+  --zv-sidebar-seam: rgba(255, 255, 255, 0.09);
+}
+
+.zv-shell {
+  background-color: var(--frame);
+  transition: none;
+}
+
+.zv-shell aside {
+  position: relative;
+  isolation: isolate;
+  background: transparent;
+  border-inline-end: 0;
+}
+
+.dark .zv-shell aside {
+  background: transparent;
+}
+
+.zv-sidebar-search {
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  background-color: rgba(255, 255, 255, 0.72);
+  box-shadow: none;
+}
+
+.dark .zv-sidebar-search {
+  border-color: rgba(255, 255, 255, 0.08);
+  background-color: rgba(255, 255, 255, 0.06);
+  box-shadow: none;
+}
+
+.zv-sidebar-search:hover {
+  border-color: var(--zv-brand);
+  background-color: rgba(255, 255, 255, 0.96);
+}
+
+.dark .zv-sidebar-search:hover {
+  border-color: var(--zv-brand);
+  background-color: rgba(255, 255, 255, 0.11);
+}
+
+.zv-shell [data-sidebar-group-heading] {
+  color: #7c828d;
+}
+
+.dark .zv-shell [data-sidebar-group-heading] {
+  color: #7b808c;
+}
+
+:root:not(.dark) [data-sidebar-active-pill] {
+  background-color: var(--sidebar-active);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+:root.dark [data-sidebar-active-pill] {
+  background-color: var(--sidebar-active);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+:root:not(.dark)
+  :is(.zv-airy-card[data-row-selected="true"], .zv-card-surface[data-mcp-selected="true"]) {
+  box-shadow: none;
+}
+
+.zv-airy-card[data-row-selected="true"] {
+  border-color: var(--primary);
+}
+
+/* Exact 8-tone 13% tint <-> 100% solid paired palettes for skill tags */
+.zv-tag-tone-blue {
+  --zv-tag-bg: rgba(59, 130, 246, 0.13);
+  --zv-tag-fg: #3b82f6;
+  --zv-tag-hover-bg: rgba(59, 130, 246, 0.2);
+  --zv-tag-active-bg: #3b82f6;
+  --zv-tag-active-fg: #ffffff;
+}
+.dark .zv-tag-tone-blue {
+  --zv-tag-bg: rgba(59, 130, 246, 0.2);
+  --zv-tag-fg: #60a5fa;
+  --zv-tag-hover-bg: rgba(59, 130, 246, 0.3);
+  --zv-tag-active-bg: #3b82f6;
+  --zv-tag-active-fg: #ffffff;
+}
+.zv-tag-tone-emerald {
+  --zv-tag-bg: rgba(34, 181, 107, 0.13);
+  --zv-tag-fg: #22b56b;
+  --zv-tag-hover-bg: rgba(34, 181, 107, 0.2);
+  --zv-tag-active-bg: #22b56b;
+  --zv-tag-active-fg: #ffffff;
+}
+.dark .zv-tag-tone-emerald {
+  --zv-tag-bg: rgba(34, 181, 107, 0.2);
+  --zv-tag-fg: #4ade80;
+  --zv-tag-hover-bg: rgba(34, 181, 107, 0.3);
+  --zv-tag-active-bg: #22b56b;
+  --zv-tag-active-fg: #ffffff;
+}
+.zv-tag-tone-violet {
+  --zv-tag-bg: rgba(139, 92, 246, 0.13);
+  --zv-tag-fg: #8b5cf6;
+  --zv-tag-hover-bg: rgba(139, 92, 246, 0.2);
+  --zv-tag-active-bg: #8b5cf6;
+  --zv-tag-active-fg: #ffffff;
+}
+.dark .zv-tag-tone-violet {
+  --zv-tag-bg: rgba(139, 92, 246, 0.2);
+  --zv-tag-fg: #a78bfa;
+  --zv-tag-hover-bg: rgba(139, 92, 246, 0.3);
+  --zv-tag-active-bg: #8b5cf6;
+  --zv-tag-active-fg: #ffffff;
+}
+.zv-tag-tone-amber {
+  --zv-tag-bg: rgba(229, 154, 26, 0.14);
+  --zv-tag-fg: #e59a1a;
+  --zv-tag-hover-bg: rgba(229, 154, 26, 0.22);
+  --zv-tag-active-bg: #e59a1a;
+  --zv-tag-active-fg: #ffffff;
+}
+.dark .zv-tag-tone-amber {
+  --zv-tag-bg: rgba(229, 154, 26, 0.2);
+  --zv-tag-fg: #fbbf24;
+  --zv-tag-hover-bg: rgba(229, 154, 26, 0.3);
+  --zv-tag-active-bg: #e59a1a;
+  --zv-tag-active-fg: #ffffff;
+}
+.zv-tag-tone-red {
+  --zv-tag-bg: rgba(239, 83, 91, 0.13);
+  --zv-tag-fg: #ef535b;
+  --zv-tag-hover-bg: rgba(239, 83, 91, 0.2);
+  --zv-tag-active-bg: #ef535b;
+  --zv-tag-active-fg: #ffffff;
+}
+.dark .zv-tag-tone-red {
+  --zv-tag-bg: rgba(239, 83, 91, 0.2);
+  --zv-tag-fg: #f87171;
+  --zv-tag-hover-bg: rgba(239, 83, 91, 0.3);
+  --zv-tag-active-bg: #ef535b;
+  --zv-tag-active-fg: #ffffff;
+}
+.zv-tag-tone-cyan {
+  --zv-tag-bg: rgba(25, 197, 177, 0.13);
+  --zv-tag-fg: #0f9f8f;
+  --zv-tag-hover-bg: rgba(25, 197, 177, 0.2);
+  --zv-tag-active-bg: #0f9f8f;
+  --zv-tag-active-fg: #ffffff;
+}
+.dark .zv-tag-tone-cyan {
+  --zv-tag-bg: rgba(25, 197, 177, 0.2);
+  --zv-tag-fg: #2de0cb;
+  --zv-tag-hover-bg: rgba(25, 197, 177, 0.3);
+  --zv-tag-active-bg: #0f9f8f;
+  --zv-tag-active-fg: #ffffff;
+}
+.zv-tag-tone-orange {
+  --zv-tag-bg: rgba(240, 120, 60, 0.13);
+  --zv-tag-fg: #f0783c;
+  --zv-tag-hover-bg: rgba(240, 120, 60, 0.2);
+  --zv-tag-active-bg: #f0783c;
+  --zv-tag-active-fg: #ffffff;
+}
+.dark .zv-tag-tone-orange {
+  --zv-tag-bg: rgba(240, 120, 60, 0.2);
+  --zv-tag-fg: #fb923c;
+  --zv-tag-hover-bg: rgba(240, 120, 60, 0.3);
+  --zv-tag-active-bg: #f0783c;
+  --zv-tag-active-fg: #ffffff;
+}
+.zv-tag-tone-pink {
+  --zv-tag-bg: rgba(229, 92, 156, 0.13);
+  --zv-tag-fg: #e55c9c;
+  --zv-tag-hover-bg: rgba(229, 92, 156, 0.2);
+  --zv-tag-active-bg: #e55c9c;
+  --zv-tag-active-fg: #ffffff;
+}
+.dark .zv-tag-tone-pink {
+  --zv-tag-bg: rgba(229, 92, 156, 0.2);
+  --zv-tag-fg: #f472b6;
+  --zv-tag-hover-bg: rgba(229, 92, 156, 0.3);
+  --zv-tag-active-bg: #e55c9c;
+  --zv-tag-active-fg: #ffffff;
+}
+
+.zv-skill-tag {
+  border: 1px solid transparent;
+  background-color: var(--zv-tag-bg);
+  color: var(--zv-tag-fg);
+  box-shadow: none;
+}
+
+.zv-skill-tag-remove {
+  pointer-events: none;
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  z-index: 10;
+  display: inline-flex;
+  width: 14px;
+  height: 14px;
+  transform: scale(0.9);
+  cursor: pointer;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background-color: rgba(24, 24, 27, 0.72);
+  color: #ffffff;
+  opacity: 0;
+  box-shadow: none;
+  backdrop-filter: blur(4px);
+  transition:
+    opacity 120ms var(--ease-out),
+    transform 120ms var(--ease-out),
+    background-color 120ms var(--ease-out);
+}
+
+.dark .zv-skill-tag-remove {
+  border-color: rgba(0, 0, 0, 0.2);
+  background-color: rgba(244, 244, 245, 0.82);
+  color: #09090b;
+}
+
+.zv-skill-tag-remove:hover {
+  background-color: rgba(24, 24, 27, 0.92);
+}
+
+.zv-skill-tag-remove:focus-visible {
+  pointer-events: auto;
+  transform: scale(1);
+  opacity: 1;
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 40%, transparent);
+}
+
+.zv-skill-tag-remove:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.dark .zv-skill-tag-remove:hover {
+  background-color: #f4f4f5;
+}
+
+.group\/tag:hover .zv-skill-tag-remove {
+  pointer-events: auto;
+  transform: scale(1);
+  opacity: 1;
+}
+
+.zv-skill-tag-pill {
+  display: inline-flex;
+  height: 22px;
+  align-items: center;
+  border-radius: 6px;
+  padding-inline: 0.5rem;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.zv-skill-filter-chip {
+  display: inline-flex;
+  height: 22px;
+  align-items: center;
+  border-width: 1px;
+  border-style: solid;
+  border-radius: 6px;
+  font-size: 11.5px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    transform 120ms var(--ease-out),
+    color 120ms var(--ease-out),
+    background-color 120ms var(--ease-out),
+    border-color 120ms var(--ease-out);
+}
+
+.zv-skill-filter-chip:active {
+  transform: scale(0.97);
+}
+
+.zv-skill-filter-chip:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 35%, transparent);
+}
+
+.zv-skill-filter-chip-idle {
+  border-color: transparent;
+  background-color: var(--zv-tag-bg);
+  color: var(--zv-tag-fg);
+  font-weight: 500;
+  box-shadow: none;
+}
+
+.zv-skill-filter-chip-idle:hover {
+  border-color: transparent;
+  background-color: var(--zv-tag-hover-bg);
+  color: var(--zv-tag-fg);
+}
+
+.zv-skill-filter-chip-active {
+  border-color: transparent;
+  background-color: var(--zv-tag-active-bg);
+  color: var(--zv-tag-active-fg);
+  font-weight: 500;
+  box-shadow: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zv-skill-filter-chip,
+  .zv-skill-tag-remove {
+    transition: none;
+  }
+  .zv-skill-filter-chip:active,
+  .zv-skill-tag-remove,
+  .zv-skill-tag-remove:focus-visible,
+  .group\/tag:hover .zv-skill-tag-remove {
+    transform: none;
+  }
+}

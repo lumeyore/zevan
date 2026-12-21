@@ -207,6 +207,12 @@ describe('ProjectToolsTab override, playground and schema parity', () => {
       ),
     );
 
+    expect(html).toContain('data-l2-strip-list="true"');
+    expect(html).toContain('data-tool-strip="write_page"');
+    expect(html).toContain('data-tool-name-wrap="write_page"');
+    expect(html).toContain('max-w-[200px] shrink-0');
+    expect(html).toContain('data-tool-row-description="write_page"');
+    expect(html).toContain('Custom description for writing documentation pages');
     expect(html).toContain('修改');
     expect(html).toContain('自定义');
     expect(html).toContain('测试');
@@ -424,7 +430,7 @@ describe('ProjectToolsTab override, playground and schema parity', () => {
 
       // Leaving exposed tools tab clears playground and override dialog state automatically
       const servicesTab = host.findFirst(
-        (el) => el.getAttribute('role') === 'tab' && el.textContent.includes('项目服务'),
+        (el) => el.getAttribute('role') === 'tab' && el.textContent.includes('MCP'),
       );
       expect(servicesTab).not.toBeNull();
       await act(async () => {

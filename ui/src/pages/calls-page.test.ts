@@ -487,6 +487,14 @@ describe('CallsPage handleEnterReplay annotations sequence guard', () => {
 
     // Toolbar omits redundant total count next to auto-refresh (pagination retains it)
     expect(container.textContent).toContain('自动刷新清空日志');
+    expect(
+      container.findFirst((el) => el.getAttribute('data-calls-layout') === 'full-bleed'),
+    ).not.toBeNull();
+    const scrollport = container.findFirst(
+      (el) => el.getAttribute('data-calls-scrollport') === 'true',
+    );
+    expect(scrollport?.className).toContain('zv-canvas-surface');
+    expect(container.findFirst((el) => el.tagName === 'SECTION')?.className).toContain('zv-panel');
     const rows = () => container.findAll((el) => el.tagName === 'TR');
     expect(container.findFirst((el) => el.tagName === 'TH')?.className).toContain('w-[9.5rem]');
     const firstTimeCell = rows()[1]?.findFirst((el) => el.tagName === 'TD');

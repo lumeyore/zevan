@@ -92,11 +92,11 @@ impl ManagedRuntimeManager {
             rec.last_active_at = Some(Utc::now().timestamp());
             rec.last_active_instant = Some(Instant::now());
             rec.last_error = None;
+            self.logs.clear_stderr_error(&key.0, &key.1);
         }
     }
 
     /// Ensures a managed service is running and ready, coalescing concurrent wake requests.
-    #[allow(clippy::too_many_arguments)]
     pub async fn ensure_running<F>(
         self: &Arc<Self>,
         scope: &str,
@@ -314,6 +314,7 @@ impl ManagedRuntimeManager {
                 rec.stop_handle = None;
                 rec.started_instant = None;
                 let safe_detail = redact_error_text(&detail);
+                self.logs.record_stderr_error(&scope, &name, &safe_detail);
                 if managed.auto_restart && rec.restart_count < managed.max_restarts {
                     rec.restart_count += 1;
                     rec.state = LifecycleState::Starting;

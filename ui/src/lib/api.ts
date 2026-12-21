@@ -5,9 +5,10 @@ import {
   GLOBAL_PROJECT_SENTINEL,
   normalizeCallProjectQueryValue,
 } from '@/lib/call-query';
+import { createGatewayEventsSubscriber } from '@/lib/gateway-events-stream';
 import type * as G from '@/lib/generated';
 import { translate } from '@/lib/locale-store';
-import { clearPageCache } from '@/lib/page-cache';
+import { clearPageCache, resetPageCacheSession } from '@/lib/page-cache';
 import { fetchDesktopAdminToken, isTauriDesktop } from '@/lib/tauri';
 
 export type * from '@/lib/generated';
@@ -23,30 +24,52 @@ export type SnapshotContentResponse = G.SnapshotContentView;
 export type EntryTokenItem = G.EntryTokenDetail;
 
 const TOKEN_STORAGE_KEY = 'zevan_admin_token';
+let memoryAdminToken = '';
 
 /** Extract `#token=<admin-token>` from URL hash into sessionStorage and clear hash */
 export function bootstrapTokenFromHash(): void {
   const hash = window.location.hash || '';
   if (hash.startsWith('#token=')) {
-    const token = decodeURIComponent(hash.slice('#token='.length)).trim();
-    if (token) setAdminToken(token);
-    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    const raw = hash.slice('#token='.length);
+    try {
+      const token = decodeURIComponent(raw).trim();
+      if (token) setAdminToken(token);
+    } catch {
+      const fallback = raw.trim();
+      if (fallback) setAdminToken(fallback);
+    }
+    try {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    } catch {}
   }
 }
 
 export function getAdminToken(): string {
-  return sessionStorage.getItem(TOKEN_STORAGE_KEY) || '';
+  try {
+    return sessionStorage.getItem(TOKEN_STORAGE_KEY) || '';
+  } catch {
+    return memoryAdminToken;
+  }
 }
 
 export function setAdminToken(token: string): void {
   const next = token.trim();
-  if (next !== getAdminToken()) clearPageCache();
-  sessionStorage.setItem(TOKEN_STORAGE_KEY, next);
+  const changed = next !== getAdminToken();
+  try {
+    sessionStorage.setItem(TOKEN_STORAGE_KEY, next);
+    memoryAdminToken = '';
+  } catch {
+    memoryAdminToken = next;
+  }
+  if (changed) resetPageCacheSession();
 }
 
 export function clearAdminToken(): void {
-  sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-  clearPageCache();
+  memoryAdminToken = '';
+  try {
+    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {}
+  resetPageCacheSession();
   resetCacheProtectionState();
 }
 
@@ -90,8 +113,26 @@ async function fetchWithAdminAuth(
   return resp;
 }
 
+/** Fetch a static bundled JSON asset (such as a locale dictionary) without admin auth retry */
+export async function fetchLocaleJson<T>(url: string): Promise<T> {
+  const resp = await fetch(url, { headers: { Accept: 'application/json' } });
+  if (!resp.ok) throw new Error(`Failed to fetch locale asset (HTTP ${resp.status})`);
+  return (await resp.json()) as T;
+}
+
+function assertSafeAdminApiPath(path: string): void {
+  if (!path.startsWith('/') || path.startsWith('//')) {
+    throw new Error(`Invalid admin API path: ${path}`);
+  }
+  const pathname = path.split('?', 1)[0] ?? path;
+  if (pathname.split('/').some((seg) => seg === '..')) {
+    throw new Error(`Invalid admin API path: ${path}`);
+  }
+}
+
 /** Internal admin JSON request channel without exposing raw path access */
 export async function apiRequest<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
+  assertSafeAdminApiPath(path);
   const resp = await fetchWithAdminAuth(`/api/v1${path}`, (token) => {
     const headers = new Headers(init.headers || {});
     if (token) headers.set('Authorization', `Bearer ${token}`);
@@ -315,6 +356,21 @@ export function updateUpstream(
   return sendJson<G.SaveUpstreamResponse>(upstreamPath(scope, name), 'PUT', payload);
 }
 
+/** Response payload for `PATCH /api/v1/upstreams/{scope}/{name}/note` */
+export type PatchUpstreamNoteResponse = G.UpdateUpstreamNoteResponse;
+
+/** Update display-only service note without triggering upstream reconnect or probe */
+export function patchUpstreamNote(
+  scope: string,
+  name: string,
+  note: string | null,
+): Promise<G.UpdateUpstreamNoteResponse> {
+  const trimmed = note?.trim() ? note.trim() : null;
+  return sendJson<G.UpdateUpstreamNoteResponse>(upstreamPath(scope, name, '/note'), 'PATCH', {
+    note: trimmed,
+  } satisfies G.UpdateUpstreamNotePayload);
+}
+
 /** Delete an upstream service definition */
 export function deleteUpstream(
   scope: string,
@@ -480,28 +536,19 @@ export function previewRedactedUpstream(
   });
 }
 
-/** Manually start or wake a specified upstream service */
-export function startUpstream(
-  scope: string,
-  name: string,
-): Promise<G.UpstreamLifecycleActionResponse> {
-  return sendJson(upstreamPath(scope, name, '/start'), 'POST');
+function upstreamAction(scope: string, name: string, action: string) {
+  return sendJson<G.UpstreamLifecycleActionResponse>(upstreamPath(scope, name, action), 'POST');
 }
 
-/** Manually put a specified upstream service to sleep */
-export function sleepUpstream(
-  scope: string,
-  name: string,
-): Promise<G.UpstreamLifecycleActionResponse> {
-  return sendJson(upstreamPath(scope, name, '/sleep'), 'POST');
+/** Manually start, sleep, or restart a specified upstream service */
+export function startUpstream(scope: string, name: string) {
+  return upstreamAction(scope, name, '/start');
 }
-
-/** Manually restart a specified upstream service */
-export function restartUpstream(
-  scope: string,
-  name: string,
-): Promise<G.UpstreamLifecycleActionResponse> {
-  return sendJson(upstreamPath(scope, name, '/restart'), 'POST');
+export function sleepUpstream(scope: string, name: string) {
+  return upstreamAction(scope, name, '/sleep');
+}
+export function restartUpstream(scope: string, name: string) {
+  return upstreamAction(scope, name, '/restart');
 }
 
 /** Put all running STDIO and managed services to sleep */
@@ -615,11 +662,8 @@ export async function resolveAdminToken(): Promise<string> {
   if (inFlightAdminTokenResolve) return inFlightAdminTokenResolve;
   const req = fetchDesktopAdminToken()
     .then((desktopToken) => {
-      if (desktopToken) {
-        setAdminToken(desktopToken);
-        return desktopToken;
-      }
-      return getAdminToken();
+      if (desktopToken) setAdminToken(desktopToken);
+      return desktopToken || getAdminToken();
     })
     .finally(() => {
       if (inFlightAdminTokenResolve === req) inFlightAdminTokenResolve = null;
@@ -628,87 +672,26 @@ export async function resolveAdminToken(): Promise<string> {
   return req;
 }
 
-/** Subscribe to `/api/v1/events` SSE stream via fetch and ReadableStream with admin token */
-export function subscribeGatewayEvents(
-  onEvent: (event: G.GatewayEvent) => void,
-  onStatus?: (connected: boolean) => void,
-): () => void {
-  const controller = new AbortController();
-  let stopped = false;
-  let retryDelay = 1000;
+/** Allowlisted internal admin SSE stream paths */
+export type AdminStreamPath = '/events' | '/skills/scan/stream' | `/skills/scan/stream?${string}`;
 
-  const connectLoop = async () => {
-    while (!stopped && !controller.signal.aborted) {
-      try {
-        const resp = await fetchWithAdminAuth('/api/v1/events', (tk) => {
-          const headers = new Headers({ Accept: 'text/event-stream' });
-          if (tk) headers.set('Authorization', `Bearer ${tk}`);
-          return { method: 'GET', headers, signal: controller.signal, cache: 'no-store' };
-        });
-
-        if (!resp.ok || !resp.body) {
-          if (resp.status === 401) clearPageCache();
-          onStatus?.(false);
-          throw new Error(`SSE HTTP ${resp.status}`);
-        }
-
-        retryDelay = 1000;
-        onStatus?.(true);
-
-        const reader = resp.body.getReader();
-        const decoder = new TextDecoder('utf-8');
-        let buffer = '';
-
-        while (!stopped && !controller.signal.aborted) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
-
-          let boundary = buffer.indexOf('\n\n');
-          while (boundary !== -1) {
-            const rawFrame = buffer.slice(0, boundary);
-            buffer = buffer.slice(boundary + 2);
-            const dataLines: string[] = [];
-            for (const line of rawFrame.split('\n')) {
-              if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
-            }
-            if (dataLines.length > 0) {
-              try {
-                const parsed = JSON.parse(dataLines.join('\n')) as G.GatewayEvent;
-                if (parsed && typeof parsed.type === 'string') onEvent(parsed);
-              } catch {
-                // Ignore non-JSON heartbeats or malformed frames
-              }
-            }
-            boundary = buffer.indexOf('\n\n');
-          }
-        }
-      } catch {
-        if (stopped || controller.signal.aborted) break;
-      }
-
-      onStatus?.(false);
-      if (stopped || controller.signal.aborted) break;
-      await new Promise((resolve) => {
-        const timer = window.setTimeout(resolve, retryDelay);
-        controller.signal.addEventListener(
-          'abort',
-          () => {
-            window.clearTimeout(timer);
-            resolve(undefined);
-          },
-          { once: true },
-        );
-      });
-      retryDelay = Math.min(retryDelay * 1.6, 10000);
-    }
-  };
-
-  void connectLoop();
-
-  return () => {
-    stopped = true;
-    controller.abort();
-    onStatus?.(false);
-  };
+/** Open an allowlisted admin SSE stream with admin bearer auth and independent cancellation */
+export function fetchAdminStream(path: AdminStreamPath, signal?: AbortSignal): Promise<Response> {
+  if (
+    path !== '/events' &&
+    path !== '/skills/scan/stream' &&
+    !path.startsWith('/skills/scan/stream?')
+  ) {
+    return Promise.reject(new Error(`Unsupported admin stream path: ${path}`));
+  }
+  return fetchWithAdminAuth(`/api/v1${path}`, (tk) => {
+    const headers = new Headers({ Accept: 'text/event-stream' });
+    if (tk) headers.set('Authorization', `Bearer ${tk}`);
+    return { method: 'GET', headers, signal, cache: 'no-store' };
+  });
 }
+
+/** Subscribe to `/api/v1/events` SSE stream via fetch and ReadableStream with admin token */
+export const subscribeGatewayEvents = createGatewayEventsSubscriber((signal) =>
+  fetchAdminStream('/events', signal),
+);
