@@ -62,6 +62,7 @@ pub(crate) fn resolve_cli_binary_path(app: &AppHandle) -> Option<PathBuf> {
 }
 
 /// Normalizes a single PATH segment for case-insensitive comparison on Windows.
+#[cfg(any(test, windows))]
 fn normalize_path_entry(raw: &str) -> String {
     let trimmed = raw.trim().trim_matches('"');
     let without_trailing = trimmed.trim_end_matches(['\\', '/']);
@@ -76,6 +77,7 @@ fn normalize_path_entry(raw: &str) -> String {
 }
 
 /// Returns whether `dir` is present in a platform PATH string separated by `sep`.
+#[cfg(any(test, windows))]
 pub(crate) fn path_contains_dir(path_env: &str, dir: &str, sep: char) -> bool {
     let target = normalize_path_entry(dir);
     if target.is_empty() {
