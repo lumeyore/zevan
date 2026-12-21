@@ -30,6 +30,7 @@ const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 /// Structured fallback reason explaining why a requested link fell back to `copy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InstallFallbackReason {
+    #[cfg(windows)]
     WindowsJunctionIncompatible,
     WslPath,
     SymlinkUnsupported,
@@ -39,6 +40,7 @@ impl InstallFallbackReason {
     /// Returns the wire-stable snake_case fallback reason code.
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
+            #[cfg(windows)]
             Self::WindowsJunctionIncompatible => "windows_junction_incompatible",
             Self::WslPath => "wsl_path",
             Self::SymlinkUnsupported => "symlink_unsupported",
@@ -64,28 +66,18 @@ pub(crate) fn probe_dir_link_state(path: &Path) -> LinkProbeState {
         }
         Err(_) => return LinkProbeState::Unknown,
     };
-    let is_link = if meta.file_type().is_symlink() {
-        true
-    } else {
-        #[cfg(windows)]
-        {
-            if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-                match fs::read_link(path) {
-                    Ok(_) => true,
-                    Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
-                        return LinkProbeState::Unknown;
-                    }
-                    Err(_) => false,
+    #[cfg(windows)]
+    let is_link = meta.file_type().is_symlink()
+        || ((meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+            && match fs::read_link(path) {
+                Ok(_) => true,
+                Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                    return LinkProbeState::Unknown;
                 }
-            } else {
-                false
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            false
-        }
-    };
+                Err(_) => false,
+            });
+    #[cfg(not(windows))]
+    let is_link = meta.file_type().is_symlink();
     if !is_link {
         return LinkProbeState::OrdinaryOrMissing;
     }

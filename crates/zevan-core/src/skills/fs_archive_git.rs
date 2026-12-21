@@ -5,12 +5,15 @@ use std::{
     fs,
     io::{Cursor, Read, Write},
     path::{Component, Path, PathBuf},
-    process::{Child, Command, Stdio},
-    time::{Duration, Instant},
+    process::Command,
 };
 
 #[cfg(windows)]
-use std::os::windows::process::CommandExt;
+use std::{
+    os::windows::process::CommandExt,
+    process::{Child, Stdio},
+    time::{Duration, Instant},
+};
 
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
