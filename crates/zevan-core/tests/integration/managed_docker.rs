@@ -11,7 +11,7 @@ use zevan_core::{
 };
 
 use crate::{
-    harness::reserve_free_port,
+    harness::{bind_ephemeral_listener, reserve_free_port},
     mock_docker::{
         MockDockerContainer, MockDockerState, make_docker_log_frame, start_mock_docker_engine,
     },
@@ -168,7 +168,18 @@ async fn wave4a_p0_03_p1_02_p1_03_mock_docker_recreate_attach_protect_and_early_
     );
 
     // Attach mode probe failure never stops or removes the external container and captures diagnostic logs
-    let dead_port = reserve_free_port().await;
+    let (unready_listener, unready_addr) = bind_ephemeral_listener().await;
+    let unready_ct = CancellationToken::new();
+    let unready_ct_srv = unready_ct.clone();
+    let unready_task = tokio::spawn(async move {
+        let app = axum::Router::new().route(
+            "/health",
+            axum::routing::get(|| async { axum::http::StatusCode::SERVICE_UNAVAILABLE }),
+        );
+        let _ = axum::serve(unready_listener, app)
+            .with_graceful_shutdown(async move { unready_ct_srv.cancelled().await })
+            .await;
+    });
     mock_state.lock().containers.insert(
         "user-running-box".into(),
         MockDockerContainer {
@@ -188,7 +199,7 @@ async fn wave4a_p0_03_p1_02_p1_03_mock_docker_recreate_attach_protect_and_early_
         (st.stop_calls.len(), st.remove_calls.len())
     };
     let attach_def = make_docker_def(
-        dead_port,
+        unready_addr.port(),
         1,
         5,
         ManagedDockerConfig {
@@ -203,6 +214,8 @@ async fn wave4a_p0_03_p1_02_p1_03_mock_docker_recreate_attach_protect_and_early_
             .unwrap_err()
             .is_empty()
     );
+    unready_ct.cancel();
+    let _ = unready_task.await;
     {
         let st = mock_state.lock();
         assert_eq!(
