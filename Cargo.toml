@@ -3,11 +3,12 @@ resolver = "3"
 members = [
     "crates/zevan-import",
     "crates/zevan-core",
+    "crates/zevan-cli",
     "apps/zevan-desktop",
 ]
 
 [workspace.package]
-version = "0.2.4"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.98.1"
 license = "MIT"
@@ -17,15 +18,18 @@ homepage = "https://github.com/lumeyore/zevan"
 readme = "README.md"
 
 [workspace.dependencies]
+aws-lc-rs = {version="1.19",default-features=false,features=["aws-lc-sys"]}
 anyhow = "1.0"
+argon2 = { version = "0.5", default-features = false }
 axum = { version = "0.8.9", features = ["macros"] }
+base64 = "0.22"
 boon = "0.6"
 chrono = { version = "0.4", features = ["serde"] }
-dirs = "6"
+dirs = "7"
 futures = "0.3"
 http = "1"
 indexmap = { version = "2", features = ["serde"] }
-insta = "1"
+insta = { version = "1", default-features = false }
 mime_guess = "2"
 notify = "8"
 parking_lot = "0.12"
@@ -33,7 +37,7 @@ process-wrap = { version = "10.0", features = ["tokio1"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 rand = "0.10"
 reqwest = { version = "0.13.2", default-features = false, features = ["json", "stream", "rustls"] }
-rfd = { version = "0.15", default-features = false }
+rfd = { version = "0.17.2", default-features = false }
 rmcp = { version = "3.12.0", features = [
     "server",
     "client",
@@ -68,9 +72,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 ts-rs = { version = "=12.0.1", features = ["serde-json-impl", "indexmap-impl", "no-serde-warnings"] }
 url = "2.5"
 uuid = { version = "1", features = ["v4"] }
+walkdir = "2.5"
 which = "8"
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security_Cryptography", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Memory", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging"] }
 winreg = "0.56.0"
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs", "chrono"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

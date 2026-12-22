@@ -3,4 +3,4 @@
 /**
  * Recent business call summary for topology display.
  */
-export type RecentCallSummary = { clientId: string, clientName: string, clientKind?: string | null, serverId: string, toolName: string, durationMs: number, ok: boolean, ts: number, projectId?: string | null, };
+export type RecentCallSummary = { logId?: number, clientId: string, clientName: string, clientKind?: string | null, serverId: string, toolName: string, durationMs: number, ok: boolean, ts: number, projectId?: string | null, };

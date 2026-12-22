@@ -196,15 +196,24 @@ describe('language metadata, 8-language font stacks, and dictionary completeness
       }
     }
 
-    // Spot-check PRD 2.5 standardized domain terminology across locales.
-    expect(enBundle.messages['nav.upstreams']).toBe('MCP Services');
-    expect(zhCnBundle.messages['nav.upstreams']).toBe('MCP 服务');
-    expect(zhTwBundle.messages['nav.upstreams']).toBe('MCP 服務');
-    expect(jaBundle.messages['nav.upstreams']).toBe('MCP サービス');
-    expect(koBundle.messages['nav.upstreams']).toBe('MCP 서비스');
-    expect(deBundle.messages['nav.upstreams']).toBe('MCP-Dienste');
-    expect(frBundle.messages['nav.upstreams']).toBe('Services MCP');
-    expect(esBundle.messages['nav.upstreams']).toBe('Servicios MCP');
+    // Spot-check v0.3.0 aligned navigation terminology across all 8 locales.
+    expect(enBundle.messages['nav.upstreams']).toBe('MCP');
+    expect(zhCnBundle.messages['nav.upstreams']).toBe('MCP');
+    expect(zhTwBundle.messages['nav.upstreams']).toBe('MCP');
+    expect(jaBundle.messages['nav.upstreams']).toBe('MCP');
+    expect(koBundle.messages['nav.upstreams']).toBe('MCP');
+    expect(deBundle.messages['nav.upstreams']).toBe('MCP');
+    expect(frBundle.messages['nav.upstreams']).toBe('MCP');
+    expect(esBundle.messages['nav.upstreams']).toBe('MCP');
+
+    expect(enBundle.messages['nav.skills']).toBe('Skills');
+    expect(zhCnBundle.messages['nav.skills']).toBe('技能');
+    expect(zhTwBundle.messages['nav.skills']).toBe('技能');
+    expect(jaBundle.messages['nav.skills']).toBe('スキル');
+    expect(koBundle.messages['nav.skills']).toBe('스킬');
+    expect(deBundle.messages['nav.skills']).toBe('Skills');
+    expect(frBundle.messages['nav.skills']).toBe('Skills');
+    expect(esBundle.messages['nav.skills']).toBe('Skills');
   });
 
   it('selects locale-aware plural templates via native Intl.PluralRules', () => {

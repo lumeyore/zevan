@@ -52,15 +52,10 @@ export function ProjectRouteHeader({
     <header className="flex flex-wrap items-center justify-between gap-2.5">
       <div className="flex flex-wrap items-center gap-2.5">
         {boundCount > 0 ? (
-          <span
-            className={cn(
-              'inline-flex items-center gap-[5px] rounded-[6px] px-2 py-[2px] text-[0.65625rem] font-medium tabular-nums',
-              isDark ? 'bg-[#10b981]/[0.14] text-[#34d399]' : 'bg-[#059669]/[0.11] text-[#047857]',
-            )}
-          >
+          <span className="inline-flex items-center gap-[5px] rounded-[6px] bg-status-soft px-2 py-[2px] text-[0.65625rem] font-medium tabular-nums text-status-ink">
             <span
               className={cn(
-                'size-[6px] rounded-full bg-current',
+                'size-[6px] rounded-full bg-[#19c5b1]',
                 !reducedMotion && 'animate-pulse',
               )}
             />
@@ -76,7 +71,7 @@ export function ProjectRouteHeader({
 
       <button
         type="button"
-        disabled={!hasEnabledServers}
+        disabled={!hasEnabledServers || !hasLatestCall || !boundCount}
         onClick={onPreviewOrReplay}
         className={cn(
           'inline-flex min-h-[28px] items-center gap-1.5 rounded-[7px] border px-2.5 py-0.5 text-[0.71875rem] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed',
@@ -87,7 +82,7 @@ export function ProjectRouteHeader({
       >
         <ArrowCounterClockwise className="size-3" />
         <span>
-          {hasLatestCall ? t('projects.route.replayRecent') : t('projects.route.simulateRoute')}
+          {hasLatestCall ? t('projects.route.replayRecent') : t('overview.topology.noRecentCall')}
         </span>
       </button>
     </header>

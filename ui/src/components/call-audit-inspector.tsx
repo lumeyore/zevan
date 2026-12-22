@@ -186,6 +186,9 @@ export function CallAuditInspector({
   const statusTextClass = STATUS_TEXT_CLASSES[activeCall.status] || 'text-ink-2';
   const statusLabel = getCallStatusLabel(activeCall.status);
   const scopeLabel = activeCall.project || t('common.global');
+  const closeLabel = inDrawer
+    ? t('calls.inspector.closeDrawerAria')
+    : t('calls.inspector.collapseAria');
 
   const replayBtnNode = (
     <Button
@@ -235,8 +238,8 @@ export function CallAuditInspector({
 
           <button
             type="button"
-            aria-label={t('calls.inspector.collapseAria')}
-            title={t('calls.inspector.collapseAria')}
+            aria-label={closeLabel}
+            title={closeLabel}
             onClick={onClose}
             className="relative inline-flex size-6.5 shrink-0 items-center justify-center rounded-[6px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-1"
           >

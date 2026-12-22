@@ -68,6 +68,7 @@ pub(crate) struct ActiveSession {
     pub agent: String,
     pub token_name: Option<String>,
     pub client_kind: Option<String>,
+    pub reported_at_registration: bool,
     pub client_name: String,
     pub client_version: String,
     pub started_at: i64,
@@ -132,7 +133,7 @@ impl ActiveSession {
     }
 
     /// Projects this active session into an admin API DTO.
-    fn to_dto(&self, instances: &[InstanceInfoDto]) -> ActiveSessionDto {
+    pub(in crate::state) fn to_dto(&self, instances: &[InstanceInfoDto]) -> ActiveSessionDto {
         let owned = instances
             .iter()
             .filter(|i| i.owner_session.as_deref() == Some(self.id.as_str()))
@@ -169,24 +170,6 @@ pub(super) fn remove_inline_session_locked(
         .is_some_and(|s| s.kind == SessionKind::Inline)
         .then(|| sessions.remove(&inline_id))
         .flatten()
-}
-
-/// Fills missing client metadata fields on an existing session.
-pub(super) fn fill_client_meta(
-    sess: &mut ActiveSession,
-    client_kind: Option<&str>,
-    client_name: &str,
-    client_version: &str,
-) {
-    if sess.client_kind.is_none() {
-        sess.client_kind = client_kind.map(String::from);
-    }
-    if sess.client_name.is_empty() && !client_name.is_empty() {
-        sess.client_name = client_name.to_string();
-    }
-    if sess.client_version.is_empty() && !client_version.is_empty() {
-        sess.client_version = client_version.to_string();
-    }
 }
 
 /// Collects the set of client IDs covered by active stream-backed sessions.
@@ -242,6 +225,7 @@ impl SessionRegistry {
             agent: reg.ctx.agent,
             token_name: reg.ctx.token_name,
             client_kind: reg.ctx.client_kind,
+            reported_at_registration: !reg.client_name.trim().is_empty(),
             client_name: reg.client_name,
             client_version: reg.client_version,
             started_at: now_ts,

@@ -18,14 +18,13 @@ export const deImport: ImportMessages = {
   'import.apply.duplicateTargets':
     'Doppelte Kombination „Bereich / Dienstname“ erkannt; bitte umbenennen oder abwählen',
 
-  'import.card.scanTitle': 'Lokale Konfigurationen scannen',
+  'import.card.scanTitle': 'Lokale MCP-Konfigurationen scannen',
   'import.card.includeUserAria': 'Benutzer-Konfigurationsdateien einbeziehen',
   'import.card.includeUserLabel': 'Benutzerkonfiguration einbeziehen',
   'import.card.scanning': 'Scanne',
   'import.card.scanBtn': 'Scan starten',
   'import.card.extraDirs': 'Zusätzliche Projektverzeichnisse',
   'import.card.extraDirsPlaceholder': 'Ein Projektpfad pro Zeile, z. B. D:/Projects/my-app',
-  'import.card.supportedClients': 'Automatisch erkannte Client-Konfigurationen',
   'import.card.supportedClientsSummary':
     'Erkennt {count} Clients automatisch, darunter Claude Code, Cursor und Codex',
 
@@ -94,4 +93,6 @@ export const deImport: ImportMessages = {
   'import.helper.normalizedTip': 'Name normalisiert: {raw} → {suggested}',
   'import.helper.versionedPathWarn':
     'Pfad ändert sich mit App-Versionen; vor dem Import testen empfohlen',
+  'import.localSkillsHint': 'Möchten Sie lokale Skills importieren?',
+  'import.goToLocalSkills': 'Zu Skills → Lokale Skills',
 };

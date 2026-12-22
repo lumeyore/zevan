@@ -1,5 +1,4 @@
 import {
-  CaretDown,
   Check,
   DownloadSimple,
   Lightning,
@@ -9,9 +8,8 @@ import {
   XCircle,
 } from '@phosphor-icons/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { PRESET_CLIENT_OPTIONS } from '@/components/client-icon';
-import { DesktopSwitch } from '@/components/desktop-switch';
 import { ImportDiffPanel } from '@/components/import-diff-panel';
+import { ImportLocalSkillsGuide, ImportScanCard } from '@/components/import-scan-card';
 import { InfoTooltip } from '@/components/info-tooltip';
 import { type ButtonState, StatefulButton } from '@/components/motion/button/stateful';
 import {
@@ -24,7 +22,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/controls';
-import { FieldError, Input, Label, Textarea } from '@/components/ui/input';
+import { FieldError, Input, Label } from '@/components/ui/input';
 import { UpstreamIcon } from '@/components/upstream-icon';
 import {
   applyImportCandidates,
@@ -113,7 +111,12 @@ export {
   toRedactedComparableConfig,
 };
 
-export function ImportPage({ onImported }: { onImported: () => void }) {
+export interface ImportPageProps {
+  onImported: () => void;
+  onNavigateToLocalSkills?: () => void;
+}
+
+export function ImportPage({ onImported, onNavigateToLocalSkills }: ImportPageProps) {
   const { locale, t, plural } = useI18n();
   const { resolved } = useTheme();
   const isDark = resolved === 'dark';
@@ -585,84 +588,18 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
 
   return (
     <div className="space-y-5">
-      {/* Scan settings card */}
-      <section className="space-y-3 rounded-[11px] border border-border bg-card-subtle p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-[0.875rem] font-semibold text-foreground">
-            {t('import.card.scanTitle')}
-          </h2>
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-1.5 text-[0.75rem] select-none">
-              <DesktopSwitch
-                checked={includeUserFiles}
-                onCheckedChange={setIncludeUserFiles}
-                ariaLabel={t('import.card.includeUserAria')}
-              />
-              <span className="text-foreground">{t('import.card.includeUserLabel')}</span>
-            </div>
-            <StatefulButton
-              size="sm"
-              state={scanState}
-              loadingText={t('import.card.scanning')}
-              successText={t('import.scan.doneTitle')}
-              errorText={t('import.scan.failedTitle')}
-              icon={<MagnifyingGlass className="size-3.5" />}
-              onClick={() => void handleScan()}
-              className="h-8 rounded-[8px] px-3.5 text-[0.78125rem]"
-            >
-              {t('import.card.scanBtn')}
-            </StatefulButton>
-          </div>
-        </div>
-
-        <div className="border-t border-border/70 pt-2.5">
-          <button
-            type="button"
-            aria-expanded={extraDirsOpen}
-            onClick={() => setExtraDirsOpen((prev) => !prev)}
-            className="inline-flex items-center gap-1 text-[0.75rem] font-medium text-ink-2 transition-colors hover:text-foreground cursor-pointer select-none"
-          >
-            <CaretDown
-              weight="bold"
-              className={cn(
-                'size-3 transition-transform duration-150',
-                !extraDirsOpen && '-rotate-90',
-              )}
-            />
-            <span>{t('import.card.extraDirs')}</span>
-            {projectRootsText.trim().length > 0 && (
-              <span className="text-[0.6875rem] tabular-nums text-ink-3">
-                (
-                {
-                  projectRootsText
-                    .split(/\r?\n/)
-                    .map((s) => s.trim())
-                    .filter(Boolean).length
-                }
-                )
-              </span>
-            )}
-          </button>
-          {extraDirsOpen && (
-            <div className="mt-2">
-              <Textarea
-                rows={3}
-                value={projectRootsText}
-                onChange={(e) => setProjectRootsText(e.target.value)}
-                placeholder={t('import.card.extraDirsPlaceholder')}
-                className="bg-card"
-              />
-            </div>
-          )}
-        </div>
-        {!scanRes && <FieldError message={managedCheckError} />}
-      </section>
-
-      {!scanRes && (
-        <p className="px-1 text-[0.75rem] tabular-nums text-ink-3">
-          {t('import.card.supportedClientsSummary', { count: PRESET_CLIENT_OPTIONS.length })}
-        </p>
-      )}
+      <ImportScanCard
+        includeUserFiles={includeUserFiles}
+        onIncludeUserFilesChange={setIncludeUserFiles}
+        scanState={scanState}
+        onScan={() => void handleScan()}
+        extraDirsOpen={extraDirsOpen}
+        onToggleExtraDirs={() => setExtraDirsOpen((prev) => !prev)}
+        projectRootsText={projectRootsText}
+        onProjectRootsTextChange={setProjectRootsText}
+        hasScanResult={Boolean(scanRes)}
+        managedCheckError={managedCheckError}
+      />
 
       {scanRes && (
         <section className="space-y-2.5">
@@ -671,37 +608,29 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
               <div
                 role="tablist"
                 aria-label={t('import.filter.clientTabsAria')}
-                className="inline-flex flex-wrap items-center gap-0.5 rounded-[8px] border border-border bg-card-subtle p-0.5 text-[0.71875rem]"
+                className="inline-flex flex-wrap items-center gap-0.5 rounded-[8px] border border-border bg-card-subtle p-0.5 text-[0.71875rem] dark:border-white/[0.11] dark:bg-[#0f1015]"
               >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={clientFilter === 'all'}
-                  onClick={() => setClientFilter('all')}
-                  className={cn(
-                    'rounded-[6px] px-2.5 py-1 font-medium tabular-nums transition-colors cursor-pointer',
-                    clientFilter === 'all'
-                      ? 'bg-card text-foreground shadow-[var(--nav-shadow)]'
-                      : 'text-ink-2 hover:text-foreground',
-                  )}
-                >
-                  {t('import.filter.allCount', { count: groups.length })}
-                </button>
-                {scanClientSummary.hitClients.map((item) => (
+                {[
+                  { id: 'all', label: t('import.filter.allCount', { count: groups.length }) },
+                  ...scanClientSummary.hitClients.map((item) => ({
+                    id: item.client,
+                    label: `${item.client} (${item.count})`,
+                  })),
+                ].map((tab) => (
                   <button
-                    key={item.client}
+                    key={tab.id}
                     type="button"
                     role="tab"
-                    aria-selected={clientFilter === item.client}
-                    onClick={() => setClientFilter(item.client)}
+                    aria-selected={clientFilter === tab.id}
+                    onClick={() => setClientFilter(tab.id)}
                     className={cn(
                       'rounded-[6px] px-2.5 py-1 font-medium tabular-nums transition-colors cursor-pointer',
-                      clientFilter === item.client
-                        ? 'bg-card text-foreground shadow-[var(--nav-shadow)]'
+                      clientFilter === tab.id
+                        ? 'bg-card text-foreground dark:bg-[#2a2e39] dark:text-[#f4f5f7]'
                         : 'text-ink-2 hover:text-foreground',
                     )}
                   >
-                    {item.client} ({item.count})
+                    {tab.label}
                   </button>
                 ))}
               </div>
@@ -737,7 +666,7 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={t('import.filter.searchPlaceholder')}
-                  className="h-7.5 w-56 rounded-[7px] bg-card pl-7.5 text-[0.75rem]"
+                  className="h-7.5 w-56 rounded-[11px] bg-card pl-7.5 text-[0.75rem]"
                 />
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1169,6 +1098,8 @@ export function ImportPage({ onImported }: { onImported: () => void }) {
           )}
         </section>
       )}
+
+      <ImportLocalSkillsGuide onNavigateToLocalSkills={onNavigateToLocalSkills} />
     </div>
   );
 }

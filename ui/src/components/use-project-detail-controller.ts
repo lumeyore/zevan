@@ -31,7 +31,6 @@ import {
   countOfflineProjectRemotes,
   groupPreviewTools,
   isUpstreamBoundToProject,
-  mergeProjectOnlineClients,
   type ProjectDetailTab,
   resolveDetailBoundServices,
   summarizePreviewTokens,
@@ -42,6 +41,7 @@ import { appToast, useCopyFeedback } from '@/lib/toast';
 
 export interface ProjectDetailControllerOptions {
   projectId: string;
+  initialTab?: ProjectDetailTab;
   refreshTrigger: number;
   onSubscribeGatewayEvent?: (listener: (ev: GatewayEvent) => void) => () => void;
   onChanged?: () => void;
@@ -50,12 +50,14 @@ export interface ProjectDetailControllerOptions {
 /** Manage project detail data fetching, live event sync, and serial tool toggle write queue */
 export function useProjectDetailController({
   projectId,
+  initialTab = 'services',
   refreshTrigger,
   onSubscribeGatewayEvent,
   onChanged,
 }: ProjectDetailControllerOptions) {
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
-  const [detailTab, setDetailTab] = useState<ProjectDetailTab>('services');
+  const [detailTab, setDetailTab] = useState<ProjectDetailTab>(initialTab);
+  const [skillsRefreshTick, setSkillsRefreshTick] = useState(0);
   const [disabledTools, setDisabledTools] = useState<string[]>([]);
   const [togglingToolKeys, setTogglingToolKeys] = useState<Record<string, boolean>>({});
   const [pinningToolIds, setPinningToolIds] = useState<Record<string, boolean>>({});
@@ -154,7 +156,7 @@ export function useProjectDetailController({
     previewAgentRef.current = 'all';
     resetRootCopied();
     setDetail(null);
-    setDetailTab('services');
+    setDetailTab(initialTab);
     setDetailError(null);
     setTogglingToolKeys({});
     setPinningToolIds({});
@@ -170,7 +172,7 @@ export function useProjectDetailController({
     setUpstreamFailures({});
     setEditDialogOpen(false);
     setLiveProjectCall(null);
-  }, [projectId, clearAutoProbeTimers, resetRootCopied]);
+  }, [projectId, clearAutoProbeTimers, resetRootCopied, initialTab]);
 
   const handleDetailTabChange = useCallback((nextTab: ProjectDetailTab) => {
     setDetailTab(nextTab);
@@ -369,16 +371,8 @@ export function useProjectDetailController({
 
   // Subscribe to live SSE events to sync current project bindings and latest call summary
   useEffect(() => {
-    const scheduleDetailRefresh = (immediate = false) => {
+    const scheduleDetailRefresh = () => {
       const scheduledAt = Date.now();
-      if (immediate) {
-        if (sseRefreshTimerRef.current) {
-          clearTimeout(sseRefreshTimerRef.current);
-          sseRefreshTimerRef.current = null;
-        }
-        void loadDetail(activeProjectRef.current);
-        return;
-      }
       if (sseRefreshTimerRef.current) return;
       sseRefreshTimerRef.current = setTimeout(() => {
         sseRefreshTimerRef.current = null;
@@ -396,20 +390,20 @@ export function useProjectDetailController({
 
     const handleGatewayEvent = (ev: GatewayEvent) => {
       const curPid = activeProjectRef.current;
-      if (ev.type === 'session_connected' || ev.type === 'session_disconnected') {
-        scheduleDetailRefresh(true);
+      if (ev.type === 'skills_changed') {
+        setSkillsRefreshTick((tick) => tick + 1);
         return;
       }
       if (ev.type === 'upstream_status_changed') {
         // Top-level shared stream already triggers refreshTrigger; refresh locally only when unmanaged
         if (!onSubscribeGatewayEvent && (ev.scope === curPid || ev.scope === 'global')) {
-          scheduleDetailRefresh(false);
+          scheduleDetailRefresh();
         }
         return;
       }
       if (ev.type === 'call_started') {
         if (ev.toolName === 'zevan__use_project') {
-          scheduleDetailRefresh(false);
+          scheduleDetailRefresh();
         }
         return;
       }
@@ -418,7 +412,7 @@ export function useProjectDetailController({
         const isDirectHit = evPid === curPid;
         const isUseProject = ev.toolName === 'zevan__use_project';
         if (!isDirectHit && !isUseProject) return;
-        if (isDirectHit) {
+        if (isDirectHit && !isUseProject && ev.serverId && ev.serverId !== 'zevan') {
           setLiveProjectCall({
             clientId: ev.clientId,
             clientName: ev.clientName,
@@ -430,7 +424,6 @@ export function useProjectDetailController({
             projectId: curPid,
           });
         }
-        scheduleDetailRefresh(isUseProject);
       }
     };
 
@@ -603,11 +596,6 @@ export function useProjectDetailController({
     [preview, previewSearch, disabledTools, detail, allUpstreamIconMap, projectId],
   );
 
-  const { mergedOnlineClients, boundClientIds } = useMemo(
-    () => mergeProjectOnlineClients(overviewSnapshot, detail, projectId),
-    [overviewSnapshot, detail, projectId],
-  );
-
   const projectCanvasServers = useMemo(
     () =>
       buildProjectCanvasServers({
@@ -709,6 +697,7 @@ export function useProjectDetailController({
   return {
     detail,
     detailTab,
+    skillsRefreshTick,
     setDetailTab: handleDetailTabChange,
     detailError,
     disabledTools,
@@ -748,8 +737,6 @@ export function useProjectDetailController({
     copyRootPath,
     previewAgentOptions,
     groupedPreviewTools,
-    mergedOnlineClients,
-    boundClientIds,
     projectCanvasServers,
     exclusiveSummary,
     otherProjectsCount,

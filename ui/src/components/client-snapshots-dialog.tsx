@@ -313,7 +313,7 @@ export function ClientSnapshotsDialog({
                 >
                   <SelectTrigger
                     aria-label={t('tokens.snapshots.filterAria')}
-                    className="h-7.5 w-full rounded-[6px] bg-card px-2.5 text-[0.75rem]"
+                    className="h-7.5 w-full rounded-lg px-2.5 text-[0.75rem]"
                   >
                     <SelectValue
                       placeholder={t('tokens.snapshots.allClientsCount', {
@@ -476,7 +476,7 @@ export function ClientSnapshotsDialog({
                             className={cn(
                               'cursor-pointer rounded-[5px] px-2.5 py-1 text-[0.75rem] font-medium transition-colors',
                               viewMode === 'diff'
-                                ? 'bg-card text-foreground shadow-xs'
+                                ? 'bg-card text-foreground'
                                 : 'text-ink-2 hover:text-foreground',
                             )}
                           >
@@ -490,7 +490,7 @@ export function ClientSnapshotsDialog({
                             className={cn(
                               'cursor-pointer rounded-[5px] px-2.5 py-1 text-[0.75rem] font-medium transition-colors',
                               viewMode === 'raw'
-                                ? 'bg-card text-foreground shadow-xs'
+                                ? 'bg-card text-foreground'
                                 : 'text-ink-2 hover:text-foreground',
                             )}
                           >
@@ -627,7 +627,7 @@ export function ClientSnapshotsDialog({
               variant="outline"
               size="sm"
               onClick={() => onOpenChange(false)}
-              className="h-7.5 rounded-[7px] px-3 text-[0.75rem]"
+              className="h-7.5 rounded-[11px] px-3 text-[0.75rem]"
             >
               {t('common.close')}
             </Button>

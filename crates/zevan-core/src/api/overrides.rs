@@ -295,7 +295,8 @@ pub(super) async fn upsert_tool_override(
         &cfg.tool_overrides,
     )?;
 
-    let new_rev = save_and_reload_config(&state, payload.revision.as_deref(), &cfg).await?;
+    let expected_rev = payload.revision.as_deref().unwrap_or(&snap.config.revision);
+    let new_rev = save_and_reload_config(&state, Some(expected_rev), &cfg).await?;
     let service_id = canonical_service_id(&scope, &name);
     state.emit_event(GatewayEvent::ToolOverridesChanged {
         service_id: service_id.clone(),
@@ -351,7 +352,8 @@ pub(super) async fn delete_tool_override(
             catalog.as_deref(),
             &cfg.tool_overrides,
         )?;
-        let rev = save_and_reload_config(&state, q.revision.as_deref(), &cfg).await?;
+        let expected_rev = q.revision.as_deref().unwrap_or(&snap.config.revision);
+        let rev = save_and_reload_config(&state, Some(expected_rev), &cfg).await?;
         state.emit_event(GatewayEvent::ToolOverridesChanged {
             service_id: canonical_service_id(&scope, &name),
             original_tool_name: tool_name,
@@ -494,7 +496,8 @@ pub(super) async fn clean_orphaned_overrides(
     );
 
     let revision = if removed > 0 {
-        let rev = save_and_reload_config(&state, q.revision.as_deref(), &cfg).await?;
+        let expected_rev = q.revision.as_deref().unwrap_or(&snap.config.revision);
+        let rev = save_and_reload_config(&state, Some(expected_rev), &cfg).await?;
         state.emit_event(GatewayEvent::ToolOverridesChanged {
             service_id: canonical_service_id(&scope, &name),
             original_tool_name: String::new(),

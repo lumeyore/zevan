@@ -1,14 +1,17 @@
 import type { CommonMessages, MotionLocaleMessages } from '@/locales/types';
 
 export const esCommon: CommonMessages = {
-  'app.windowTitle': 'Zevan · Pasarela MCP local',
+  'app.windowTitle': 'Zevan',
 
   'common.global': 'Global',
   'common.unbound': 'Sin vincular',
   'common.close': 'Cerrar',
+  'common.back': 'Volver',
+  'common.backToTop': 'Volver arriba',
   'common.closeDialog': 'Cerrar diálogo',
   'common.cancel': 'Cancelar',
   'common.save': 'Guardar',
+  'common.refresh': 'Actualizar',
   'common.retry': 'Reintentar',
   'common.resetDefault': 'Restablecer',
   'common.defaultBadge': 'Predeterminado',
@@ -20,17 +23,19 @@ export const esCommon: CommonMessages = {
   'common.copiedToClipboard': 'Copiado al portapapeles',
   'common.copyFailed': 'Error al copiar; copia el texto manualmente',
 
-  'nav.group.workbench': 'Espacio de trabajo',
-  'nav.group.ops': 'Acceso y registros',
+  'nav.group.manage': 'Gestión',
+  'nav.group.connect': 'Conexión',
   'nav.overview': 'Resumen',
-  'nav.upstreams': 'Servicios MCP',
+  'nav.upstreams': 'MCP',
+  'nav.skills': 'Skills',
   'nav.projects': 'Proyectos',
-  'nav.tokens': 'Acceso de clientes',
-  'nav.import': 'Importar config',
-  'nav.calls': 'Registros de llamadas',
+  'nav.tokens': 'Clientes',
+  'nav.import': 'Importar',
+  'nav.mcpLocalDiscovery': 'MCP · Detección local',
+  'nav.calls': 'Registros',
   'nav.settings': 'Configuración',
   'nav.projectsWithId': 'Proyectos · {projectId}',
-  'nav.projectsTooltipAria': 'Acerca de la gestión de proyectos',
+  'nav.projectsTooltipAria': 'Acerca de los proyectos',
   'nav.projectsTooltip':
     'Gestiona los servicios MCP asociados a cada directorio de proyecto; /gateway enruta automáticamente y ?project=<id> fija un único proyecto.',
   'nav.upstreamAlertTip': '{count} sin conexión o con error',
@@ -74,10 +79,9 @@ export const esCommon: CommonMessages = {
   'shell.tokenDialog.saveAndConnect': 'Guardar y conectar',
   'shell.tokenDialog.tokenLabel': 'Token de admin',
 
-  'shell.dirtyNav.title': '{count} cambios de ejecución sin guardar',
-  'shell.dirtyNav.titleOne': '{count} cambio de ejecución sin guardar',
-  'shell.dirtyNav.description':
-    'Salir de Configuración descartará los borradores sin guardar. ¿Deseas continuar?',
+  'shell.dirtyNav.title': '{count} cambios sin guardar',
+  'shell.dirtyNav.titleOne': '{count} cambio sin guardar',
+  'shell.dirtyNav.description': 'Salir descartará los cambios. ¿Continuar?',
   'shell.dirtyNav.confirm': 'Descartar y salir',
   'shell.dirtyNav.cancel': 'Permanecer aquí',
 
@@ -129,14 +133,12 @@ export const esCommon: CommonMessages = {
   'terms.memory': 'Memoria',
 
   'time.justNow': 'Ahora mismo',
-  'time.activeJustNow': 'Activo ahora mismo',
   'time.minutesAgoOne': 'hace {count} min',
   'time.minutesAgoOther': 'hace {count} min',
   'time.hoursAgoOne': 'hace {count} h',
   'time.hoursAgoOther': 'hace {count} h',
   'time.daysAgoOne': 'hace {count} día',
   'time.daysAgoOther': 'hace {count} días',
-  'time.connected': 'Conectado',
   'time.daysUnit': 'días',
 
   'import.scope.user': 'Usuario',
@@ -182,6 +184,7 @@ export const esCommon: CommonMessages = {
 
   'palette.keywords.overview': 'resumen inicio panel',
   'palette.keywords.upstreams': 'servicios mcp gestionado',
+  'palette.keywords.skills': 'skills biblioteca directorio compartido',
   'palette.keywords.projects': 'proyectos enrutamiento directorio',
   'palette.keywords.tokens': 'tokens clientes acceso',
   'palette.keywords.import': 'importar escanear configuración',
@@ -289,7 +292,7 @@ export const esMotion: MotionLocaleMessages = {
     more: '{count} más',
   },
   commandPalette: {
-    placeholder: 'Buscar páginas, servicios MCP, proyectos o acciones…',
+    placeholder: 'Buscar páginas, servicios MCP, skills, proyectos o acciones…',
     empty: 'No se encontraron comandos ni recursos coincidentes',
     close: 'Cerrar paleta de comandos',
     dialog: 'Paleta de comandos global',

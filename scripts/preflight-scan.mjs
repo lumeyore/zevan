@@ -621,6 +621,8 @@ export const ICON_OUTPUTS = [
   'apps/zevan-desktop/icons/icon.png',
   'apps/zevan-desktop/icons/icon.ico',
   'apps/zevan-desktop/icons/tray.png',
+  'apps/zevan-desktop/icons/tray-win-light.png',
+  'apps/zevan-desktop/icons/tray-win-dark.png',
   'ui/public/favicon.svg',
 ];
 
@@ -894,7 +896,7 @@ export function collectTargetContext(repoRoot, { mode, baseRef }) {
 
   if (mode === 'all') {
     return {
-      label: 'all tracked files (--all)',
+      label: 'all tracked and unignored untracked files (--all)',
       files: splitLines(runGit(['ls-files', '-co', '--exclude-standard'], repoRoot)),
       changedByFile: new Map(),
       untracked: new Set(),

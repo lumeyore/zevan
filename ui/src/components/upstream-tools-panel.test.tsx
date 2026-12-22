@@ -89,20 +89,28 @@ function renderToolsPanel(
 }
 
 describe('UpstreamToolsPanel breathing layout and custom terminology', () => {
-  it('omits truncated description, failure badges, and failed filter in collapsed rows', () => {
+  it('renders L2 44px white strips, Option A hug-width name, and 1-line truncated description in collapsed rows without failure clutter', () => {
     const html = renderToolsPanel();
 
-    // Collapsed second row displays token count and non-zero 7-day call count without truncated description
+    // L2 white strip layout with Option A hug-width name and 1-line truncated description
+    expect(html).toContain('data-l2-strip-list="true"');
+    expect(html).toContain('data-tool-strip="search_docs"');
+    expect(html).toContain('min-h-[44px]');
+    expect(html).toContain('data-tool-name-wrap="search_docs"');
+    expect(html).toContain('max-w-[200px] shrink-0');
+    expect(html).toContain('data-tool-row-description="search_docs"');
+    expect(html).toContain('Custom full description for searching workspace docs');
+    expect(html).toContain('List all available tags in the workspace.');
     expect(html).toContain('search_docs');
     expect(html).toContain('~3.6k');
     expect(html).toContain('7天 111 次');
     expect(html).not.toContain('7天 0 次');
-    expect(html).not.toContain('Custom full description for searching workspace docs');
-    expect(html).not.toContain('List all available tags in the workspace.');
 
-    // Remove failure count and "has failures" filter, keeping only all / high-cost / zero-calls
+    // Remove failure count and "has failures" filter, keeping only flat rounded-lg all / high-cost / zero-calls chips
     expect(html).not.toContain('4 失败');
     expect(html).not.toContain('有失败');
+    expect(html).toContain('data-tools-filter-chips="true"');
+    expect(html).toContain('rounded-lg');
     expect(html).toContain('全部');
     expect(html).toContain('高开销');
     expect(html).toContain('零调用');
@@ -119,12 +127,14 @@ describe('UpstreamToolsPanel breathing layout and custom terminology', () => {
   it('shows full un-truncated description at top of expanded panel above schema', () => {
     const html = renderToolsPanel({ expandedTools: { search_docs: true } });
 
+    const expandedStart = html.indexOf('data-tool-expanded="search_docs"');
     const descText =
       'Custom full description for searching workspace docs across all indexes without truncation.';
-    const descPos = html.indexOf(descText);
-    const schemaPos = html.indexOf('入参 Schema');
+    const descPos = html.indexOf(descText, expandedStart);
+    const schemaPos = html.indexOf('入参 Schema', expandedStart);
 
-    expect(descPos).toBeGreaterThan(-1);
+    expect(expandedStart).toBeGreaterThan(-1);
+    expect(descPos).toBeGreaterThan(expandedStart);
     expect(schemaPos).toBeGreaterThan(-1);
     expect(descPos).toBeLessThan(schemaPos);
     expect(html).not.toContain('展开完整描述');

@@ -40,6 +40,13 @@ pub struct UpstreamDef {
         skip_serializing_if = "Option::is_none"
     )]
     pub icon: Option<String>,
+    /// UI-only display note; must never enter any MCP protocol response.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_trimmed",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub note: Option<String>,
     pub transport: TransportKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
@@ -91,6 +98,7 @@ impl Default for UpstreamDef {
             title: None,
             description: None,
             icon: None,
+            note: None,
             transport: TransportKind::default(),
             command: None,
             args: Vec::new(),
@@ -157,6 +165,7 @@ pub(crate) fn validate_compose_path_token(raw: &str, label: &str) -> Result<(), 
 
 const DEFAULT_STARTUP_TIMEOUT_SEC: u64 = 3000;
 const MAX_STARTUP_TIMEOUT_SEC: u64 = 86_400;
+pub(crate) const MAX_UPSTREAM_NOTE_CHARS: usize = 200;
 
 impl UpstreamDef {
     /// Resolves the effective share scope (`session` for STDIO, `global` for HTTP/SSE by default).
@@ -282,6 +291,14 @@ impl UpstreamDef {
             let trimmed = raw_icon.trim();
             if !trimmed.is_empty() {
                 validate_slug(trimmed, 32, &format!("upstream `{name}` icon"))?;
+            }
+        }
+        if let Some(ref raw_note) = self.note {
+            let trimmed = raw_note.trim();
+            if trimmed.chars().count() > MAX_UPSTREAM_NOTE_CHARS {
+                return Err(ZevanError::Validation(format!(
+                    "upstream `{name}` note cannot exceed {MAX_UPSTREAM_NOTE_CHARS} characters"
+                )));
             }
         }
 
@@ -882,5 +899,57 @@ mod tests {
                 "expected icon `{bad_icon}` to fail validation"
             );
         }
+    }
+
+    /// Verifies upstream UI-only note trimming, length bounds, and fingerprint invariance.
+    #[test]
+    fn upstream_note_validation_normalization_and_fingerprint_invariance() {
+        let base = UpstreamDef {
+            title: Some("Database".into()),
+            description: Some("Service summary for MCP".into()),
+            transport: TransportKind::Stdio,
+            command: Some("npx".into()),
+            args: vec!["-y".into(), "demo-db-mcp".into()],
+            ..Default::default()
+        };
+        let base_cat_fp = base.catalog_fingerprint(Some("/repo/demo"));
+        let base_run_fp = base.runtime_fingerprint(Some("/repo/demo"));
+
+        // Note changes must never alter catalog or runtime fingerprints
+        let mut with_note = base.clone();
+        with_note.note = Some("内部测试环境备注".into());
+        assert!(with_note.validate("db-mcp").is_ok());
+        assert_eq!(
+            with_note.catalog_fingerprint(Some("/repo/demo")),
+            base_cat_fp
+        );
+        assert_eq!(
+            with_note.runtime_fingerprint(Some("/repo/demo")),
+            base_run_fp
+        );
+
+        // Blank note deserializes to None and omits field on serialization
+        let blank_deser: UpstreamDef =
+            serde_json::from_str(r#"{"transport":"stdio","command":"npx","note":"  \n\t "}"#)
+                .unwrap();
+        assert_eq!(blank_deser.note, None);
+        let serialized_none = serde_json::to_value(&blank_deser).unwrap();
+        assert!(serialized_none.get("note").is_none());
+
+        // Trimmed note roundtrips and preserves exact 200-char Unicode boundary
+        let exact_200 = "备".repeat(MAX_UPSTREAM_NOTE_CHARS);
+        let padded_raw = serde_json::json!({
+            "transport": "stdio",
+            "command": "npx",
+            "note": format!("  {exact_200}  "),
+        });
+        let parsed: UpstreamDef = serde_json::from_value(padded_raw).unwrap();
+        assert_eq!(parsed.note.as_deref(), Some(exact_200.as_str()));
+        assert!(parsed.validate("db-mcp").is_ok());
+
+        // Over-limit note (> 200 Unicode scalar chars) fails validation
+        let mut too_long = base;
+        too_long.note = Some("备".repeat(MAX_UPSTREAM_NOTE_CHARS + 1));
+        assert!(too_long.validate("db-mcp").is_err());
     }
 }

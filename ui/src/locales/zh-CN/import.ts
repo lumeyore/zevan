@@ -13,16 +13,16 @@ export const zhCNImport: ImportMessages = {
   'import.apply.importedOther': '已导入 {count} 项配置至 Zevan',
   'import.apply.writeFailed': '写入配置失败',
   'import.apply.selectAtLeastOne': '请至少勾选一项要导入的服务',
-  'import.apply.duplicateTargets': '存在重复的「作用域 / 服务名称」，请修改名称或取消勾选后再导入',
+  'import.apply.duplicateTargets':
+    '存在重复的「生效范围 / 服务名称」，请修改名称或取消勾选后再导入',
 
-  'import.card.scanTitle': '扫描本机配置',
+  'import.card.scanTitle': '扫描本机 MCP 配置',
   'import.card.includeUserAria': '包含用户级配置文件',
   'import.card.includeUserLabel': '包含用户级配置',
   'import.card.scanning': '扫描中',
   'import.card.scanBtn': '开始扫描',
   'import.card.extraDirs': '附加项目目录',
   'import.card.extraDirsPlaceholder': '每行一个项目路径，如 D:/Projects/my-app',
-  'import.card.supportedClients': '支持自动识别的客户端配置',
   'import.card.supportedClientsSummary':
     '支持自动识别 Claude Code、Cursor、Codex 等 {count} 款客户端',
 
@@ -55,7 +55,7 @@ export const zhCNImport: ImportMessages = {
   'import.row.testPassed': '通过',
   'import.row.testFailed': '失败',
   'import.row.test': '测试',
-  'import.row.scopeLabel': '作用域',
+  'import.row.scopeLabel': '生效范围',
   'import.row.scopePlaceholder': 'global 或项目 ID',
   'import.row.nameLabel': '服务名称',
   'import.row.shareLabel': '复用范围',
@@ -77,13 +77,15 @@ export const zhCNImport: ImportMessages = {
   'import.diff.currentConfigTitle': 'Zevan 当前配置',
   'import.diff.activeBadge': '当前生效',
   'import.diff.incomingTitle': '待导入配置 · {source}',
-  'import.diff.renameToImport': '改名或改作用域后可导入',
+  'import.diff.renameToImport': '改名或改生效范围后可导入',
 
-  'import.helper.scopeRequired': '请填写作用域',
+  'import.helper.scopeRequired': '请填写生效范围',
   'import.helper.clientsOverflow': '{clients} 等 {count} 端',
   'import.helper.pathsSame': '{path} 等 {count} 处相同',
   'import.helper.conflictBadge': '{count} 端差异',
   'import.helper.mergedBadge': '合并 {count} 端定义',
   'import.helper.normalizedTip': '名称已规整：{raw} → {suggested}',
   'import.helper.versionedPathWarn': '路径随应用版本变动，导入前建议先测试',
+  'import.localSkillsHint': '需要导入本机技能？',
+  'import.goToLocalSkills': '前往「技能 → 本机技能」',
 };

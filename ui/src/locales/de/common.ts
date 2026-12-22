@@ -1,14 +1,17 @@
 import type { CommonMessages, MotionLocaleMessages } from '@/locales/types';
 
 export const deCommon: CommonMessages = {
-  'app.windowTitle': 'Zevan · Lokales MCP-Gateway',
+  'app.windowTitle': 'Zevan',
 
   'common.global': 'Global',
   'common.unbound': 'Nicht gebunden',
   'common.close': 'Schließen',
+  'common.back': 'Zurück',
+  'common.backToTop': 'Nach oben',
   'common.closeDialog': 'Dialog schließen',
   'common.cancel': 'Abbrechen',
   'common.save': 'Speichern',
+  'common.refresh': 'Aktualisieren',
   'common.retry': 'Erneut versuchen',
   'common.resetDefault': 'Zurücksetzen',
   'common.defaultBadge': 'Standard',
@@ -20,17 +23,19 @@ export const deCommon: CommonMessages = {
   'common.copiedToClipboard': 'In die Zwischenablage kopiert',
   'common.copyFailed': 'Kopieren fehlgeschlagen; bitte manuell kopieren',
 
-  'nav.group.workbench': 'Arbeitsbereich',
-  'nav.group.ops': 'Zugriff & Protokolle',
+  'nav.group.manage': 'Verwalten',
+  'nav.group.connect': 'Verbinden',
   'nav.overview': 'Übersicht',
-  'nav.upstreams': 'MCP-Dienste',
+  'nav.upstreams': 'MCP',
+  'nav.skills': 'Skills',
   'nav.projects': 'Projekte',
-  'nav.tokens': 'Client-Zugriff',
-  'nav.import': 'Konfig importieren',
-  'nav.calls': 'Aufrufprotokolle',
+  'nav.tokens': 'Clients',
+  'nav.import': 'Import',
+  'nav.mcpLocalDiscovery': 'MCP · Lokale Erkennung',
+  'nav.calls': 'Protokolle',
   'nav.settings': 'Einstellungen',
   'nav.projectsWithId': 'Projekte · {projectId}',
-  'nav.projectsTooltipAria': 'Hinweise zur Projektverwaltung',
+  'nav.projectsTooltipAria': 'Über Projekte',
   'nav.projectsTooltip':
     'Verwaltet mit jedem Projektverzeichnis verknüpfte MCP-Dienste; /gateway routet automatisch, ?project=<id> isoliert strikt ein Projekt.',
   'nav.upstreamAlertTip': '{count} offline oder fehlerhaft',
@@ -74,10 +79,9 @@ export const deCommon: CommonMessages = {
   'shell.tokenDialog.saveAndConnect': 'Speichern & verbinden',
   'shell.tokenDialog.tokenLabel': 'Admin-Token',
 
-  'shell.dirtyNav.title': '{count} ungespeicherte Laufzeitänderungen',
-  'shell.dirtyNav.titleOne': '{count} ungespeicherte Laufzeitänderung',
-  'shell.dirtyNav.description':
-    'Beim Verlassen der Einstellungen werden ungespeicherte Änderungen verworfen. Trotzdem wechseln?',
+  'shell.dirtyNav.title': '{count} ungespeicherte Änderungen',
+  'shell.dirtyNav.titleOne': '{count} ungespeicherte Änderung',
+  'shell.dirtyNav.description': 'Beim Verlassen werden Änderungen verworfen. Fortfahren?',
   'shell.dirtyNav.confirm': 'Verwerfen & verlassen',
   'shell.dirtyNav.cancel': 'Auf dieser Seite bleiben',
 
@@ -129,14 +133,12 @@ export const deCommon: CommonMessages = {
   'terms.memory': 'Speicher',
 
   'time.justNow': 'Gerade eben',
-  'time.activeJustNow': 'Gerade aktiv',
   'time.minutesAgoOne': 'vor {count} Min.',
   'time.minutesAgoOther': 'vor {count} Min.',
   'time.hoursAgoOne': 'vor {count} Std.',
   'time.hoursAgoOther': 'vor {count} Std.',
   'time.daysAgoOne': 'vor {count} Tag',
   'time.daysAgoOther': 'vor {count} Tagen',
-  'time.connected': 'Verbunden',
   'time.daysUnit': 'Tage',
 
   'import.scope.user': 'Benutzer',
@@ -180,6 +182,7 @@ export const deCommon: CommonMessages = {
 
   'palette.keywords.overview': 'übersicht start dashboard',
   'palette.keywords.upstreams': 'dienste server mcp verwaltet',
+  'palette.keywords.skills': 'skills bibliothek verzeichnis',
   'palette.keywords.projects': 'projekte routing verzeichnis',
   'palette.keywords.tokens': 'token clients zugang',
   'palette.keywords.import': 'importieren scannen konfiguration',
@@ -290,7 +293,7 @@ export const deMotion: MotionLocaleMessages = {
     more: '{count} weitere',
   },
   commandPalette: {
-    placeholder: 'Seiten, MCP-Dienste, Projekte oder Aktionen suchen…',
+    placeholder: 'Seiten, MCP-Dienste, Skills, Projekte oder Aktionen suchen…',
     empty: 'Keine passenden Befehle oder Ressourcen gefunden',
     close: 'Befehlspalette schließen',
     dialog: 'Globale Befehlspalette',

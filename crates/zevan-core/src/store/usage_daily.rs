@@ -7,7 +7,7 @@ use rusqlite::{Connection, Transaction, params};
 
 use crate::error::ZevanResult;
 
-use super::{CallStatus, ZevanStore};
+use super::{CallStatus, ZevanStore, stats_hourly::record_hourly_batch_in_tx};
 
 /// Retention window in UTC days for `tool_usage_daily` rows.
 pub(crate) const USAGE_DAILY_RETENTION_DAYS: i64 = 90;
@@ -130,6 +130,7 @@ impl ZevanStore {
             let tx = conn.transaction()?;
             let deleted = tx.execute("DELETE FROM calls", [])?;
             tx.execute("DELETE FROM tool_usage_daily", [])?;
+            tx.execute("DELETE FROM call_stats_hourly", [])?;
             tx.commit()?;
             return Ok(deleted as u64 + dropped);
         }
@@ -146,6 +147,7 @@ impl ZevanStore {
                     usage_stmt.execute(params![rec.project, rec.upstream, rec.tool, day])?;
                 }
             }
+            record_hourly_batch_in_tx(&tx, &queued)?;
         }
         let deleted = tx.execute("DELETE FROM calls", [])?;
         tx.commit()?;

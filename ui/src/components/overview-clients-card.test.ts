@@ -3,15 +3,15 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import {
   buildOverviewClientRows,
-  formatClientLastSeenLabel,
+  formatClientCallTime,
   OverviewClientsCard,
 } from '@/components/overview-clients-card';
-import type { OverviewClientItem, OverviewEntryTokenSummary } from '@/lib/api';
+import type { ClientActivityResponse, OverviewEntryTokenSummary } from '@/lib/api';
 import { OverviewPage } from '@/pages/overview-page';
 import { makeEmptyOverview, makeUpstreamSummary } from '@/test-utils/fixtures';
 
 describe('overview-clients-card helpers', () => {
-  it('filters default token, merges active client status and sorts online then lastSeenAt desc', () => {
+  it('filters default token, keeps configured names stable across concurrent activity', () => {
     const tokens: OverviewEntryTokenSummary[] = [
       {
         id: 'default',
@@ -55,53 +55,97 @@ describe('overview-clients-card helpers', () => {
       },
     ];
 
-    const activeClients: OverviewClientItem[] = [
-      {
-        id: 'cursor',
-        name: 'Cursor',
-        clientKind: 'cursor',
-        tokenId: 'cursor',
-        tokenSuffix: '···1111',
-        color: '#3226b5',
-        scopes: [{ scope: 'global', label: '全局', projectId: null }],
-        status: 'recent',
-        online: false,
-        lastSeenAt: 1_700_000_200,
-        lastTool: null,
-        lastLatencyMs: null,
-        accessibleServerKeys: [],
-      },
-      {
-        id: 'claude-code',
-        name: 'Claude Code',
-        clientKind: 'claude-code',
-        tokenId: 'claude-code',
-        tokenSuffix: '···3333',
-        color: '#d36e09',
-        scopes: [{ scope: 'global', label: '全局', projectId: null }],
-        status: 'recent',
-        online: false,
-        lastSeenAt: 1_700_000_500,
-        lastTool: null,
-        lastLatencyMs: null,
-        accessibleServerKeys: [],
-      },
-    ];
-
-    const rows = buildOverviewClientRows(tokens, activeClients);
-    expect(rows.map((r) => r.id)).toEqual(['codex', 'claude-code', 'cursor']);
-    expect(rows[0].online).toBe(true);
-    expect(rows[1].lastSeenAt).toBe(1_700_000_500);
-    expect(rows[2].lastSeenAt).toBe(1_700_000_200);
+    const snapshot: ClientActivityResponse = {
+      clients: [],
+      live: [
+        {
+          entry: 'cursor',
+          source: 'demo-OV-Hook',
+          stateful: true,
+          stream: false,
+          subscription: false,
+          lastActiveTs: 1_700_000_600,
+        },
+      ],
+      history: [
+        { entry: 'claude-code', agent: 'claude-code', lastCallAt: 1_700_000_500 },
+        { entry: 'cursor', agent: 'cursor', lastCallAt: 1_700_000_200 },
+      ],
+    };
+    const rows = buildOverviewClientRows(tokens, snapshot);
+    expect(rows.map((r) => r.id)).toEqual(['claude-code', 'codex', 'cursor']);
+    expect(buildOverviewClientRows(tokens).map((r) => r.id)).toEqual(rows.map((r) => r.id));
+    expect(rows[1].connections).toHaveLength(0);
+    expect(rows[2].connections[0].source).toBe('demo-OV-Hook');
+    expect(rows[0].call?.lastCallAt).toBe(1_700_000_500);
+    expect(rows[2].call?.lastCallAt).toBe(1_700_000_200);
   });
 
-  it('formats offline client lastSeenAt into compact relative labels', () => {
+  it('separates live subscriptions from shared agent call outcomes and hides stale dots', () => {
+    const entryTokens = [
+      {
+        id: 'same',
+        name: 'Shared',
+        isDefault: false,
+        agent: 'shared',
+        online: true,
+        clientKind: null,
+        color: '#3226b5',
+        suffix: 'demo',
+      },
+    ];
+    const snapshot: ClientActivityResponse = {
+      clients: [],
+      live: [
+        {
+          entry: 'same',
+          source: 'demo-client',
+          subscription: true,
+          stateful: false,
+          stream: true,
+          lastActiveTs: 123,
+        },
+      ],
+      history: [
+        {
+          entry: 'same',
+          agent: 'shared',
+          lastCallAt: 200,
+          result: 'cancelled',
+          source: 'demo-OV-Hook',
+        },
+      ],
+    };
+    const render = (pending: boolean) =>
+      renderToStaticMarkup(
+        createElement(OverviewClientsCard, {
+          entryTokens,
+          activity: { pending, snapshot },
+          onNavigateTokens: () => {},
+        }),
+      );
+    const html = render(false);
+    expect(html).toContain('订阅中 · 上报名称 demo-client');
+    expect(html).toContain('最近调用 · shared（全部入口）');
+    expect(html).toContain('已取消');
+    expect(html).toContain('上报名称 demo-OV-Hook');
+    expect(html).toContain('bg-[#19c5b1]');
+    snapshot.history[0].result = 'failed';
+    expect(render(false)).toContain('调用失败');
+    expect(render(true)).not.toContain('bg-[#19c5b1]');
+    expect(render(true)).toContain('状态待更新');
+    snapshot.live = [];
+    expect(render(false)).not.toContain('bg-[#19c5b1]');
+    expect(render(false)).toContain('暂无活跃连接');
+  });
+
+  it('formats business calls into compact relative labels', () => {
     const now = 1_700_010_000;
-    expect(formatClientLastSeenLabel(null, now)).toBe('已接入');
-    expect(formatClientLastSeenLabel(now - 25, now)).toBe('刚刚活跃');
-    expect(formatClientLastSeenLabel(now - 5 * 60, now)).toBe('5 分钟前');
-    expect(formatClientLastSeenLabel(now - 3 * 3600, now)).toBe('3 小时前');
-    expect(formatClientLastSeenLabel(now - 2 * 86400, now)).toBe('2 天前');
+    expect(formatClientCallTime(null, now)).toBe('暂无调用记录');
+    expect(formatClientCallTime(now - 25, now)).toBe('刚刚');
+    expect(formatClientCallTime(now - 5 * 60, now)).toBe('5 分钟前');
+    expect(formatClientCallTime(now - 3 * 3600, now)).toBe('3 小时前');
+    expect(formatClientCallTime(now - 2 * 86400, now)).toBe('2 天前');
   });
 
   it('uses font-normal for overview 3-column item names while keeping card titles font-semibold', () => {
@@ -147,13 +191,13 @@ describe('overview-clients-card helpers', () => {
     const clientsHtml = renderToStaticMarkup(
       createElement(OverviewClientsCard, {
         entryTokens: overview.entryTokens,
-        activeClients: [],
+        activity: { pending: true },
         onNavigateTokens: () => {},
       }),
     );
 
     // All three card titles keep font-semibold
-    for (const heading of ['MCP 服务', '项目管理', '已接入客户端']) {
+    for (const heading of ['MCP 服务', '项目', '客户端入口']) {
       expect(pageHtml).toMatch(new RegExp(`font-semibold[^>]*>${heading}<`));
     }
     // All three column list names consistently use font-normal (400)
@@ -185,7 +229,7 @@ describe('overview-clients-card helpers', () => {
         online: false,
       },
     ];
-    const deOrder = buildOverviewClientRows(tokens, [], 'de').map((r) => r.name);
+    const deOrder = buildOverviewClientRows(tokens, undefined, 'de').map((r) => r.name);
     const expectedDe = ['ä-client', 'z-client'].sort((a, b) => a.localeCompare(b, 'de'));
     expect(deOrder).toEqual(expectedDe);
   });

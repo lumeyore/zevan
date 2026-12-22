@@ -16,7 +16,7 @@ import { CallsPage } from '@/pages/calls-page';
 import { ProjectsPage } from '@/pages/projects-page';
 import { SettingsPage } from '@/pages/settings-page';
 import { TokensPage } from '@/pages/tokens-page';
-import { makeProjectSummary } from '@/test-utils/fixtures';
+import { makeProjectSummary, makeRemoteBackupConfig } from '@/test-utils/fixtures';
 import { installMiniDom } from '@/test-utils/mini-dom';
 
 vi.mock('@/components/ui/overlays', async (importOriginal) => {
@@ -117,6 +117,13 @@ function makeSettingsResponse(idleStopMinutes = 15, revision = 's-1'): SettingsR
       language: 'system',
       closeToTray: true,
       autoCheckUpdates: true,
+      skills: {
+        defaultInstallMode: 'link',
+        storeDir: null,
+        gitExclude: true,
+        maxVersionsPerSkill: 20,
+      },
+      remoteBackup: makeRemoteBackupConfig(),
     },
   };
 }
@@ -164,7 +171,7 @@ describe('page SWR caching and TokensPage request decoupling', () => {
 
     // Renders core token list as soon as fetchTokens resolves without blocking on clients/status or snapshots
     expect(first.host.textContent).toContain('Claude Code');
-    expect(first.host.textContent).not.toContain('已接入');
+    expect(first.host.textContent).not.toContain('已检测到配置');
 
     await act(async () => {
       clientsDef.resolve({
@@ -191,7 +198,7 @@ describe('page SWR caching and TokensPage request decoupling', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(first.host.textContent).toContain('已接入');
+    expect(first.host.textContent).toContain('已检测到配置');
     expect(first.host.textContent).toContain('配置快照');
     expect(first.host.textContent).not.toContain('配置快照1');
     await first.unmount();
@@ -207,7 +214,7 @@ describe('page SWR caching and TokensPage request decoupling', () => {
     const second = mountNode(createElement(TokensPage, { refreshTrigger: 1, onSaved: () => {} }));
     await second.render();
     expect(second.host.textContent).toContain('Claude Code');
-    expect(second.host.textContent).toContain('已接入');
+    expect(second.host.textContent).toContain('已检测到配置');
 
     await act(async () => {
       remountTokens.resolve(makeTokensResponse('Cursor IDE', 'rev-2'));
@@ -232,7 +239,7 @@ describe('page SWR caching and TokensPage request decoupling', () => {
 
     const page = mountNode(createElement(TokensPage, { refreshTrigger: 0, onSaved: () => {} }));
     await page.render();
-    expect(page.host.textContent).toContain('加载接入凭据失败');
+    expect(page.host.textContent).toContain('加载访问令牌失败');
     expect(page.host.textContent).toContain('gateway offline');
 
     const retryBtn = page.host.findFirst(

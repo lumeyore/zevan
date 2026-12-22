@@ -13,7 +13,6 @@ import * as Controls from '@/components/ui/controls';
 import { WindowControls } from '@/components/window-controls';
 import * as tauri from '@/lib/tauri';
 import { installMiniDom } from '@/test-utils/mini-dom';
-import { CROSS_FILE_ICON_WEIGHTS, scanUsedPhosphorWeights } from '../../vite.config';
 
 const Provider = TooltipProvider as ComponentType<{ delay?: number; children?: ReactNode }>;
 let teardownDom: (() => void) | null = null;
@@ -386,28 +385,31 @@ describe('desktop UI micro-interactions regressions', () => {
     }
   });
 
-  it('retains all cross-file Phosphor weights for SidebarNavButton icons in production builds', () => {
+  it('uses Scheme B dual-state SVG icons (1.95px outline <-> solid fill) for all 7 sidebar nav items', () => {
     const appSrc = readUiSource('App.tsx');
-    const usedWeights = scanUsedPhosphorWeights(path.resolve(process.cwd(), 'src'));
+    const footerSrc = readUiSource('components/sidebar-footer.tsx');
+    const iconsSrc = readUiSource('components/sidebar-nav-icons.tsx');
     const navIconEntries = Array.from(
-      appSrc.matchAll(/\{\s*key:\s*'[^']+',[\s\S]*?icon:\s*([A-Z][A-Za-z0-9_]*)([\s\S]*?)\}/g),
-      (m) => ({
-        icon: m[1],
-        strokeOnly: /\bstrokeOnly:\s*true\b/.test(m[2]),
-      }),
+      appSrc.matchAll(/\{\s*key:\s*'[^']+',[\s\S]*?icon:\s*([A-Z][A-Za-z0-9_]*)[\s\S]*?\}/g),
+      (m) => m[1],
     );
 
-    expect(navIconEntries.length).toBeGreaterThanOrEqual(6);
-    for (const { icon, strokeOnly } of navIconEntries) {
-      const requiredWeights = strokeOnly ? ['regular', 'bold'] : ['regular', 'fill'];
-      const retained = usedWeights.get(icon);
-      for (const weight of requiredWeights) {
-        expect(
-          CROSS_FILE_ICON_WEIGHTS[icon],
-          `${icon} must list ${weight} in CROSS_FILE_ICON_WEIGHTS`,
-        ).toContain(weight);
-        expect(retained?.has(weight), `${icon} missing pruned weight ${weight}`).toBe(true);
-      }
+    expect(navIconEntries).toEqual([
+      'SidebarOverviewIcon',
+      'SidebarMcpIcon',
+      'SidebarSkillsIcon',
+      'SidebarProjectsIcon',
+      'SidebarClientsIcon',
+      'SidebarLogsIcon',
+    ]);
+    expect(footerSrc).toContain('SidebarSettingsIcon');
+    expect(iconsSrc).toContain('strokeWidth: 1.95');
+    expect(iconsSrc).toContain('data-sidebar-icon={id}');
+    for (const iconName of [...navIconEntries, 'SidebarSettingsIcon']) {
+      expect(iconsSrc).toContain(`export function ${iconName}`);
+    }
+    for (const id of ['overview', 'mcp', 'skills', 'projects', 'clients', 'logs', 'settings']) {
+      expect(iconsSrc).toContain(`'${id}',`);
     }
   });
 

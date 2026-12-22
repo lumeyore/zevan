@@ -3,7 +3,7 @@ import type { SettingsMessages } from '@/locales/types';
 export const koSettings: SettingsMessages = {
   'settings.appearance.title': '화면 설정',
   'settings.appearance.resetDefault': '기본값 복원',
-  'settings.appearance.resetToast': '기본 화면 설정으로 복원되었습니다',
+  'settings.appearance.resetToast': '기본 글꼴과 크기로 복원되었습니다',
 
   'settings.language.label': '언어',
   'settings.language.groupTitle': '언어',
@@ -20,6 +20,11 @@ export const koSettings: SettingsMessages = {
   'settings.language.name.es': '스페인어',
 
   'settings.theme.label': '테마',
+  'settings.palette.label': '배색 스타일',
+  'settings.palette.mono': '미니멀 모노',
+  'settings.palette.teal': '청록',
+  'settings.palette.ocean': '오션 블루',
+  'settings.palette.indigo': '인디고',
   'settings.fontSize.label': '글꼴 크기',
   'settings.fontSize.decreaseAria': '글꼴 크기 줄이기',
   'settings.fontSize.increaseAria': '글꼴 크기 늘리기',
@@ -29,9 +34,9 @@ export const koSettings: SettingsMessages = {
   'settings.font.systemDefault': '시스템 기본값',
   'settings.font.defaultKeywords': '시스템 기본값 기본 맑은 고딕 malgun',
   'settings.font.fallbackNoticeDesktop':
-    '설치된 시스템 글꼴에서 "{font}"을(를) 찾을 수 없어 시스템 기본 글꼴 스택으로 대체됩니다.',
+    '설치된 시스템 글꼴에서 "{font}"을(를) 찾을 수 없어 시스템 기본 글꼴을 사용합니다.',
   'settings.font.fallbackNoticeBrowser':
-    '감지된 글꼴 목록에서 "{font}"을(를) 찾을 수 없습니다. 로컬에 설치되지 않은 경우 시스템 기본 글꼴 스택으로 대체됩니다.',
+    '감지된 글꼴 목록에서 "{font}"을(를) 찾을 수 없습니다. 미설치 시 시스템 기본 글꼴을 사용합니다.',
 
   'connectionError.failed': '연결 실패',
   'connectionError.http401': 'HTTP 401 Unauthorized',
@@ -123,7 +128,6 @@ export const koSettings: SettingsMessages = {
   'settings.runtime.syncCount': '동기화 ({count})',
 
   'settings.loadFailed': '설정을 불러오지 못했습니다',
-  'settings.desktop.title': '데스크톱 및 시작',
   'settings.desktop.closeToTrayTitle': '창을 닫을 때 시스템 트레이로 최소화',
   'settings.desktop.closeToTrayDesc': '백그라운드에서 게이트웨이를 유지하며 트레이에서 종료 가능',
   'settings.desktop.closeToTrayEnabledToast': '창 닫기 시 트레이 최소화를 켰습니다',
@@ -132,15 +136,20 @@ export const koSettings: SettingsMessages = {
     '창 닫기 버튼을 눌러도 백그라운드에서 실행을 유지합니다',
   'settings.desktop.closeToTrayDisabledDesc': '창 닫기 버튼을 누르면 Zevan이 바로 종료됩니다',
   'settings.desktop.closeToTrayFailed': '트레이 최소화 설정 변경에 실패했습니다',
-  'settings.desktop.autostartTitle': '로그인 시 자동 시작 (트레이 상주)',
+  'settings.desktop.autostartTitle': '로그인 시 자동 시작',
+  'settings.desktop.autostartDesc': '로그인 후 시스템 트레이에 조용히 상주합니다',
   'settings.desktop.autostartEnabledToast': '자동 시작을 켰습니다',
   'settings.desktop.autostartDisabledToast': '자동 시작을 껐습니다',
   'settings.desktop.autostartEnabledDesc': '다음 로그인부터 시스템 트레이로 자동 시작됩니다',
   'settings.desktop.autostartFailed': '자동 시작 설정에 실패했습니다',
 
-  'settings.backup.title': '설정 백업 및 마이그레이션',
-  'settings.backup.exportTitle': '서비스 및 프로젝트 설정 내보내기 (토큰 제외)',
-  'settings.backup.redactLabel': '민감 필드 마스킹 (환경 변수, 헤더, URL 인증 정보)',
+  'settings.backup.exportTitle': '로컬 백업 내보내기',
+  'settings.backup.exportTooltipAria': '로컬 백업 내보내기 설명',
+  'settings.backup.exportTooltip':
+    '서비스, 프로젝트 및 스킬 설정을 내보냅니다(클라이언트 및 관리자 토큰 제외).',
+  'settings.backup.redactLabel': '민감 필드 마스킹',
+  'settings.backup.redactTooltipAria': '민감 필드 마스킹 설명',
+  'settings.backup.redactTooltip': '환경 변수, 헤더, URL 인증 정보를 자동으로 마스킹합니다.',
   'settings.backup.exporting': '내보내는 중…',
   'settings.backup.exportBtn': '설정 내보내기',
   'settings.backup.exportSuccess': '설정 패키지를 내보냈습니다',
@@ -149,7 +158,7 @@ export const koSettings: SettingsMessages = {
     '{file} (평문 자격 증명이 포함되어 있으므로 안전하게 보관하세요)',
   'settings.backup.exportFailed': '설정 내보내기에 실패했습니다',
   'settings.backup.importTitle': '백업 가져오기',
-  'settings.backup.importDesc': '기존 항목을 지우지 않고 서비스와 프로젝트를 가져옵니다',
+  'settings.backup.importDesc': '기존 항목을 지우지 않고 서비스, 프로젝트 및 스킬을 가져옵니다',
   'settings.backup.selectFileAria': '설정 백업 JSON 파일 선택',
   'settings.backup.previewing': '검사 중…',
   'settings.backup.importBtn': '설정 가져오기',
@@ -161,6 +170,8 @@ export const koSettings: SettingsMessages = {
   'settings.backup.importComplete': '설정 가져오기 완료',
   'settings.backup.importCompleteDesc':
     '서비스 {services}개, 프로젝트 {projects}개 업데이트됨 (기존 설정은 {dir}에 백업됨)',
+  'settings.backup.importCompleteDescWithSkills':
+    '서비스 {services}개, 프로젝트 {projects}개, 스킬 {skills}개 업데이트됨 (기존 설정은 {dir}에 백업됨)',
   'settings.backup.importFailed': '설정 가져오기에 실패했습니다',
   'settings.backup.dialogTitle': '설정 패키지 가져오기 확인',
   'settings.backup.dialogDescPrefix': '백업 파일',
@@ -196,7 +207,7 @@ export const koSettings: SettingsMessages = {
   'settings.about.availableLabel': '새 버전 사용 가능',
   'settings.about.publishedAt': '릴리스 날짜 {date}',
   'settings.about.unsignedHint':
-    '이 빌드에는 서명 공개 키가 포함되어 있지 않습니다. Releases에서 설치 파일을 직접 다운로드하세요.',
+    '이 버전은 자동 업데이트를 지원하지 않습니다. Releases에서 직접 다운로드하세요.',
   'settings.about.downloadBtn': '업데이트 다운로드',
   'settings.about.downloadFromReleasesBtn': 'Releases에서 다운로드',
   'settings.about.viewReleaseNotesBtn': '릴리스 노트 보기',
@@ -231,9 +242,8 @@ export const koSettings: SettingsMessages = {
   'settings.save.syncSuccessOne': '진행 중인 대화 {count}개를 동기화했습니다',
   'settings.save.syncFailed': '도구 목록 동기화에 실패했습니다',
   'settings.save.barSaved': '기본 실행 설정이 저장되었습니다',
-  'settings.save.barSyncing': '기본 실행 설정 저장 중',
-  'settings.save.discardBtn': '취소',
-  'settings.save.savingBtn': '저장 중',
+  'settings.save.barSyncing': '기본 실행 설정 저장 중…',
+  'settings.save.savingBtn': '저장 중…',
   'settings.save.savedBtn': '저장됨',
   'settings.save.saveErrorBtn': '저장 실패',
 
@@ -241,4 +251,27 @@ export const koSettings: SettingsMessages = {
   'settings.basic.onDemandToolDiscoveryTooltipAria': '도구 온디맨드 로딩 안내',
   'settings.basic.onDemandToolDiscoveryTooltip':
     '켜면 도구가 8개를 넘는 서비스는 하나의 항목으로 접히고 매개변수 스키마를 필요할 때 불러오며, 고정된 도구와 8개 이하인 서비스는 바로 사용할 수 있습니다. Claude Code, Codex, Antigravity, Cursor, Qoder, pi, OpenCode, Kiro CLI, Kimi, ZCode는 자체 도구 검색을 지원해 이 스위치와 관계없이 항상 모든 도구를 받습니다. 강제로 접으려면 주소 뒤에 ?tools=on-demand를 붙이세요.',
+  'settings.resetFontOnly': '기본 글꼴',
+
+  'settings.skills.versions.groupTitle': '버전 기록',
+  'settings.skills.versions.retentionLabel': '스킬당 최대 보관 버전',
+  'settings.skills.versions.retentionTooltipAria': '스킬당 버전 보관 한도 안내',
+  'settings.skills.versions.retentionTooltip':
+    '스킬 업데이트 시 한도를 초과한 오래된 버전은 자동 정리되며 원격 백업에는 포함되지 않습니다.',
+  'settings.skills.versions.retentionAria': '스킬당 보관 버전 수 선택',
+  'settings.skills.versions.retentionOption': '{count}개',
+  'settings.skills.versions.usageLabel': '버전 기록 용량',
+  'settings.skills.versions.loading': '용량 계산 중…',
+  'settings.skills.versions.empty': '버전 기록이 없습니다',
+  'settings.skills.versions.summary': '총 {versions}개 버전({skills}개 스킬), {size} 사용 중',
+  'settings.skills.versions.orphanSummary': '버전 기록 캐시 {size}',
+  'settings.skills.versions.loadFailed': '버전 기록 용량을 불러오지 못했습니다',
+  'settings.skills.versions.clearBtn': '버전 기록 비우기',
+  'settings.skills.versions.clearDialogTitle': '모든 버전 기록을 비울까요?',
+  'settings.skills.versions.clearDialogDesc':
+    '모든 버전 기록과 캐시를 영구 삭제하며 되돌릴 수 없습니다. 현재 스킬 파일에는 영향을 주지 않습니다.',
+  'settings.skills.versions.clearConfirmBtn': '버전 기록 비우기',
+  'settings.skills.versions.clearingBtn': '비우는 중…',
+  'settings.skills.versions.clearedToast': '버전 기록 {versions}개를 비우고 {size}를 확보했습니다',
+  'settings.skills.versions.clearFailed': '버전 기록 비우기에 실패했습니다',
 };

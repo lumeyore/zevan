@@ -193,7 +193,10 @@ describe('upstream-health 5-state model', () => {
   });
 
   it('resolves health dot styles and labels consistently', () => {
-    expect(getHealthDotClass('ready')).toContain('border-emerald-500');
+    expect(getHealthDotClass('running')).toContain('bg-[#19c5b1]');
+    expect(getHealthDotClass('running')).toContain('shadow-[0_0_0_2.5px_rgba(25,197,177,0.16)]');
+    expect(getHealthDotClass('ready')).toContain('border-[#19c5b1]');
+    expect(getHealthDotClass('ready')).not.toContain('shadow-');
     expect(getHealthDotClass('offline')).toContain('#ea580c');
     expect(getHealthLabel('ready')).toBe('已就绪');
     expect(getHealthLabel('unprobed')).toBe('待连接');
@@ -203,21 +206,21 @@ describe('upstream-health 5-state model', () => {
 
   it.each<[UpstreamStatus, TransportKind | undefined, boolean | undefined, string, string, string]>(
     [
-      ['running', 'stdio', false, '运行中', 'success', 'bg-emerald-500'],
-      ['running', 'http', true, '运行中', 'success', 'bg-emerald-500'],
-      ['ready', 'stdio', false, '已休眠', 'secondary', 'border-emerald-500'],
-      ['standby', 'stdio', false, '已休眠', 'secondary', 'border-emerald-500'],
-      ['sleeping', 'stdio', false, '已休眠', 'secondary', 'border-emerald-500'],
-      ['stopped', 'stdio', false, '已休眠', 'secondary', 'border-emerald-500'],
-      ['ready', 'http', true, '已休眠', 'secondary', 'border-emerald-500'],
-      ['standby', 'http', true, '已休眠', 'secondary', 'border-emerald-500'],
-      ['sleeping', 'http', true, '已休眠', 'secondary', 'border-emerald-500'],
-      ['stopped', 'sse', true, '已休眠', 'secondary', 'border-emerald-500'],
-      ['ready', 'http', false, '已就绪', 'success', 'border-emerald-500'],
-      ['ready', 'sse', undefined, '已就绪', 'success', 'border-emerald-500'],
-      ['standby', 'http', false, '已就绪', 'success', 'border-emerald-500'],
+      ['running', 'stdio', false, '运行中', 'success', 'bg-[#19c5b1]'],
+      ['running', 'http', true, '运行中', 'success', 'bg-[#19c5b1]'],
+      ['ready', 'stdio', false, '已休眠', 'secondary', 'border-[#19c5b1]'],
+      ['standby', 'stdio', false, '已休眠', 'secondary', 'border-[#19c5b1]'],
+      ['sleeping', 'stdio', false, '已休眠', 'secondary', 'border-[#19c5b1]'],
+      ['stopped', 'stdio', false, '已休眠', 'secondary', 'border-[#19c5b1]'],
+      ['ready', 'http', true, '已休眠', 'secondary', 'border-[#19c5b1]'],
+      ['standby', 'http', true, '已休眠', 'secondary', 'border-[#19c5b1]'],
+      ['sleeping', 'http', true, '已休眠', 'secondary', 'border-[#19c5b1]'],
+      ['stopped', 'sse', true, '已休眠', 'secondary', 'border-[#19c5b1]'],
+      ['ready', 'http', false, '已就绪', 'success', 'border-[#19c5b1]'],
+      ['ready', 'sse', undefined, '已就绪', 'success', 'border-[#19c5b1]'],
+      ['standby', 'http', false, '已就绪', 'success', 'border-[#19c5b1]'],
       ['starting', 'stdio', false, '启动中…', 'warning', 'bg-amber-500'],
-      ['stopping', 'http', true, '停止中…', 'secondary', 'border-emerald-500'],
+      ['stopping', 'http', true, '停止中…', 'secondary', 'border-[#19c5b1]'],
       ['unprobed', 'http', false, '待连接', 'secondary', 'bg-zinc-400'],
       ['failed', 'http', false, '离线', 'danger', '#ea580c'],
       ['exited', 'stdio', false, '离线', 'danger', '#ea580c'],

@@ -4,23 +4,23 @@ import * as React from 'react';
 import { cn } from '@/lib/utils';
 
 const buttonVariants = cva(
-  'press inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[8px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 disabled:pointer-events-none disabled:opacity-45 cursor-pointer select-none',
+  'press zv-focus-ring inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-medium disabled:pointer-events-none disabled:opacity-45 cursor-pointer select-none',
   {
     variants: {
       variant: {
-        default: 'bg-primary text-primary-foreground border border-transparent hover:opacity-90',
+        default: 'zv-btn-primary shadow-none',
         destructive:
           'border border-destructive/25 bg-destructive/10 text-destructive hover:bg-destructive hover:text-destructive-foreground',
-        outline: 'border border-border-strong bg-card text-foreground hover:bg-surface-hover',
-        secondary: 'bg-secondary text-ink-2 hover:bg-surface-hover hover:text-foreground',
+        outline: 'zv-control-flat border shadow-none',
+        secondary: 'zv-control-flat border shadow-none',
         ghost: 'text-ink-2 hover:bg-surface-hover hover:text-foreground',
         link: 'text-foreground underline-offset-4 hover:underline',
       },
       size: {
-        default: 'h-8 px-3 text-[0.78125rem]',
-        xs: 'h-6.5 px-2.5 text-[0.71875rem] rounded-[7px] gap-1',
-        sm: 'h-[1.875rem] px-3 text-[0.78125rem]',
-        lg: 'h-9 px-4 text-[0.8125rem]',
+        default: 'h-8 px-3 text-[13px]',
+        xs: 'h-6.5 px-2.5 text-[11.5px] gap-1',
+        sm: 'h-[1.875rem] px-3 text-[13px]',
+        lg: 'h-9 px-4 text-[13px]',
         icon: 'size-7',
       },
     },

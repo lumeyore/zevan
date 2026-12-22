@@ -301,6 +301,7 @@ impl ZevanStore {
             params![old_id, new_id],
         )?;
         super::rename_project_usage_daily_in_tx(&tx, old_id, new_id)?;
+        super::rename_project_skill_installs_in_tx(&tx, old_id, new_id)?;
         tx.execute(
             "DELETE FROM rejected WHERE kind = 'unregistered_project' AND detail = ?1",
             params![new_id],

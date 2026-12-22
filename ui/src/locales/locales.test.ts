@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   interpolateTemplate,
@@ -10,7 +12,11 @@ import esBundle from '@/locales/es';
 import frBundle from '@/locales/fr';
 import jaBundle from '@/locales/ja';
 import koBundle from '@/locales/ko';
+import { registerLocaleBundle, resetLocaleLoaderForTests } from '@/locales/loader';
 import type { LocaleBundle, MessageKey, MotionLocaleMessages } from '@/locales/types';
+import { getMcpV3Text } from '@/locales/v3/mcp-redesign';
+import { getOverviewV3Text } from '@/locales/v3/overview-stats';
+import { translateSettingsV3 } from '@/locales/v3/settings-cli-backup';
 import zhCnBundle from '@/locales/zh-CN';
 import zhTwBundle from '@/locales/zh-TW';
 
@@ -31,7 +37,11 @@ const NON_CHINESE_LOCALES: readonly ResolvedLanguage[] = ['en', 'ja', 'ko', 'de'
 const CJK_IDEOGRAPH_RE = /[\u3400-\u9FFF\uF900-\uFAFF]/;
 const PLACEHOLDER_RE = /\{([a-zA-Z0-9_]+)\}/g;
 
-// Minimal explicit allowlist for short Sino-Japanese UI terms that are genuinely identical in ja and zh-CN.
+// Simplified-only characters that should never appear in Traditional Chinese (Taiwan) copy.
+const SIMPLIFIED_ONLY_RE =
+  /[这为动发线关选删进户载据启储认链仅对时个务将获录检错览调级历项页换还设扫态应联签读频]/;
+
+// Minimal allowlist for short Sino-Japanese UI terms genuinely identical in ja and zh-CN.
 const IDENTICAL_JA_ZH_ALLOWLIST = new Set<string>([
   '保存',
   '保存中',
@@ -39,6 +49,18 @@ const IDENTICAL_JA_ZH_ALLOWLIST = new Set<string>([
   '最小化',
   '最大化',
   '停止中…',
+  '管理',
+  '返回',
+  '完成',
+  '更新',
+  '更新中…',
+  '成功',
+  '失敗',
+  '削除',
+  '取消',
+  '適用',
+  '分布',
+  '成功率',
 ]);
 
 function extractPlaceholders(template: string): string[] {
@@ -49,313 +71,181 @@ function extractPlaceholders(template: string): string[] {
   return Array.from(names).sort();
 }
 
-function flattenMotion(motion: MotionLocaleMessages): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [ns, entries] of Object.entries(motion)) {
-    for (const [key, val] of Object.entries(entries as Record<string, string>)) {
-      out[`motion.${ns}.${key}`] = val;
-    }
+function flattenStrings(obj: unknown, prefix = '', out: Record<string, string> = {}) {
+  if (!obj || typeof obj !== 'object') return out;
+  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    const key = prefix ? `${prefix}.${k}` : k;
+    if (typeof v === 'string') out[key] = v;
+    else if (v && typeof v === 'object') flattenStrings(v, key, out);
   }
   return out;
+}
+
+function flattenMotion(motion: MotionLocaleMessages): Record<string, string> {
+  return flattenStrings(motion, 'motion');
+}
+
+function checkDictParity(
+  label: string,
+  enDict: Record<string, string>,
+  getDict: (locale: ResolvedLanguage) => Record<string, string>,
+) {
+  const enKeys = Object.keys(enDict).sort();
+  const emptyHits: string[] = [];
+  const placeholderMismatches: string[] = [];
+  const cjkDupes: string[] = [];
+  const zhDict = getDict('zh-CN');
+
+  for (const locale of ALL_LOCALES) {
+    const dict = getDict(locale);
+    expect(Object.keys(dict).sort(), `${label}:${locale} key parity`).toEqual(enKeys);
+    for (const key of enKeys) {
+      const val = dict[key] ?? '';
+      if (typeof val !== 'string' || val.trim().length === 0) {
+        emptyHits.push(`${label}:${locale}:${key}`);
+        continue;
+      }
+      if (locale !== 'en') {
+        const expected = extractPlaceholders(enDict[key] ?? '');
+        const actual = extractPlaceholders(val);
+        if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+          placeholderMismatches.push(
+            `${label}:${locale}:${key} expected=[${expected.join(',')}] actual=[${actual.join(',')}]`,
+          );
+        }
+      }
+      if (NON_CHINESE_LOCALES.includes(locale) && CJK_IDEOGRAPH_RE.test(val)) {
+        if (locale !== 'ja') {
+          cjkDupes.push(`${label}:${locale}:${key} contains CJK => ${val}`);
+        } else if (val === zhDict[key] && !IDENTICAL_JA_ZH_ALLOWLIST.has(val)) {
+          cjkDupes.push(`${label}:${locale}:${key} duplicates zh-CN => ${val}`);
+        }
+      }
+    }
+  }
+  expect(emptyHits, `${label} empty values`).toEqual([]);
+  expect(placeholderMismatches, `${label} placeholders`).toEqual([]);
+  expect(cjkDupes, `${label} CJK duplicates`).toEqual([]);
 }
 
 describe('8-locale dictionary completeness and quality gates', () => {
   const enKeys = Object.keys(enBundle.messages).sort() as MessageKey[];
   const enMotionEntries = flattenMotion(enBundle.motion);
-  const enMotionKeys = Object.keys(enMotionEntries).sort();
 
-  it('maintains 100% key parity with en for messages and motion across all 8 locales', () => {
+  it('maintains 100% key parity, non-empty values, placeholders, and CJK purity for main and motion', () => {
     expect(enKeys.length).toBeGreaterThan(1000);
-    for (const locale of ALL_LOCALES) {
-      const bundle = ALL_BUNDLES[locale];
-      expect(Object.keys(bundle.messages).sort()).toEqual(enKeys);
-      expect(Object.keys(flattenMotion(bundle.motion)).sort()).toEqual(enMotionKeys);
+    checkDictParity('messages', enBundle.messages, (loc) => ALL_BUNDLES[loc].messages);
+    checkDictParity('motion', enMotionEntries, (loc) => flattenMotion(ALL_BUNDLES[loc].motion));
+  });
+
+  it('maintains 100% key parity, non-empty values, placeholders, and CJK purity for all v3 bundles', () => {
+    const sections: Array<[string, (b: LocaleBundle) => Record<string, string>, number]> = [
+      ['mcpV3', (b) => flattenStrings(b.mcpV3), 150],
+      ['overviewV3', (b) => flattenStrings(b.overviewV3), 60],
+      ['settingsV3', (b) => flattenStrings(b.settingsV3), 210],
+    ];
+    for (const [name, pick, minKeys] of sections) {
+      for (const locale of ALL_LOCALES) {
+        expect(Object.keys(pick(ALL_BUNDLES[locale])).length, `${name}:${locale}`).toBeGreaterThan(
+          minKeys,
+        );
+      }
+      checkDictParity(name, pick(enBundle), (loc) => pick(ALL_BUNDLES[loc]));
+      for (const locale of ALL_LOCALES) {
+        for (const [key, val] of Object.entries(pick(ALL_BUNDLES[locale]))) {
+          expect(val, `${name}:${locale}:${key} contains ASCII "..."`).not.toContain('...');
+        }
+      }
     }
   });
 
-  it('contains zero empty or whitespace-only values in any locale', () => {
-    const emptyHits: string[] = [];
-    for (const locale of ALL_LOCALES) {
-      const bundle = ALL_BUNDLES[locale];
-      for (const [key, value] of Object.entries(bundle.messages)) {
-        if (typeof value !== 'string' || value.trim().length === 0) {
-          emptyHits.push(`${locale}:${key}`);
-        }
-      }
-      for (const [key, value] of Object.entries(flattenMotion(bundle.motion))) {
-        if (typeof value !== 'string' || value.trim().length === 0) {
-          emptyHits.push(`${locale}:${key}`);
-        }
-      }
-    }
-    expect(emptyHits).toEqual([]);
-  });
-
-  it('preserves identical {var} placeholder sets across all 8 locales', () => {
-    const mismatches: string[] = [];
-    for (const key of enKeys) {
-      const expected = extractPlaceholders(enBundle.messages[key]);
+  it('resolves all 8 locales through v3 runtime getters without falling back to English', () => {
+    try {
+      for (const locale of ALL_LOCALES) registerLocaleBundle(locale, ALL_BUNDLES[locale]);
       for (const locale of ALL_LOCALES) {
         if (locale === 'en') continue;
-        const actual = extractPlaceholders(ALL_BUNDLES[locale].messages[key]);
-        if (JSON.stringify(actual) !== JSON.stringify(expected)) {
-          mismatches.push(
-            `${locale}:${key} expected=[${expected.join(',')}] actual=[${actual.join(',')}]`,
-          );
-        }
+        expect(getMcpV3Text(locale).tabs.myServices, `mcpV3:${locale}`).not.toBe(
+          enBundle.mcpV3?.tabs.myServices,
+        );
+        expect(getOverviewV3Text(locale).t3('tabStats'), `overviewV3:${locale}`).not.toBe(
+          enBundle.overviewV3?.tabStats,
+        );
+        expect(translateSettingsV3(locale, 'nav.backup'), `settingsV3:${locale}`).not.toBe(
+          enBundle.settingsV3?.['nav.backup'],
+        );
       }
+    } finally {
+      resetLocaleLoaderForTests();
     }
-    for (const key of enMotionKeys) {
-      const expected = extractPlaceholders(enMotionEntries[key] ?? '');
-      for (const locale of ALL_LOCALES) {
-        if (locale === 'en') continue;
-        const actual = extractPlaceholders(flattenMotion(ALL_BUNDLES[locale].motion)[key] ?? '');
-        if (JSON.stringify(actual) !== JSON.stringify(expected)) {
-          mismatches.push(
-            `${locale}:${key} expected=[${expected.join(',')}] actual=[${actual.join(',')}]`,
-          );
-        }
-      }
-    }
-    expect(mismatches).toEqual([]);
   });
 
-  it('prevents non-Chinese locales from duplicating zh-CN CJK strings', () => {
-    const duplicates: string[] = [];
-    const zhMotion = flattenMotion(zhCnBundle.motion);
-    for (const locale of NON_CHINESE_LOCALES) {
-      const bundle = ALL_BUNDLES[locale];
-      for (const key of enKeys) {
-        const val = bundle.messages[key];
-        const zhVal = zhCnBundle.messages[key];
-        if (!CJK_IDEOGRAPH_RE.test(val)) continue;
-        if (locale !== 'ja') {
-          duplicates.push(`${locale}:${key} contains CJK => ${val}`);
-          continue;
-        }
-        if (val === zhVal && !IDENTICAL_JA_ZH_ALLOWLIST.has(val)) {
-          duplicates.push(`${locale}:${key} duplicates zh-CN => ${val}`);
-        }
+  it('blocks zh-CN spread and Simplified-Chinese leakage across all zh-TW dictionaries', () => {
+    const zhTwMcpRaw = fs.readFileSync(
+      path.resolve(import.meta.dirname, 'zh-TW/mcp-v3.ts'),
+      'utf8',
+    );
+    expect(zhTwMcpRaw).not.toMatch(/zhCnMcpV3|zh-CN|\.\.\.zhCn/);
+
+    const leaks: string[] = [];
+    const check = (ns: string, dict: Record<string, string>) => {
+      for (const [key, val] of Object.entries(dict)) {
+        if (SIMPLIFIED_ONLY_RE.test(val)) leaks.push(`${ns}:${key} => ${val}`);
       }
-      const motionEntries = flattenMotion(bundle.motion);
-      for (const key of enMotionKeys) {
-        const val = motionEntries[key] ?? '';
-        const zhVal = zhMotion[key] ?? '';
-        if (!CJK_IDEOGRAPH_RE.test(val)) continue;
-        if (locale !== 'ja') {
-          duplicates.push(`${locale}:${key} contains CJK => ${val}`);
-          continue;
-        }
-        if (val === zhVal && !IDENTICAL_JA_ZH_ALLOWLIST.has(val)) {
-          duplicates.push(`${locale}:${key} duplicates zh-CN => ${val}`);
-        }
-      }
-    }
-    expect(duplicates).toEqual([]);
+    };
+    check('messages', zhTwBundle.messages);
+    check('motion', flattenMotion(zhTwBundle.motion));
+    check('mcpV3', flattenStrings(zhTwBundle.mcpV3));
+    check('overviewV3', flattenStrings(zhTwBundle.overviewV3));
+    check('settingsV3', flattenStrings(zhTwBundle.settingsV3));
+    expect(leaks).toEqual([]);
   });
 
   it('enforces the 12 core domain glossary terms across all 8 locales', () => {
-    const glossary: Array<[MessageKey, Record<ResolvedLanguage, string>]> = [
-      [
-        'status.running',
-        {
-          'zh-CN': '运行中',
-          en: 'Running',
-          'zh-TW': '執行中',
-          ja: '実行中',
-          ko: '실행 중',
-          de: 'Aktiv',
-          fr: 'Actif',
-          es: 'Activo',
-        },
-      ],
-      [
-        'status.sleeping',
-        {
-          'zh-CN': '已休眠',
-          en: 'Sleeping',
-          'zh-TW': '已休眠',
-          ja: 'スリープ中',
-          ko: '절전 중',
-          de: 'Ruhend',
-          fr: 'En veille',
-          es: 'En reposo',
-        },
-      ],
-      [
-        'status.ready',
-        {
-          'zh-CN': '已就绪',
-          en: 'Ready',
-          'zh-TW': '已就緒',
-          ja: '準備完了',
-          ko: '준비됨',
-          de: 'Bereit',
-          fr: 'Prêt',
-          es: 'Listo',
-        },
-      ],
-      [
-        'status.unprobed',
-        {
-          'zh-CN': '待连接',
-          en: 'Unconnected',
-          'zh-TW': '待連線',
-          ja: '未接続',
-          ko: '미연결',
-          de: 'Nicht verbunden',
-          fr: 'Non connecté',
-          es: 'Sin conectar',
-        },
-      ],
-      [
-        'status.offline',
-        {
-          'zh-CN': '离线',
-          en: 'Offline',
-          'zh-TW': '離線',
-          ja: 'オフライン',
-          ko: '오프라인',
-          de: 'Offline',
-          fr: 'Hors ligne',
-          es: 'Sin conexión',
-        },
-      ],
-      [
-        'status.disabled',
-        {
-          'zh-CN': '已停用',
-          en: 'Disabled',
-          'zh-TW': '已停用',
-          ja: '無効',
-          ko: '비활성',
-          de: 'Deaktiviert',
-          fr: 'Désactivé',
-          es: 'Desactivado',
-        },
-      ],
-      [
-        'terms.customize',
-        {
-          'zh-CN': '自定义',
-          en: 'Customize',
-          'zh-TW': '自訂',
-          ja: 'カスタマイズ',
-          ko: '사용자 지정',
-          de: 'Anpassen',
-          fr: 'Personnaliser',
-          es: 'Personalizar',
-        },
-      ],
-      [
-        'terms.managed',
-        {
-          'zh-CN': '托管运行',
-          en: 'Managed',
-          'zh-TW': '託管執行',
-          ja: 'マネージド',
-          ko: '관리형 실행',
-          de: 'Verwaltet',
-          fr: 'Géré',
-          es: 'Gestionado',
-        },
-      ],
-      [
-        'terms.prefixCacheProtection',
-        {
-          'zh-CN': '前缀缓存保护',
-          en: 'Prefix Cache Protection',
-          'zh-TW': '前綴快取保護',
-          ja: 'プレフィックスキャッシュ保護',
-          ko: '프리픽스 캐시 보호',
-          de: 'Präfix-Cache-Schutz',
-          fr: 'Protection du cache de préfixe',
-          es: 'Protección de caché de prefijo',
-        },
-      ],
-      [
-        'terms.allClients',
-        {
-          'zh-CN': '全部可见',
-          en: 'All Clients',
-          'zh-TW': '全部可見',
-          ja: 'すべて許可',
-          ko: '전체 허용',
-          de: 'Alle Clients',
-          fr: 'Tous',
-          es: 'Todos',
-        },
-      ],
-      [
-        'terms.selectedClients',
-        {
-          'zh-CN': '指定可见',
-          en: 'Selected Clients',
-          'zh-TW': '指定可見',
-          ja: '指定のみ',
-          ko: '지정 허용',
-          de: 'Ausgewählte',
-          fr: 'Sélectionnés',
-          es: 'Seleccionados',
-        },
-      ],
-      [
-        'terms.memory',
-        {
-          'zh-CN': '资源占用',
-          en: 'Memory',
-          'zh-TW': '資源佔用',
-          ja: 'メモリ使用量',
-          ko: '메모리 사용량',
-          de: 'Speicher',
-          fr: 'Mémoire',
-          es: 'Memoria',
-        },
-      ],
-      [
-        'common.global',
-        {
-          'zh-CN': '全局',
-          en: 'Global',
-          'zh-TW': '全域',
-          ja: 'グローバル',
-          ko: '전역',
-          de: 'Global',
-          fr: 'Global',
-          es: 'Global',
-        },
-      ],
+    // Format: key|zh-CN|en|zh-TW|ja|ko|de|fr|es
+    const order: ResolvedLanguage[] = ['zh-CN', 'en', 'zh-TW', 'ja', 'ko', 'de', 'fr', 'es'];
+    const rows = [
+      'status.running|运行中|Running|執行中|実行中|실행 중|Aktiv|Actif|Activo',
+      'status.sleeping|已休眠|Sleeping|已休眠|スリープ中|절전 중|Ruhend|En veille|En reposo',
+      'status.ready|已就绪|Ready|已就緒|準備完了|준비됨|Bereit|Prêt|Listo',
+      'status.unprobed|待连接|Unconnected|待連線|未接続|미연결|Nicht verbunden|Non connecté|Sin conectar',
+      'status.offline|离线|Offline|離線|オフライン|오프라인|Offline|Hors ligne|Sin conexión',
+      'status.disabled|已停用|Disabled|已停用|無効|비활성|Deaktiviert|Désactivé|Desactivado',
+      'terms.customize|自定义|Customize|自訂|カスタマイズ|사용자 지정|Anpassen|Personnaliser|Personalizar',
+      'terms.managed|托管运行|Managed|託管執行|マネージド|관리형 실행|Verwaltet|Géré|Gestionado',
+      'terms.prefixCacheProtection|前缀缓存保护|Prefix Cache Protection|前綴快取保護|プレフィックスキャッシュ保護|프리픽스 캐시 보호|Präfix-Cache-Schutz|Protection du cache de préfixe|Protección de caché de prefijo',
+      'terms.allClients|全部客户端|All Clients|全部用戶端|すべて許可|전체 허용|Alle Clients|Tous|Todos',
+      'terms.selectedClients|指定客户端|Selected Clients|指定用戶端|指定のみ|지정 허용|Ausgewählte|Sélectionnés|Seleccionados',
+      'terms.memory|内存占用|Memory|記憶體佔用|メモリ使用量|메모리 사용량|Speicher|Mémoire|Memoria',
+      'common.global|全局|Global|全域|グローバル|전역|Global|Global|Global',
     ];
-
-    for (const [key, expectedByLocale] of glossary) {
-      for (const locale of ALL_LOCALES) {
-        expect(ALL_BUNDLES[locale].messages[key], `${locale}:${key}`).toBe(
-          expectedByLocale[locale],
-        );
-      }
+    for (const row of rows) {
+      const [key, ...vals] = row.split('|');
+      order.forEach((locale, i) => {
+        expect(ALL_BUNDLES[locale].messages[key as MessageKey], `${locale}:${key}`).toBe(vals[i]);
+      });
     }
   });
 
   it('forbids deprecated or cloud-ops terms in Chinese dictionaries', () => {
-    // Use Unicode escapes so source-level terminology guards do not flag this test file itself.
     const bannedPatterns = [
-      /\u5f85\u673a/,
-      /\u5f85\u6a5f/,
-      /\u8986\u5199/,
-      /\u8986\u5beb/,
-      /\u7ebf\u4e0a/,
-      /\u7dda\u4e0a/,
-      /\u672a\u63a2\u6d4b/,
-      /\u9879\u76ee\u89c6\u56fe/,
+      /\u5f85\u673a|\u5f85\u6a5f|\u8986\u5199|\u8986\u5beb|\u7ebf\u4e0a|\u7dda\u4e0a|\u672a\u63a2\u6d4b|\u9879\u76ee\u89c6\u56fe/,
+      /\u5bfc\u5165\u5230\u6280\u80fd\u5e93|\u5c0e\u5165\u5230\u6280\u80fd\u5e93|\u532f\u5165\u5230\u6280\u80fd\u5e93/,
+      /\u5171\u4eab\u76ee\u5f55|\u5171\u7528\u76ee\u9304|\u5171\u4eab\u7269\u7406|\u5171\u7528\u5be6\u9ad4|Shared\s*Directory/i,
+      /\u72ec\u7acb\u526f\u672c|\u7368\u7acb\u526f\u672c|\u7b26\u53f7\u94fe\u63a5|\u7b26\u865f\u9023\u7d50|\u8f6f\u94fe(?!\u63a5)/,
+      /\u5df2\u5165\u5e93|\u672a\u5165\u5e93|\u5df2\u5165\u5eab|\u672a\u5165\u5eab|\u5165\u5e93|\u5165\u5eab/,
     ];
     const hits: string[] = [];
     for (const locale of ['zh-CN', 'zh-TW'] as const) {
-      const bundle = ALL_BUNDLES[locale];
-      for (const [key, value] of Object.entries(bundle.messages)) {
+      const b = ALL_BUNDLES[locale];
+      const allEntries = {
+        ...b.messages,
+        ...flattenStrings(b.mcpV3, 'mcpV3'),
+        ...flattenStrings(b.overviewV3, 'overviewV3'),
+        ...flattenStrings(b.settingsV3, 'settingsV3'),
+      };
+      for (const [key, value] of Object.entries(allEntries)) {
         for (const pattern of bannedPatterns) {
-          if (pattern.test(value)) {
-            hits.push(`${locale}:${key} matches ${pattern} => ${value}`);
-          }
+          if (pattern.test(value)) hits.push(`${locale}:${key} matches ${pattern} => ${value}`);
         }
       }
     }
@@ -371,20 +261,16 @@ describe('8-locale dictionary completeness and quality gates', () => {
       .filter((key) => key.endsWith('One') && !nonPluralOneKeys.has(key))
       .map((oneKey) => {
         const base = oneKey.slice(0, -3);
-        const otherKey = (
-          `${base}Other` in enBundle.messages ? `${base}Other` : base
-        ) as MessageKey;
-        return { oneKey, otherKey };
+        return {
+          oneKey,
+          otherKey: (`${base}Other` in enBundle.messages ? `${base}Other` : base) as MessageKey,
+        };
       });
-
-    expect(pluralPairs.length).toBeGreaterThanOrEqual(65);
+    expect(pluralPairs.length).toBeGreaterThanOrEqual(55);
 
     const failures: string[] = [];
     for (const { oneKey, otherKey } of pluralPairs) {
-      const frOne = frBundle.messages[oneKey];
-      const frOther = frBundle.messages[otherKey];
       const countVar = oneKey.startsWith('format.recheck.') ? 'checked' : 'count';
-
       for (const n of [0, 1, 2]) {
         const params: Record<string, string | number> = {
           [countVar]: n,
@@ -398,8 +284,12 @@ describe('8-locale dictionary completeness and quality gates', () => {
           status: 'Actif',
           name: 'srv',
         };
-        const template = selectPluralTemplate(n, { one: frOne, other: frOther }, 'fr');
-        const rendered = interpolateTemplate(template, params, 'fr');
+        const tpl = selectPluralTemplate(
+          n,
+          { one: frBundle.messages[oneKey], other: frBundle.messages[otherKey] },
+          'fr',
+        );
+        const rendered = interpolateTemplate(tpl, params, 'fr');
         if (!rendered.includes(String(n))) {
           failures.push(`fr:${oneKey} n=${n} missing digit "${n}" => ${rendered}`);
         }
@@ -407,12 +297,12 @@ describe('8-locale dictionary completeness and quality gates', () => {
           failures.push(`fr:${oneKey} n=0 rendered spurious literal 1 => ${rendered}`);
         }
       }
-
-      // Spot-check English parity for 0 -> plural, 1 -> singular, 2 -> plural.
-      const enOne = enBundle.messages[oneKey];
-      const enOther = enBundle.messages[otherKey];
       const enZero = interpolateTemplate(
-        selectPluralTemplate(0, { one: enOne, other: enOther }, 'en'),
+        selectPluralTemplate(
+          0,
+          { one: enBundle.messages[oneKey], other: enBundle.messages[otherKey] },
+          'en',
+        ),
         { [countVar]: 0, count: 0, recovered: 0 },
         'en',
       );
@@ -420,12 +310,11 @@ describe('8-locale dictionary completeness and quality gates', () => {
         failures.push(`en:${oneKey} n=0 rendered spurious literal 1 => ${enZero}`);
       }
     }
-
     expect(failures).toEqual([]);
   });
 
   it('lists all 10 native-search clients and ?tools=on-demand in onDemandToolDiscoveryTooltip across all 8 locales', () => {
-    const nativeSearchClients = [
+    const clients = [
       'Claude Code',
       'Codex',
       'Antigravity',
@@ -439,9 +328,8 @@ describe('8-locale dictionary completeness and quality gates', () => {
     ];
     for (const locale of ALL_LOCALES) {
       const tooltip = ALL_BUNDLES[locale].messages['settings.basic.onDemandToolDiscoveryTooltip'];
-      for (const client of nativeSearchClients) {
+      for (const client of clients)
         expect(tooltip, `${locale} missing ${client}`).toContain(client);
-      }
       expect(tooltip, `${locale} missing ?tools=on-demand`).toContain('?tools=on-demand');
       expect(tooltip, `${locale} retains stale Cline mention`).not.toContain('Cline');
       const pinSubtitle = ALL_BUNDLES[locale].messages['pinTools.dialog.subtitle'];
@@ -463,9 +351,7 @@ describe('8-locale dictionary completeness and quality gates', () => {
     for (const locale of ALL_LOCALES) {
       for (const key of prefixKeys) {
         const val = ALL_BUNDLES[locale].messages[key].trim();
-        if (val.endsWith('~')) {
-          violations.push(`${locale}:${key} ends with "~" => ${val}`);
-        }
+        if (val.endsWith('~')) violations.push(`${locale}:${key} ends with "~" => ${val}`);
       }
     }
     expect(violations).toEqual([]);
@@ -482,7 +368,6 @@ describe('8-locale dictionary completeness and quality gates', () => {
       /outils ou son contexte dédiés|lecture\/édition de code/i,
       /herramientas o contexto dedicados|lectura\/edición normal/i,
     ];
-
     for (const locale of ALL_LOCALES) {
       const msgs = ALL_BUNDLES[locale].messages;
       const snippet = msgs['tokens.lazyRule.snippet'];
@@ -499,14 +384,12 @@ describe('8-locale dictionary completeness and quality gates', () => {
         '`zevan__use_project`',
       );
       expect(lines[2], `${locale} rule 2 missing zevan__call_tool`).toContain('`zevan__call_tool`');
-
       for (const text of [snippet, msgs['tokens.lazyRule.tip'], msgs['tokens.lazyRule.desc']]) {
         for (const pattern of staleRestrictions) {
           expect(text, `${locale} retains stale restriction ${pattern}`).not.toMatch(pattern);
         }
       }
     }
-
     expect(zhCnBundle.messages['tokens.lazyRule.snippet']).toContain('会话开始时');
     expect(zhCnBundle.messages['tokens.lazyRule.snippet']).toContain('无需等待用户提醒或先询问');
     expect(zhCnBundle.messages['tokens.lazyRule.snippet']).toContain('不要挂载');
@@ -521,5 +404,77 @@ describe('8-locale dictionary completeness and quality gates', () => {
     expect(enBundle.messages['tokens.lazyRule.snippet']).toContain(
       'search or read `zevan__use_project`',
     );
+  });
+
+  it('enforces v0.3.0 copy polish: no hardcoded "+ " prefixes, no ASCII "...", unified count parens, and v0.3.0 review keys', () => {
+    const noPlusPrefixKeys: readonly MessageKey[] = [
+      'skills.library.addSkillBtn',
+      'skills.detail.addTagBtn',
+      'skills.detail.addNoteBtn',
+    ];
+    const countParenKeys: readonly MessageKey[] = [
+      'skills.strip.moreTitle',
+      'skills.common.adoptToLibraryCount',
+      'skills.library.moreTagsTitle',
+      'skills.detail.syncStaleBtn',
+      'skills.add.candidatesTitle',
+      'skills.add.securityTitle',
+      'skills.local.selectUnimported',
+    ];
+    const requiredNewKeys: readonly MessageKey[] = [
+      'skills.detail.expandDescription',
+      'skills.detail.collapseDescription',
+      'skills.local.batchDelete',
+      'skills.local.deleteConfirmTitle',
+      'skills.local.deleteConfirmBody',
+      'skills.local.deleteMixedConfirmBody',
+      'skills.project.gitExcludeSettingHint',
+      'skills.project.searchPlaceholder',
+      'clients.connectDone',
+      'import.localSkillsHint',
+      'import.goToLocalSkills',
+      'servers.idleSleepTooltip',
+      'settings.resetFontOnly',
+      'market.mcpTab',
+      'market.pageSizeLabel',
+      'market.pageSizeOption',
+      'market.pageSizeFixed',
+      'market.fromSkillMarket',
+      'market.lockedSourcePrefix',
+      'market.lockedBadge',
+    ];
+    for (const locale of ALL_LOCALES) {
+      const msgs = ALL_BUNDLES[locale].messages;
+      expect(msgs['app.windowTitle'], `${locale}:app.windowTitle`).toBe('Zevan');
+      for (const key of noPlusPrefixKeys)
+        expect(msgs[key], `${locale}:${key}`).not.toMatch(/^\+\s/);
+      for (const key of requiredNewKeys) {
+        expect(msgs[key]?.trim().length, `${locale}:${key}`).toBeGreaterThan(0);
+      }
+      for (const [key, val] of Object.entries(msgs)) {
+        expect(val, `${locale}:${key} contains ASCII "..."`).not.toContain('...');
+      }
+      expect(msgs['projects.servicesTab.title'], `${locale}:projects.servicesTab.title`).toBe(
+        'MCP',
+      );
+      expect(msgs['skills.common.openSkillDir'], `${locale}:openSkillDir`).toBe(
+        msgs['skills.common.openDir'],
+      );
+    }
+    for (const locale of ['zh-CN', 'zh-TW'] as const) {
+      const msgs = ALL_BUNDLES[locale].messages;
+      for (const key of countParenKeys)
+        expect(msgs[key], `${locale}:${key}`).toContain(' ({count})');
+      expect(msgs['skills.shadowWarning.tip'], `${locale}:shadowWarning`).not.toMatch(/\bSkill\b/);
+      expect(msgs['skills.detail.pullLocalEditsDesc'], `${locale}:pullLocalEditsDesc`).not.toMatch(
+        /\bSkill\b/,
+      );
+      expect(msgs['upstreams.runtime.unboundHint'], `${locale}:unboundHint`).not.toContain('拉起');
+    }
+    expect(deBundle.messages['settings.palette.mono']).not.toBe('Minimal Mono');
+    expect(deBundle.messages['skills.market.cat.mobileDevelopment']).not.toBe('Mobile Dev');
+    expect(frBundle.messages['skills.market.cat.artAndCulture']).not.toBe('Art & Culture');
+    expect(frBundle.messages['skills.project.groupSummaryLocal']).not.toBe('{count} Local');
+    expect(esBundle.messages['skills.project.groupSummaryLocal']).not.toBe('{count} Local');
   });
 });

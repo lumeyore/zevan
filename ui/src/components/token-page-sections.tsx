@@ -37,10 +37,10 @@ export function InlineCopyIconButton({
         aria-label={tip}
         onClick={() => void copy(value, toastText)}
         className={cn(
-          "relative grid size-6 shrink-0 place-items-center rounded-[6px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-y-1 after:-inset-x-0.5",
+          "zv-ghost-icon-btn relative grid size-6 shrink-0 place-items-center rounded-[5px] border-0 bg-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-y-1 after:-inset-x-0.5",
           copied
-            ? 'text-emerald-600 dark:text-emerald-400'
-            : 'text-ink-3 hover:bg-surface-hover hover:text-foreground',
+            ? 'text-emerald-600 hover:bg-black/[0.06] dark:text-emerald-400 dark:hover:bg-white/[0.08]'
+            : 'text-ink-3 hover:bg-black/[0.06] hover:text-foreground dark:hover:bg-white/[0.08]',
         )}
       >
         <CopyStateIcon copied={copied} className="size-3.5" />
@@ -49,15 +49,21 @@ export function InlineCopyIconButton({
   );
 }
 
-/** Render collapsible client global rule snippet section. */
-export function LazyRoutingRuleSection({ defaultOpen = false }: { defaultOpen?: boolean }) {
+/** Render collapsible client global rule snippet section */
+export function LazyRoutingRuleSection({
+  defaultOpen = false,
+  className,
+}: {
+  defaultOpen?: boolean;
+  className?: string;
+}) {
   const { t } = useI18n();
   const reduce = useReducedMotion();
   const [open, setOpen] = useState(defaultOpen);
   const ruleSnippet = t('tokens.lazyRule.snippet');
 
   return (
-    <section className="overflow-hidden rounded-[10px] border border-border bg-card-subtle/65">
+    <section className={cn('zv-panel overflow-hidden rounded-[8px]', className)}>
       <div
         role="button"
         tabIndex={0}
@@ -70,7 +76,7 @@ export function LazyRoutingRuleSection({ defaultOpen = false }: { defaultOpen?: 
             setOpen((v) => !v);
           }
         }}
-        className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-surface-hover/65 cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/35"
+        className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left transition-colors hover:bg-black/[0.025] dark:hover:bg-white/[0.03] cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/35"
       >
         <div className="flex min-w-0 items-center gap-1.5">
           <CaretRight
@@ -111,10 +117,7 @@ export function LazyRoutingRuleSection({ defaultOpen = false }: { defaultOpen?: 
             transition={reduce ? { duration: 0 } : { duration: 0.16, ease: EASE_OUT }}
             className="overflow-hidden border-t border-border"
           >
-            <div className="space-y-2.5 px-3.5 py-3">
-              <p className="text-[0.71875rem] leading-relaxed text-ink-2">
-                {t('tokens.lazyRule.desc')}
-              </p>
+            <div className="px-3.5 py-3">
               <CodeSnippet
                 title={t('tokens.lazyRule.snippetTitle')}
                 language="markdown"

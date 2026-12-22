@@ -11,6 +11,7 @@ import {
   LinkSimpleHorizontal,
   ListBullets,
   Moon,
+  PuzzlePiece,
   SidebarSimple,
   SquaresFour,
   Sun,
@@ -19,6 +20,7 @@ import { createElement } from 'react';
 import type { CommandItem } from '@/components/motion/command-palette';
 import type { NavTab } from '@/components/zevan-glyph';
 import type { OverviewResponse, UpstreamSummary } from '@/lib/api';
+
 import { formatTokensK } from '@/lib/format';
 import type { PluralFn, TranslateFn } from '@/lib/i18n';
 import {
@@ -47,6 +49,7 @@ export interface BuildAppCommandItemsParams {
   t: TranslateFn;
   plural: PluralFn;
   onNavigateTab: (tab: NavTab, projectId?: string) => void;
+  onOpenSkillsView?: (subTab: 'library' | 'local') => void;
   onOpenUpstreamDetail: (scope: string, name: string) => void;
   onRecheckOffline: () => void;
   onRefresh: () => void;
@@ -149,6 +152,7 @@ export function buildAppCommandItems(params: BuildAppCommandItemsParams): Comman
     t,
     plural,
     onNavigateTab,
+    onOpenSkillsView,
     onOpenUpstreamDetail,
     onRecheckOffline,
     onRefresh,
@@ -189,11 +193,40 @@ export function buildAppCommandItems(params: BuildAppCommandItemsParams): Comman
       onSelect: () => onNavigateTab('upstreams'),
     },
     {
+      id: 'nav-skills',
+      label: t('palette.navPrefix', { title: t('nav.skills') }),
+      group: navGroup,
+      icon: PuzzlePiece,
+      hint: `${modKeyLabel}3`,
+      keywords: [
+        'skills',
+        'library',
+        ...splitKeywords(t('palette.keywords.skills')),
+        t('nav.skills'),
+        t('skills.tabs.library'),
+      ],
+      onSelect: () => onNavigateTab('skills'),
+    },
+    {
+      id: 'nav-skills-local',
+      label: t('palette.navPrefix', { title: t('skills.tabs.local') }),
+      group: navGroup,
+      icon: FolderSimple,
+      keywords: [
+        'skills',
+        'local',
+        ...splitKeywords(t('palette.keywords.skills')),
+        t('nav.skills'),
+        t('skills.tabs.local'),
+      ],
+      onSelect: () => (onOpenSkillsView ? onOpenSkillsView('local') : onNavigateTab('skills')),
+    },
+    {
       id: 'nav-projects',
       label: t('palette.navPrefix', { title: t('nav.projects') }),
       group: navGroup,
       icon: FolderSimple,
-      hint: `${modKeyLabel}3`,
+      hint: `${modKeyLabel}4`,
       keywords: [
         'projects',
         'workspace',
@@ -207,7 +240,7 @@ export function buildAppCommandItems(params: BuildAppCommandItemsParams): Comman
       label: t('palette.navPrefix', { title: t('nav.tokens') }),
       group: navGroup,
       icon: Key,
-      hint: `${modKeyLabel}4`,
+      hint: `${modKeyLabel}5`,
       keywords: [
         'tokens',
         'token',
@@ -220,17 +253,18 @@ export function buildAppCommandItems(params: BuildAppCommandItemsParams): Comman
     },
     {
       id: 'nav-import',
-      label: t('palette.navPrefix', { title: t('nav.import') }),
+      label: t('palette.navPrefix', { title: t('nav.mcpLocalDiscovery') }),
       group: navGroup,
       icon: DownloadSimple,
-      hint: `${modKeyLabel}5`,
       keywords: [
         'import',
         'scan',
+        'discovery',
         'claude',
         'codex',
         ...splitKeywords(t('palette.keywords.import')),
         t('nav.import'),
+        t('nav.mcpLocalDiscovery'),
       ],
       onSelect: () => onNavigateTab('import'),
     },

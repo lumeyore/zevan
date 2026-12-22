@@ -182,6 +182,7 @@ export const deUpstreamsForm: UpstreamsFormMessages = {
   'upstreamsForm.form.urlLabel': 'Dienst-URL',
   'upstreamsForm.form.urlTip':
     'Standard-mcpServers-JSON direkt einfügen zum automatischen Ausfüllen',
+  'upstreamsForm.form.headersLabel': 'Header',
   'upstreamsForm.form.headersTip': `Unterstützt mehrzeilige Key: Value oder JSON; \${env:VAR}-Referenzen bleiben Klartext`,
   'upstreamsForm.form.addHeaderBtn': 'Header hinzufügen',
   'upstreamsForm.form.visibilityLabel': 'Client-Sichtbarkeit',
@@ -311,8 +312,8 @@ export const deUpstreamsForm: UpstreamsFormMessages = {
   'upstreamsForm.sheet.discardConfirmBtn': 'Verwerfen',
   'upstreamsForm.sheet.deleteTitle': '{name} löschen',
   'upstreamsForm.sheet.deleteDesc':
-    'Laufende Instanzen werden gestoppt und die bisherige Konfiguration automatisch gesichert.',
-  'upstreamsForm.sheet.deleteConfirmBtn': 'Löschen',
+    'Stoppt Instanzen und entfernt diesen Dienst samt Anpassungen (alte Konfiguration wird gesichert).',
+  'upstreamsForm.sheet.deleteConfirmBtn': 'Dienst löschen',
   'upstreamsForm.sheet.deletingBtn': 'Löscht…',
 
   'upstreamsForm.actions.preflightPassedToast': 'Vorabprüfung erfolgreich',

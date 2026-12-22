@@ -183,6 +183,7 @@ export const jaUpstreamsForm: UpstreamsFormMessages = {
   'upstreamsForm.form.managedByZevanBadge': 'Zevan ローカル管理',
   'upstreamsForm.form.urlLabel': 'サービス URL',
   'upstreamsForm.form.urlTip': '標準の mcpServers JSON をそのまま貼り付けて自動入力できます',
+  'upstreamsForm.form.headersLabel': 'ヘッダー',
   'upstreamsForm.form.headersTip': `複数行の Key: Value や JSON の貼り付けに対応。\${env:変数} 参照は常に平文表示されます`,
   'upstreamsForm.form.addHeaderBtn': 'ヘッダーを追加',
   'upstreamsForm.form.visibilityLabel': 'クライアント公開範囲',
@@ -309,8 +310,8 @@ export const jaUpstreamsForm: UpstreamsFormMessages = {
   'upstreamsForm.sheet.discardConfirmBtn': '変更を破棄',
   'upstreamsForm.sheet.deleteTitle': '{name} を削除',
   'upstreamsForm.sheet.deleteDesc':
-    '削除すると実行中のインスタンスが停止され、旧設定は自動バックアップされます。',
-  'upstreamsForm.sheet.deleteConfirmBtn': '削除を確認',
+    'インスタンスを停止し、このサービスとカスタム設定を削除します（旧設定は自動バックアップ）。',
+  'upstreamsForm.sheet.deleteConfirmBtn': 'サービスを削除',
   'upstreamsForm.sheet.deletingBtn': '削除中…',
 
   'upstreamsForm.actions.preflightPassedToast': 'マネージド環境の事前チェックに合格しました',

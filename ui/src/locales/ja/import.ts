@@ -18,14 +18,13 @@ export const jaImport: ImportMessages = {
   'import.apply.duplicateTargets':
     '「スコープ / サービス名」が重複しています。名前を変更するか選択を解除してください',
 
-  'import.card.scanTitle': 'ローカル設定をスキャン',
+  'import.card.scanTitle': 'ローカル MCP 設定をスキャン',
   'import.card.includeUserAria': 'ユーザーレベルの設定ファイルを含める',
   'import.card.includeUserLabel': 'ユーザー設定を含める',
   'import.card.scanning': 'スキャン中',
   'import.card.scanBtn': 'スキャン開始',
   'import.card.extraDirs': '追加プロジェクトディレクトリ',
   'import.card.extraDirsPlaceholder': '1 行につき 1 パス（例: D:/Projects/my-app）',
-  'import.card.supportedClients': '自動検出に対応しているクライアント設定',
   'import.card.supportedClientsSummary':
     'Claude Code、Cursor、Codex など {count} 種類のクライアントを自動検出',
 
@@ -93,4 +92,6 @@ export const jaImport: ImportMessages = {
   'import.helper.normalizedTip': '名前を正規化：{raw} → {suggested}',
   'import.helper.versionedPathWarn':
     'パスはアプリ更新で変わる可能性があります。インポート前にテストを推奨します',
+  'import.localSkillsHint': 'ローカルスキルをインポートしますか？',
+  'import.goToLocalSkills': '「スキル → ローカルスキル」へ移動',
 };

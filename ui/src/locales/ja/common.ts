@@ -1,14 +1,17 @@
 import type { CommonMessages, MotionLocaleMessages } from '@/locales/types';
 
 export const jaCommon: CommonMessages = {
-  'app.windowTitle': 'Zevan · ローカル MCP ゲートウェイ',
+  'app.windowTitle': 'Zevan',
 
   'common.global': 'グローバル',
   'common.unbound': '未バインド',
   'common.close': '閉じる',
+  'common.back': '戻る',
+  'common.backToTop': 'トップへ戻る',
   'common.closeDialog': 'ダイアログを閉じる',
   'common.cancel': 'キャンセル',
   'common.save': '保存',
+  'common.refresh': '更新',
   'common.retry': '再試行',
   'common.resetDefault': '既定に戻す',
   'common.defaultBadge': '既定',
@@ -20,17 +23,19 @@ export const jaCommon: CommonMessages = {
   'common.copiedToClipboard': 'クリップボードにコピーしました',
   'common.copyFailed': 'コピーに失敗しました。手動でコピーしてください',
 
-  'nav.group.workbench': 'ワークスペース',
-  'nav.group.ops': '接続と観測',
+  'nav.group.manage': '管理',
+  'nav.group.connect': '接続',
   'nav.overview': '概要',
-  'nav.upstreams': 'MCP サービス',
+  'nav.upstreams': 'MCP',
+  'nav.skills': 'スキル',
   'nav.projects': 'プロジェクト',
-  'nav.tokens': 'クライアント接続',
-  'nav.import': '設定インポート',
-  'nav.calls': '呼び出しログ',
+  'nav.tokens': 'クライアント',
+  'nav.import': 'インポート',
+  'nav.mcpLocalDiscovery': 'MCP · ローカル検出',
+  'nav.calls': 'ログ',
   'nav.settings': '設定',
   'nav.projectsWithId': 'プロジェクト · {projectId}',
-  'nav.projectsTooltipAria': 'プロジェクト管理について',
+  'nav.projectsTooltipAria': 'プロジェクトについて',
   'nav.projectsTooltip':
     'ディレクトリ別にプロジェクト関連 MCP サービスを管理します。/gateway は自動ルーティング、?project=<id> は単一プロジェクトに固定します。',
   'nav.upstreamAlertTip': '{count} 件オフラインまたは異常',
@@ -73,10 +78,9 @@ export const jaCommon: CommonMessages = {
   'shell.tokenDialog.saveAndConnect': '保存して接続',
   'shell.tokenDialog.tokenLabel': '管理トークン',
 
-  'shell.dirtyNav.title': '基本動作に未保存の変更が {count} 件あります',
-  'shell.dirtyNav.titleOne': '基本動作に未保存の変更が {count} 件あります',
-  'shell.dirtyNav.description':
-    '設定ページを離れると未保存の下書きが破棄されます。移動してもよろしいですか？',
+  'shell.dirtyNav.title': '未保存の変更が {count} 件あります',
+  'shell.dirtyNav.titleOne': '未保存の変更が {count} 件あります',
+  'shell.dirtyNav.description': '離れると変更は破棄されます。続けますか？',
   'shell.dirtyNav.confirm': '破棄して移動',
   'shell.dirtyNav.cancel': 'このページにとどまる',
 
@@ -128,14 +132,12 @@ export const jaCommon: CommonMessages = {
   'terms.memory': 'メモリ使用量',
 
   'time.justNow': 'たった今',
-  'time.activeJustNow': 'たった今アクティブ',
   'time.minutesAgoOne': '{count} 分前',
   'time.minutesAgoOther': '{count} 分前',
   'time.hoursAgoOne': '{count} 時間前',
   'time.hoursAgoOther': '{count} 時間前',
   'time.daysAgoOne': '{count} 日前',
   'time.daysAgoOther': '{count} 日前',
-  'time.connected': '接続済み',
   'time.daysUnit': '日',
 
   'import.scope.user': 'ユーザー',
@@ -181,6 +183,7 @@ export const jaCommon: CommonMessages = {
 
   'palette.keywords.overview': '概要 ホーム ダッシュボード',
   'palette.keywords.upstreams': 'サービス アップストリーム マネージド',
+  'palette.keywords.skills': 'スキル ライブラリ 共有ディレクトリ',
   'palette.keywords.projects': 'プロジェクト ルーティング ディレクトリ',
   'palette.keywords.tokens': 'トークン クライアント 接続',
   'palette.keywords.import': 'インポート スキャン 設定 移行',
@@ -288,7 +291,7 @@ export const jaMotion: MotionLocaleMessages = {
     more: 'ほか {count} 件',
   },
   commandPalette: {
-    placeholder: 'ページ、MCP サービス、プロジェクト、操作を検索…',
+    placeholder: 'ページ、MCP サービス、スキル、プロジェクト、操作を検索…',
     empty: '一致するコマンドまたはリソースが見つかりません',
     close: 'コマンドパレットを閉じる',
     dialog: 'グローバルコマンドパレット',

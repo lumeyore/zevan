@@ -3,6 +3,7 @@ import type {
   OverviewResponse,
   OverviewServerItem,
   ProjectSummary,
+  RemoteBackupConfig,
   UpstreamSummary,
 } from '@/lib/api';
 
@@ -174,6 +175,35 @@ export function makeEmptyOverview(overrides: Partial<OverviewResponse> = {}): Ov
       reloadErrors: [],
       compatibilityNotices: [],
     },
+    ...overrides,
+  };
+}
+
+export function makeRemoteBackupConfig(
+  overrides: Partial<RemoteBackupConfig> = {},
+): RemoteBackupConfig {
+  return {
+    enabled: false,
+    provider: 'webdav',
+    schedule: 'off',
+    autoSyncEnabled: false,
+    autoSyncDebounceMinutes: 5,
+    scheduleEnabled: false,
+    scheduleKind: 'daily',
+    scheduleTime: '02:00',
+    scheduleWeekday: 7,
+    scheduleIntervalHours: 12,
+    keepCount: 10,
+    includeSkills: false,
+    maxUploadMb: 128,
+    skipSkillOverMb: null,
+    encrypt: false,
+    redactSecrets: true,
+    webdav: { url: '', username: '', basePath: '' },
+    s3: { endpoint: '', region: '', bucket: '', prefix: '', accessKeyId: '', pathStyle: false },
+    github: { owner: '', repo: '', branch: 'main', path: '' },
+    lastBackupAt: null,
+    lastBackupError: null,
     ...overrides,
   };
 }

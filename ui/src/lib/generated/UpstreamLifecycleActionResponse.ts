@@ -6,4 +6,4 @@ import type { UpstreamStatus } from "./UpstreamStatus";
 /**
  * Response for upstream lifecycle start, stop, or sleep actions.
  */
-export type UpstreamLifecycleActionResponse = { ok: boolean, scope: string, name: string, status: UpstreamStatus, health: UpstreamHealth, lifecycle: ServiceLifecycleSnapshot, wasRunning?: boolean, };
+export type UpstreamLifecycleActionResponse = { ok: boolean, scope: string, name: string, status: UpstreamStatus, health: UpstreamHealth, lastError?: string | null, lifecycle: ServiceLifecycleSnapshot, wasRunning?: boolean, };

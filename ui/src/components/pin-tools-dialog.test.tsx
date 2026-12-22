@@ -432,7 +432,7 @@ describe('ClearCallsConfirmDialog resetUsageStats checkbox and API query', () =>
 
     const getCheckbox = () => host.findFirst((el) => el.getAttribute('role') === 'checkbox');
     const getConfirmBtn = () =>
-      host.findFirst((el) => el.tagName === 'BUTTON' && el.textContent.includes('确认清空'));
+      host.findFirst((el) => el.tagName === 'BUTTON' && el.textContent.includes('清空日志'));
 
     expect(getCheckbox()?.getAttribute('aria-checked')).toBe('false');
     await act(async () => {

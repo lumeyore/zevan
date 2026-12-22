@@ -13,12 +13,8 @@ import {
   UpstreamEndpointRuntimeBar,
   UpstreamInstancesList,
 } from '@/components/upstream-runtime-panel';
-import { UpstreamSidebarList } from '@/components/upstream-sidebar-list';
 import type { InstanceInfo, ProjectScope, UpstreamDetail, UpstreamSummary } from '@/lib/api';
-import {
-  groupUpstreamsByScope as sharedGroupUpstreamsByScope,
-  UNBOUND_FILTER_CHIP,
-} from '@/lib/upstream-groups';
+import { groupUpstreamsByScope as sharedGroupUpstreamsByScope } from '@/lib/upstream-groups';
 import {
   groupUpstreamsByScope,
   resolveRuntimeStatusLabel,
@@ -76,7 +72,7 @@ describe('upstreams-page tool annotation badges', () => {
     expect(badges).toHaveLength(1);
     expect(badges[0]).toMatchObject({
       key: 'modify',
-      label: '修改',
+      label: '写操作',
       title: '可能修改外部数据或状态',
     });
     expect(badges[0].className).toContain('amber');
@@ -107,7 +103,7 @@ describe('upstreams-page tool annotation badges', () => {
       idempotentHint: true,
       openWorldHint: true,
     });
-    expect(badges.map((item) => item.label)).toEqual(['修改']);
+    expect(badges.map((item) => item.label)).toEqual(['写操作']);
   });
 });
 
@@ -149,7 +145,7 @@ describe('upstreams-page single-track grouping, Scheme B sidebar, and ProjectSco
     expect(groups.map((g) => ({ key: g.key, label: g.label, count: g.items.length }))).toEqual([
       { key: 'beta', label: 'Beta', count: 2 },
       { key: 'alpha', label: 'Alpha Studio', count: 1 },
-      { key: UNBOUND_FILTER_CHIP, label: '未关联', count: 1 },
+      { key: '__unassigned__', label: '未关联', count: 1 },
     ]);
 
     const globalGroups = groupUpstreamsByScope(sampleItems, 'global', projectMeta, ['beta']);
@@ -157,55 +153,6 @@ describe('upstreams-page single-track grouping, Scheme B sidebar, and ProjectSco
     expect(globalGroups[0]).toMatchObject({ key: 'global', showHeader: false, isProject: false });
     expect(globalGroups[0]?.items).toHaveLength(2);
     expect(groupUpstreamsByScope([], 'all', projectMeta, ['beta'])).toEqual([]);
-  });
-
-  it('renders Scheme B chips without dots or rounded-full and collapsible group headers without route dots', () => {
-    const groups = groupUpstreamsByScope(sampleItems, 'project', projectMeta, ['alpha', 'beta']);
-    const html = renderToStaticMarkup(
-      createElement(UpstreamSidebarList, {
-        items: sampleItems,
-        filtered: sampleItems.filter((i) => i.projectScope.mode !== 'all'),
-        groupedFiltered: groups,
-        activeSummary: sampleItems[2],
-        selectedRowKey: 'beta/figma',
-        projects: [
-          { id: 'alpha', name: 'Alpha Studio', color: '#3226B5' },
-          { id: 'beta', name: 'Beta', color: '#2CAF42' },
-        ],
-        scopeTab: 'project',
-        selectedProjectChips: ['beta'],
-        managedFilter: 'all',
-        managedUpstreamCount: 0,
-        globalUpstreamCount: 2,
-        projectUpstreamCount: 3,
-        unboundUpstreamCount: 1,
-        query: '',
-        offlineScopeSummary: { offlineCount: 0, recheckableRemoteCount: 0, recheckScopes: [] },
-        recheckingOffline: false,
-        onScopeTabChange: () => {},
-        onToggleProjectChip: () => {},
-        onClearProjectChips: () => {},
-        onManagedFilterChange: () => {},
-        onQueryChange: () => {},
-        onResetFilters: () => {},
-        onAddService: () => {},
-        onRecheckOffline: () => {},
-        onSelectItem: () => {},
-        onEditItem: () => {},
-        onTestItem: () => {},
-      }),
-    );
-    expect(html).toContain('data-testid="project-filter-chip-bar"');
-    expect(html).toContain('data-project-chip="all"');
-    expect(html).toContain('data-project-chip="beta"');
-    expect(html).toContain(`data-project-chip="${UNBOUND_FILTER_CHIP}"`);
-    expect(html).toContain('未关联 (1)');
-    expect(html).not.toContain('未关联 1');
-    expect(html).not.toContain('就绪 5');
-    expect(html).toContain('border-[#27272A]');
-    expect(html).toContain('aria-expanded="true"');
-    expect(html).toContain('data-row-key="beta/figma"');
-    expect(html).toContain('data-row-key="alpha/figma"');
   });
 
   it('validates ProjectScopePopover state and renders trigger variants cleanly', () => {
@@ -235,7 +182,9 @@ describe('upstreams-page single-track grouping, Scheme B sidebar, and ProjectSco
         }),
       ),
     );
-    expect(html).toContain('data-project-scope-trigger="selected"');
+    expect(html).toContain('data-mcp-detail-scope-trigger="true"');
+    expect(html).toContain('data-scope-mode="selected"');
+    expect(html).not.toContain('role="radiogroup"');
     expect(html).toContain('Alpha Studio');
     expect(html).toContain('Beta');
     expect(html).toContain('+1');
@@ -252,8 +201,9 @@ describe('upstreams-page single-track grouping, Scheme B sidebar, and ProjectSco
         }),
       ),
     );
-    expect(unboundHtml).toContain('data-project-scope-trigger="unassigned"');
-    expect(unboundHtml).toContain('border-dashed');
+    expect(unboundHtml).toContain('data-mcp-detail-scope-trigger="true"');
+    expect(unboundHtml).toContain('data-scope-mode="unassigned"');
+    expect(unboundHtml).not.toContain('role="radiogroup"');
     expect(unboundHtml).toContain('未关联');
   });
 
@@ -284,7 +234,7 @@ describe('upstreams-page single-track grouping, Scheme B sidebar, and ProjectSco
       });
 
       const trigger = container.findFirst(
-        (el) => el.getAttribute('data-project-scope-trigger') === 'selected',
+        (el) => el.getAttribute('data-mcp-detail-scope-trigger') === 'true',
       );
       await act(async () => {
         trigger?.click();
@@ -293,9 +243,11 @@ describe('upstreams-page single-track grouping, Scheme B sidebar, and ProjectSco
 
       const dialog = env.doc.body.findFirst((el) => el.getAttribute('role') === 'dialog');
       expect(dialog).not.toBeNull();
-      const unchangedText = dialog?.textContent ?? '';
-      expect(unchangedText).toContain('未修改规则');
-      expect(unchangedText.match(/已选 1 项目/g)).toHaveLength(1);
+      const applyBtn = dialog?.findFirst(
+        (el) => el.getAttribute('data-mcp-scope-apply') === 'true',
+      );
+      expect(applyBtn).not.toBeNull();
+      expect(applyBtn?.hasAttribute('disabled')).toBe(true);
 
       const betaChip = dialog?.findFirst(
         (el) => el.getAttribute('data-project-scope-id') === 'beta',
@@ -304,9 +256,7 @@ describe('upstreams-page single-track grouping, Scheme B sidebar, and ProjectSco
         betaChip?.click();
         await Promise.resolve();
       });
-      const dirtyText = dialog?.textContent ?? '';
-      expect(dirtyText).toContain('保存后立即对新请求生效');
-      expect(dirtyText.match(/已选 2 项目/g)).toHaveLength(1);
+      expect(applyBtn?.hasAttribute('disabled')).toBe(false);
 
       await act(async () => {
         root.unmount();

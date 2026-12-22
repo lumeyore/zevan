@@ -255,8 +255,8 @@ describe('route-ripples math contract', () => {
   });
 
   it('blends highlight colors opaquely and resolves wire styles across idle and hover states', () => {
-    expect(TOPOLOGY_CANVAS_BG_LIGHT).toBe('#F8F9FA');
-    expect(TOPOLOGY_CANVAS_BG_DARK).toBe('#171920');
+    expect(TOPOLOGY_CANVAS_BG_LIGHT).toBe('#F8F9FD');
+    expect(TOPOLOGY_CANVAS_BG_DARK).toBe('#23252A');
     expect(HIGHLIGHT_WIRE_BLEND_LIGHT).toBe(0.8);
     expect(HIGHLIGHT_WIRE_BLEND_DARK).toBe(0.85);
     expect(HIGHLIGHT_WIRE_WIDTH).toBe(1.5);
@@ -265,8 +265,8 @@ describe('route-ripples math contract', () => {
     const colorCases: Array<[string, boolean, string]> = [
       ['#2CAF42', false, '#55BE67'],
       ['#2caf42', false, '#55BE67'],
-      ['#105ECB', false, '#3E7DD4'],
-      ['#2CAF42', true, '#29993D'],
+      ['#105ECB', false, '#3E7DD5'],
+      ['#2CAF42', true, '#2B9A3E'],
       ['rgba(17, 18, 20, 0.5)', false, 'rgba(17, 18, 20, 0.5)'],
     ];
     for (const [raw, dark, expected] of colorCases) {

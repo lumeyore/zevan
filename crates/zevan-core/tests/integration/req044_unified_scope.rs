@@ -343,8 +343,17 @@ async fn req044_managed_single_instance_sharing_and_project_expanded_stdio() {
     global.upstreams.insert("shared-mng".into(), managed_def);
     global.upstreams.insert("proj-stdio".into(), stdio_def);
 
-    let expected_alpha = path_posix(&alpha_root).to_ascii_lowercase();
-    let expected_beta = path_posix(&beta_root).to_ascii_lowercase();
+    let normalize_existing_dir = |p: &std::path::Path| -> String {
+        let canon = fs::canonicalize(p).unwrap();
+        let s = path_posix(&canon);
+        s.strip_prefix("//?/UNC/")
+            .map(|unc| format!("//{unc}"))
+            .or_else(|| s.strip_prefix("//?/").map(String::from))
+            .unwrap_or(s)
+            .to_ascii_lowercase()
+    };
+    let expected_alpha = normalize_existing_dir(&alpha_root);
+    let expected_beta = normalize_existing_dir(&beta_root);
 
     let h = TestGatewayHarness::start_custom(
         temp_dir,
@@ -383,12 +392,10 @@ async fn req044_managed_single_instance_sharing_and_project_expanded_stdio() {
     assert!(mng_a.contains("starts=1"));
 
     // Unmanaged STDIO with `${projectRoot}` expands independently per active project.
-    let cwd_a = call_tool_text(alpha_cli.peer(), "proj-stdio__get_cwd", None)
-        .await
-        .to_ascii_lowercase();
-    let cwd_b = call_tool_text(beta_cli.peer(), "proj-stdio__get_cwd", None)
-        .await
-        .to_ascii_lowercase();
+    let cwd_a_raw = call_tool_text(alpha_cli.peer(), "proj-stdio__get_cwd", None).await;
+    let cwd_b_raw = call_tool_text(beta_cli.peer(), "proj-stdio__get_cwd", None).await;
+    let cwd_a = normalize_existing_dir(std::path::Path::new(&cwd_a_raw));
+    let cwd_b = normalize_existing_dir(std::path::Path::new(&cwd_b_raw));
     assert_eq!(cwd_a, expected_alpha);
     assert_eq!(cwd_b, expected_beta);
     assert_ne!(cwd_a, cwd_b);

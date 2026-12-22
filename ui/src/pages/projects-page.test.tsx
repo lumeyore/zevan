@@ -7,11 +7,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TooltipProvider } from '@/components/motion/tooltip';
 import { AddProjectDialog, resolveProjectAutoFillOnPick } from '@/components/project-form-dialogs';
 import { ProjectIsolatedAccessDialog } from '@/components/project-isolated-access-dialog';
-import {
-  formatProjectCanvasServerStatus,
-  type ProjectCanvasServerItem,
-  ProjectRouteCanvas,
-} from '@/components/project-route-canvas';
 import type { ProjectDetail, ProjectSummary, ViewPreview } from '@/lib/api';
 import * as api from '@/lib/api';
 import { clearPageCache } from '@/lib/page-cache';
@@ -202,105 +197,6 @@ describe('AddProjectDialog & ProjectIsolatedAccessDialog', () => {
   );
 });
 
-describe('ProjectRouteCanvas v3 stage behaviors', () => {
-  const globalClient = makeOverviewClient({
-    id: 'global-cli',
-    name: 'Global IDE',
-    clientKind: 'cursor',
-    color: '#3b82f6',
-    lastLatencyMs: 29400,
-  });
-  const boundClient = makeOverviewClient({
-    id: 'proj-cli',
-    tokenId: 'claude',
-    scopes: [{ scope: 'demo', label: 'Demo', projectId: 'demo' }],
-    lastLatencyMs: 120,
-  });
-  const sampleServers: ProjectCanvasServerItem[] = [
-    {
-      rawName: 'docs',
-      name: 'Docs MCP',
-      transport: 'stdio',
-      enabled: true,
-      toolCount: 0,
-      sampleTool: null,
-      lastLatencyMs: null,
-      status: 'unprobed',
-    },
-    {
-      rawName: 'legacy',
-      name: 'Legacy MCP',
-      transport: 'http',
-      enabled: false,
-      toolCount: 0,
-      sampleTool: null,
-      lastLatencyMs: null,
-      status: 'disabled',
-    },
-  ];
-
-  const renderCanvas = (overrides: Partial<Parameters<typeof ProjectRouteCanvas>[0]>) =>
-    renderWithProviders(
-      createElement(ProjectRouteCanvas, {
-        projectId: 'demo',
-        projectColor: '#10b981',
-        onlineClients: [globalClient],
-        boundClientIds: new Set<string>(),
-        projectServers: sampleServers,
-        otherProjectsCount: 1,
-        otherUpstreamsCount: 2,
-        latestProjectCall: null,
-        ...overrides,
-      }),
-    );
-
-  it('renders clean empty state when project has no exclusive services', () => {
-    const html = renderCanvas({ projectServers: [], onAddUpstream: () => {} });
-    expect(html).toContain('data-testid="project-route-empty"');
-    expect(html).toContain('添加项目服务');
-    expect(html).not.toContain('<canvas');
-    expect(html).not.toContain('路由预览');
-    expect(html).not.toContain('模拟路由');
-  });
-
-  it('hides unrelated global clients and shows dashed guide node when no client is bound', () => {
-    const html = renderCanvas({});
-    expect(html).toContain('data-testid="project-route-unbound-guide"');
-    expect(html).toContain('等待会话命中此项目');
-    expect(html).toContain('AI 客户端在项目目录内工作时自动绑定');
-    expect(html).not.toContain('Global IDE');
-    expect(html).not.toContain('29.40');
-    expect(html).toContain('待连接');
-    expect(html).toContain('已停用');
-    expect(html).not.toContain('>—<');
-  });
-
-  it('disables simulate route button when all exclusive services are disabled and formats bound nodes', () => {
-    const html = renderCanvas({
-      onlineClients: [globalClient, boundClient],
-      boundClientIds: new Set(['proj-cli']),
-      projectServers: [sampleServers[1]],
-      otherProjectsCount: 0,
-      otherUpstreamsCount: 0,
-    });
-    expect(html).toContain('Claude Code');
-    expect(html).not.toContain('Global IDE');
-    expect(html).toMatch(/disabled=""[^>]*>.*模拟路由/);
-    expect(
-      formatProjectCanvasServerStatus({
-        rawName: 'api',
-        name: 'API',
-        transport: 'http',
-        enabled: true,
-        toolCount: 8,
-        sampleTool: 'query',
-        lastLatencyMs: 85,
-        status: 'standby',
-      }),
-    ).toBe('8 工具 · 85 ms');
-  });
-});
-
 describe('site-wide terminology unification guard', () => {
   it('ensures zero stale occurrences of legacy unprobed and project-view terms across ui/src', () => {
     const legacyTerms = [`${'未'}${'探测'}`, `${'项目'}${'视图'}`, `${'待'}${'机'}`];
@@ -336,6 +232,17 @@ describe('ProjectsPage interactive v3 flows', () => {
 
   function mountPage(props: Parameters<typeof ProjectsPage>[0]) {
     const dom = installMiniDom({ rafMode: 'noop', matchMediaDefault: true, canvasContext: false });
+    vi.spyOn(api, 'apiRequest').mockResolvedValue({
+      live: [],
+      history: [],
+      clients: props.selectedProjectId
+        ? []
+        : [
+            makeOverviewClient({
+              scopes: [{ scope: 'alpha', label: 'Alpha', projectId: 'alpha' }],
+            }),
+          ],
+    });
     cleanupDom = dom.cleanup;
     const host = dom.doc.createElement('div');
     dom.doc.body.appendChild(host);
@@ -350,7 +257,7 @@ describe('ProjectsPage interactive v3 flows', () => {
     return { host, render, unmount };
   }
 
-  it('renders 2-column project list without redundant headers, missing-dir badges or card isolated-access buttons', async () => {
+  it('renders 3-column container-query project list without redundant headers, missing-dir badges or card isolated-access buttons', async () => {
     vi.spyOn(api, 'listProjects').mockResolvedValue({
       items: [
         makeProjectSummary({
@@ -395,17 +302,19 @@ describe('ProjectsPage interactive v3 flows', () => {
     await render();
 
     const text = host.textContent;
-    expect(host.findAll((el) => el.className.includes('lg:grid-cols-2')).length).toBeGreaterThan(0);
-    for (const expected of [
-      '共 2 个项目',
-      'Alpha Studio',
-      '1 活跃会话',
-      '待连接',
-      '已停用',
-      '未配置服务 · 点击进入关联或新建服务',
-    ]) {
-      expect(text).toContain(expected);
+    const cards = host.findAll((el) => el.className.includes('@[840px]:grid-cols-3'));
+    expect(cards.length).toBeGreaterThan(0);
+    for (const s of ['共 2 个项目', 'Alpha Studio', 'Docs', 'Legacy', '未配置服务']) {
+      expect(text).toContain(s);
     }
+    const conn = host.findFirst((el) => el.getAttribute('data-project-connected') === 'alpha');
+    expect([conn?.getAttribute('title'), conn?.textContent?.trim()]).toEqual(['当前入口 1', '1']);
+    const tip = (id: string) =>
+      host
+        .findFirst((el) => el.getAttribute('data-project-service-pill') === id)
+        ?.getAttribute('title');
+    expect(tip('docs')).toContain('待连接');
+    expect(tip('legacy')).toContain('已停用');
     for (const absent of ['已添加项目', '目录不存在', '自动路由就绪', '独立接入']) {
       expect(text).not.toContain(absent);
     }
@@ -413,9 +322,7 @@ describe('ProjectsPage interactive v3 flows', () => {
       (el) => el.tagName === 'BUTTON' && el.textContent.includes('添加项目'),
     );
     expect(addBtn).not.toBeNull();
-    await act(async () => {
-      addBtn?.click();
-    });
+    await act(async () => addBtn?.click());
     expect(
       host.findFirst((el) => el.getAttribute('data-testid') === 'mock-dialog')?.textContent,
     ).toContain('项目根目录');
@@ -535,9 +442,12 @@ describe('ProjectsPage interactive v3 flows', () => {
     });
     await render();
 
-    for (const s of ['Alpha Studio', 'D:/Workspaces/alpha', '项目服务 (2)', '共用 2 项目']) {
+    for (const s of ['Alpha Studio', 'D:/Workspaces/alpha', 'MCP (2)']) {
       expect(host.textContent).toContain(s);
     }
+    expect(
+      host.findFirst((el) => el.getAttribute('title') === 'Alpha Studio、Beta App'),
+    ).not.toBeNull();
     for (const s of ['关联已有服务', '新建服务', '实时路由', '可用工具 · 待连接']) {
       expect(host.textContent).toContain(s);
     }
@@ -561,7 +471,14 @@ describe('ProjectsPage interactive v3 flows', () => {
     await clickAct('管理');
     expect(onOpenUpstream).toHaveBeenCalledWith('global', 'docs');
     await clickAct('移出项目');
-    await clickAct('确认移出');
+    await act(async () => {
+      host
+        .findFirst((el) => el.getAttribute('data-testid') === 'mock-dialog')
+        ?.findFirst((el) => el.tagName === 'BUTTON' && el.textContent.trim() === '移出项目')
+        ?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
     const putSvc = calls.find(
       (c) => c.endpoint === '/projects/alpha/services' && c.method === 'PUT',
     );
@@ -573,7 +490,7 @@ describe('ProjectsPage interactive v3 flows', () => {
     expect(pickerDialog?.textContent).not.toContain('Global Only');
     await clickAct('删除');
     expect(host.textContent).toContain('关联的 2 个 MCP 服务本体均会保留');
-    expect(host.textContent).toContain('仅关联本项目的 1 个服务将自动转入「未关联」备用');
+    expect(host.textContent).toContain('仅关联本项目的 1 个服务将转为「未关联」');
 
     for (const [tabLabel, expectedText] of [
       ['实时路由', '等待会话命中此项目'],

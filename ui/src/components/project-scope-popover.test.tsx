@@ -165,9 +165,32 @@ describe('ProjectScopeEditor & ProjectScopePopover vertical multi-select list', 
     expect(emptyState?.textContent).toContain('No matching projects');
   });
 
-  it('supports ProjectScopePopover checkbox toggle, cancel reset, and save persistence', async () => {
+  it('supports compact ProjectScopePopover instant global/unbound apply, inline project checklist, Escape reset, and Apply persistence', async () => {
     const Provider = TooltipProvider as ComponentType<{ delay?: number; children?: ReactNode }>;
     const { dom, host, root } = mountDom();
+    const winHandlers = new Map<string, Set<EventListener>>();
+    const origAdd = dom.win.addEventListener as (type: string, fn: EventListener) => void;
+    const origRemove = dom.win.removeEventListener as (type: string, fn: EventListener) => void;
+    dom.win.addEventListener = (type: string, fn: EventListener) => {
+      origAdd(type, fn);
+      const set = winHandlers.get(type) ?? new Set();
+      set.add(fn);
+      winHandlers.set(type, set);
+    };
+    dom.win.removeEventListener = (type: string, fn: EventListener) => {
+      origRemove(type, fn);
+      winHandlers.get(type)?.delete(fn);
+    };
+    const dispatchEscape = () => {
+      const payload = {
+        key: 'Escape',
+        preventDefault: () => {},
+        stopPropagation: () => {},
+      } as unknown as Event;
+      for (const fn of Array.from(dom.doc.listeners.get('keydown') ?? [])) fn(payload);
+      for (const fn of Array.from(winHandlers.get('keydown') ?? [])) fn(payload);
+    };
+
     const onSave = vi.fn(async (_next: ProjectScope) => true);
 
     await act(async () => {
@@ -193,14 +216,15 @@ describe('ProjectScopeEditor & ProjectScopePopover vertical multi-select list', 
     });
 
     const findTrigger = () =>
-      host.findFirst((el) => el.getAttribute('data-project-scope-trigger') === 'selected');
+      host.findFirst((el) => el.getAttribute('data-mcp-detail-scope-trigger') === 'true');
 
-    // Open, toggle beta, then cancel -> onSave must not fire and draft resets on reopen
+    // Open compact 224px popover, toggle beta, dismiss via Escape -> onSave must not fire
     await act(async () => {
       findTrigger()?.click();
       await Promise.resolve();
     });
     let dialog = dom.doc.body.findFirst((el) => el.getAttribute('role') === 'dialog');
+    expect(dialog?.className).toContain('w-[224px]');
     const betaRowFirst = dialog?.findFirst(
       (el) => el.getAttribute('data-project-scope-id') === 'beta',
     );
@@ -210,18 +234,14 @@ describe('ProjectScopeEditor & ProjectScopePopover vertical multi-select list', 
     });
     expect(betaRowFirst?.getAttribute('aria-checked')).toBe('true');
 
-    const cancelBtn = dialog?.findFirst(
-      (el) => el.tagName === 'BUTTON' && el.textContent.trim() === 'Cancel',
-    );
-    expect(cancelBtn).not.toBeNull();
     await act(async () => {
-      cancelBtn?.click();
+      dispatchEscape();
       await Promise.resolve();
     });
     expect(findTrigger()?.getAttribute('aria-expanded')).toBe('false');
     expect(onSave).not.toHaveBeenCalled();
 
-    // Reopen -> beta should be unchecked again; select gamma and save
+    // Reopen -> beta unchecked again; select gamma and click Apply
     await act(async () => {
       findTrigger()?.click();
       await Promise.resolve();
@@ -243,11 +263,9 @@ describe('ProjectScopeEditor & ProjectScopePopover vertical multi-select list', 
     });
     expect(gammaRow?.getAttribute('aria-checked')).toBe('true');
 
-    const saveBtn = dialog?.findFirst(
-      (el) => el.tagName === 'BUTTON' && el.textContent.trim() === 'Save',
-    );
+    const applyBtn = dialog?.findFirst((el) => el.getAttribute('data-mcp-scope-apply') === 'true');
     await act(async () => {
-      saveBtn?.click();
+      applyBtn?.click();
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -259,9 +277,10 @@ describe('ProjectScopeEditor & ProjectScopePopover vertical multi-select list', 
     });
   });
 
-  it('keeps the selected count badge visible at 0 selected without header jump and guides users to Unbound', async () => {
+  it('applies Global and Unbound immediately on single click without header/footer chrome', async () => {
     const Provider = TooltipProvider as ComponentType<{ delay?: number; children?: ReactNode }>;
     const { dom, host, root } = mountDom();
+    const onSave = vi.fn(async (_next: ProjectScope) => true);
 
     await act(async () => {
       root.render(
@@ -273,7 +292,7 @@ describe('ProjectScopeEditor & ProjectScopePopover vertical multi-select list', 
               upstreamKey: 'global/demo',
               projectScope: { mode: 'selected', projects: ['alpha'] },
               projects: [{ id: 'alpha', name: 'Alpha Studio', color: '#3226B5' }],
-              onSave: async () => true,
+              onSave,
             }),
           )}
         </LocaleProvider>,
@@ -282,181 +301,27 @@ describe('ProjectScopeEditor & ProjectScopePopover vertical multi-select list', 
     });
 
     await act(async () => {
-      host.findFirst((el) => el.getAttribute('data-project-scope-trigger') === 'selected')?.click();
+      host.findFirst((el) => el.getAttribute('data-mcp-detail-scope-trigger') === 'true')?.click();
       await Promise.resolve();
     });
 
     const dialog = dom.doc.body.findFirst((el) => el.getAttribute('role') === 'dialog');
     expect(
-      dialog
-        ?.findFirst((el) => el.getAttribute('data-testid') === 'project-scope-popover-count')
-        ?.textContent.trim(),
-    ).toBe('1 selected');
+      dialog?.findFirst((el) => el.getAttribute('data-testid') === 'project-scope-popover-count'),
+    ).toBeNull();
 
-    // Unchecking the last selected project keeps the counter badge mounted as "0 selected"
+    // Single click Global inside compact popover applies immediately and closes
     await act(async () => {
-      dialog?.findFirst((el) => el.getAttribute('data-project-scope-id') === 'alpha')?.click();
+      dialog?.findFirst((el) => el.getAttribute('data-mcp-scope-option') === 'all')?.click();
+      await Promise.resolve();
       await Promise.resolve();
     });
-    const zeroCountBadge = dialog?.findFirst(
-      (el) => el.getAttribute('data-testid') === 'project-scope-popover-count',
-    );
-    expect(zeroCountBadge).not.toBeNull();
-    expect(zeroCountBadge?.textContent.trim()).toBe('0 selected');
-    expect(dialog?.textContent).toContain('Unbound');
-  });
-
-  it('supports horizontal and vertical arrow roving radio navigation in ProjectScopeEditor', async () => {
-    const { host, root } = mountDom();
-    const onModeChange = vi.fn();
-
-    await act(async () => {
-      root.render(
-        <LocaleProvider initialLocale="en" initialPreference="en" persist={false}>
-          <ProjectScopeEditor
-            mode="all"
-            selectedProjects={[]}
-            projects={[{ id: 'alpha', name: 'Alpha Studio' }]}
-            onModeChange={onModeChange}
-            onToggleProject={() => {}}
-          />
-        </LocaleProvider>,
-      );
-      await Promise.resolve();
-    });
-
-    const globalRadio = host.findFirst(
-      (el) => el.getAttribute('data-project-scope-mode') === 'all',
-    );
-    const propsKey = Object.keys(globalRadio ?? {}).find((k) => k.startsWith('__reactProps$'));
-    const onKeyDown = (
-      globalRadio as unknown as Record<
-        string,
-        { onKeyDown?: (ev: { key: string; preventDefault: () => void }) => void }
-      >
-    )[propsKey as string]?.onKeyDown;
-
-    onKeyDown?.({ key: 'ArrowRight', preventDefault: () => {} });
-    expect(onModeChange).toHaveBeenLastCalledWith('selected');
-
-    onKeyDown?.({ key: 'ArrowLeft', preventDefault: () => {} });
-    expect(onModeChange).toHaveBeenLastCalledWith('unassigned');
-
-    onKeyDown?.({ key: 'ArrowDown', preventDefault: () => {} });
-    expect(onModeChange).toHaveBeenLastCalledWith('selected');
-
-    onKeyDown?.({ key: 'ArrowUp', preventDefault: () => {} });
-    expect(onModeChange).toHaveBeenLastCalledWith('unassigned');
-  });
-
-  it('coordinates nested pinned InfoTooltip pointer and Escape layering without closing ProjectScopePopover prematurely', async () => {
-    const Provider = TooltipProvider as ComponentType<{ delay?: number; children?: ReactNode }>;
-    const { dom, host, root } = mountDom();
-    vi.stubGlobal('requestAnimationFrame', window.requestAnimationFrame);
-    vi.stubGlobal('cancelAnimationFrame', window.cancelAnimationFrame);
-    vi.stubGlobal(
-      'MutationObserver',
-      class {
-        observe() {}
-        disconnect() {}
-      },
-    );
-    const winHandlers = new Map<string, Set<EventListener>>();
-    const origAdd = dom.win.addEventListener as (type: string, fn: EventListener) => void;
-    const origRemove = dom.win.removeEventListener as (type: string, fn: EventListener) => void;
-    dom.win.addEventListener = (type: string, fn: EventListener) => {
-      origAdd(type, fn);
-      const set = winHandlers.get(type) ?? new Set();
-      set.add(fn);
-      winHandlers.set(type, set);
-    };
-    dom.win.removeEventListener = (type: string, fn: EventListener) => {
-      origRemove(type, fn);
-      winHandlers.get(type)?.delete(fn);
-    };
-    const dispatchWin = (type: string, ev: Record<string, unknown>) => {
-      const payload = {
-        preventDefault: () => {},
-        stopPropagation: () => {},
-        ...ev,
-      } as unknown as Event;
-      if (type === 'keydown') {
-        for (const fn of Array.from(dom.doc.listeners.get('keydown') ?? [])) fn(payload);
-      }
-      for (const fn of Array.from(winHandlers.get(type) ?? [])) fn(payload);
-    };
-
-    try {
-      await act(async () => {
-        root.render(
-          <LocaleProvider initialLocale="en" initialPreference="en" persist={false}>
-            {createElement(
-              Provider,
-              { delay: 0 },
-              createElement(ProjectScopePopover, {
-                upstreamKey: 'global/demo',
-                projectScope: { mode: 'all', projects: [] },
-                projects: [{ id: 'alpha', name: 'Alpha Studio', color: '#3226B5' }],
-                onSave: async () => true,
-              }),
-            )}
-          </LocaleProvider>,
-        );
-        await Promise.resolve();
-      });
-
-      const findTrigger = () =>
-        host.findFirst((el) => el.getAttribute('data-project-scope-trigger') === 'all');
-      await act(async () => {
-        findTrigger()?.click();
-        await Promise.resolve();
-      });
-      expect(findTrigger()?.getAttribute('aria-expanded')).toBe('true');
-
-      const dialog = dom.doc.body.findFirst((el) => el.getAttribute('role') === 'dialog');
-      const infoTrigger = dialog?.findFirst(
-        (el) => el.tagName === 'BUTTON' && el.hasAttribute('aria-expanded'),
-      );
-      expect(infoTrigger).not.toBeNull();
-
-      // Pin the nested InfoTooltip open
-      await act(async () => {
-        infoTrigger?.click();
-        await Promise.resolve();
-      });
-      expect(infoTrigger?.getAttribute('aria-expanded')).toBe('true');
-      const tooltipSurface = dom.doc.body.findFirst(
-        (el) =>
-          el.getAttribute('role') === 'tooltip' ||
-          Boolean(el.getAttribute('id')?.endsWith('-content')),
-      );
-      expect(tooltipSurface).not.toBeNull();
-
-      // Pointerdown inside portaled tooltip surface must NOT close the popover or tooltip
-      await act(async () => {
-        dispatchWin('pointerdown', { target: tooltipSurface });
-        await Promise.resolve();
-      });
-      expect(infoTrigger?.getAttribute('aria-expanded')).toBe('true');
-      expect(findTrigger()?.getAttribute('aria-expanded')).toBe('true');
-
-      // First Escape dismisses only the pinned tooltip; popover remains open
-      await act(async () => {
-        dispatchWin('keydown', { key: 'Escape' });
-        await Promise.resolve();
-      });
-      expect(infoTrigger?.getAttribute('aria-expanded')).toBe('false');
-      expect(findTrigger()?.getAttribute('aria-expanded')).toBe('true');
-
-      // Second Escape closes the popover itself
-      await act(async () => {
-        dispatchWin('keydown', { key: 'Escape' });
-        await Promise.resolve();
-      });
-      expect(findTrigger()?.getAttribute('aria-expanded')).toBe('false');
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    expect(onSave).toHaveBeenCalledWith({ mode: 'all', projects: [] });
+    expect(
+      host
+        .findFirst((el) => el.getAttribute('data-mcp-detail-scope-trigger') === 'true')
+        ?.getAttribute('aria-expanded'),
+    ).toBe('false');
   });
 
   it('keeps ProjectScopePopover open and resets saving state without unhandled rejections when onSave returns false', async () => {
@@ -494,25 +359,19 @@ describe('ProjectScopeEditor & ProjectScopePopover vertical multi-select list', 
       });
 
       const findTrigger = () =>
-        host.findFirst((el) => el.getAttribute('data-project-scope-trigger') === 'all');
+        host.findFirst((el) => el.getAttribute('data-mcp-detail-scope-trigger') === 'true');
       await act(async () => {
         findTrigger()?.click();
         await Promise.resolve();
       });
       const dialog = dom.doc.body.findFirst((el) => el.getAttribute('role') === 'dialog');
-      const unboundRadio = dialog?.findFirst(
-        (el) => el.getAttribute('data-project-scope-mode') === 'unassigned',
+      expect(dialog?.findFirst((el) => el.hasAttribute('data-mcp-scope-option'))).not.toBeNull();
+      expect(onSave).not.toHaveBeenCalled();
+      const unboundOption = dialog?.findFirst(
+        (el) => el.getAttribute('data-mcp-scope-option') === 'unassigned',
       );
       await act(async () => {
-        unboundRadio?.click();
-        await Promise.resolve();
-      });
-
-      const saveBtn = dialog?.findFirst(
-        (el) => el.tagName === 'BUTTON' && el.textContent.trim() === 'Save',
-      );
-      await act(async () => {
-        saveBtn?.click();
+        unboundOption?.click();
         await Promise.resolve();
       });
 
@@ -531,18 +390,59 @@ describe('ProjectScopeEditor & ProjectScopePopover vertical multi-select list', 
 
       expect(onSave).toHaveBeenCalledTimes(1);
       expect(findTrigger()?.getAttribute('aria-expanded')).toBe('true');
-      const saveBtnAfter = dialog?.findFirst(
-        (el) => el.tagName === 'BUTTON' && el.textContent.trim() === 'Save',
+      const unboundAfter = dialog?.findFirst(
+        (el) => el.getAttribute('data-mcp-scope-option') === 'unassigned',
       );
-      expect(saveBtnAfter).not.toBeNull();
-      expect(saveBtnAfter?.hasAttribute('disabled')).toBe(false);
+      expect(unboundAfter).not.toBeNull();
+      expect(unboundAfter?.hasAttribute('disabled')).toBe(false);
       expect(rejections).toHaveLength(0);
     } finally {
       process.off('unhandledRejection', onUnhandled);
     }
   });
 
-  it('uses safe line-height and tooltip titles on segmented scope buttons so CJK fallback glyphs do not clip vertically', async () => {
+  it('supports horizontal and vertical arrow roving radio navigation in ProjectScopeEditor', async () => {
+    const { host, root } = mountDom();
+    const onModeChange = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <LocaleProvider initialLocale="en" initialPreference="en" persist={false}>
+          <ProjectScopeEditor
+            mode="all"
+            selectedProjects={[]}
+            projects={[{ id: 'alpha', name: 'Alpha Studio' }]}
+            onModeChange={onModeChange}
+            onToggleProject={() => {}}
+          />
+        </LocaleProvider>,
+      );
+      await Promise.resolve();
+    });
+
+    const globalRadio = host.findFirst((el) => el.getAttribute('data-radio-value') === 'all');
+    const propsKey = Object.keys(globalRadio ?? {}).find((k) => k.startsWith('__reactProps$'));
+    const onKeyDown = (
+      globalRadio as unknown as Record<
+        string,
+        { onKeyDown?: (ev: { key: string; preventDefault: () => void }) => void }
+      >
+    )[propsKey as string]?.onKeyDown;
+
+    onKeyDown?.({ key: 'ArrowRight', preventDefault: () => {} });
+    expect(onModeChange).toHaveBeenLastCalledWith('selected');
+
+    onKeyDown?.({ key: 'ArrowLeft', preventDefault: () => {} });
+    expect(onModeChange).toHaveBeenLastCalledWith('unassigned');
+
+    onKeyDown?.({ key: 'ArrowDown', preventDefault: () => {} });
+    expect(onModeChange).toHaveBeenLastCalledWith('selected');
+
+    onKeyDown?.({ key: 'ArrowUp', preventDefault: () => {} });
+    expect(onModeChange).toHaveBeenLastCalledWith('unassigned');
+  });
+
+  it('uses safe line-height and tooltip titles on scope radio buttons so CJK fallback glyphs do not clip vertically', async () => {
     const { host, root } = mountDom();
 
     await act(async () => {
@@ -562,6 +462,8 @@ describe('ProjectScopeEditor & ProjectScopePopover vertical multi-select list', 
 
     const radios = host.findAll((el) => el.getAttribute('role') === 'radio');
     expect(radios).toHaveLength(3);
+    expect(host.findFirst((el) => el.hasAttribute('data-segment-thumb'))).toBeNull();
+    expect(radios.filter((el) => el.getAttribute('aria-checked') === 'true')).toHaveLength(1);
     for (const radio of radios) {
       const cls = radio.getAttribute('class') ?? '';
       expect(cls).toContain('leading-normal');

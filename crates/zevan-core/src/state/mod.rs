@@ -2,6 +2,7 @@
 
 mod background;
 mod config_coord;
+mod connections;
 mod probe_scheduler;
 mod reconcile_debounce;
 mod session_registry;
@@ -14,17 +15,14 @@ use std::{
     path::PathBuf,
     pin::Pin,
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use rmcp::{
-    Peer, RoleServer,
-    service::SubscriptionSink,
-    transport::streamable_http_server::session::{
-        SessionId, SessionManager, local::LocalSessionManager,
-    },
+    Peer, RoleServer, service::SubscriptionSink,
+    transport::streamable_http_server::session::local::LocalSessionManager,
 };
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{RwLock, broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -33,9 +31,14 @@ use crate::{
     error::ZevanResult,
     managed::{DEFAULT_SERVICE_LOG_CAPACITY, ManagedRuntimeManager, ServiceLogStore},
     naming::SessionView,
+    remote_backup::RemoteBackupSyncCoord,
+    skills::{
+        ActiveScanCoordinator, SkillImportStagingCache,
+        store_migration::recover_store_dir_migration,
+    },
     store::ZevanStore,
     tool_overrides::estimate_tool_schema_tokens,
-    upstream::{SharedUpstreamPool, UpstreamChangedEvent},
+    upstream::SharedUpstreamPool,
 };
 
 pub use crate::api::dto::GatewayEvent;
@@ -73,8 +76,13 @@ pub struct GatewayState {
     pub local_session_mgr: Arc<LocalSessionManager>,
     pub event_tx: broadcast::Sender<GatewayEvent>,
     pub shutdown_ct: CancellationToken,
+    pub(crate) skill_staging: Arc<SkillImportStagingCache>,
+    pub(crate) market_preview_cache: Arc<crate::api::market::MarketMemoryPreviewCache>,
+    pub(crate) skill_scan_coord: Arc<ActiveScanCoordinator>,
+    pub(crate) remote_backup_sync: RemoteBackupSyncCoord,
+    skill_storage_lock: Arc<RwLock<()>>,
     config: ConfigCoord,
-    sessions: SessionRegistry,
+    pub(super) sessions: SessionRegistry,
     probes: ProbeScheduler,
     reconcile_debouncer: ReconcileDebouncer,
     #[cfg(test)]
@@ -127,15 +135,17 @@ impl GatewayState {
         initial_snapshot: ConfigSnapshot,
         desktop_executable: Option<PathBuf>,
     ) -> ZevanResult<Arc<Self>> {
-        let store = Arc::new(ZevanStore::open_with_estimator(
-            &paths.db_file,
-            estimate_tool_schema_tokens,
-        )?);
+        let store = ZevanStore::open_with_estimator(&paths.db_file, estimate_tool_schema_tokens)?;
+        store.set_max_skill_versions(initial_snapshot.config.data.skills.max_versions_per_skill);
+        let skills_dir = paths.effective_skills_dir(&initial_snapshot.config.data.skills);
+        recover_store_dir_migration(&store, &paths.root, &skills_dir)?;
+        crate::skills::git_source::cleanup_orphaned_skill_staging_dirs(&paths.root);
+        let store = Arc::new(store);
         let _ = store.close_dangling_sessions();
         crate::config::backfill_migrated_catalogs(&store, &initial_snapshot);
 
         let shutdown_ct = CancellationToken::new();
-        let (changed_tx, changed_rx) = mpsc::unbounded_channel::<UpstreamChangedEvent>();
+        let (changed_tx, changed_rx) = mpsc::unbounded_channel();
         let service_logs = Arc::new(ServiceLogStore::new(DEFAULT_SERVICE_LOG_CAPACITY));
         let managed_runtime = Arc::new(ManagedRuntimeManager::new(
             paths.clone(),
@@ -149,8 +159,6 @@ impl GatewayState {
             service_logs,
             managed_runtime.clone(),
         ));
-        let (event_tx, _) = broadcast::channel::<GatewayEvent>(GATEWAY_EVENT_CAPACITY);
-
         let state = Arc::new_cyclic(|weak_self: &std::sync::Weak<Self>| {
             let weak_reconcile = weak_self.clone();
             let reconcile_debouncer = ReconcileDebouncer::new_with_source(
@@ -166,14 +174,25 @@ impl GatewayState {
                     }
                 },
             );
+            let remote_backup_sync = RemoteBackupSyncCoord::new(
+                &paths.remote_backup_state_file,
+                &initial_snapshot.config.data.remote_backup,
+            );
             Self {
                 paths,
                 desktop_executable,
                 store,
                 upstream_pool,
                 local_session_mgr: Arc::new(LocalSessionManager::default()),
-                event_tx,
+                event_tx: broadcast::channel(GATEWAY_EVENT_CAPACITY).0,
                 shutdown_ct,
+                skill_staging: Arc::new(SkillImportStagingCache::default()),
+                market_preview_cache: Arc::new(
+                    crate::api::market::MarketMemoryPreviewCache::default(),
+                ),
+                skill_scan_coord: Arc::new(ActiveScanCoordinator::default()),
+                remote_backup_sync,
+                skill_storage_lock: Arc::new(RwLock::new(())),
                 config: ConfigCoord::new(initial_snapshot),
                 sessions: SessionRegistry::new(),
                 probes: ProbeScheduler::new(),
@@ -228,11 +247,22 @@ impl GatewayState {
     pub fn set_bound_port(&self, port: u16) {
         self.config.set_bound_port(port);
     }
+    /// Overrides the client home directory searched by skill management APIs (used in isolated tests).
+    pub fn set_skills_home_dir(&self, home: PathBuf) {
+        self.skill_staging.set_home_override(home);
+    }
     pub fn set_project_activation_probe_enabled(&self, enabled: bool) {
         self.probes.set_project_activation_probe_enabled(enabled);
     }
     pub fn notify_offline_recheck(&self) {
         self.probes.notify_offline_recheck();
+    }
+    /// Arms or extends the debounced remote backup auto-sync timer when enabled and configured.
+    pub fn notify_remote_backup_change(&self) {
+        let snap = self.current_snapshot();
+        let writable = snap.ensure_writable().is_ok();
+        self.remote_backup_sync
+            .notify_change(&snap.config.data.remote_backup, writable);
     }
     pub fn set_call_idle_timeout_override(&self, timeout: Option<Duration>) {
         self.config.set_call_idle_timeout_override(timeout);
@@ -308,6 +338,8 @@ impl GatewayState {
         let valid_fps = config_coord::build_valid_fingerprints(&fresh);
         let fresh_arc = Arc::new(fresh);
         let prev = self.config.replace_snapshot(fresh_arc.clone());
+        self.store
+            .set_max_skill_versions(fresh_arc.config.data.skills.max_versions_per_skill);
         if prev.config.data.language != fresh_arc.config.data.language {
             self.emit_event(GatewayEvent::locale_changed(fresh_arc.config.data.language));
         }
@@ -416,201 +448,18 @@ impl GatewayState {
         act
     }
 
-    pub fn find_auto_stream_project(&self, canonical_name: &str) -> Option<String> {
-        self.sessions.find_auto_stream_project(canonical_name)
+    /// Acquires a shared lock for concurrent skill library reads and background maintenance.
+    pub(crate) async fn read_skill_storage(&self) -> tokio::sync::RwLockReadGuard<'_, ()> {
+        self.skill_storage_lock.read().await
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn register_gateway_stream(
-        &self,
-        stream_id: String,
-        project: Option<String>,
-        auto_mode: bool,
-        session_id: Option<String>,
-        agent: String,
-        token_name: Option<String>,
-        client_kind: Option<String>,
-    ) -> bool {
-        let ctx = SessionContext::new(project, auto_mode, agent, token_name, client_kind);
-        let outcome = self.sessions.register_gateway_stream(StreamRegistration {
-            stream_id,
-            session_id,
-            ctx,
-        });
-        if let Some(old_id) = outcome.superseded_inline_id {
-            let _ = self.store.record_session_end(&old_id, "upgraded");
-        }
-        if let Some(ev) = outcome.connected_event {
-            self.emit_event(ev);
-            return true;
-        }
-        false
-    }
-
-    pub fn unregister_gateway_stream(&self, stream_id: &str, reason: &str) {
-        let outcome = self.sessions.unregister_gateway_stream(stream_id, reason);
-        if let Some(ev) = outcome.disconnected {
-            self.emit_event(ev);
-        }
-        if outcome.had_project {
-            self.probes.notify_offline_recheck();
-        }
-    }
-
-    pub(crate) fn record_gateway_http_request(
-        self: &Arc<Self>,
-        ctx: SessionContext,
-        session_id: Option<&str>,
-    ) {
-        let snap = self.current_snapshot();
-        let outcome =
-            self.sessions
-                .record_gateway_http_request(&snap, &self.store, ctx, session_id);
-        if let Some(ev) = outcome.connected_event {
-            self.emit_event(ev);
-        }
-        if let Some(ref pid) = outcome.probe_project {
-            self.spawn_project_http_probes_if_needed(pid);
-        }
-    }
-
-    pub fn list_active_gateway_streams(&self) -> Vec<GatewayStreamRecord> {
-        self.sessions.list_active_gateway_streams()
-    }
-
-    pub fn list_recent_gateway_activities(&self, since_ts: i64) -> Vec<GatewayActivityRecord> {
-        self.sessions.list_recent_gateway_activities(since_ts)
-    }
-
-    pub(crate) fn count_online_summary(&self) -> (usize, HashMap<String, usize>) {
-        self.sessions.count_online_summary()
-    }
-
-    pub fn list_project_online_sessions(&self, project_id: &str) -> Vec<ActiveSessionDto> {
-        let instances = self.upstream_pool.list_instances();
-        self.sessions
-            .list_project_online_sessions(project_id, &instances)
-    }
-
-    pub fn count_online_connections(&self) -> usize {
-        self.sessions.count_online_summary().0
-    }
-
-    pub fn count_online_connections_by_project(&self) -> HashMap<String, usize> {
-        self.sessions.count_online_summary().1
-    }
-
-    pub fn active_project_ids(&self) -> HashSet<String> {
-        self.sessions
-            .active_project_ids(self.current_snapshot().config.data.session_idle_minutes)
-    }
-
-    pub fn active_project_ids_sorted(&self) -> Vec<String> {
-        let mut ids: Vec<String> = self.active_project_ids().into_iter().collect();
-        ids.sort();
-        ids
-    }
-
-    pub(crate) fn register_persistent(
-        &self,
-        reg: SessionRegistration,
-        sink: Option<SubscriptionSink>,
-        view: SessionView,
-    ) {
-        if let Some(ev) = self
-            .sessions
-            .register_persistent_with_store(&self.store, reg, sink, view)
-        {
-            self.emit_event(ev);
-        }
-    }
-
-    pub fn set_auto_session_project(
-        &self,
-        params: AutoProjectSwitchParams<'_>,
-    ) -> AutoSessionNotifyHandles {
-        let (agent, client) = (params.agent, params.raw_client_name);
-        let pid = params.target_project.clone().unwrap_or_default();
-        let outcome = self.sessions.set_auto_session_project(params);
-        if let Some(id) = outcome.created_inline_id {
-            let _ = ZevanStore::record_session_start(&self.store, &id, &pid, agent, client, "");
-        }
-        if let Some(ev) = outcome.connected_event {
-            self.emit_event(ev);
-        }
-        if outcome.cleared_pending {
-            self.emit_sessions_sync_changed();
-        }
-        outcome.handles
-    }
-
-    pub fn attach_session_peer(&self, id: &str, peer: Peer<RoleServer>) {
-        self.sessions.attach_session_peer(id, peer);
-    }
-
-    pub fn touch_session(&self, id: &str) {
-        self.sessions.touch_session(id);
-    }
-
-    /// Refreshes session activity and projects session fields under a single read lock.
-    pub(crate) fn with_session_touched<R>(
-        &self,
-        id: &str,
-        f: impl FnOnce(&ActiveSession) -> R,
-    ) -> Option<R> {
-        self.sessions.with_session_touched(id, f)
-    }
-
-    pub fn on_stream_opened(&self, id: &str) {
-        self.sessions.on_stream_opened(id);
-    }
-
-    pub fn on_stream_closed(&self, id: &str) {
-        self.sessions.on_stream_closed(id);
-    }
-
-    pub fn finalize_session(&self, id: &str, reason: &str) {
-        let Some(outcome) = self.sessions.remove_session(id, reason) else {
-            return;
-        };
-        let _ = self.store.record_session_end(id, reason);
-        self.upstream_pool.stop_session_instances(id);
-        if let Some(ev) = outcome.disconnected {
-            self.emit_event(ev);
-        }
-        if outcome.had_pending {
-            self.emit_sessions_sync_changed();
-        }
-        if outcome.had_project {
-            self.probes.notify_offline_recheck();
-        }
-    }
-
-    pub fn list_active_sessions(&self) -> Vec<ActiveSessionDto> {
-        let instances = self.upstream_pool.list_instances();
-        self.sessions.list_active_sessions(&instances)
+    /// Acquires an exclusive lock serializing library migration or backup restore against concurrent skill mutations.
+    pub(crate) async fn write_skill_storage(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
+        self.skill_storage_lock.write().await
     }
 
     pub fn spawn_background_tasks(self: &Arc<Self>, shutdown_ct: CancellationToken) {
-        let (st, ct) = (self.clone(), shutdown_ct.clone());
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(5));
-            let mut last_prune = Instant::now() - Duration::from_secs(86_400);
-            loop {
-                tokio::select! {
-                    _ = ct.cancelled() => break,
-                    _ = tick.tick() => { st.maintenance_tick(&mut last_prune).await; }
-                }
-            }
-        });
-        background::spawn_store_flush_tasks(self.store.clone(), shutdown_ct.clone());
-        let st_watch = self.clone();
-        background::spawn_config_watcher(self.paths.root.clone(), shutdown_ct, move || {
-            let st = st_watch.clone();
-            async move {
-                let _ = st.reload_from_disk_if_changed().await;
-            }
-        });
+        background::spawn_all(self, shutdown_ct);
     }
 
     pub fn spawn_startup_http_probes(
@@ -632,27 +481,22 @@ impl GatewayState {
     pub fn cancel_upstream_probes(&self, scope: &str, name: &str) {
         self.probes.cancel_upstream_probes(scope, name);
     }
-
     pub(crate) fn replace_session_view(&self, id: &str, view: Arc<SessionView>) {
         self.sessions.replace_session_view(id, view);
     }
-
     pub fn set_on_demand_probe_timing(&self, wait_budget: Duration, failure_cooldown: Duration) {
         self.probes
             .set_on_demand_timing(wait_budget, failure_cooldown);
     }
-
     pub(crate) async fn ensure_scope_upstreams_probed(
         self: &Arc<Self>,
         req: OnDemandProbeRequest<'_>,
     ) -> bool {
         probe_scheduler::ensure_scope_upstreams_probed(self, req).await
     }
-
     pub fn reset_offline_recheck_backoff(&self, scope: &str, name: &str) {
         probe_scheduler::reset_offline_recheck_backoff(self, scope, name);
     }
-
     pub fn spawn_offline_http_recheck(
         self: &Arc<Self>,
         shutdown_ct: CancellationToken,
@@ -660,40 +504,12 @@ impl GatewayState {
     ) -> tokio::task::JoinHandle<()> {
         probe_scheduler::spawn_offline_http_recheck(self, shutdown_ct, backoff)
     }
-
     pub async fn recheck_offline_upstreams(
         self: &Arc<Self>,
         scope_filter: Option<&str>,
         active_only: bool,
     ) -> ZevanResult<RecheckOfflineStats> {
         probe_scheduler::recheck_offline_upstreams(self, scope_filter, active_only).await
-    }
-
-    async fn maintenance_tick(self: &Arc<Self>, last_prune: &mut Instant) {
-        let snap = self.current_snapshot();
-        let instance_idle =
-            Duration::from_secs(snap.config.data.idle_stop_minutes.max(1).saturating_mul(60));
-        let (expired_sessions, total_online, by_project) = self
-            .sessions
-            .collect_maintenance_snapshot(snap.config.data.session_idle_minutes);
-        self.sessions.prune_recent_activity();
-        for (sid, reason) in expired_sessions {
-            self.finalize_session(&sid, reason);
-            let rmcp_sid: SessionId = sid.into();
-            let _ = self.local_session_mgr.close_session(&rmcp_sid).await;
-        }
-        self.upstream_pool
-            .reap_idle_with_policy(&snap, total_online, &by_project, instance_idle)
-            .await;
-
-        if last_prune.elapsed() >= Duration::from_secs(86_400) {
-            let store = self.store.clone();
-            let retention_days = snap.config.data.call_log_retention_days;
-            let _ =
-                tokio::task::spawn_blocking(move || store.prune_expired_records(retention_days))
-                    .await;
-            *last_prune = Instant::now();
-        }
     }
 }
 
@@ -708,6 +524,7 @@ mod tests {
     use crate::{CatalogEntry, UpstreamDef};
     use chrono::Utc;
     use indexmap::IndexMap;
+    use std::time::Instant;
     use tokio::sync::Notify;
 
     impl GatewayState {
@@ -807,6 +624,46 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn activity_keeps_concurrent_entries_separate() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = GatewayState::initialize(DataPaths::from_root(dir.path().into())).unwrap();
+        for (id, entry, source, kind) in [
+            ("a", "A", "native", SessionKind::Stateful),
+            ("b", "A", "demo-OV-Hook", SessionKind::Stateful),
+            ("c", "C", "subscriber", SessionKind::Subscription),
+        ] {
+            state.register_session(
+                SessionRegistration::new(
+                    id.into(),
+                    SessionContext::new(None, true, "shared".into(), Some(entry.into()), None),
+                    source.into(),
+                    String::new(),
+                )
+                .with_kind(kind),
+                empty_session_view(),
+            );
+        }
+        assert_eq!(state.confirmed_activity().0.len(), 3);
+        let mut events = state.subscribe_events();
+        state.finalize_session("b", "closed");
+        assert!(matches!(
+            events.try_recv(),
+            Ok(GatewayEvent::ClientActivityChanged)
+        ));
+        let (live, _) = state.confirmed_activity();
+        assert_eq!(live.len(), 2);
+        assert!(
+            live.iter()
+                .any(|(s, k)| s.client_name == "native" && *k == SessionKind::Stateful)
+        );
+        assert!(
+            live.iter()
+                .any(|(s, k)| s.token_name.as_deref() == Some("C")
+                    && *k == SessionKind::Subscription)
+        );
+    }
+
     /// Verifies client identity and client ID normalization.
     #[test]
     fn client_identity_and_id_normalization() {
@@ -852,6 +709,7 @@ mod tests {
         );
         assert_eq!(state.list_active_sessions().len(), 1);
 
+        assert!(state.confirmed_activity().0.is_empty());
         // Upgrade to a gateway stream
         let became_online = state.register_gateway_stream(
             "gw-1".into(),
@@ -871,6 +729,7 @@ mod tests {
             Some(&1)
         );
 
+        assert_eq!(state.confirmed_activity().1.len(), 1);
         // Unregister stream and fall back to offline
         state.unregister_gateway_stream("gw-1", "stream_closed");
         assert_eq!(state.count_online_connections(), 0);
@@ -918,6 +777,10 @@ mod tests {
             tools_override: crate::config::ToolsModeOverride::Auto,
             new_view: Arc::new(empty_session_view()),
         });
+        assert_eq!(
+            state.confirmed_activity().1[0].project.as_deref(),
+            Some("nova")
+        );
         let switch_ev = rx.try_recv().expect("project activation session_connected");
         match switch_ev {
             GatewayEvent::SessionConnected {

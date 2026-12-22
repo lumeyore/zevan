@@ -3,7 +3,7 @@ import type { SettingsMessages } from '@/locales/types';
 export const frSettings: SettingsMessages = {
   'settings.appearance.title': 'Apparence',
   'settings.appearance.resetDefault': 'Réinitialiser',
-  'settings.appearance.resetToast': 'Apparence par défaut restaurée',
+  'settings.appearance.resetToast': 'Police et taille par défaut restaurées',
 
   'settings.language.label': 'Langue',
   'settings.language.groupTitle': 'Langue',
@@ -20,6 +20,11 @@ export const frSettings: SettingsMessages = {
   'settings.language.name.es': 'Espagnol',
 
   'settings.theme.label': 'Thème',
+  'settings.palette.label': 'Style de couleur',
+  'settings.palette.mono': 'Mono minimal',
+  'settings.palette.teal': 'Sarcelle',
+  'settings.palette.ocean': 'Bleu océan',
+  'settings.palette.indigo': 'Indigo',
   'settings.fontSize.label': 'Taille de police',
   'settings.fontSize.decreaseAria': 'Réduire la taille de police',
   'settings.fontSize.increaseAria': 'Augmenter la taille de police',
@@ -123,7 +128,6 @@ export const frSettings: SettingsMessages = {
   'settings.runtime.syncCount': 'Synchroniser ({count})',
 
   'settings.loadFailed': 'Échec du chargement des paramètres',
-  'settings.desktop.title': 'Bureau et démarrage',
   'settings.desktop.closeToTrayTitle': 'Réduire dans la zone de notification à la fermeture',
   'settings.desktop.closeToTrayDesc':
     'Maintient la passerelle active ; quittez depuis la zone de notification',
@@ -134,16 +138,22 @@ export const frSettings: SettingsMessages = {
   'settings.desktop.closeToTrayDisabledDesc': 'Fermer la fenêtre quitte directement Zevan',
   'settings.desktop.closeToTrayFailed':
     'Impossible de modifier la réduction en zone de notification',
-  'settings.desktop.autostartTitle': 'Lancer à l’ouverture de session (silencieux)',
+  'settings.desktop.autostartTitle': 'Lancer à l’ouverture de session',
+  'settings.desktop.autostartDesc': 'Démarre silencieusement dans la barre d’état',
   'settings.desktop.autostartEnabledToast': 'Démarrage automatique activé',
   'settings.desktop.autostartDisabledToast': 'Démarrage automatique désactivé',
   'settings.desktop.autostartEnabledDesc':
     'Zevan démarrera discrètement dans la zone de notification',
   'settings.desktop.autostartFailed': 'Échec de la configuration du démarrage automatique',
 
-  'settings.backup.title': 'Sauvegarde et migration',
-  'settings.backup.exportTitle': 'Exporter services et projets (sans jetons de passerelle)',
-  'settings.backup.redactLabel': 'Masquer les champs sensibles (env, en-têtes et identifiants URL)',
+  'settings.backup.exportTitle': 'Exporter une sauvegarde locale',
+  'settings.backup.exportTooltipAria': 'À propos de l’export de sauvegarde locale',
+  'settings.backup.exportTooltip':
+    'Exporte la configuration des services, projets et skills sans les jetons client ni admin.',
+  'settings.backup.redactLabel': 'Masquer les champs sensibles',
+  'settings.backup.redactTooltipAria': 'À propos du masquage des champs sensibles',
+  'settings.backup.redactTooltip':
+    'Masque automatiquement les variables d’environnement, en-têtes et identifiants URL.',
   'settings.backup.exporting': 'Export…',
   'settings.backup.exportBtn': 'Exporter le paquet',
   'settings.backup.exportSuccess': 'Paquet de configuration exporté',
@@ -152,7 +162,7 @@ export const frSettings: SettingsMessages = {
     '{file} (contient des secrets en clair ; conservez-le en lieu sûr)',
   'settings.backup.exportFailed': 'Échec de l’export du paquet',
   'settings.backup.importTitle': 'Importer une sauvegarde',
-  'settings.backup.importDesc': 'Importe services et projets sans supprimer l’existant',
+  'settings.backup.importDesc': 'Importe services, projets et skills sans supprimer l’existant',
   'settings.backup.selectFileAria': 'Sélectionner un fichier JSON de sauvegarde',
   'settings.backup.previewing': 'Vérification…',
   'settings.backup.importBtn': 'Importer un paquet',
@@ -164,6 +174,8 @@ export const frSettings: SettingsMessages = {
   'settings.backup.importComplete': 'Import du paquet terminé',
   'settings.backup.importCompleteDesc':
     '{services} services et {projects} projets mis à jour (sauvegarde dans {dir})',
+  'settings.backup.importCompleteDescWithSkills':
+    '{services} services, {projects} projets et {skills} skills mis à jour (sauvegarde dans {dir})',
   'settings.backup.importFailed': 'Échec de l’import du paquet',
   'settings.backup.dialogTitle': 'Confirmer l’import du paquet',
   'settings.backup.dialogDescPrefix': 'Fichier analysé',
@@ -201,7 +213,7 @@ export const frSettings: SettingsMessages = {
   'settings.about.availableLabel': 'Mise à jour disponible',
   'settings.about.publishedAt': 'Publié le {date}',
   'settings.about.unsignedHint':
-    'Cette compilation n’inclut pas de clé publique de signature ; téléchargez l’installeur depuis Releases.',
+    'Mise à jour automatique indisponible sur cette version ; téléchargez depuis Releases.',
   'settings.about.downloadBtn': 'Télécharger la mise à jour',
   'settings.about.downloadFromReleasesBtn': 'Télécharger sur Releases',
   'settings.about.viewReleaseNotesBtn': 'Voir les notes de version',
@@ -236,9 +248,8 @@ export const frSettings: SettingsMessages = {
   'settings.save.syncSuccessOne': '{count} conversation active synchronisée',
   'settings.save.syncFailed': 'Échec de la synchronisation des listes d’outils',
   'settings.save.barSaved': 'Paramètres de fonctionnement enregistrés',
-  'settings.save.barSyncing': 'Enregistrement des paramètres',
-  'settings.save.discardBtn': 'Annuler',
-  'settings.save.savingBtn': 'Enregistrement',
+  'settings.save.barSyncing': 'Enregistrement des paramètres…',
+  'settings.save.savingBtn': 'Enregistrement…',
   'settings.save.savedBtn': 'Enregistré',
   'settings.save.saveErrorBtn': 'Échec',
 
@@ -247,4 +258,27 @@ export const frSettings: SettingsMessages = {
     'À propos du chargement des outils à la demande',
   'settings.basic.onDemandToolDiscoveryTooltip':
     'Une fois activé, les services de plus de 8 outils se replient en une seule entrée et chargent les schémas de paramètres à la demande, tandis que les outils épinglés et les services de 8 outils ou moins restent directement accessibles. Claude Code, Codex, Antigravity, Cursor, Qoder, pi, OpenCode, Kiro CLI, Kimi et ZCode recherchent les outils nativement et reçoivent toujours tous les outils quel que soit ce réglage ; ajoutez ?tools=on-demand pour forcer le repliement.',
+  'settings.resetFontOnly': 'Police par défaut',
+
+  'settings.skills.versions.groupTitle': 'Historique des versions',
+  'settings.skills.versions.retentionLabel': 'Versions max par skill',
+  'settings.skills.versions.retentionTooltipAria': 'À propos de la limite par skill',
+  'settings.skills.versions.retentionTooltip':
+    'Les anciennes versions au-delà de cette limite sont purgées automatiquement et exclues des sauvegardes distantes.',
+  'settings.skills.versions.retentionAria': 'Choisir la limite de versions par skill',
+  'settings.skills.versions.retentionOption': '{count} versions',
+  'settings.skills.versions.usageLabel': 'Stockage de l’historique',
+  'settings.skills.versions.loading': 'Calcul de l’espace utilisé…',
+  'settings.skills.versions.empty': 'Aucun historique de version',
+  'settings.skills.versions.summary': '{versions} versions ({skills} skills), {size} utilisés',
+  'settings.skills.versions.orphanSummary': '{size} de cache d’historique',
+  'settings.skills.versions.loadFailed': 'Impossible de charger l’espace de l’historique',
+  'settings.skills.versions.clearBtn': 'Vider l’historique',
+  'settings.skills.versions.clearDialogTitle': 'Vider tout l’historique des versions ?',
+  'settings.skills.versions.clearDialogDesc':
+    'Supprime définitivement tout l’historique et le cache (irréversible). Les fichiers actuels ne sont pas affectés.',
+  'settings.skills.versions.clearConfirmBtn': 'Vider l’historique',
+  'settings.skills.versions.clearingBtn': 'Suppression…',
+  'settings.skills.versions.clearedToast': '{versions} versions supprimées, {size} libérés',
+  'settings.skills.versions.clearFailed': 'Échec de la suppression de l’historique',
 };

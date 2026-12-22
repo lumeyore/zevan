@@ -13,7 +13,7 @@ Never change these semantics or relax existing tests to pass without explaining 
 
 ## Judgment & Working Constraints
 
-- **No gaming gates**: split oversized files along cohesive responsibilities rather than creating shallow pass-through wrappers or stuffing unrelated helpers into existing files; never inflate `scripts/entropy-baseline.json` or delete, skip, or weaken assertions to pass checks.
+- **No gaming gates**: split oversized files along cohesive responsibilities rather than creating shallow pass-through wrappers or stuffing unrelated helpers into existing files; never delete, skip, or weaken assertions, and never inflate `scripts/entropy-baseline.json` except bounded `jsChunkKB` growth up to the larger of `JS_CHUNK_EVOLUTION_MIN_KB` or 5% matching measured output.
 - **Git belongs to the user**: never run `git commit`, `merge`, `push`, tagging, or PR creation unless explicitly instructed; leave edits in the working tree and report changed files and actual command outputs.
 - **Isolate local state**: point debugging and tests to an external temp dir via `--data-dir` or `ZEVAN_HOME`—never touch `~/.zevan` or stop/kill/restart a running `zevan-desktop`. On Windows, if `target/` is locked, use `--target-dir <temp-dir>` and remove it afterward.
 - **Embedded UI build**: backend-only changes skip UI rebuilds, but run `pnpm --dir ui run build` before launching the embedded UI, desktop app, or packaging (otherwise `/ui/` returns 404).

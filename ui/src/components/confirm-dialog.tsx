@@ -29,6 +29,8 @@ interface ConfirmDialogProps {
   busy?: boolean;
   // Destructive button style flag
   destructive?: boolean;
+  // Hide confirm button for non-overridable informational alerts
+  hideConfirm?: boolean;
   // Optional body content rendered below the description
   children?: React.ReactNode;
   // Confirm submission callback
@@ -46,11 +48,12 @@ export function ConfirmDialog({
   busyText,
   busy = false,
   destructive = true,
+  hideConfirm = false,
   children,
   onConfirm,
 }: ConfirmDialogProps) {
   const { t } = useI18n();
-  const resolvedCancelText = cancelText ?? t('common.cancel');
+  const resolvedCancelText = cancelText ?? t(hideConfirm ? 'common.close' : 'common.cancel');
   const resolvedBusyText = busyText ?? t('common.processing');
   return (
     <Dialog
@@ -70,14 +73,16 @@ export function ConfirmDialog({
           <Button variant="outline" size="sm" disabled={busy} onClick={() => onOpenChange(false)}>
             {resolvedCancelText}
           </Button>
-          <Button
-            variant={destructive ? 'destructive' : 'default'}
-            size="sm"
-            disabled={busy}
-            onClick={() => void onConfirm()}
-          >
-            {busy ? resolvedBusyText : confirmText}
-          </Button>
+          {!hideConfirm ? (
+            <Button
+              variant={destructive ? 'destructive' : 'default'}
+              size="sm"
+              disabled={busy}
+              onClick={() => void onConfirm()}
+            >
+              {busy ? resolvedBusyText : confirmText}
+            </Button>
+          ) : null}
         </DialogFooter>
       </DialogContent>
     </Dialog>

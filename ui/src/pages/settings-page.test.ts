@@ -1,13 +1,15 @@
-import { type ComponentType, createElement, type ReactNode } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
-import { TooltipProvider } from '@/components/motion/tooltip';
-import { countDirtyRuntimeFields } from '@/components/settings-helpers';
-import { EMPTY_RUNTIME_ERRORS, SettingsRuntimeCard } from '@/components/settings-runtime-card';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  buildBackupDiffEntries,
+  countDirtyRuntimeFields,
+  exportAndDownloadBackup,
+  summarizeBackupImportCounts,
+} from '@/components/settings-helpers';
 import type { AppConfig } from '@/lib/api';
+import type { BackupImportResult, BackupPreviewResult } from '@/lib/generated';
 import { validateIntSetting, validateListenAddress } from '@/pages/settings-page';
-
-const Provider = TooltipProvider as ComponentType<{ delay?: number; children?: ReactNode }>;
+import { makeRemoteBackupConfig } from '@/test-utils/fixtures';
+import { installMiniDom } from '@/test-utils/mini-dom';
 
 function makeAppConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
@@ -28,11 +30,22 @@ function makeAppConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     onDemandToolDiscovery: false,
     onDemandToolThreshold: 8,
     language: 'system',
+    skills: {
+      defaultInstallMode: 'link',
+      storeDir: null,
+      gitExclude: true,
+      maxVersionsPerSkill: 20,
+    },
+    remoteBackup: makeRemoteBackupConfig(),
     ...overrides,
   };
 }
 
 describe('settings-page runtime validation contract', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it('allows only 127.0.0.1 loopback listen addresses and rejects IPv6 or invalid ports', () => {
     expect(validateListenAddress('127.0.0.1:18765')).toBeNull();
     expect(validateListenAddress('127.0.0.1:1')).toBeNull();
@@ -55,7 +68,7 @@ describe('settings-page runtime validation contract', () => {
     expect(validateIntSetting('', 1, 3650, '日志保留')).not.toBeNull();
   });
 
-  it('tracks onDemandToolDiscovery dirty state with false default fallback and renders only the minimal switch in Core Runtime', () => {
+  it('tracks onDemandToolDiscovery dirty state with false default fallback', () => {
     const cfg = makeAppConfig({ onDemandToolDiscovery: false, onDemandToolThreshold: 12 });
     const baseDraft = {
       listen: cfg.listen,
@@ -74,28 +87,62 @@ describe('settings-page runtime validation contract', () => {
     expect(countDirtyRuntimeFields({ ...baseDraft, onDemandToolDiscovery: true }, omittedCfg)).toBe(
       1,
     );
+  });
 
-    const html = renderToStaticMarkup(
-      createElement(
-        Provider,
-        { delay: 0 },
-        createElement(SettingsRuntimeCard, {
-          dataDir: 'D:/Workspaces/demo/.zevan',
-          drafts: baseDraft,
-          errors: EMPTY_RUNTIME_ERRORS,
-          savedFreezeSessionTools: false,
-          frozenPendingSessions: 0,
-          syncingTools: false,
-          onTextChange: () => {},
-          onRecordPayloadsChange: () => {},
-          onFreezeSessionToolsChange: () => {},
-          onOnDemandToolDiscoveryChange: () => {},
-          onSyncTools: () => {},
-        }),
-      ),
-    );
-    expect(html).toContain('前缀缓存保护');
-    expect(html).toContain('工具按需加载');
-    expect(html).not.toContain('onDemandToolThreshold');
+  it('passes includeSkills to backup exporter and builds skills diff/import summary', async () => {
+    const dom = installMiniDom({ rafMode: 'noop', matchMediaDefault: true, canvasContext: false });
+    try {
+      vi.stubGlobal('URL', {
+        createObjectURL: vi.fn(() => 'blob:mock'),
+        revokeObjectURL: vi.fn(),
+      });
+      const exporter = vi.fn().mockResolvedValue({
+        skills: { skills: [{ dirName: 'code-review' }, { dirName: 'docs-writer' }] },
+      });
+
+      const desc = await exportAndDownloadBackup({
+        redact: true,
+        includeSkills: true,
+        exporter,
+        buildDesc: (file, count) => `${file} (${count})`,
+      });
+      expect(exporter).toHaveBeenCalledWith({ redact: true, includeSkills: true });
+      expect(desc).toContain('(2)');
+
+      const preview: BackupPreviewResult = {
+        mode: 'merge',
+        redactedFieldCount: 0,
+        global: { added: ['g1'], overwritten: [], skipped: [] },
+        projects: { added: [], overwritten: [], skipped: [] },
+        projectUpstreams: { added: [], overwritten: [], skipped: [] },
+        skills: { added: ['skill-a'], overwritten: ['skill-b'], skipped: [] },
+        warnings: [],
+      };
+      const entries = buildBackupDiffEntries(
+        preview,
+        { global: 'Global', projects: 'Projects', projectUpstreams: 'PU', skills: 'Skills' },
+        0,
+        2,
+      );
+      expect(entries.map((e) => e.label)).toEqual(['Global', 'Projects', 'Skills']);
+
+      const importRes: BackupImportResult = {
+        ok: true,
+        mode: 'merge',
+        backupDir: '/tmp/bak',
+        global: { added: ['g1'], overwritten: [], skipped: [] },
+        projects: { added: ['p1'], overwritten: [], skipped: [] },
+        projectUpstreams: { added: [], overwritten: [], skipped: [] },
+        skills: { added: ['s1'], overwritten: ['s2'], skipped: [] },
+        probedCount: 1,
+      };
+      expect(summarizeBackupImportCounts(importRes)).toEqual({
+        services: 1,
+        projects: 1,
+        skills: 2,
+      });
+    } finally {
+      dom.cleanup();
+    }
   });
 });

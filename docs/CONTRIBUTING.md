@@ -17,7 +17,6 @@ Zevan is a local MCP gateway designed for a single user on a local machine. The 
 - LAN or public internet exposure, or remote deployment
 - Multi-user, multi-tenant, or account systems
 - Non-MCP protocol translation or generic API proxying
-- MCP server marketplaces
 
 ## Questions and Feedback
 
@@ -61,7 +60,8 @@ Common commands:
 
 | Task | Command |
 | --- | --- |
-| Run CLI gateway | `cargo run -p zevan-core --bin zevan` |
+| Run CLI gateway | `cargo run -p zevan-core --bin zevan-gateway` |
+| Run `zevan` CLI client | `cargo run -p zevan-cli -- --help` |
 | Run desktop app | `cargo run -p zevan-desktop` |
 | Start frontend dev server | `pnpm --dir ui run dev` |
 | Build frontend assets | `pnpm --dir ui run build` |
@@ -75,10 +75,11 @@ Common commands:
 
 | Path | Responsibility |
 | --- | --- |
-| `crates/zevan-core/src/` | Core gateway: `mcp_server.rs`, `mcp_routing/`, and `mcp_proxy/` handle MCP entrypoints and routing; `api/` handles admin endpoints and DTO exports; `config/` and `config_io.rs` handle configs and schema migrations; `upstream.rs`, `upstream_transport.rs`, and `sse_client.rs` manage upstream connections and transports; `managed/` and `docker/` handle managed local processes and containers; `state/` owns shared state and probe scheduling; `store.rs` and `store/` handle SQLite persistence; `i18n.rs` defines UI language contracts and OS locale detection; `client_setup.rs`, `backup.rs`, `redact.rs`, `tool_overrides.rs`, and `naming.rs` handle client onboarding, redacted backups, and tool naming; `bin/zevan.rs` is the CLI entrypoint |
+| `crates/zevan-core/src/` | Core gateway: `mcp_server.rs`, `mcp_routing/`, and `mcp_proxy/` handle MCP entrypoints and routing; `api/` handles admin endpoints, marketplace reads (`api/market.rs`), and DTO exports; `skills/` manages the central skill library, local scan, symlink adoption, and version history; `remote_backup/` handles encrypted WebDAV, S3, and GitHub private-repo backups with auto/scheduled sync; `config/` and `config_io.rs` handle configs and schema migrations; `upstream.rs`, `upstream_transport.rs`, and `sse_client.rs` manage upstream connections and transports; `managed/` and `docker/` handle managed local processes and containers; `state/` owns shared state and probe scheduling; `store.rs` and `store/` handle SQLite persistence; `i18n.rs` defines UI language contracts and OS locale detection; `client_setup.rs`, `backup.rs`, `redact.rs`, `tool_overrides.rs`, and `naming.rs` handle client onboarding, redacted backups, and tool naming; `bin/zevan.rs` builds the `zevan-gateway` binary |
 | `crates/zevan-core/tests/` | Single-binary integration test suite under `integration/`, split by domain including routing, auth, managed lifecycle, storage, and prefix cache protection, reusing fixtures in `harness/` |
+| `crates/zevan-cli/` | Thin HTTP CLI client (`zevan` binary) managing the local gateway without depending on `zevan-core`, `zevan-import`, `rmcp`, `rusqlite`, or `tauri` |
 | `crates/zevan-import/src/` | Read-only scanner and normalizer for external AI client MCP configs, covering TOML/JSON parsing and display redaction, with an optional `ts-export` feature for frontend bindings |
-| `apps/zevan-desktop/` | Tauri 2 desktop shell handling window lifecycle, system tray, single-instance wake, autostart, port conflict diagnostics, system fonts, native directory/file pickers, in-app updates, and static 8-language shell strings in `src/locale.rs`; includes `tauri.conf.json`, platform bundle configs `tauri.*.conf.json`, `capabilities/`, and `icons/` |
+| `apps/zevan-desktop/` | Tauri 2 desktop shell handling window lifecycle, system tray, single-instance wake, autostart, port conflict diagnostics, system fonts, native directory/file pickers, CLI PATH integration (`src/cli_path.rs`), in-app updates, and static 8-language shell strings in `src/locale.rs`; includes `tauri.conf.json`, platform bundle configs `tauri.*.conf.json`, `nsis/hooks.nsh` (Windows PATH registration and shell icon cache refresh hooks), `capabilities/`, and `icons/` |
 | `ui/` | Management console built with React 19, TypeScript, Tailwind CSS 4, Vite 6, and Biome 2, containing pages in `src/pages/`, components in `src/components/`, API client and shared helpers in `src/lib/`, auto-generated bindings in `src/lib/generated/`, 8-language dictionaries in `src/locales/`, test utilities in `src/test-utils/`, and icon generation in `scripts/gen-icons.mjs` |
 | `scripts/` | Zero-dependency Node.js gate and release scripts: `preflight-scan.mjs`, `entropy-check.mjs` with `entropy-baseline.json`, `check-commit-msg.mjs`, `assemble-release.mjs`, `perf-smoke.mjs`, and their `*.test.mjs` unit tests |
 | `.github/` | CI and release workflows in `workflows/`, issue templates, and PR template |
@@ -88,12 +89,12 @@ Common commands:
 
 - `ui/src/lib/generated/`: exported by `ts-rs` via `export_ts_bindings` during `cargo test` and committed to the repository; never edit by hand. After changing Rust API DTOs, run `cargo test -p zevan-core --lib export_ts_bindings` or `cargo test --workspace --locked` and commit the updated files. CI checks for binding drift.
 - `ui/dist/`, `apps/zevan-desktop/gen/schemas/`, and `apps/zevan-desktop/permissions/autogenerated/`: build-time outputs ignored via `.gitignore`; do not force-commit them. Keep `ui/dist/.gitkeep`, otherwise backend-only compilation fails and `preflight-scan.mjs` blocks the change.
-- Brand icon assets: 7 files under `apps/zevan-desktop/icons/` (`32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.icns`, `icon.png`, `icon.ico`, `tray.png`) plus `ui/public/favicon.svg` (8 total) are regenerated by `ui/scripts/gen-icons.mjs` on every `pnpm --dir ui run build`. Do not commit unrelated icon diffs unless you intentionally changed brand icons.
+- Brand icon assets: 9 files under `apps/zevan-desktop/icons/` (`32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.icns`, `icon.png`, `icon.ico`, `tray.png`, `tray-win-light.png`, `tray-win-dark.png`) plus `ui/public/favicon.svg` (10 total) are regenerated by `ui/scripts/gen-icons.mjs` on every `pnpm --dir ui run build`. Do not commit unrelated icon diffs unless you intentionally changed brand icons.
 
 ### Internationalization Conventions
 
 - Zevan supports 8 concrete UI locales (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `de`, `fr`, `es`) plus the `system` follow-OS preference. The canonical enums `UiLanguage` and `ResolvedLanguage` live in `crates/zevan-core/src/i18n.rs` and are exported to `ui/src/lib/generated/`.
-- Frontend dictionaries live under `ui/src/locales/<locale>/` and are split by domain (`common.ts`, `overview.ts`, `upstreams.ts`, `upstreams-form.ts`, `projects.ts`, `tokens.ts`, `import.ts`, `calls.ts`, `settings.ts`, `icons.ts`, combined in `index.ts`). Each locale bundle is loaded lazily on demand via `ui/src/locales/loader.ts`.
+- Frontend dictionaries live under `ui/src/locales/<locale>/` and are split by domain (`common.ts`, `overview.ts`, `upstreams.ts`, `upstreams-form.ts`, `projects.ts`, `tokens.ts`, `import.ts`, `calls.ts`, `settings.ts`, `icons.ts`, `skills.ts`, and `skills-workspace.ts`, combined in `index.ts`), alongside supplemental `ui/src/locales/v3/` modules (`market-categories.ts`, `mcp-redesign.ts`, `overview-stats.ts`, `settings-backup-sync.ts`, `settings-cli-backup.ts`) and Chinese `mcp-v3.ts` / `settings-v3.ts` bundles under `zh-CN/` and `zh-TW/`. Each locale bundle is loaded lazily on demand via `ui/src/locales/loader.ts`.
 - `ui/src/locales/en/` defines the authoritative key schema in `ui/src/locales/types.ts`. When adding or editing UI copy, update `en` and all 7 sibling locales together, keep `{name}` interpolation placeholders identical across all 8 locales, and follow the core domain glossary.
 - Never hardcode user-facing CJK copy or fixed `zh-CN` / `en-US` locale tags in `ui/src/` production files outside `ui/src/locales/` and explicit allowlisted infrastructure modules. Native desktop shell strings (tray menus, window titles, and file pickers) live in `apps/zevan-desktop/src/locale.rs` across all 8 locales.
 - Vitest gates in `ui/src/locales/locales.test.ts` and `ui/src/locales/no-hardcoded-cjk.test.ts` verify 100% key parity, placeholder parity, core glossary consistency, zero empty entries, and zero hardcoded CJK UI strings.
@@ -134,6 +135,7 @@ node scripts/entropy-check.mjs --require-dist
 
 Crate dependencies strictly flow one way: `zevan-desktop → zevan-core → zevan-import`. Reverse dependencies are prohibited. Beyond crate boundaries, `scripts/entropy-check.mjs`, `scripts/preflight-scan.mjs`, `clippy`, and Biome enforce the following module boundaries:
 
+- `crates/zevan-cli`: stays a thin HTTP client; forbids dependencies on `zevan-core`, `zevan-import`, `rmcp`, `rusqlite`, and `tauri`.
 - `crates/zevan-import`: stays strictly read-only, forbids `tokio` and `reqwest`, and blocks disk writes, subprocesses, and network calls via `crates/zevan-import/clippy.toml`.
 - `crates/zevan-core/src/store.rs` and `src/store/`: may only reference `crate::error` and `crate::store`, never higher-level business modules.
 - `crates/zevan-core/src/state/`: sibling subsystems stay isolated from one another and are coordinated through `state/mod.rs`.

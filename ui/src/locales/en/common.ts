@@ -1,14 +1,17 @@
 import type { MotionLocaleMessages } from '@/locales/types';
 
 export const enCommon = {
-  'app.windowTitle': 'Zevan · Local MCP Gateway',
+  'app.windowTitle': 'Zevan',
 
   'common.global': 'Global',
   'common.unbound': 'Unbound',
   'common.close': 'Close',
+  'common.back': 'Back',
+  'common.backToTop': 'Back to top',
   'common.closeDialog': 'Close dialog',
   'common.cancel': 'Cancel',
   'common.save': 'Save',
+  'common.refresh': 'Refresh',
   'common.retry': 'Retry',
   'common.resetDefault': 'Reset to default',
   'common.defaultBadge': 'Default',
@@ -20,17 +23,19 @@ export const enCommon = {
   'common.copiedToClipboard': 'Copied to clipboard',
   'common.copyFailed': 'Copy failed; please copy the text manually',
 
-  'nav.group.workbench': 'Workspace',
-  'nav.group.ops': 'Access & Logs',
+  'nav.group.manage': 'Manage',
+  'nav.group.connect': 'Connect',
   'nav.overview': 'Overview',
-  'nav.upstreams': 'MCP Services',
+  'nav.upstreams': 'MCP',
+  'nav.skills': 'Skills',
   'nav.projects': 'Projects',
-  'nav.tokens': 'Client Access',
-  'nav.import': 'Import Config',
-  'nav.calls': 'Call Logs',
+  'nav.tokens': 'Clients',
+  'nav.import': 'Import',
+  'nav.mcpLocalDiscovery': 'MCP · Local Discovery',
+  'nav.calls': 'Logs',
   'nav.settings': 'Settings',
   'nav.projectsWithId': 'Projects · {projectId}',
-  'nav.projectsTooltipAria': 'About project management',
+  'nav.projectsTooltipAria': 'About projects',
   'nav.projectsTooltip':
     'Manage MCP services associated with each project directory; /gateway routes automatically, while ?project=<id> locks a single project.',
   'nav.upstreamAlertTip': '{count} offline or unhealthy',
@@ -68,15 +73,14 @@ export const enCommon = {
   'shell.window.closeAndQuitAria': 'Close window and quit Zevan',
 
   'shell.tokenDialog.title': 'Admin Console Token',
-  'shell.tokenDialog.defaultDesc': 'Enter the Admin Token from ~/.zevan/config.json.',
+  'shell.tokenDialog.defaultDesc': 'Enter the admin token from ~/.zevan/config.json.',
   'shell.tokenDialog.authRequired': 'A valid admin token is required to open the management UI',
   'shell.tokenDialog.saveAndConnect': 'Save & Connect',
   'shell.tokenDialog.tokenLabel': 'Admin Token',
 
-  'shell.dirtyNav.title': '{count} unsaved runtime changes',
-  'shell.dirtyNav.titleOne': '{count} unsaved runtime change',
-  'shell.dirtyNav.description':
-    'Leaving Settings will discard unsaved draft changes. Continue switching pages?',
+  'shell.dirtyNav.title': '{count} unsaved changes',
+  'shell.dirtyNav.titleOne': '{count} unsaved change',
+  'shell.dirtyNav.description': 'Leaving discards unsaved changes. Continue?',
   'shell.dirtyNav.confirm': 'Discard & Leave',
   'shell.dirtyNav.cancel': 'Stay Here',
 
@@ -128,14 +132,12 @@ export const enCommon = {
   'terms.memory': 'Memory',
 
   'time.justNow': 'Just now',
-  'time.activeJustNow': 'Active just now',
   'time.minutesAgoOne': '{count} min ago',
   'time.minutesAgoOther': '{count} mins ago',
   'time.hoursAgoOne': '{count} hr ago',
   'time.hoursAgoOther': '{count} hrs ago',
   'time.daysAgoOne': '{count} day ago',
   'time.daysAgoOther': '{count} days ago',
-  'time.connected': 'Connected',
   'time.daysUnit': 'days',
 
   'import.scope.user': 'User',
@@ -179,6 +181,7 @@ export const enCommon = {
 
   'palette.keywords.overview': 'overview home dashboard',
   'palette.keywords.upstreams': 'upstreams services mcp servers',
+  'palette.keywords.skills': 'skills library directory shared',
   'palette.keywords.projects': 'projects workspace routing',
   'palette.keywords.tokens': 'tokens token bearer clients access',
   'palette.keywords.import': 'import scan config migrate',
@@ -198,7 +201,7 @@ export const enCommon = {
   'format.tokensDefaultPrefix': 'Est.',
   'format.tokensTooltip': '{prefix} {compact} ({exact}); actual usage varies by model tokenizer',
   'contextTokens.onDemandHint':
-    'On-demand loading on: pinned tools and services with ≤8 tools are estimated natively, while larger services are estimated from their folded entry catalog; clients with built-in tool search are always estimated in full.',
+    'On-demand loading on: pinned tools and services within the configured threshold are estimated natively, while larger services are estimated from their folded entry catalog; clients with built-in tool search are always estimated in full.',
   'format.sleepPolicy.alwaysOn': 'Always on',
   'format.sleepPolicy.manual': 'Manual',
   'format.sleepPolicy.onDemandNever': 'On demand · Never sleep',
@@ -223,11 +226,13 @@ export const enCommon = {
     'Line {line} has invalid format; use JSON, Key: Value, or Key=Value',
   'format.kv.invalidLineKey': 'Line {line} has an invalid key name',
   'format.recheck.noneOffline': 'No offline HTTP/SSE services right now',
-  'format.recheck.recoveredTitle': 'Checked {checked} offline services, {recovered} recovered',
-  'format.recheck.recoveredTitleOne': 'Checked {checked} offline service, {recovered} recovered',
+  'format.recheck.recoveredTitle': 'Reconnected {checked} offline services, {recovered} recovered',
+  'format.recheck.recoveredTitleOne':
+    'Reconnected {checked} offline service, {recovered} recovered',
   'format.recheck.stillFailedDesc': '{count} still unreachable',
-  'format.recheck.noneRecoveredTitle': 'Checked {checked} offline services, none recovered',
-  'format.recheck.noneRecoveredTitleOne': 'Checked {checked} offline service, not yet reachable',
+  'format.recheck.noneRecoveredTitle': 'Reconnected {checked} offline services, none recovered',
+  'format.recheck.noneRecoveredTitleOne':
+    'Reconnected {checked} offline service, not yet reachable',
   'format.validate.required': 'Please enter {label}',
   'format.validate.lengthRange': '{label} must be between 1 and 64 characters',
   'format.validate.reservedName': '{label} cannot use reserved name {name}',
@@ -245,7 +250,7 @@ export const enCommon = {
   'pinTools.directBadge': 'Pinned',
   'pinTools.rowPinTip': 'Pin as always visible (unfolded)',
   'pinTools.rowUnpinTip': 'Unpin tool',
-  'pinTools.rowGlobalPinnedTip': 'Pinned globally; manage in Settings or MCP Services',
+  'pinTools.rowGlobalPinnedTip': 'Pinned globally; manage in Settings or MCP',
   'pinTools.dialog.titleGlobal': 'Pin Frequent Tools · Global',
   'pinTools.dialog.titleProject': 'Pin Frequent Tools · {name}',
   'pinTools.dialog.subtitle':
@@ -283,7 +288,7 @@ export const enMotion: MotionLocaleMessages = {
     more: '{count} more',
   },
   commandPalette: {
-    placeholder: 'Search pages, MCP services, projects, or actions…',
+    placeholder: 'Search pages, MCP services, skills, projects, or actions…',
     empty: 'No matching commands or resources found',
     close: 'Close command palette',
     dialog: 'Global command palette',

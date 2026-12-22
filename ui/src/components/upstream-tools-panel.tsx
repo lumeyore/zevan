@@ -10,6 +10,7 @@ import {
   X,
 } from '@phosphor-icons/react';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { DesktopSwitch } from '@/components/desktop-switch';
@@ -34,6 +35,7 @@ import type {
   UpstreamToolItem,
 } from '@/lib/api';
 import { useCacheProtectionState } from '@/lib/cache-protection';
+import { EASE_OUT } from '@/lib/ease';
 import {
   formatOverrideSourceLabel,
   formatTokensK,
@@ -54,6 +56,10 @@ import { cn } from '@/lib/utils';
 
 export { resolveToolAnnotationBadges, type ToolAnnotationBadge };
 
+const ZERO_T = { duration: 0 } as const;
+const SCHEMA_T = { duration: 0.15, ease: EASE_OUT } as const;
+const VIRTUAL_SCHEMA_T = { duration: 0.13, ease: EASE_OUT } as const;
+
 interface UpstreamToolRowProps {
   tool: UpstreamToolItem;
   isEnabled: boolean;
@@ -62,6 +68,7 @@ interface UpstreamToolRowProps {
   serviceDisabled: boolean;
   showPinState?: boolean;
   pinBusy?: boolean;
+  virtualized?: boolean;
   onToggleExpand: (toolName: string) => void;
   onOpenOverride: (tool: UpstreamToolItem) => void;
   onOpenPlayground: (tool: UpstreamToolItem) => void;
@@ -78,6 +85,7 @@ const UpstreamToolRow = memo(function UpstreamToolRow({
   serviceDisabled,
   showPinState = false,
   pinBusy = false,
+  virtualized = false,
   onToggleExpand,
   onOpenOverride,
   onOpenPlayground,
@@ -85,6 +93,7 @@ const UpstreamToolRow = memo(function UpstreamToolRow({
   onTogglePin,
 }: UpstreamToolRowProps) {
   const { t, plural } = useI18n();
+  const reduce = useReducedMotion() ?? false;
   const isProjectDisabled = Boolean(tool.projectDisabled);
   const isEffectivelyActive = isEnabled && !isProjectDisabled;
   const hasOverride = Boolean(tool.overrideSource && tool.overrideSource !== 'upstream');
@@ -101,10 +110,10 @@ const UpstreamToolRow = memo(function UpstreamToolRow({
         onOpenPlayground(tool);
       }}
       className={cn(
-        'inline-flex h-7 items-center gap-1 rounded-[6px] px-2 text-[0.71875rem] font-medium transition-colors disabled:opacity-40 cursor-pointer select-none',
+        'inline-flex h-[26px] items-center gap-1 rounded-[6px] border-0 bg-transparent px-2 text-[0.71875rem] font-medium transition-colors disabled:opacity-40 cursor-pointer select-none',
         isTesting
           ? 'bg-primary text-primary-foreground'
-          : 'text-ink-2 hover:bg-surface-hover hover:text-foreground',
+          : 'text-ink-2 hover:bg-black/[0.06] hover:text-foreground dark:hover:bg-white/[0.08]',
       )}
     >
       <Play weight="fill" className="size-2.5 translate-x-[0.5px]" />
@@ -112,13 +121,38 @@ const UpstreamToolRow = memo(function UpstreamToolRow({
     </button>
   );
 
+  const schemaContent = isExpanded ? (
+    <div
+      data-tool-expanded={tool.originalName}
+      className="space-y-3 border-t border-border/50 bg-card-subtle/40 px-3.5 py-3 pl-8"
+    >
+      {displayDescription && (
+        <p className="text-[0.75rem] leading-relaxed text-ink-2 whitespace-pre-wrap break-words">
+          {displayDescription}
+        </p>
+      )}
+      {hasOverride && tool.effectiveName && (
+        <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem] text-ink-2">
+          <span className="text-ink-3">{t('upstreams.tools.currentExposedName')}</span>
+          <code className="rounded-[5px] border border-border bg-card px-1.5 py-[1px] font-mono text-foreground">
+            {tool.effectiveName}
+          </code>
+        </div>
+      )}
+      <ToolSchemaParamsList inputSchema={tool.inputSchema} />
+    </div>
+  ) : null;
+
   return (
     <div
+      data-tool-strip={tool.originalName}
       className={cn(
-        'group/tool transition-colors',
+        'zv-panel group/tool overflow-hidden rounded-[8px] transition-[border-color] duration-150',
         isTesting
-          ? 'bg-indigo-500/[0.06] dark:bg-indigo-400/[0.08]'
-          : !isEnabled && 'bg-card-subtle/40',
+          ? 'border-indigo-500/40 bg-indigo-500/[0.06] dark:border-indigo-400/40 dark:bg-indigo-400/[0.08]'
+          : !isEnabled
+            ? 'bg-white/75 dark:bg-card/75'
+            : 'zv-card-interactive',
       )}
     >
       <div
@@ -132,7 +166,7 @@ const UpstreamToolRow = memo(function UpstreamToolRow({
             onToggleExpand(tool.originalName);
           }
         }}
-        className="flex items-center justify-between gap-4 px-3.5 py-3 transition-colors hover:bg-card-subtle/70 focus-visible:outline-none focus-visible:bg-card-subtle cursor-pointer"
+        className="flex min-h-[44px] cursor-pointer items-center justify-between gap-2.5 px-3 py-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/35"
       >
         <div
           className={cn(
@@ -143,80 +177,92 @@ const UpstreamToolRow = memo(function UpstreamToolRow({
           <CaretRight
             weight="bold"
             className={cn(
-              'size-3 shrink-0 text-ink-3 transition-transform duration-150',
+              'size-3 shrink-0 text-ink-3 transition-transform duration-150 ease-[var(--ease-out)] motion-reduce:transition-none',
               isExpanded && 'rotate-90 text-foreground',
             )}
           />
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="truncate font-mono text-[0.78125rem] font-semibold text-foreground">
-                {tool.originalName}
-              </span>
-              {showPinState && tool.pinned && <PinnedDirectBadge />}
-              {isProjectDisabled && (
-                <span
-                  title={t('upstreams.tools.projectDisabledTip')}
-                  className="inline-flex shrink-0 items-center rounded-[5px] border border-amber-500/30 bg-amber-500/10 px-1.5 py-[1px] text-[0.65625rem] font-medium leading-tight text-amber-800 dark:border-amber-400/30 dark:bg-amber-400/15 dark:text-amber-300 select-none"
-                >
-                  {t('upstreams.tools.projectDisabledBadge')}
-                </span>
-              )}
-              {resolveToolAnnotationBadges(tool.annotations).map((badge) => (
-                <span key={badge.key} title={badge.title} className={badge.className}>
-                  {badge.label}
-                </span>
-              ))}
-              {hasOverride && (
-                <span
-                  title={
-                    tool.effectiveName
-                      ? t('upstreams.tools.overrideWithExposed', {
-                          source: formatOverrideSourceLabel(tool.overrideSource),
-                          name: tool.effectiveName,
-                        })
-                      : formatOverrideSourceLabel(tool.overrideSource)
-                  }
-                  className="inline-flex shrink-0 items-center rounded-[5px] border border-sky-500/30 bg-sky-500/10 px-1.5 py-[1px] text-[0.65625rem] font-medium leading-tight text-sky-700 dark:border-sky-400/30 dark:bg-sky-400/15 dark:text-sky-300 select-none"
-                >
-                  {t('upstreams.tools.customizedBadge')}
-                </span>
-              )}
-            </div>
-            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[0.6875rem] tabular-nums text-ink-3">
+          <div
+            data-tool-name-wrap={tool.originalName}
+            className="inline-flex max-w-[200px] shrink-0 items-center gap-1.5"
+          >
+            <span className="truncate text-[13px] font-[550] tracking-[-0.01em] text-foreground">
+              {tool.originalName}
+            </span>
+            {showPinState && tool.pinned && <PinnedDirectBadge />}
+            {isProjectDisabled && (
               <span
-                title={formatTokensTooltip(toolTokens)}
-                className={cn(
-                  'font-mono',
-                  isHighTokenTool && 'font-medium text-amber-700 dark:text-amber-300',
-                )}
+                title={t('upstreams.tools.projectDisabledTip')}
+                className="inline-flex shrink-0 items-center rounded-[5px] border border-amber-500/30 bg-amber-500/10 px-1.5 py-[1px] text-[0.65625rem] font-medium leading-tight text-amber-800 dark:border-amber-400/30 dark:bg-amber-400/15 dark:text-amber-300 select-none"
               >
-                {formatTokensK(toolTokens)}
+                {t('upstreams.tools.projectDisabledBadge')}
               </span>
-              {tool.calls7d > 0 && (
-                <>
-                  <span aria-hidden="true" className="text-ink-3/60">
-                    ·
-                  </span>
-                  <span>
-                    {plural(
-                      tool.calls7d,
-                      {
-                        one: t('upstreams.tools.calls7dOne'),
-                        other: t('upstreams.tools.calls7dOther'),
-                      },
-                      { count: tool.calls7d },
-                    )}
-                  </span>
-                </>
-              )}
-            </div>
+            )}
+            {resolveToolAnnotationBadges(tool.annotations).map((badge) => (
+              <span key={badge.key} title={badge.title} className={badge.className}>
+                {badge.label}
+              </span>
+            ))}
+            {hasOverride && (
+              <span
+                title={
+                  tool.effectiveName
+                    ? t('upstreams.tools.overrideWithExposed', {
+                        source: formatOverrideSourceLabel(tool.overrideSource),
+                        name: tool.effectiveName,
+                      })
+                    : formatOverrideSourceLabel(tool.overrideSource)
+                }
+                className="inline-flex shrink-0 items-center rounded-[5px] border border-sky-500/30 bg-sky-500/10 px-1.5 py-[1px] text-[0.65625rem] font-medium leading-tight text-sky-700 dark:border-sky-400/30 dark:bg-sky-400/15 dark:text-sky-300 select-none"
+              >
+                {t('upstreams.tools.customizedBadge')}
+              </span>
+            )}
           </div>
+          {displayDescription ? (
+            <span
+              data-tool-row-description={tool.originalName}
+              title={displayDescription}
+              className="min-w-0 flex-1 truncate text-[12px] text-ink-3"
+            >
+              {displayDescription}
+            </span>
+          ) : (
+            <span aria-hidden="true" className="min-w-0 flex-1" />
+          )}
         </div>
         <div
           className="flex shrink-0 items-center gap-1.5"
           onClick={(e) => e.stopPropagation()}
           onKeyDown={(e) => e.stopPropagation()}
         >
+          <div className="mr-1 inline-flex shrink-0 items-center gap-1 text-[11px] tabular-nums text-ink-3">
+            <span
+              title={formatTokensTooltip(toolTokens)}
+              className={cn(
+                'font-mono',
+                isHighTokenTool && 'font-medium text-amber-700 dark:text-amber-300',
+              )}
+            >
+              {formatTokensK(toolTokens)}
+            </span>
+            {tool.calls7d > 0 && (
+              <>
+                <span aria-hidden="true" className="text-ink-3/60">
+                  ·
+                </span>
+                <span>
+                  {plural(
+                    tool.calls7d,
+                    {
+                      one: t('upstreams.tools.calls7dOne'),
+                      other: t('upstreams.tools.calls7dOther'),
+                    },
+                    { count: tool.calls7d },
+                  )}
+                </span>
+              </>
+            )}
+          </div>
           {showPinState && onTogglePin && (
             <PinToolRowButton
               pinned={Boolean(tool.pinned)}
@@ -236,10 +282,10 @@ const UpstreamToolRow = memo(function UpstreamToolRow({
               onOpenOverride(tool);
             }}
             className={cn(
-              'inline-flex h-7 items-center gap-1 rounded-[6px] px-2 text-[0.71875rem] font-medium transition-colors cursor-pointer select-none',
+              'inline-flex h-[26px] items-center gap-1 rounded-[6px] border-0 px-2 text-[0.71875rem] font-medium transition-colors cursor-pointer select-none',
               hasOverride
                 ? 'bg-sky-500/[0.08] text-sky-700 hover:bg-sky-500/[0.14] dark:text-sky-300'
-                : 'text-ink-2 hover:bg-surface-hover hover:text-foreground',
+                : 'bg-transparent text-ink-2 hover:bg-black/[0.06] hover:text-foreground dark:hover:bg-white/[0.08]',
             )}
           >
             {hasOverride ? (
@@ -264,25 +310,29 @@ const UpstreamToolRow = memo(function UpstreamToolRow({
         </div>
       </div>
 
-      {isExpanded && (
-        <div className="space-y-3 border-t border-border/60 bg-card-subtle/50 px-3.5 py-3.5 pl-9">
-          {displayDescription && (
-            <p className="text-[0.75rem] leading-relaxed text-ink-2 whitespace-pre-wrap break-words">
-              {displayDescription}
-            </p>
+      {virtualized ? (
+        schemaContent && (
+          <motion.div
+            initial={reduce ? false : { opacity: 0, y: -2 }}
+            animate={{ opacity: 1, y: 0, transition: reduce ? ZERO_T : VIRTUAL_SCHEMA_T }}
+          >
+            {schemaContent}
+          </motion.div>
+        )
+      ) : (
+        <AnimatePresence initial={false}>
+          {schemaContent && (
+            <motion.div
+              key="schema"
+              initial={reduce ? false : { opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto', transition: reduce ? ZERO_T : SCHEMA_T }}
+              exit={reduce ? undefined : { opacity: 0, height: 0, transition: SCHEMA_T }}
+              className="overflow-hidden"
+            >
+              {schemaContent}
+            </motion.div>
           )}
-
-          {hasOverride && tool.effectiveName && (
-            <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem] text-ink-2">
-              <span className="text-ink-3">{t('upstreams.tools.currentExposedName')}</span>
-              <code className="rounded-[5px] border border-border bg-card px-1.5 py-[1px] font-mono text-foreground">
-                {tool.effectiveName}
-              </code>
-            </div>
-          )}
-
-          <ToolSchemaParamsList inputSchema={tool.inputSchema} />
-        </div>
+        </AnimatePresence>
       )}
     </div>
   );
@@ -418,7 +468,7 @@ export function UpstreamToolsPanel({
   const rowVirtualizer = useVirtualizer({
     count: shouldVirtualize ? filteredTools.length : 0,
     getScrollElement: () => virtualScrollRef.current,
-    estimateSize: () => 62,
+    estimateSize: () => 50,
     overscan: 8,
     getItemKey: (index) => filteredTools[index]?.originalName ?? index,
   });
@@ -449,82 +499,85 @@ export function UpstreamToolsPanel({
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-1.5">
-        <div className="relative min-w-[116px] max-w-[204px] flex-1">
-          <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-ink-3" />
-          <Input
-            value={toolSearch}
-            onChange={(e) => onToolSearchChange(e.target.value)}
-            placeholder={t('upstreams.tools.searchPlaceholder')}
-            aria-label={t('upstreams.tools.searchAria')}
-            className={cn('h-7.5 w-full bg-card pl-7.5 text-[0.75rem]', toolSearch && 'pr-7')}
-          />
-          {toolSearch && (
-            <button
-              type="button"
-              aria-label={t('upstreams.tools.clearSearchAria')}
-              onClick={() => onToolSearchChange('')}
-              className="absolute right-1.5 top-1.5 inline-flex size-4.5 items-center justify-center rounded-[5px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer after:content-[''] after:absolute after:-inset-[7px]"
-            >
-              <X className="size-3" />
-            </button>
-          )}
-        </div>
-
-        <div
-          role="tablist"
-          aria-label={t('upstreams.tools.filterAria')}
-          className="inline-flex shrink-0 items-center gap-0.5 rounded-[7px] border border-border bg-card p-0.5 text-[0.6875rem]"
-        >
-          {(
-            [
-              { value: 'all', label: t('upstreams.tools.filterAll'), count: buckets.all },
-              { value: 'heavy', label: t('upstreams.tools.filterHeavy'), count: buckets.heavy },
-              {
-                value: 'unused',
-                label: t('upstreams.tools.filterUnused'),
-                count: buckets.unused,
-              },
-            ] as const
-          ).map((seg) => {
-            const active = filterMode === seg.value;
-            return (
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+          <div className="relative min-w-[132px] max-w-[216px] flex-1">
+            <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-ink-3" />
+            <Input
+              value={toolSearch}
+              onChange={(e) => onToolSearchChange(e.target.value)}
+              placeholder={t('upstreams.tools.searchPlaceholder')}
+              aria-label={t('upstreams.tools.searchAria')}
+              className={cn('h-7.5 w-full rounded-lg pl-7.5 text-[13px]', toolSearch && 'pr-7')}
+            />
+            {toolSearch && (
               <button
-                key={seg.value}
                 type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setFilterMode(seg.value)}
-                className={cn(
-                  'whitespace-nowrap rounded-[5px] border px-1.5 py-0.5 tabular-nums transition-colors cursor-pointer',
-                  active
-                    ? 'border-border/70 bg-card-subtle font-semibold text-foreground shadow-[var(--nav-shadow)] dark:border-white/[0.12] dark:bg-[#242730] dark:text-[#f4f5f7]'
-                    : 'border-transparent text-ink-2 hover:text-foreground',
-                )}
+                aria-label={t('upstreams.tools.clearSearchAria')}
+                onClick={() => onToolSearchChange('')}
+                className="absolute right-1.5 top-1.5 inline-flex size-4.5 items-center justify-center rounded-[5px] text-ink-3 transition-colors hover:bg-surface-hover hover:text-foreground zv-focus-ring cursor-pointer after:content-[''] after:absolute after:-inset-[7px]"
               >
-                {seg.label}
-                {seg.value !== 'all' && seg.count > 0 && (
-                  <span className="ml-1 text-ink-3">{seg.count}</span>
-                )}
+                <X className="size-3" />
               </button>
-            );
-          })}
+            )}
+          </div>
+
+          <div
+            role="tablist"
+            aria-label={t('upstreams.tools.filterAria')}
+            data-tools-filter-chips="true"
+            className="inline-flex shrink-0 items-center gap-1.5"
+          >
+            {(
+              [
+                { value: 'all', label: t('upstreams.tools.filterAll'), count: buckets.all },
+                { value: 'heavy', label: t('upstreams.tools.filterHeavy'), count: buckets.heavy },
+                {
+                  value: 'unused',
+                  label: t('upstreams.tools.filterUnused'),
+                  count: buckets.unused,
+                },
+              ] as const
+            ).map((seg) => {
+              const active = filterMode === seg.value;
+              return (
+                <button
+                  key={seg.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-tools-filter-chip={seg.value}
+                  onClick={() => setFilterMode(seg.value)}
+                  className={cn(
+                    'zv-focus-ring inline-flex h-7.5 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-lg border px-2.5 text-[13px] tabular-nums shadow-none transition-colors duration-150 motion-reduce:transition-none',
+                    active ? 'zv-control-flat-active font-medium' : 'zv-control-flat',
+                  )}
+                >
+                  <span>
+                    {seg.label}
+                    {seg.value !== 'all' && seg.count > 0 && (
+                      <span className="zv-tab-count ml-1">{seg.count}</span>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            data-tools-sort-btn="true"
+            onClick={() => setSortMode((prev) => NEXT_SORT_MODE[prev])}
+            className={cn(
+              'zv-focus-ring inline-flex h-7.5 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-lg border px-2.5 text-[13px] font-medium shadow-none transition-colors',
+              sortMode !== 'default' ? 'zv-control-flat-active' : 'zv-control-flat',
+            )}
+          >
+            {getSortLabel(sortMode)}
+          </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setSortMode((prev) => NEXT_SORT_MODE[prev])}
-          className={cn(
-            'inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-[7px] border px-1.5 text-[0.6875rem] font-medium transition-colors cursor-pointer',
-            sortMode !== 'default'
-              ? 'border-border-strong bg-card text-foreground'
-              : 'border-border bg-card text-ink-2 hover:border-border-strong hover:text-foreground',
-          )}
-        >
-          {getSortLabel(sortMode)}
-        </button>
-
-        <div className="ml-auto flex shrink-0 flex-wrap items-center gap-1">
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
           {toolSyncState === 'saving' && (
             <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-[6px] border border-border bg-card px-2 py-0.5 text-[0.6875rem] font-medium text-ink-2">
               <ArrowsClockwise className="size-3 animate-spin" />
@@ -543,7 +596,7 @@ export function UpstreamToolsPanel({
               variant="outline"
               size="xs"
               onClick={() => setConfirmTrimOpen(true)}
-              className="h-7 whitespace-nowrap rounded-[6px] px-1.5 text-[0.6875rem] tabular-nums"
+              className="h-7 whitespace-nowrap rounded-[6px] px-2 text-[0.6875rem] tabular-nums"
             >
               {t('upstreams.tools.disableUnused', { count: zeroCallTrim.zeroCallTools.length })}
             </Button>
@@ -556,7 +609,7 @@ export function UpstreamToolsPanel({
                   variant="outline"
                   size="xs"
                   disabled
-                  className="h-7 whitespace-nowrap rounded-[6px] px-1.5 text-[0.6875rem] tabular-nums"
+                  className="h-7 whitespace-nowrap rounded-[6px] px-2 text-[0.6875rem] tabular-nums"
                 >
                   {t('upstreams.tools.disableUnused', { count: zeroCallTrim.zeroCallTools.length })}
                 </Button>
@@ -569,26 +622,24 @@ export function UpstreamToolsPanel({
               </span>
             )
           )}
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            disabled={enabledToolsCount === totalToolsCount && !hasPendingToolSave}
-            onClick={() => onBulkToggleTools(true)}
-            className="h-7 whitespace-nowrap rounded-[6px] px-1.5 text-[0.6875rem]"
-          >
-            {t('upstreams.tools.enableAll')}
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            disabled={enabledToolsCount === 0 && !hasPendingToolSave}
-            onClick={() => onBulkToggleTools(false)}
-            className="h-7 whitespace-nowrap rounded-[6px] px-1.5 text-[0.6875rem]"
-          >
-            {t('upstreams.tools.disableAll')}
-          </Button>
+          <div className="inline-flex h-7.5 items-center divide-x divide-[var(--zv-control-border)] overflow-hidden rounded-lg border border-[var(--zv-control-border)] bg-[var(--zv-control-bg)]">
+            <button
+              type="button"
+              disabled={enabledToolsCount === totalToolsCount && !hasPendingToolSave}
+              onClick={() => onBulkToggleTools(true)}
+              className="h-full whitespace-nowrap px-2 text-[0.6875rem] font-medium text-ink-2 transition-colors hover:bg-surface-hover hover:text-foreground disabled:pointer-events-none disabled:opacity-40 cursor-pointer"
+            >
+              {t('upstreams.tools.enableAll')}
+            </button>
+            <button
+              type="button"
+              disabled={enabledToolsCount === 0 && !hasPendingToolSave}
+              onClick={() => onBulkToggleTools(false)}
+              className="h-full whitespace-nowrap px-2 text-[0.6875rem] font-medium text-ink-2 transition-colors hover:bg-surface-hover hover:text-foreground disabled:pointer-events-none disabled:opacity-40 cursor-pointer"
+            >
+              {t('upstreams.tools.disableAll')}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -618,89 +669,91 @@ export function UpstreamToolsPanel({
         </div>
       )}
 
-      <div className="overflow-hidden rounded-[9px] border border-border bg-card">
-        {filteredTools.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-2.5 py-8 text-center">
-            <div className="text-[0.75rem] text-ink-3">{t('upstreams.tools.noMatches')}</div>
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={() => {
-                onToolSearchChange('');
-                setFilterMode('all');
-                setSortMode('default');
-              }}
-              className="rounded-[6px]"
-            >
-              {t('upstreams.tools.resetFilters')}
-            </Button>
-          </div>
-        ) : shouldVirtualize ? (
-          <div ref={virtualScrollRef} className="max-h-[68vh] overflow-y-auto">
-            <div
-              className="relative w-full"
-              style={{ height: `${rowVirtualizer.getTotalSize()}px` }}
-            >
-              {rowVirtualizer.getVirtualItems().map((vRow) => {
-                const t = filteredTools[vRow.index];
-                if (!t) return null;
-                return (
-                  <div
-                    key={vRow.key}
-                    data-index={vRow.index}
-                    ref={rowVirtualizer.measureElement}
-                    className={cn(
-                      'absolute top-0 left-0 w-full',
-                      vRow.index > 0 && 'border-t border-border',
+      {filteredTools.length === 0 ? (
+        <div className="zv-panel flex flex-col items-center justify-center gap-2.5 rounded-[9px] py-8 text-center">
+          <div className="text-[0.75rem] text-ink-3">{t('upstreams.tools.noMatches')}</div>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            onClick={() => {
+              onToolSearchChange('');
+              setFilterMode('all');
+              setSortMode('default');
+            }}
+            className="rounded-[6px]"
+          >
+            {t('upstreams.tools.resetFilters')}
+          </Button>
+        </div>
+      ) : shouldVirtualize ? (
+        <div
+          ref={virtualScrollRef}
+          data-tools-list="true"
+          data-l2-strip-list="true"
+          className="zv-canvas-surface max-h-[68vh] overflow-y-auto bg-[var(--zv-canvas)]"
+        >
+          <div className="relative w-full" style={{ height: `${rowVirtualizer.getTotalSize()}px` }}>
+            {rowVirtualizer.getVirtualItems().map((vRow) => {
+              const t = filteredTools[vRow.index];
+              if (!t) return null;
+              return (
+                <div
+                  key={vRow.key}
+                  data-index={vRow.index}
+                  ref={rowVirtualizer.measureElement}
+                  className="absolute top-0 left-0 w-full pb-1.5"
+                  style={{ transform: `translateY(${vRow.start}px)` }}
+                >
+                  <UpstreamToolRow
+                    tool={t}
+                    isEnabled={Boolean(checkedTools[t.originalName])}
+                    isExpanded={Boolean(expandedTools[t.originalName])}
+                    isTesting={testingToolName === t.originalName}
+                    serviceDisabled={serviceDisabled}
+                    showPinState={canShowGlobalPins && !isToolAlwaysLoad(t)}
+                    pinBusy={Boolean(
+                      upstreamName && pinningTools[formatPinToolId(upstreamName, t.originalName)],
                     )}
-                    style={{ transform: `translateY(${vRow.start}px)` }}
-                  >
-                    <UpstreamToolRow
-                      tool={t}
-                      isEnabled={Boolean(checkedTools[t.originalName])}
-                      isExpanded={Boolean(expandedTools[t.originalName])}
-                      isTesting={testingToolName === t.originalName}
-                      serviceDisabled={serviceDisabled}
-                      showPinState={canShowGlobalPins && !isToolAlwaysLoad(t)}
-                      pinBusy={Boolean(
-                        upstreamName && pinningTools[formatPinToolId(upstreamName, t.originalName)],
-                      )}
-                      onToggleExpand={onToggleExpand}
-                      onOpenOverride={onOpenOverride}
-                      onOpenPlayground={onOpenPlayground}
-                      onToggleTool={onToggleTool}
-                      onTogglePin={rowOnTogglePin}
-                    />
-                  </div>
-                );
-              })}
-            </div>
+                    virtualized
+                    onToggleExpand={onToggleExpand}
+                    onOpenOverride={onOpenOverride}
+                    onOpenPlayground={onOpenPlayground}
+                    onToggleTool={onToggleTool}
+                    onTogglePin={rowOnTogglePin}
+                  />
+                </div>
+              );
+            })}
           </div>
-        ) : (
-          <div className="divide-y divide-border">
-            {filteredTools.map((t) => (
-              <UpstreamToolRow
-                key={t.originalName}
-                tool={t}
-                isEnabled={Boolean(checkedTools[t.originalName])}
-                isExpanded={Boolean(expandedTools[t.originalName])}
-                isTesting={testingToolName === t.originalName}
-                serviceDisabled={serviceDisabled}
-                showPinState={canShowGlobalPins && !isToolAlwaysLoad(t)}
-                pinBusy={Boolean(
-                  upstreamName && pinningTools[formatPinToolId(upstreamName, t.originalName)],
-                )}
-                onToggleExpand={onToggleExpand}
-                onOpenOverride={onOpenOverride}
-                onOpenPlayground={onOpenPlayground}
-                onToggleTool={onToggleTool}
-                onTogglePin={rowOnTogglePin}
-              />
-            ))}
-          </div>
-        )}
-      </div>
+        </div>
+      ) : (
+        <div
+          data-tools-list="true"
+          data-l2-strip-list="true"
+          className="zv-canvas-surface flex flex-col gap-1.5 bg-[var(--zv-canvas)]"
+        >
+          {filteredTools.map((t) => (
+            <UpstreamToolRow
+              key={t.originalName}
+              tool={t}
+              isEnabled={Boolean(checkedTools[t.originalName])}
+              isExpanded={Boolean(expandedTools[t.originalName])}
+              isTesting={testingToolName === t.originalName}
+              serviceDisabled={serviceDisabled}
+              showPinState={canShowGlobalPins && !isToolAlwaysLoad(t)}
+              pinBusy={Boolean(
+                upstreamName && pinningTools[formatPinToolId(upstreamName, t.originalName)],
+              )}
+              onToggleExpand={onToggleExpand}
+              onOpenOverride={onOpenOverride}
+              onOpenPlayground={onOpenPlayground}
+              onToggleTool={onToggleTool}
+              onTogglePin={rowOnTogglePin}
+            />
+          ))}
+        </div>
+      )}
 
       <ConfirmDialog
         open={confirmTrimOpen}

@@ -1,5 +1,23 @@
 {
   "bundle": {
-    "targets": ["nsis"]
+    "targets": ["nsis"],
+    "windows": {
+      "nsis": {
+        "installerIcon": "./icons/icon.ico",
+        "uninstallerIcon": "./icons/icon.ico",
+        "installerHooks": "./nsis/hooks.nsh",
+        "languages": [
+          "English",
+          "SimpChinese",
+          "TradChinese",
+          "Japanese",
+          "Korean",
+          "German",
+          "French",
+          "Spanish"
+        ],
+        "displayLanguageSelector": false
+      }
+    }
   }
 }

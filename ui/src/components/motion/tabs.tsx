@@ -222,9 +222,9 @@ export function Tabs<T extends string = string>({
 }
 
 const listClasses: Record<Variant, string> = {
-  pill: 'inline-flex items-center gap-1 rounded-lg bg-card p-1',
-  underline: 'inline-flex items-center gap-1 border-b border-border',
-  segment: 'inline-flex items-center gap-0 rounded-lg bg-card p-0.5',
+  pill: 'inline-flex items-center gap-1 rounded-lg border border-border bg-card-subtle p-1 dark:bg-[#0f1015]',
+  underline: 'inline-flex items-center gap-1 border-b border-[var(--zv-header-border)]',
+  segment: 'inline-flex items-center rounded-lg border bg-card-subtle p-0.5 dark:bg-[#0f1015]',
 };
 
 interface IndicatorMetrics {
@@ -465,7 +465,7 @@ export function TabsList({
                   transition: indicator.animated ? `transform 150ms ${EASE_OUT_CSS}` : 'none',
                 }}
                 className={cn(
-                  'pointer-events-none absolute bottom-0 left-0 h-px w-[1px] bg-primary',
+                  'pointer-events-none absolute bottom-0 left-0 h-[2px] w-[1px] rounded-t-[2px] bg-[var(--zv-accent-steel)]',
                   activeIndicatorClassName,
                 )}
               />
@@ -633,11 +633,11 @@ export function TabsTrigger({
       }}
       className={cn(
         variant === 'underline'
-          ? 'relative z-10 px-3 pb-2.5 pt-1 text-sm font-medium transition-colors min-h-[44px] inline-flex items-center whitespace-nowrap shrink-0 disabled:pointer-events-none disabled:opacity-50 cursor-pointer'
-          : 'relative z-10 inline-flex shrink-0 items-center justify-center whitespace-nowrap bg-transparent px-3.5 py-1.5 text-sm font-medium outline-none transition-colors rounded-md disabled:pointer-events-none disabled:opacity-50 cursor-pointer',
+          ? 'group relative z-10 px-3 pb-2.5 pt-1 text-sm font-medium transition-colors min-h-[44px] inline-flex items-center whitespace-nowrap shrink-0 disabled:pointer-events-none disabled:opacity-50 cursor-pointer'
+          : 'group relative z-10 inline-flex shrink-0 items-center justify-center whitespace-nowrap bg-transparent px-3.5 py-1.5 text-sm font-medium outline-none transition-colors rounded-md disabled:pointer-events-none disabled:opacity-50 cursor-pointer',
         variant === 'underline'
           ? active
-            ? 'text-foreground'
+            ? 'font-semibold text-[var(--zv-active-tab-fg)]'
             : 'text-muted-foreground hover:text-foreground'
           : active
             ? 'text-primary-foreground'

@@ -312,7 +312,7 @@ describe('upstream-sheet v2 drawer interactions & regression guards', () => {
     expect(byTestId(container, 'form-project-scope-section')).not.toBeNull();
     expect(
       container
-        .findFirst((el) => el.getAttribute('data-project-scope-mode') === 'unassigned')
+        .findFirst((el) => el.getAttribute('data-radio-value') === 'unassigned')
         ?.getAttribute('aria-checked'),
     ).toBe('true');
     expect(byTestId(container, 'alias-field-row')).toBeNull();
@@ -389,7 +389,7 @@ describe('upstream-sheet v2 drawer interactions & regression guards', () => {
 
     // Switching client visibility to allowlist renders client icon buttons only (no text labels)
     const onlyRadio = container.findFirst(
-      (el) => el.getAttribute('role') === 'radio' && el.textContent.includes('指定可见'),
+      (el) => el.getAttribute('role') === 'radio' && el.textContent.includes('指定客户端'),
     );
     act(() => {
       onlyRadio?.click();
@@ -490,10 +490,10 @@ describe('upstream-sheet v2 drawer interactions & regression guards', () => {
       jsonTab?.click();
     });
     const editToolbar = byTestId(container, 'json-edit-toolbar');
-    expect(editToolbar?.textContent).toContain('显示明文编辑');
+    expect(editToolbar?.textContent).toContain('显示明文');
     expect(editToolbar?.textContent).toContain('复制');
     expect(container.textContent).not.toContain('当前展示已修改草稿的脱敏预览');
-    expect(byTestId(container, 'json-masked-status')?.textContent).toContain('凭据已脱敏（只读）');
+    expect(byTestId(container, 'json-masked-status')?.textContent).toContain('凭据已隐藏（只读）');
 
     // Delete dialog mentions bound project count and display names for multi-project services
     await renderSheet(

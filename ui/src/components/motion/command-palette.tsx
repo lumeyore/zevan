@@ -437,7 +437,7 @@ export function CommandPalette({
                 {...gate}
                 onKeyDown={onKeyDown}
                 className={cn(
-                  'pointer-events-auto flex w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-border bg-background shadow-[0_16px_48px_-12px_rgb(0_0_0/0.25)] outline-none',
+                  'pointer-events-auto flex w-full max-w-xl flex-col overflow-hidden rounded-[12px] border border-border bg-background shadow-[0_16px_48px_-12px_rgb(0_0_0/0.25)] outline-none',
                   className,
                 )}
               >

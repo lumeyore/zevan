@@ -96,6 +96,8 @@ pub(crate) fn show_or_create_port_conflict_window(app: &AppHandle) {
         };
     }
     if let Ok(win) = builder.build() {
+        #[cfg(windows)]
+        crate::icons::apply_windows_window_icons(&win);
         let _ = win.set_focus();
     }
 }
@@ -719,6 +721,12 @@ fn non_empty_single_line(raw: &str) -> Option<String> {
 #[cfg_attr(windows, allow(dead_code))]
 fn basename_of_command(cmd: &str) -> &str {
     cmd.rsplit(['/', '\\']).next().unwrap_or(cmd)
+}
+
+/// Gracefully quits the application from the port conflict diagnostic window.
+#[tauri::command]
+pub(crate) fn quit_port_conflict_app(app: AppHandle) {
+    crate::graceful_quit_app(&app);
 }
 
 #[cfg(test)]

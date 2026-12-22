@@ -1,0 +1,304 @@
+.dialogShell {
+  display: flex;
+  flex-direction: column;
+  max-height: min(82vh, 40rem);
+  overflow: hidden;
+  padding: 0;
+  gap: 0;
+}
+
+.dialogPinnedHeader {
+  flex-shrink: 0;
+  padding: 1rem 1rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.dialogPinnedTabs {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: 2.5rem;
+  padding: 0.375rem 1rem;
+  border-bottom: 1px solid var(--border);
+  background-color: var(--card-subtle);
+  overflow-x: auto;
+}
+
+.dialogTabButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  flex-shrink: 0;
+  height: 1.875rem;
+  padding: 0 0.625rem;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  font-size: 0.78125rem;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--ink-2);
+  background: transparent;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    border-color 120ms ease;
+  cursor: pointer;
+}
+
+.dialogTabButton:hover {
+  background-color: var(--surface-hover);
+  color: var(--foreground);
+}
+
+.dialogTabButton[data-active="true"] {
+  background-color: var(--card);
+  border-color: var(--border-strong);
+  color: var(--foreground);
+}
+
+.dialogScrollBody {
+  flex: 1 1 auto;
+  min-height: 15rem;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding: 0.875rem 1rem;
+}
+
+.dialogPinnedFooter {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  border-top: 1px solid var(--border);
+  background-color: var(--card-subtle);
+}
+
+.toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.toolbarMain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.toolbarSearch {
+  flex: 1 1 11rem;
+  min-width: min(10rem, 100%);
+  max-width: 17rem;
+}
+
+.toolbarPathGroup {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(100%, 20rem);
+  height: 2rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background-color: var(--card-subtle);
+  overflow: hidden;
+}
+
+.toolbarPathGroupSolo {
+  max-width: min(100%, 26rem);
+}
+
+.toolbarPathText {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 0.5625rem;
+  font-family: var(--font-mono);
+  font-size: 0.71875rem;
+  line-height: 1;
+  color: var(--ink-2);
+}
+
+.toolbarPathOpenBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  flex-shrink: 0;
+  height: 100%;
+  padding: 0 0.625rem;
+  border: 0;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  font-size: 0.75rem;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--ink-2);
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+  cursor: pointer;
+}
+
+.toolbarPathOpenBtn:hover {
+  background-color: var(--surface-hover);
+  color: var(--foreground);
+}
+
+.toolbarActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-left: auto;
+  max-width: 100%;
+}
+
+.toolbarBulkControls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.toolbarMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 0.75rem;
+}
+
+.skillRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  min-height: 54px;
+  padding: 0.5rem 0.75rem;
+  transition: background-color 120ms ease;
+}
+
+.skillRow:hover {
+  background-color: var(--surface-hover);
+}
+
+.skillRowMain {
+  min-width: min(14rem, 100%);
+  flex: 1 1 16rem;
+}
+
+.skillRowTitle {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--foreground);
+}
+
+.skillRowMetaStrip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.skillRowSummaryButton {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.skillRowSummaryButton:hover,
+.skillRowSummaryButton:focus-visible {
+  color: var(--ink-2);
+}
+
+.skillRowActions {
+  display: flex;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.5rem;
+  margin-left: auto;
+}
+
+.monoPathDisclosure {
+  margin-top: 0.375rem;
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  max-width: 100%;
+  padding: 0.25rem 0.5rem;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background-color: var(--card-subtle);
+  font-size: 0.71875rem;
+  color: var(--ink-2);
+}
+
+.cardSkillsEntry {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  flex-shrink: 0;
+  max-width: 100%;
+  height: 20px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  padding: 0 0.4375rem;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease,
+    color 120ms ease;
+  cursor: pointer;
+}
+
+.cardSkillsEntryActive {
+  background-color: var(--status-soft);
+  color: var(--status-ink);
+}
+
+.cardSkillsEntryActive:hover {
+  border-color: var(--zv-brand);
+}
+
+.cardSkillsEntryEmpty {
+  background-color: var(--card-subtle);
+  color: var(--ink-3);
+}
+
+.cardSkillsEntryEmpty:hover {
+  background-color: var(--surface-hover);
+  color: var(--ink-2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dialogTabButton,
+  .toolbarPathOpenBtn,
+  .skillRow,
+  .cardSkillsEntry {
+    transition: none;
+  }
+}

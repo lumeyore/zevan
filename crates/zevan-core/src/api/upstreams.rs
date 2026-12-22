@@ -21,7 +21,7 @@ use crate::{
         validate_slug,
     },
     error::{ZevanError, ZevanResult},
-    managed::{LogStreamKind, ServiceLogEntry, preflight_managed_upstream},
+    managed::preflight_managed_upstream,
     naming::{ToolAnnotationsView, format_exposed_tool_name, is_visible_to_agent},
     state::{
         AdminStaticAgg, GatewayState, load_catalog_by_keys, resolve_effective_lifecycle_and_status,
@@ -30,10 +30,7 @@ use crate::{
     tool_search::{
         compute_exposed_service_token_totals, evaluate_service_catalog_tools, is_always_load_tool,
     },
-    upstream::{
-        CallUpstreamParams, InstanceInfoDto, UpstreamCallOutcome, build_instance_key,
-        read_upstream_log_tail, truncate_upstream_log,
-    },
+    upstream::{CallUpstreamParams, InstanceInfoDto, UpstreamCallOutcome, build_instance_key},
 };
 
 #[cfg(test)]
@@ -186,6 +183,8 @@ fn build_upstream_summary_item(
         .fold((0i64, 0i64), |(acc_t, acc_f), r| {
             (acc_t + r.total, acc_f + r.failed)
         });
+    let last_error =
+        super::servers::resolve_concise_last_error(state, scope, name, status_enum, &lifecycle);
     dto::UpstreamSummary {
         service_id: canonical_service_id(scope, name),
         scope: scope.to_string(),
@@ -193,6 +192,7 @@ fn build_upstream_summary_item(
         title: def.title.clone(),
         description: def.description.clone(),
         icon: def.icon.clone(),
+        note: def.note.clone(),
         transport: def.transport,
         share: def.effective_share(),
         enabled: def.enabled,
@@ -201,6 +201,7 @@ fn build_upstream_summary_item(
         idle_sleep_sec: def.idle_sleep_sec,
         status: status_enum,
         health: status_enum.health(),
+        last_error,
         lifecycle,
         exposed_tools: token_totals.enabled_tool_count,
         total_tools: total_count,
@@ -350,6 +351,13 @@ pub(super) async fn get_upstream_detail(
         })
         .collect();
 
+    let last_error = super::servers::resolve_concise_last_error(
+        &state,
+        &runtime_scope,
+        &name,
+        status_enum,
+        &lifecycle,
+    );
     let redacted_definition = def.redacted_clone();
     let project_scope = def.project_scope.clone();
     Ok(Json(dto::UpstreamDetail {
@@ -357,9 +365,11 @@ pub(super) async fn get_upstream_detail(
         scope: scope.clone(),
         name,
         icon: def.icon.clone(),
+        note: def.note.clone(),
         revision,
         status: status_enum,
         health: status_enum.health(),
+        last_error,
         lifecycle,
         estimated_tokens: token_totals.estimated_tokens,
         original_estimated_tokens: token_totals.original_estimated_tokens,
@@ -454,16 +464,18 @@ pub(super) async fn update_upstream(
     .await
 }
 
-/// Returns whether two upstream definitions differ only in their display icon.
-fn only_icon_changed(prev: &UpstreamDef, next: &UpstreamDef) -> bool {
-    if prev.icon == next.icon {
+/// Returns whether two upstream definitions differ only in UI-only display metadata (`icon` or `note`).
+fn only_display_metadata_changed(prev: &UpstreamDef, next: &UpstreamDef) -> bool {
+    if prev.icon == next.icon && prev.note == next.note {
         return false;
     }
-    let mut prev_no_icon = prev.clone();
-    prev_no_icon.icon = None;
-    let mut next_no_icon = next.clone();
-    next_no_icon.icon = None;
-    serde_json::to_value(&prev_no_icon).ok() == serde_json::to_value(&next_no_icon).ok()
+    let mut prev_stripped = prev.clone();
+    prev_stripped.icon = None;
+    prev_stripped.note = None;
+    let mut next_stripped = next.clone();
+    next_stripped.icon = None;
+    next_stripped.note = None;
+    serde_json::to_value(&prev_stripped).ok() == serde_json::to_value(&next_stripped).ok()
 }
 
 async fn save_upstream_entry(
@@ -477,6 +489,7 @@ async fn save_upstream_entry(
 ) -> ZevanResult<Json<dto::SaveUpstreamResponse>> {
     def.description = normalize_optional_text(def.description.as_deref());
     def.icon = normalize_optional_text(def.icon.as_deref());
+    def.note = normalize_optional_text(def.note.as_deref());
     let snap = state.current_snapshot();
     snap.ensure_writable()?;
     def.normalize_visibility_rules(&snap.config.data);
@@ -533,7 +546,7 @@ async fn save_upstream_entry(
     }
     let skip_reprobe = prev_def
         .as_ref()
-        .is_some_and(|prev| only_icon_changed(prev, &def));
+        .is_some_and(|prev| only_display_metadata_changed(prev, &def));
 
     let mut manifest: GlobalManifest = snap.global.data.clone();
     if is_create && manifest.upstreams.contains_key(name) {
@@ -542,13 +555,20 @@ async fn save_upstream_entry(
         )));
     }
     manifest.upstreams.insert(name.to_string(), def);
-    let new_rev = save_versioned_json(
-        &state.paths.global_file,
-        &state.paths.backups_dir,
-        "global",
-        expected_rev,
-        &manifest,
-    )?;
+    let paths = state.paths.clone();
+    let rev_owned = expected_rev.map(str::to_string);
+    let manifest_to_save = manifest.clone();
+    let new_rev = tokio::task::spawn_blocking(move || {
+        save_versioned_json(
+            &paths.global_file,
+            &paths.backups_dir,
+            "global",
+            rev_owned.as_deref(),
+            &manifest_to_save,
+        )
+    })
+    .await
+    .map_err(|err| ZevanError::Internal(format!("upstream save worker failed: {err}")))??;
 
     if next_unassigned && let Some(saved_def) = manifest.upstreams.get(name) {
         state
@@ -557,6 +577,7 @@ async fn save_upstream_entry(
             .await;
     }
     state.reload_from_disk().await?;
+    state.notify_remote_backup_change();
     if next_enabled && !next_unassigned && next_is_managed && next_always_on {
         state.spawn_always_on_managed_services();
     }
@@ -602,16 +623,31 @@ pub(super) async fn delete_upstream(
     if manifest.upstreams.shift_remove(&name).is_none() {
         return Err(ZevanError::NotFound(format!("upstream `{name}` not found")));
     }
-    let new_rev = save_versioned_json(
-        &state.paths.global_file,
-        &state.paths.backups_dir,
-        "global",
-        q.revision.as_deref(),
-        &manifest,
-    )?;
-
-    let config_update_res =
-        super::pinned_tools::cleanup_upstream_config_on_delete(&state.paths, &snap, &name);
+    let paths = state.paths.clone();
+    let rev_owned = q.revision.clone();
+    let snap_for_cleanup = Arc::clone(&snap);
+    let name_for_cleanup = name.clone();
+    let (save_res, config_update_res) = tokio::task::spawn_blocking(move || {
+        let save_res = save_versioned_json(
+            &paths.global_file,
+            &paths.backups_dir,
+            "global",
+            rev_owned.as_deref(),
+            &manifest,
+        );
+        if save_res.is_err() {
+            return (save_res, Ok(()));
+        }
+        let cfg_res = super::pinned_tools::cleanup_upstream_config_on_delete(
+            &paths,
+            &snap_for_cleanup,
+            &name_for_cleanup,
+        );
+        (save_res, cfg_res)
+    })
+    .await
+    .map_err(|err| ZevanError::Internal(format!("upstream delete worker failed: {err}")))?;
+    let new_rev = save_res?;
     state.cancel_upstream_probes("global", &name);
     if scope != "global" {
         state.cancel_upstream_probes(&scope, &name);
@@ -622,6 +658,7 @@ pub(super) async fn delete_upstream(
         }
     }
     state.reload_from_disk().await?;
+    state.notify_remote_backup_change();
     config_update_res?;
     Ok(Json(dto::DeleteUpstreamResponse {
         ok: true,
@@ -660,89 +697,6 @@ pub(super) async fn recheck_offline_upstreams(
         .recheck_offline_upstreams(normalized_scope, active_only)
         .await?;
     Ok(Json(stats))
-}
-
-#[derive(Default, Deserialize)]
-pub(super) struct LogTailQuery {
-    lines: Option<usize>,
-    stream: Option<String>,
-    keyword: Option<String>,
-}
-
-/// Reads the service runtime log ring buffer with fallback to legacy disk log tails.
-pub(super) async fn get_upstream_logs(
-    State(state): State<Arc<GatewayState>>,
-    Path((scope, name)): Path<(String, String)>,
-    Query(q): Query<LogTailQuery>,
-) -> ZevanResult<impl IntoResponse> {
-    let snap = state.current_snapshot();
-    let loaded = load_scoped_upstream(&snap, &scope, &name)?;
-    let log_store = state.upstream_pool.service_logs();
-    let max_lines = q.lines.unwrap_or(200).clamp(10, log_store.capacity());
-    let stream_filter = LogStreamKind::parse_filter(q.stream.as_deref());
-    let (mut entries, mut total) = log_store.query(
-        &loaded.runtime_scope,
-        &name,
-        stream_filter,
-        q.keyword.as_deref(),
-        max_lines,
-    );
-
-    if total == 0 && stream_filter != Some(LogStreamKind::Stdout) {
-        let kw_lower = q
-            .keyword
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_lowercase);
-        let fallback_lines =
-            read_upstream_log_tail(&state.paths, &loaded.runtime_scope, &name, max_lines);
-        total = fallback_lines.len();
-        entries = fallback_lines
-            .into_iter()
-            .filter(|line| {
-                kw_lower
-                    .as_deref()
-                    .is_none_or(|kw| line.to_lowercase().contains(kw))
-            })
-            .enumerate()
-            .map(|(idx, line)| ServiceLogEntry {
-                seq: (idx + 1) as u64,
-                ts: 0,
-                stream: LogStreamKind::Stderr,
-                line,
-            })
-            .collect();
-    }
-
-    let lines: Vec<String> = entries.iter().map(|e| e.line.clone()).collect();
-    Ok(Json(dto::UpstreamLogsResponse {
-        scope,
-        name,
-        lines,
-        entries,
-        total,
-        capacity: log_store.capacity(),
-    }))
-}
-
-/// Clears in-memory ring logs and legacy disk logs for a service.
-pub(super) async fn clear_upstream_logs(
-    State(state): State<Arc<GatewayState>>,
-    Path((scope, name)): Path<(String, String)>,
-) -> ZevanResult<impl IntoResponse> {
-    let snap = state.current_snapshot();
-    let loaded = load_scoped_upstream(&snap, &scope, &name)?;
-    state
-        .upstream_pool
-        .service_logs()
-        .clear(&loaded.runtime_scope, &name);
-    truncate_upstream_log(&state.paths, &loaded.runtime_scope, &name)?;
-    Ok(Json(dto::ClearUpstreamLogsResponse {
-        ok: true,
-        scope,
-        name,
-    }))
 }
 
 #[derive(Deserialize)]
@@ -992,6 +946,7 @@ pub(super) async fn stop_instance(
 
 #[cfg(test)]
 mod tests {
+    use super::super::servers::{LogTailQuery, get_upstream_logs};
     use super::*;
     use crate::config::{AgentVisibilityRules, DataPaths, ProjectManifest, TransportKind};
     use indexmap::IndexMap;

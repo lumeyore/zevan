@@ -31,20 +31,22 @@
         --zv-font-mono:
           "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Consolas,
           monospace;
-        --zv-stage: #f6f7f8;
+        --zv-stage: #e9eff5;
         --zv-card: #ffffff;
         --zv-card-elevated: #ffffff;
-        --zv-card-subtle: #f7f7f8;
+        --zv-card-subtle: #f3f6fa;
         --zv-popover: #ffffff;
-        --zv-hover: #f0f2f5;
-        --zv-fg: #111214;
-        --zv-ink-2: #3f444e;
-        --zv-ink-3: #5c6270;
-        --zv-primary: #18181b;
+        --zv-hover: #ebf0f6;
+        --zv-fg: #1e2636;
+        --zv-ink-2: #4b576d;
+        --zv-ink-3: #728096;
+        --zv-primary: #12a897;
         --zv-primary-fg: #ffffff;
-        --zv-secondary: #eef0f3;
-        --zv-border: rgba(17, 18, 20, 0.09);
-        --zv-border-strong: rgba(17, 18, 20, 0.16);
+        --zv-primary-border: transparent;
+        --zv-primary-hover: #0f9384;
+        --zv-secondary: #f4f7fa;
+        --zv-border: #e7ecf2;
+        --zv-border-strong: #dbe2eb;
         --zv-danger: #be123c;
         --zv-danger-soft: rgba(225, 29, 72, 0.09);
         --zv-danger-border: rgba(225, 29, 72, 0.26);
@@ -82,20 +84,22 @@
       }
 
       html.dark {
-        --zv-stage: #0c0d10;
-        --zv-card: #141519;
-        --zv-card-elevated: #181a20;
-        --zv-card-subtle: #1b1d23;
-        --zv-popover: #1e2028;
-        --zv-hover: #242731;
-        --zv-fg: #f3f4f6;
-        --zv-ink-2: #b4bac6;
-        --zv-ink-3: #8f97a8;
-        --zv-primary: #f4f4f5;
-        --zv-primary-fg: #0c0d10;
-        --zv-secondary: rgba(255, 255, 255, 0.075);
-        --zv-border: rgba(255, 255, 255, 0.085);
-        --zv-border-strong: rgba(255, 255, 255, 0.15);
+        --zv-stage: #0d121d;
+        --zv-card: #1b2436;
+        --zv-card-elevated: #141c2b;
+        --zv-card-subtle: #1b2436;
+        --zv-popover: #1d2638;
+        --zv-hover: #222d42;
+        --zv-fg: #f1f5f9;
+        --zv-ink-2: #bcc7da;
+        --zv-ink-3: #8291ab;
+        --zv-primary: #14b3a0;
+        --zv-primary-fg: #ffffff;
+        --zv-primary-border: transparent;
+        --zv-primary-hover: #19c5b1;
+        --zv-secondary: #171f2e;
+        --zv-border: #243045;
+        --zv-border-strong: #2d3a52;
         --zv-danger: #fb7185;
         --zv-danger-soft: rgba(251, 113, 133, 0.14);
         --zv-danger-border: rgba(251, 113, 133, 0.32);
@@ -172,26 +176,21 @@
       }
 
       .brand-sq {
-        width: 27px;
-        height: 27px;
-        border-radius: 6.5px;
-        background: linear-gradient(180deg, #27292e 0%, #111214 100%);
-        --brand-fg-main: #ffffff;
-        --brand-fg-accent: #d4d6dc;
-        box-shadow:
-          0 2px 6px rgba(17, 18, 20, 0.18),
-          inset 0 0 0 1px rgba(255, 255, 255, 0.12),
-          inset 0 1px 0 rgba(255, 255, 255, 0.18);
+        width: 28px;
+        height: 28px;
+        --brand-bg: #ffffff;
+        --brand-border: #cfd8e3;
+        --brand-mid: #354057;
+        --brand-wing: #19c5b1;
         display: grid;
         place-items: center;
         flex-shrink: 0;
       }
 
       html.dark .brand-sq {
-        background: #ffffff;
-        --brand-fg-main: #111214;
-        --brand-fg-accent: #111214;
-        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.34);
+        --brand-bg: #354057;
+        --brand-border: rgba(255, 255, 255, 0.16);
+        --brand-mid: #ffffff;
       }
 
       .head-title {
@@ -482,14 +481,14 @@
       }
 
       .zv-btn.primary {
-        border-color: transparent;
+        border-color: var(--zv-primary-border);
         background: var(--zv-primary);
         color: var(--zv-primary-fg);
+        font-weight: 600;
       }
 
       .zv-btn.primary:hover:not(:disabled) {
-        opacity: 0.92;
-        background: var(--zv-primary);
+        background: var(--zv-primary-hover);
       }
 
       .zv-btn.icon {
@@ -514,19 +513,38 @@
           <div class="head-row">
             <div class="head-left">
               <span class="brand-sq" aria-hidden="true">
-                <svg width="27" height="27" viewBox="0 0 64 64" fill="none">
-                  <path
-                    d="M13 17C13 14.8 14.8 13 17 13H23.5V51H17C14.8 51 13 49.2 13 47V17Z"
-                    fill="var(--brand-fg-main)"
+                <svg width="28" height="28" viewBox="0 0 64 64" fill="none">
+                  <rect x="0" y="0" width="64" height="64" rx="16" fill="var(--brand-bg)" />
+                  <rect
+                    x="0.65"
+                    y="0.65"
+                    width="62.7"
+                    height="62.7"
+                    rx="15.35"
+                    fill="none"
+                    stroke="var(--brand-border)"
+                    stroke-width="1.3"
                   />
-                  <path
-                    d="M28 13H47C49.2 13 51 14.8 51 17V23.5L36.5 38H28V13Z"
-                    fill="var(--brand-fg-main)"
-                  />
-                  <path
-                    d="M51 30.5V47C51 49.2 49.2 51 47 51H30.5L51 30.5Z"
-                    fill="var(--brand-fg-accent)"
-                  />
+                  <g transform="translate(32 32) scale(0.80) translate(-32 -32)">
+                    <path
+                      d="M 34.4 7.4 L 18.2 23.6 C 17.6 24.2 18.0 25.0 18.8 25.0 H 24.4 C 28.0 25.0 30.0 22.8 30.6 19.4 C 31.2 22.8 33.2 25.0 36.8 25.0 H 38.6 C 37.2 23.8 36.5 22.2 36.5 20.0 V 8.6 C 36.5 6.4 35.4 6.4 34.4 7.4 Z"
+                      fill="var(--brand-wing)"
+                    />
+                    <path
+                      d="M 16.8 25.0 L 7.6 34.2 C 6.6 35.2 7.2 36.8 8.6 36.8 H 25.0 L 34.6 27.2 H 19.8 C 18.2 27.2 17.2 26.2 16.8 25.0 Z"
+                      fill="var(--brand-mid)"
+                    />
+                    <g transform="rotate(180 32 32)">
+                      <path
+                        d="M 16.8 25.0 L 7.6 34.2 C 6.6 35.2 7.2 36.8 8.6 36.8 H 25.0 L 34.6 27.2 H 19.8 C 18.2 27.2 17.2 26.2 16.8 25.0 Z"
+                        fill="var(--brand-mid)"
+                      />
+                      <path
+                        d="M 34.4 7.4 L 18.2 23.6 C 17.6 24.2 18.0 25.0 18.8 25.0 H 24.4 C 28.0 25.0 30.0 22.8 30.6 19.4 C 31.2 22.8 33.2 25.0 36.8 25.0 H 38.6 C 37.2 23.8 36.5 22.2 36.5 20.0 V 8.6 C 36.5 6.4 35.4 6.4 34.4 7.4 Z"
+                        fill="var(--brand-wing)"
+                      />
+                    </g>
+                  </g>
                 </svg>
               </span>
               <strong class="head-title" id="conflictTitle"></strong>

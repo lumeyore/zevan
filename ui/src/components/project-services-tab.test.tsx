@@ -129,13 +129,13 @@ describe('ProjectServicesTab summary tooltip, action spacing, and remove Confirm
     });
     expect(onRemove).not.toHaveBeenCalled();
     const sharedDialog = host.findFirst((el) => el.getAttribute('data-testid') === 'mock-dialog');
-    expect(sharedDialog?.textContent).toContain('确认将 Docs 移出 Alpha Studio');
+    expect(sharedDialog?.textContent).toContain('将 Docs 移出 Alpha Studio？');
     expect(sharedDialog?.textContent).toContain('仅解除与本项目的关联，不会删除服务本身。');
     expect(sharedDialog?.textContent).not.toContain('转为「未关联」');
 
     await act(async () => {
       sharedDialog
-        ?.findFirst((el) => el.tagName === 'BUTTON' && el.textContent.trim() === '确认移出')
+        ?.findFirst((el) => el.tagName === 'BUTTON' && el.textContent.trim() === '移出项目')
         ?.click();
       await Promise.resolve();
     });
@@ -147,8 +147,77 @@ describe('ProjectServicesTab summary tooltip, action spacing, and remove Confirm
       await Promise.resolve();
     });
     const soleDialog = host.findFirst((el) => el.getAttribute('data-testid') === 'mock-dialog');
-    expect(soleDialog?.textContent).toContain('确认将 Query Service 移出 Alpha Studio');
+    expect(soleDialog?.textContent).toContain('将 Query Service 移出 Alpha Studio？');
     expect(soleDialog?.textContent).toContain('移出后将转为「未关联」');
+
+    // Close single confirm dialog and verify Card/List view toggle & Scheme B bulk disassociate
+    await act(async () => {
+      soleDialog
+        ?.findFirst((el) => el.tagName === 'BUTTON' && el.textContent.trim() === '取消')
+        ?.click();
+      await Promise.resolve();
+    });
+
+    const mcpGrid = host.findFirst((el) => el.getAttribute('data-project-mcp-grid') === 'true');
+    expect(mcpGrid).not.toBeNull();
+    expect(mcpGrid?.className).toContain('gap-4');
+    const docsCard = host.findFirst((el) => el.getAttribute('data-project-mcp-card') === 'docs');
+    expect(docsCard?.className).toContain('zv-mcp-card');
+    expect(docsCard?.className).toContain('shadow-none');
+    expect(docsCard?.getAttribute('data-card-tone')).toBeNull();
+    expect(docsCard?.findFirst((el) => el.hasAttribute('data-ms-card-inner'))).toBeNull();
+    expect(
+      docsCard?.findFirst((el) => el.hasAttribute('data-mcp-semantic-icon'))?.className,
+    ).toContain('size-[34px]');
+    await act(async () => {
+      host.findFirst((el) => el.getAttribute('data-project-mcp-view-mode') === 'list')?.click();
+      await Promise.resolve();
+    });
+    const mcpList = host.findFirst((el) => el.getAttribute('data-project-mcp-list') === 'true');
+    expect(mcpList).not.toBeNull();
+    expect(mcpList?.getAttribute('data-l2-strip-list')).toBe('true');
+    const docsRow = host.findFirst((el) => el.getAttribute('data-project-mcp-row') === 'docs');
+    expect(docsRow?.className).toContain('zv-ms-list-row');
+    expect(docsRow?.className).not.toContain('transition-colors');
+    const nameWrap = docsRow?.findFirst(
+      (el) => el.getAttribute('data-project-mcp-row-name-wrap') === 'docs',
+    );
+    expect(nameWrap).not.toBeNull();
+
+    await act(async () => {
+      host.findFirst((el) => el.getAttribute('data-project-mcp-bulk-toggle') === 'true')?.click();
+      await Promise.resolve();
+    });
+    expect(
+      host.findFirst((el) => el.getAttribute('data-project-mcp-bulk-bar') === 'true'),
+    ).not.toBeNull();
+    await act(async () => {
+      host.findFirst((el) => el.getAttribute('data-project-mcp-row') === 'docs')?.click();
+      await Promise.resolve();
+    });
+    expect(
+      host
+        .findFirst((el) => el.getAttribute('data-project-mcp-bulk-count') !== null)
+        ?.getAttribute('data-project-mcp-bulk-count'),
+    ).toBe('1');
+    const bulkRemoveBtn = host.findFirst(
+      (el) => el.getAttribute('data-project-mcp-bulk-remove') === 'true',
+    );
+    expect(bulkRemoveBtn?.className).not.toContain('text-destructive');
+    await act(async () => {
+      bulkRemoveBtn?.click();
+      await Promise.resolve();
+    });
+    const bulkDialog = host.findFirst((el) => el.getAttribute('data-testid') === 'mock-dialog');
+    expect(bulkDialog?.textContent).toContain('1');
+    await act(async () => {
+      bulkDialog
+        ?.findFirst((el) => el.tagName === 'BUTTON' && el.textContent.trim() === '移出项目')
+        ?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onRemove).toHaveBeenCalledTimes(2);
   });
 
   it('uses singular preserveServicesOne wording for bound === 1 across ja, ko, zh-CN, and en in project delete confirmation', async () => {

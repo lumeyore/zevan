@@ -7,4 +7,4 @@ import type { UpstreamStatus } from "./UpstreamStatus";
 /**
  * Summary of a unified MCP service bound to a project.
  */
-export type ProjectServiceSummary = { name: string, title: string | null, description: string | null, icon: string | null, transport: TransportKind, enabled: boolean, projectScope: ProjectScope, exposedTools: number, totalTools: number, status: UpstreamStatus, health: UpstreamHealth, };
+export type ProjectServiceSummary = { name: string, title: string | null, description: string | null, icon: string | null, note?: string | null, transport: TransportKind, enabled: boolean, projectScope: ProjectScope, exposedTools: number, totalTools: number, status: UpstreamStatus, health: UpstreamHealth, };

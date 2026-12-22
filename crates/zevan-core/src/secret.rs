@@ -29,6 +29,11 @@ pub(crate) fn generate_random_token(prefix: &str) -> SecretToken {
     SecretToken::new(out)
 }
 
+/// Generates a cryptographically random UUID v4 string.
+pub(crate) fn generate_uuid_v4() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
 /// Computes the lowercase hex SHA-256 digest of a byte slice.
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();

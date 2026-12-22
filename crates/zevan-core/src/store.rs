@@ -5,7 +5,7 @@ use std::{
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering},
     },
 };
 
@@ -23,6 +23,10 @@ use crate::error::{ZevanError, ZevanResult};
 mod calls;
 mod catalog_canon;
 mod catalog_migration;
+mod rejected;
+mod skill_ops;
+mod skills;
+mod stats_hourly;
 mod usage_daily;
 use calls::{
     CallAuditQueue, CompiledCallWhere, collect_normalized_terms, map_call_record_row,
@@ -31,6 +35,18 @@ use calls::{
 pub(crate) use calls::{CallFilter, CallPage, CallStatusCounts, OwnedCallRecord};
 pub(crate) use catalog_canon::*;
 pub(crate) use catalog_migration::{CatalogMigrationSpec, LegacyCatalogSource};
+use rejected::{RejectedAggregator, normalize_rejected_detail};
+use skill_ops::{MAX_SKILL_VERSIONS_PER_SKILL, MIGRATION_V7, MIGRATION_V8};
+pub(crate) use skill_ops::{
+    SkillBackupDbOp, SkillClientOverrideRecord, SkillInstallRecord, SkillVersionFileRecord,
+    SkillVersionRecord,
+};
+pub(crate) use skills::*;
+pub(crate) use stats_hourly::utc_hour_cutoff;
+use stats_hourly::{
+    HOURLY_STATS_RETENTION_DAYS, MIGRATION_V9, maybe_prune_hourly_on_conn,
+    record_hourly_batch_in_tx, record_hourly_stat_on_conn,
+};
 use usage_daily::{
     MIGRATION_V4, UPSERT_USAGE_DAILY_SQL, USAGE_DAILY_RETENTION_DAYS, is_countable_tool_usage,
     record_usage_daily_on_conn, rename_project_usage_daily_in_tx, utc_day_string,
@@ -42,7 +58,7 @@ pub(crate) const DEFAULT_CALL_PAGE_SIZE: usize = 20;
 pub(crate) const MAX_CALL_PAGE_SIZE: usize = 100;
 /// Maximum total bind parameters permitted in a single call log query.
 pub(crate) const MAX_CALL_FILTER_BIND_PARAMS: usize = 500;
-pub(crate) const CURRENT_DB_VERSION: usize = 4;
+pub(crate) const CURRENT_DB_VERSION: usize = 10;
 pub(crate) const REJECTED_DETAIL_MAX_BYTES: usize = 128;
 pub(crate) const REJECTED_AGGREGATOR_MAX_KEYS: usize = 256;
 pub(crate) const REJECTED_OVERFLOW_DETAIL: &str = "other";
@@ -114,15 +130,18 @@ const MIGRATION_V3: &str = "
 CREATE INDEX IF NOT EXISTS idx_calls_agent_project_ts ON calls(agent, project, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_calls_ts_proj_up_tool_status ON calls(ts, project, upstream, tool, status);
 ";
-
-const DB_MIGRATIONS: &[M<'static>] = &[
+const DB_MIGRATIONS: &[M<'static>; CURRENT_DB_VERSION] = &[
     M::up(MIGRATION_V1),
     M::up(MIGRATION_V2),
     M::up(MIGRATION_V3),
     M::up(MIGRATION_V4),
+    M::up(MIGRATION_V5),
+    M::up(MIGRATION_V6),
+    M::up(MIGRATION_V7),
+    M::up(MIGRATION_V8),
+    M::up(MIGRATION_V9),
+    M::up(MIGRATION_V10),
 ];
-
-const _: () = assert!(DB_MIGRATIONS.len() == CURRENT_DB_VERSION);
 
 type CatalogCacheKey = (String, String, String);
 pub(crate) type SchemaTokenEstimator = fn(&Tool) -> usize;
@@ -146,235 +165,6 @@ impl CachedCatalog {
     }
 }
 
-/// Single in-memory aggregated rejected-request count entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RejectedAggregateEntry {
-    pub kind: String,
-    pub detail: String,
-    pub count: u64,
-    pub first_ts: i64,
-    pub last_ts: i64,
-}
-
-#[derive(Debug, Clone)]
-struct RejectedBucket {
-    count: u64,
-    first_ts: i64,
-    last_ts: i64,
-}
-
-/// In-memory aggregator for rejected request counts.
-#[derive(Default)]
-pub(crate) struct RejectedAggregator {
-    buckets: Mutex<HashMap<(String, String), RejectedBucket>>,
-}
-
-impl RejectedAggregator {
-    /// Records a rejected request and aggregates it under the key cap.
-    pub(crate) fn record(&self, kind: &str, detail: &str) {
-        self.record_at(kind, detail, Utc::now().timestamp());
-    }
-
-    /// Records a rejected request at a specific timestamp.
-    pub(crate) fn record_at(&self, kind: &str, detail: &str, ts: i64) {
-        let norm_detail = normalize_rejected_detail(kind, detail);
-        let key = (kind.to_string(), norm_detail);
-        let mut map = self.buckets.lock();
-        if let Some(b) = map.get_mut(&key) {
-            b.count = b.count.saturating_add(1);
-            b.first_ts = b.first_ts.min(ts);
-            b.last_ts = b.last_ts.max(ts);
-            return;
-        }
-        if map.len() < REJECTED_AGGREGATOR_MAX_KEYS.saturating_sub(1) {
-            map.insert(
-                key,
-                RejectedBucket {
-                    count: 1,
-                    first_ts: ts,
-                    last_ts: ts,
-                },
-            );
-            return;
-        }
-        let overflow_key = (kind.to_string(), REJECTED_OVERFLOW_DETAIL.to_string());
-        if let Some(b) = map.get_mut(&overflow_key) {
-            b.count = b.count.saturating_add(1);
-            b.first_ts = b.first_ts.min(ts);
-            b.last_ts = b.last_ts.max(ts);
-            return;
-        }
-        if map.len() < REJECTED_AGGREGATOR_MAX_KEYS {
-            map.insert(
-                overflow_key,
-                RejectedBucket {
-                    count: 1,
-                    first_ts: ts,
-                    last_ts: ts,
-                },
-            );
-            return;
-        }
-        let global_other = (
-            REJECTED_OVERFLOW_DETAIL.to_string(),
-            REJECTED_OVERFLOW_DETAIL.to_string(),
-        );
-        if let Some(b) = map.get_mut(&global_other) {
-            b.count = b.count.saturating_add(1);
-            b.first_ts = b.first_ts.min(ts);
-            b.last_ts = b.last_ts.max(ts);
-            return;
-        }
-        // Collapse overflow into a single global `other` key to keep unique keys capped at 256
-        let existing_other = map
-            .keys()
-            .find(|(_, d)| d == REJECTED_OVERFLOW_DETAIL)
-            .cloned();
-        let merged = if let Some(prev_key) = existing_other
-            && let Some(prev) = map.remove(&prev_key)
-        {
-            RejectedBucket {
-                count: prev.count.saturating_add(1),
-                first_ts: prev.first_ts.min(ts),
-                last_ts: prev.last_ts.max(ts),
-            }
-        } else {
-            RejectedBucket {
-                count: 1,
-                first_ts: ts,
-                last_ts: ts,
-            }
-        };
-        map.insert(global_other, merged);
-    }
-
-    /// Drains all pending aggregated entries and clears the table.
-    pub(crate) fn drain_entries(&self) -> Vec<RejectedAggregateEntry> {
-        let mut map = self.buckets.lock();
-        map.drain()
-            .map(|((kind, detail), b)| RejectedAggregateEntry {
-                kind,
-                detail,
-                count: b.count,
-                first_ts: b.first_ts,
-                last_ts: b.last_ts,
-            })
-            .collect()
-    }
-
-    /// Returns a snapshot of pending unpersisted aggregated entries.
-    pub(crate) fn snapshot_entries(
-        &self,
-        kind_filter: Option<&str>,
-    ) -> Vec<RejectedAggregateEntry> {
-        let map = self.buckets.lock();
-        map.iter()
-            .filter(|((k, _), _)| kind_filter.is_none_or(|f| k == f))
-            .map(|((kind, detail), b)| RejectedAggregateEntry {
-                kind: kind.clone(),
-                detail: detail.clone(),
-                count: b.count,
-                first_ts: b.first_ts,
-                last_ts: b.last_ts,
-            })
-            .collect()
-    }
-
-    /// Clears pending aggregated entries matching kind and optional detail.
-    pub(crate) fn clear(&self, kind: &str, detail: Option<&str>) {
-        let mut map = self.buckets.lock();
-        match detail {
-            Some(d) => {
-                let norm = normalize_rejected_detail(kind, d);
-                map.remove(&(kind.to_string(), norm));
-            }
-            None => {
-                map.retain(|(k, _), _| k != kind);
-            }
-        }
-    }
-
-    /// Returns the current count of in-memory aggregated keys.
-    pub(crate) fn len(&self) -> usize {
-        self.buckets.lock().len()
-    }
-}
-
-/// Normalizes rejected detail strings, keeping only scheme and host for Origin/Host up to 128 bytes.
-pub(crate) fn normalize_rejected_detail(kind: &str, raw: &str) -> String {
-    let trimmed = raw.trim();
-    if kind == "origin_or_host" {
-        let normalized = normalize_origin_or_host_value(trimmed);
-        return truncate_utf8_bytes(&normalized, REJECTED_DETAIL_MAX_BYTES).0;
-    }
-    truncate_utf8_bytes(trimmed, REJECTED_DETAIL_MAX_BYTES).0
-}
-
-fn normalize_origin_or_host_value(raw: &str) -> String {
-    const PREFIXES: &[&str] = &[
-        "Rejected cross-origin Origin request:",
-        "Rejected non-loopback Host header:",
-        "Rejected non-loopback Authority:",
-        "拒绝跨源 Origin 请求:",
-        "拒绝非本机 Host 请求头:",
-        "拒绝非本机 Authority:",
-    ];
-    let Some(val) = PREFIXES
-        .iter()
-        .find_map(|p| raw.strip_prefix(p))
-        .map(str::trim)
-    else {
-        return extract_scheme_and_host(raw).unwrap_or_else(|| raw.to_string());
-    };
-    if val.is_empty() {
-        return REJECTED_OVERFLOW_DETAIL.to_string();
-    }
-    extract_scheme_and_host(val).unwrap_or_else(|| extract_host_only(val))
-}
-
-fn extract_scheme_and_host(val: &str) -> Option<String> {
-    let (scheme, rest) = val.split_once("://")?;
-    if scheme.is_empty()
-        || !scheme
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
-    {
-        return None;
-    }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host_port = authority.rsplit('@').next().unwrap_or("");
-    let host = strip_port_from_host(host_port);
-    if host.is_empty() {
-        return None;
-    }
-    Some(format!(
-        "{}://{}",
-        scheme.to_ascii_lowercase(),
-        host.to_ascii_lowercase()
-    ))
-}
-
-fn extract_host_only(val: &str) -> String {
-    let authority = val.split(['/', '?', '#']).next().unwrap_or("");
-    let host_port = authority.rsplit('@').next().unwrap_or("");
-    let host = strip_port_from_host(host_port);
-    if host.is_empty() {
-        REJECTED_OVERFLOW_DETAIL.to_string()
-    } else {
-        host.to_ascii_lowercase()
-    }
-}
-
-fn strip_port_from_host(host_port: &str) -> &str {
-    if let Some(after_bracket) = host_port.strip_prefix('[') {
-        if let Some(end) = after_bracket.find(']') {
-            return &host_port[..=end + 1];
-        }
-        return host_port;
-    }
-    host_port.split(':').next().unwrap_or("")
-}
-
 pub struct ZevanStore {
     write_conn: Option<Mutex<Connection>>,
     read_conn: Mutex<Connection>,
@@ -384,6 +174,8 @@ pub struct ZevanStore {
     call_audit_queue: CallAuditQueue,
     catalog_cache: RwLock<HashMap<CatalogCacheKey, Option<Arc<CachedCatalog>>>>,
     catalog_rev: AtomicU64,
+    max_skill_versions: AtomicUsize,
+    last_hourly_prune_ts: AtomicI64,
     schema_token_estimator: SchemaTokenEstimator,
     #[cfg(test)]
     catalog_upsert_count: AtomicU64,
@@ -588,6 +380,8 @@ impl ZevanStore {
                     call_audit_queue: CallAuditQueue::default(),
                     catalog_cache: RwLock::new(HashMap::new()),
                     catalog_rev: AtomicU64::new(0),
+                    max_skill_versions: AtomicUsize::new(MAX_SKILL_VERSIONS_PER_SKILL),
+                    last_hourly_prune_ts: AtomicI64::new(0),
                     schema_token_estimator,
                     #[cfg(test)]
                     catalog_upsert_count: AtomicU64::new(0),
@@ -617,6 +411,8 @@ impl ZevanStore {
             call_audit_queue: CallAuditQueue::default(),
             catalog_cache: RwLock::new(HashMap::new()),
             catalog_rev: AtomicU64::new(0),
+            max_skill_versions: AtomicUsize::new(MAX_SKILL_VERSIONS_PER_SKILL),
+            last_hourly_prune_ts: AtomicI64::new(0),
             schema_token_estimator,
             #[cfg(test)]
             catalog_upsert_count: AtomicU64::new(0),
@@ -638,6 +434,17 @@ impl ZevanStore {
     /// Returns the read-only downgrade notice message, if any.
     pub fn read_only_notice(&self) -> Option<&str> {
         self.read_only_notice.as_deref()
+    }
+
+    /// Returns the configured maximum historical versions retained per skill.
+    pub(crate) fn max_skill_versions(&self) -> usize {
+        self.max_skill_versions.load(Ordering::Acquire).max(1)
+    }
+
+    /// Updates the maximum historical versions retained per skill.
+    pub(crate) fn set_max_skill_versions(&self, limit: usize) {
+        self.max_skill_versions
+            .store(limit.max(1), Ordering::Release);
     }
 
     /// Marks dangling open sessions from a prior unclean exit as `server_restart`.
@@ -937,14 +744,14 @@ impl ZevanStore {
 
     /// Flushes all queued call audit records to SQLite in a single transaction.
     pub fn flush_call_audit(&self) -> ZevanResult<usize> {
-        let batch = self.call_audit_queue.drain();
-        if batch.is_empty() {
-            return Ok(0);
-        }
         let Some(ref lock) = self.write_conn else {
             return Ok(0);
         };
         let mut conn = lock.lock();
+        let batch = self.call_audit_queue.drain();
+        if batch.is_empty() {
+            return Ok(0);
+        }
         let tx = conn.transaction()?;
         {
             let mut stmt = tx.prepare(
@@ -979,8 +786,10 @@ impl ZevanStore {
                     usage_stmt.execute(params![rec.project, rec.upstream, rec.tool, day])?;
                 }
             }
+            record_hourly_batch_in_tx(&tx, &batch)?;
         }
         tx.commit()?;
+        maybe_prune_hourly_on_conn(&conn, &self.last_hourly_prune_ts, Utc::now().timestamp());
         Ok(batch.len())
     }
 
@@ -1025,6 +834,15 @@ impl ZevanStore {
         if is_countable_tool_usage(rec.status, rec.upstream, rec.tool) {
             record_usage_daily_on_conn(&conn, rec.project, rec.upstream, rec.tool, now)?;
         }
+        record_hourly_stat_on_conn(
+            &conn,
+            &self.last_hourly_prune_ts,
+            rec.upstream,
+            rec.tool,
+            rec.agent,
+            rec.status,
+            now,
+        )?;
         Ok(())
     }
 
@@ -1407,7 +1225,7 @@ impl ZevanStore {
         Ok(out)
     }
 
-    fn read_only_err(&self) -> ZevanError {
+    pub(super) fn read_only_err(&self) -> ZevanError {
         ZevanError::ConfigNewerVersion(
             self.read_only_notice
                 .clone()
@@ -1446,6 +1264,7 @@ impl ZevanStore {
         let removed_calls = self.prune_table_in_batches("calls", cutoff)?;
         let _ = self.prune_table_in_batches("rejected", cutoff);
         let _ = self.prune_old_usage_daily(USAGE_DAILY_RETENTION_DAYS);
+        let _ = self.prune_old_hourly_stats(HOURLY_STATS_RETENTION_DAYS);
         Ok(removed_calls)
     }
 

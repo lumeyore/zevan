@@ -91,7 +91,8 @@ export function Switch({
             animate={{ scale: squish ? 0.9 : 1 }}
             transition={thumbTransition}
             className={cn(
-              'block rounded-full bg-background',
+              'block rounded-full',
+              checked ? 'bg-primary-foreground' : 'bg-white',
               isSm ? 'size-4 shadow-sm' : 'h-5 w-5 shadow-md',
             )}
           />

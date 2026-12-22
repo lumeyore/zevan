@@ -1,7 +1,6 @@
 import { ArrowCounterClockwise, CaretDown } from '@phosphor-icons/react';
 import type { RefObject } from 'react';
 import { ClientAvatar } from '@/components/client-icon';
-import { CopyStateIcon } from '@/components/copy-state-icon';
 import { FlightTextSlot } from '@/components/flight-text-slot';
 import { Tooltip } from '@/components/motion/tooltip';
 import { UpstreamIcon } from '@/components/upstream-icon';
@@ -9,12 +8,10 @@ import type { RecentCallSummary } from '@/lib/api';
 import { formatDuration, formatDurationExactMs } from '@/lib/format';
 import { useI18n } from '@/lib/i18n';
 import type { ProjectTagStyle } from '@/lib/palette';
-import { useCopyFeedback } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
 interface RouteTopologyHeaderProps {
   onlineCount: number;
-  mcpBaseUrl?: string;
   isDark: boolean;
   reducedMotion: boolean;
   hasRecentCall: boolean;
@@ -22,76 +19,43 @@ interface RouteTopologyHeaderProps {
   onReplayOrPreview: () => void;
 }
 
-/** Render live route card header: title, connection count, copyable gateway URL, and replay button */
+/** Render frameless live route status toolbar with connection count and replay button */
 export function RouteTopologyHeader({
   onlineCount,
-  mcpBaseUrl,
   isDark,
   reducedMotion,
   hasRecentCall,
   canReplayOrPreview,
   onReplayOrPreview,
 }: RouteTopologyHeaderProps) {
-  const { copied, copy } = useCopyFeedback();
   const { t } = useI18n();
 
   return (
-    <header className="mb-3 flex flex-wrap items-center justify-between gap-2.5">
-      <div className="flex min-w-0 flex-wrap items-center gap-[9px]">
-        <span className="shrink-0 text-[0.78125rem] font-semibold tracking-[-0.01em]">
-          {t('overview.topology.title')}
-        </span>
+    <header
+      data-route-topology-toolbar="true"
+      className="mb-2.5 flex flex-wrap items-center justify-between gap-2.5"
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
         <span
+          data-route-topology-status-badge="true"
           className={cn(
             'inline-flex shrink-0 items-center gap-[5px] rounded-[6px] px-2 py-[2px] text-[0.65625rem] font-medium tabular-nums',
             onlineCount > 0
-              ? isDark
-                ? 'bg-[#10b981]/[0.14] text-[#34d399]'
-                : 'bg-[#059669]/[0.11] text-[#047857]'
+              ? 'bg-status-soft text-status-ink'
               : isDark
-                ? 'bg-white/[0.07] text-[#b0b7c6]'
-                : 'bg-[#f1f2f5] text-[#4b505c]',
+                ? 'bg-[#23252a] text-[#b8bdc7]'
+                : 'bg-[#eceff6] text-[#4b525c]',
           )}
         >
           <span
             className={cn(
-              'size-[6px] rounded-full bg-current',
+              'size-[6px] rounded-full',
+              onlineCount > 0 ? 'bg-[#19c5b1]' : 'bg-current',
               onlineCount > 0 && !reducedMotion && 'animate-pulse',
             )}
           />
           {t('overview.topology.connectedCount', { count: onlineCount })}
         </span>
-        {mcpBaseUrl && (
-          <Tooltip
-            content={
-              copied
-                ? t('overview.topology.copiedGatewayUrl')
-                : t('overview.topology.clickCopyGatewayUrl')
-            }
-            side="top"
-            sideOffset={5}
-          >
-            <button
-              type="button"
-              aria-label={t('overview.topology.copyGatewayUrlAria', { url: mcpBaseUrl })}
-              onClick={() => void copy(mcpBaseUrl, t('overview.topology.copiedGatewayUrl'))}
-              className={cn(
-                'inline-flex min-h-[22px] max-w-[260px] items-center gap-1 rounded-[6px] border px-2 py-0.5 font-mono text-[0.625rem] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer',
-                isDark
-                  ? 'border-white/[0.08] bg-white/[0.03] text-[#8f97a8] hover:border-white/[0.16] hover:bg-white/[0.06] hover:text-[#e5e7eb]'
-                  : 'border-[#111214]/[0.08] bg-[#f8f9fa] text-[#6b7280] hover:border-[#111214]/[0.16] hover:bg-[#f1f2f5] hover:text-[#111214]',
-              )}
-            >
-              <span className="truncate">{mcpBaseUrl}</span>
-              <CopyStateIcon
-                copied={copied}
-                className="size-3 shrink-0"
-                copyClassName="opacity-75"
-                checkClassName="text-emerald-500"
-              />
-            </button>
-          </Tooltip>
-        )}
       </div>
 
       <div className="flex shrink-0 items-center gap-2.5">
@@ -109,14 +73,14 @@ export function RouteTopologyHeader({
               className={cn(
                 'inline-flex min-h-[26px] items-center gap-1.5 rounded-[7px] border px-2.5 py-0.5 text-[0.6875rem] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed',
                 isDark
-                  ? 'border-white/[0.11] bg-[#1b1d25] text-[#f3f4f6] hover:bg-[#232631] disabled:hover:bg-[#1b1d25]'
-                  : 'border-[#111214]/[0.11] bg-white text-[#111214] hover:bg-[#f4f4f5] disabled:hover:bg-white',
+                  ? 'border-[#343740] bg-[#23252a] text-[#f2f3f5] hover:bg-[#2b2e36] disabled:hover:bg-[#23252a]'
+                  : 'border-[#dadfe6] bg-white text-[#1c1f24] hover:bg-[#eceff6] disabled:hover:bg-white',
               )}
             >
               <ArrowCounterClockwise className="size-3" />
               {hasRecentCall
                 ? t('overview.topology.replayRecent')
-                : t('overview.topology.routePreview')}
+                : t('overview.topology.noRecentCall')}
             </button>
           </span>
         </Tooltip>
@@ -144,9 +108,10 @@ export function RouteTopologyFooter({
   onOpenCalls,
 }: RouteTopologyFooterProps) {
   const { t } = useI18n();
+  // Animated preview/live text must never overwrite an audit link's label.
   const summarySpan = (
     <span
-      ref={footLogRef}
+      ref={effectiveRecentCall ? undefined : footLogRef}
       title={recentCallSummaryTitle}
       className={cn(
         'min-w-0 truncate font-mono text-[0.65625rem] tabular-nums',
@@ -168,8 +133,8 @@ export function RouteTopologyFooter({
   return (
     <footer
       className={cn(
-        'mt-3 flex min-w-0 items-center justify-between border-t pt-2.5 text-[0.6875rem]',
-        isDark ? 'border-white/[0.085] text-[#b0b7c6]' : 'border-[#111214]/[0.085] text-[#4b505c]',
+        'mt-2 flex min-w-0 items-center justify-between px-0.5 text-[0.6875rem]',
+        isDark ? 'text-[#b0b7c6]' : 'text-[#4b505c]',
       )}
     >
       {effectiveRecentCall ? (
@@ -238,7 +203,7 @@ export function RouteTopologyEmptyPlaceholder({
         isLeft
           ? isDark
             ? 'border-white/[0.11] bg-[#1b1d25]/85 text-[#c7cdd9] hover:border-white/[0.2] hover:bg-[#20232d]'
-            : 'border-[#111214]/[0.11] bg-white/95 text-[#4b505c] shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-[#111214]/[0.2] hover:bg-white'
+            : 'border-[#111214]/[0.11] bg-white/95 text-[#4b505c] hover:border-[#111214]/[0.2] hover:bg-white'
           : isDark
             ? 'border-white/[0.13] bg-[#1b1d25]/55 text-[#8f97a8] hover:border-white/[0.24] hover:bg-[#1f222c] hover:text-[#d1d5db]'
             : 'border-[#111214]/[0.14] bg-white/65 text-[#6b7280] hover:border-[#111214]/[0.26] hover:bg-white hover:text-[#374151]',
@@ -331,10 +296,7 @@ export function RouteTopologyCollapsedProjectCard({
         data-hover-border={groupHoverBorder}
         style={groupHoverBorder ? { borderColor: groupHoverBorder } : undefined}
         className={cn(
-          'relative w-full rounded-[10px] border px-[11px] pt-[9px] pb-[8px] transition-[border-color,box-shadow,opacity] duration-180 cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35',
-          isDark
-            ? 'border-white/[0.065] bg-[#1b1d25] shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] hover:border-white/[0.14]'
-            : 'border-[#111214]/[0.068] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-[#111214]/[0.14]',
+          'zv-route-node-card zv-focus-ring cursor-pointer select-none',
           groupDimmed && 'border-dashed opacity-[0.28]',
         )}
       >

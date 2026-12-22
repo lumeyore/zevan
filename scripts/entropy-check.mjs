@@ -89,10 +89,9 @@ export function collectMetrics(repoRoot, options = {}) {
   const newFileMax = baseline?.newFileMax ?? 800;
   const newTestFileMax = baseline?.newTestFileMax ?? 600;
 
-  const rsFiles = [
-    ...walkFiles(path.join(repoRoot, 'crates'), (p) => p.endsWith('.rs') && p.includes(`${path.sep}src${path.sep}`)),
-    ...walkFiles(path.join(repoRoot, 'apps'), (p) => p.endsWith('.rs') && p.includes(`${path.sep}src${path.sep}`)),
-  ];
+  const rsFiles = ['crates', 'apps'].flatMap((dir) =>
+    walkFiles(path.join(repoRoot, dir), (p) => /^(crates|apps)\/[^/]+\/src\/.+\.rs$/.test(toRelPosix(repoRoot, p))),
+  );
 
   const allRsProdLines = {};
   let jsonMacroProd = 0;
@@ -324,7 +323,7 @@ export function checkDependencyDirections(repoRoot) {
     }
   }
 
-  // 3. One-way crate dependencies: zevan-desktop -> zevan-core -> zevan-import
+  // 3. One-way crate dependencies: zevan-desktop -> zevan-core -> zevan-import; zevan-cli stays a thin HTTP client
   const crateChecks = [
     {
       manifest: 'crates/zevan-import/Cargo.toml',
@@ -337,6 +336,12 @@ export function checkDependencyDirections(repoRoot) {
       srcDir: 'crates/zevan-core/src',
       forbiddenDeps: ['zevan-desktop'],
       forbiddenIdents: ['zevan_desktop'],
+    },
+    {
+      manifest: 'crates/zevan-cli/Cargo.toml',
+      srcDir: 'crates/zevan-cli/src',
+      forbiddenDeps: ['zevan-core', 'zevan-import', 'rmcp', 'rusqlite', 'tauri'],
+      forbiddenIdents: ['zevan_core', 'zevan_import', 'rmcp', 'rusqlite', 'tauri'],
     },
     {
       manifest: 'apps/zevan-desktop/Cargo.toml',

@@ -1,0 +1,31 @@
+/* Local scoped styles for skills add, preview, install picker, and detail flows */
+
+.zv-skill-add-dialog {
+  max-height: 84vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.zv-skill-add-body {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.zv-skill-dropzone {
+  transition:
+    border-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.zv-skill-dropzone[data-drag-active="true"] {
+  border-color: var(--foreground);
+  background-color: var(--surface-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zv-skill-dropzone {
+    transition: none;
+  }
+}

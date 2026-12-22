@@ -1,6 +1,10 @@
 import * as React from 'react';
 import { cn } from '@/lib/utils';
 
+const FIELD_BASE = 'zv-input-base';
+const FIELD_ERR =
+  'border-destructive/75 focus-visible:border-destructive focus-visible:ring-destructive/20';
+
 export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
   // Activate error red border
   error?: boolean;
@@ -12,12 +16,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
       <input
         type={type}
         aria-invalid={error ? true : ariaInvalid}
-        className={cn(
-          'flex h-8 w-full rounded-[8px] border border-border-strong bg-card-subtle px-2.5 py-1 text-[0.78125rem] text-foreground transition-colors placeholder:font-sans placeholder:text-ink-3/95 focus-visible:border-ring/50 focus-visible:bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/20 disabled:cursor-not-allowed disabled:opacity-50',
-          error &&
-            'border-destructive/75 focus-visible:border-destructive focus-visible:ring-destructive/20',
-          className,
-        )}
+        className={cn('flex h-8 py-1', FIELD_BASE, error && FIELD_ERR, className)}
         ref={ref}
         {...props}
       />
@@ -37,9 +36,9 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
       <textarea
         aria-invalid={error ? true : ariaInvalid}
         className={cn(
-          'block min-h-[4.75rem] w-full rounded-[8px] border border-border-strong bg-card-subtle px-2.5 py-2 text-[0.75rem] font-mono text-foreground transition-colors placeholder:font-sans placeholder:text-ink-3/95 focus-visible:border-ring/50 focus-visible:bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/20 disabled:cursor-not-allowed disabled:opacity-50',
-          error &&
-            'border-destructive/75 focus-visible:border-destructive focus-visible:ring-destructive/20',
+          'block min-h-[4.75rem] py-2 font-mono',
+          FIELD_BASE,
+          error && FIELD_ERR,
           className,
         )}
         ref={ref}

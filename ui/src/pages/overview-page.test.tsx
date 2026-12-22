@@ -157,6 +157,66 @@ describe('OverviewPage project tag chips in Managed Services and Context Usage p
       await Promise.resolve();
     });
 
+    // Full-bleed frosted-porcelain canvas shell, frameless 36px underline tab bar, and equal-height hairline 2-col cards
+    const layoutRoot = host.findFirst(
+      (el) => el.getAttribute('data-overview-layout') === 'top-tabs',
+    );
+    expect(layoutRoot?.className).toContain('flex');
+    expect(layoutRoot?.className).toContain('h-full');
+    expect(layoutRoot?.className).toContain('min-h-0');
+    expect(layoutRoot?.className).toContain('flex-col');
+    expect(layoutRoot?.className).toContain('bg-[var(--zv-canvas)]');
+    const tabBar = host.findFirst((el) => el.getAttribute('data-overview-tab-bar') === 'true');
+    expect(tabBar?.className).toContain('h-[44px]');
+    expect(tabBar?.className).toContain('border-b');
+    expect(tabBar?.className).toContain('border-[var(--zv-header-border)]');
+    expect(tabBar?.className).toContain('bg-[var(--zv-header-bg)]');
+    const tabList = tabBar?.findFirst((el) => el.getAttribute('role') === 'tablist');
+    expect(tabList?.className).not.toContain('bg-secondary');
+    expect(tabList?.className).not.toContain('bg-card-subtle');
+    expect(tabList?.className).not.toContain('rounded-');
+    const tabButtons = tabBar?.findAll((el) => el.getAttribute('role') === 'tab') ?? [];
+    expect(tabButtons.map((el) => el.getAttribute('data-overview-tab'))).toEqual([
+      'route',
+      'stats',
+    ]);
+    expect(tabButtons[0]?.getAttribute('aria-selected')).toBe('true');
+    expect(tabButtons[1]?.getAttribute('aria-selected')).toBe('false');
+    const gatewayCopies = host.findAll((el) => el.hasAttribute('data-overview-gateway-copy'));
+    expect(gatewayCopies).toHaveLength(1);
+    expect(gatewayCopies[0]?.textContent).toContain(overview.mcpBaseUrl);
+    expect(tabBar?.findAll((el) => el.hasAttribute('data-overview-gateway-copy'))).toHaveLength(1);
+    const gatewayActions = gatewayCopies[0]?.parentNode?.childNodes ?? [];
+    expect(gatewayActions[gatewayActions.length - 1]).toBe(gatewayCopies[0]);
+    const scrollport = host.findFirst(
+      (el) => el.getAttribute('data-overview-scrollport') === 'true',
+    );
+    expect(scrollport?.className).toContain('zv-canvas-surface');
+    expect(scrollport?.className).toContain('bg-[var(--zv-canvas)]');
+    expect(scrollport?.className).not.toContain('bg-[#fafafa]');
+    const leaderboardRow = host.findFirst(
+      (el) => el.getAttribute('data-overview-row') === 'leaderboard-capacity',
+    );
+    expect(leaderboardRow?.className).toContain('lg:grid-cols-2');
+    expect(leaderboardRow?.className).toContain('items-stretch');
+    const leaderboardCard = host.findFirst((el) => el.hasAttribute('data-overview-leaderboard'));
+    const capacityCard = host.findFirst((el) => el.hasAttribute('data-overview-capacity-card'));
+    const telemetryStrip = host.findFirst((el) => el.hasAttribute('data-overview-telemetry-strip'));
+    const callsPanel = host.findFirst((el) => el.hasAttribute('data-overview-calls-panel'));
+    expect(leaderboardCard?.className).toContain('h-full');
+    expect(leaderboardCard?.className).toContain('min-w-0');
+    expect(leaderboardCard?.className).toContain('flex-col');
+    expect(leaderboardCard?.className).toContain('zv-surface-card');
+    expect(leaderboardCard?.className).not.toContain('dark:shadow-none');
+    expect(capacityCard?.className).toContain('h-full');
+    expect(capacityCard?.className).toContain('flex-col');
+    expect(capacityCard?.className).toContain('zv-surface-card');
+    expect(telemetryStrip?.className).toContain('zv-surface-card');
+    expect(callsPanel?.className).toContain('zv-surface-card');
+    expect(
+      host.findFirst((el) => el.getAttribute('data-overview-row') === 'routing-cards')?.className,
+    ).toContain('items-stretch');
+
     // Top summary bar omits redundant unbound pill and clients/sessions summary
     const topBar = host.findFirst((el) => el.tagName === 'SECTION');
     expect(topBar?.textContent).not.toContain('1 unbound');
@@ -277,17 +337,27 @@ describe('OverviewPage project tag chips in Managed Services and Context Usage p
       host.findFirst(
         (el) => el.tagName === 'BUTTON' && el.textContent.trim().includes('Quick Add'),
       );
+    const waitForDialog = async () => {
+      for (let i = 0; i < 30; i += 1) {
+        const found = host.findFirst(
+          (el) => el.getAttribute('data-testid') === 'mock-overview-dialog',
+        );
+        if (found) return found;
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+      return host.findFirst((el) => el.getAttribute('data-testid') === 'mock-overview-dialog');
+    };
     expect(findQuickAdd()).not.toBeNull();
 
-    // Open lazy dialog and wait for Suspense dynamic import inside act
+    // Open lazy dialog and wait deterministically for Suspense dynamic import inside act
+    await import('@/components/overview-register-project-dialog');
     await act(async () => {
       findQuickAdd()?.click();
-      await import('@/components/overview-register-project-dialog');
-      await new Promise((r) => setTimeout(r, 20));
+      await Promise.resolve();
     });
-    const dialog = host.findFirst(
-      (el) => el.getAttribute('data-testid') === 'mock-overview-dialog',
-    );
+    const dialog = await waitForDialog();
     expect(dialog).not.toBeNull();
     expect(dialog?.textContent).toContain('demo-unreg');
 
@@ -312,11 +382,9 @@ describe('OverviewPage project tag chips in Managed Services and Context Usage p
 
     await act(async () => {
       findQuickAdd()?.click();
-      await new Promise((r) => setTimeout(r, 20));
+      await Promise.resolve();
     });
-    const reopened = host.findFirst(
-      (el) => el.getAttribute('data-testid') === 'mock-overview-dialog',
-    );
+    const reopened = await waitForDialog();
     expect(reopened).not.toBeNull();
     const reopenedInput = reopened?.findFirst((el) => el.tagName === 'INPUT') ?? null;
     expect((reopenedInput as unknown as { value?: string })?.value ?? '').toBe('');

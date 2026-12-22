@@ -18,7 +18,11 @@ description?: string | null,
 /**
  * UI-only display icon identifier; excluded from catalog and runtime fingerprints.
  */
-icon?: string | null, transport: TransportKind, command?: string | null, args?: Array<string>, env?: { [key in string]: string }, cwd?: string | null, url?: string | null, headers?: { [key in string]: string }, share?: ShareScope | null, tools?: ToolFilterRules, agents?: AgentVisibilityRules, startupTimeoutSec?: number | null, enabled?: boolean, 
+icon?: string | null, 
+/**
+ * UI-only display note; must never enter any MCP protocol response.
+ */
+note?: string | null, transport: TransportKind, command?: string | null, args?: Array<string>, env?: { [key in string]: string }, cwd?: string | null, url?: string | null, headers?: { [key in string]: string }, share?: ShareScope | null, tools?: ToolFilterRules, agents?: AgentVisibilityRules, startupTimeoutSec?: number | null, enabled?: boolean, 
 /**
  * Unified sleep policy.
  */

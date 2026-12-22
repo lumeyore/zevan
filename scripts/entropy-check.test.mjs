@@ -130,6 +130,45 @@ test('checkDependencyDirections blocks forbidden references from store.rs, state
   assert.ok(violations.some((v) => v.includes('zevan-import/Cargo.toml')));
 });
 
+test('checkDependencyDirections keeps zevan-cli as a thin HTTP client', () => {
+  const repo = makeFakeRepo();
+  writeTempFile(
+    repo,
+    'crates/zevan-cli/Cargo.toml',
+    '[package]\nname = "zevan-cli"\n[dependencies]\nreqwest = "0.13"\n',
+  );
+  writeTempFile(repo, 'crates/zevan-cli/src/main.rs', 'fn main() {}\n');
+  assert.deepEqual(checkDependencyDirections(repo), []);
+
+  writeTempFile(
+    repo,
+    'crates/zevan-cli/Cargo.toml',
+    [
+      '[dependencies]',
+      'zevan-core = { path = "../zevan-core" }',
+      'zevan-import = { path = "../zevan-import" }',
+      'rmcp = "3"',
+      'rusqlite = "0.43"',
+      'tauri = "2"',
+    ].join('\n'),
+  );
+  writeTempFile(
+    repo,
+    'crates/zevan-cli/src/main.rs',
+    'use zevan_core::start_gateway;\nuse tauri::App;\n',
+  );
+
+  const violations = checkDependencyDirections(repo);
+  for (const dep of ['zevan-core', 'zevan-import', 'rmcp', 'rusqlite', 'tauri']) {
+    assert.ok(
+      violations.some((v) => v.includes('zevan-cli/Cargo.toml') && v.includes(dep)),
+      `expected forbidden dep ${dep}`,
+    );
+  }
+  assert.ok(violations.some((v) => v.includes('zevan-cli/src/main.rs') && v.includes('zevan_core')));
+  assert.ok(violations.some((v) => v.includes('zevan-cli/src/main.rs') && v.includes('tauri')));
+});
+
 test('checkDependencyDirections allows intra-subsystem refs under state/ and blocks cross-subsystem refs', () => {
   const repo = makeFakeRepo();
   writeTempFile(repo, 'crates/zevan-core/src/state/mod.rs', 'mod config_coord;\nmod session_registry;\nmod probe_scheduler;\n');
@@ -332,4 +371,14 @@ test('jsEntryKB strips /ui/ prefix to locate entry and fails under --require-dis
   assert.equal(brokenMetrics.jsEntryKB, null);
   const brokenRes = evaluateBaseline(brokenMetrics, baseline, { requireDist: true });
   assert.ok(brokenRes.failures.some((msg) => msg.includes('Unable to locate frontend entry script from ui/dist/index.html')));
+});
+
+test('Rust production metrics ignore src in checkout ancestors', () => {
+  const root = makeFakeRepo();
+  const nested = path.join(root, 'src', 'checkout');
+  fs.mkdirSync(nested, { recursive: true });
+  for (const child of ['Cargo.lock', 'ui']) fs.cpSync(path.join(root, child), path.join(nested, child), { recursive: true });
+  writeTempFile(nested, 'crates/a/tests/fixture.rs', '#[allow(dead_code)]\nfn fixture() {}');
+  writeTempFile(nested, 'crates/a/src/live.rs', '#[allow(dead_code)]\nfn live() {}');
+  assert.equal(collectMetrics(nested).allowAttr, 1);
 });

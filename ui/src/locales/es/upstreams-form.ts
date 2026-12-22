@@ -178,6 +178,7 @@ export const esUpstreamsForm: UpstreamsFormMessages = {
   'upstreamsForm.form.managedByZevanBadge': 'Gestionado localmente por Zevan',
   'upstreamsForm.form.urlLabel': 'URL del servicio',
   'upstreamsForm.form.urlTip': 'Pega un JSON mcpServers estándar para rellenar automáticamente',
+  'upstreamsForm.form.headersLabel': 'Cabeceras',
   'upstreamsForm.form.headersTip': `Admite pegar Key: Value multilínea o JSON; las referencias \${env:VAR} se ven en claro`,
   'upstreamsForm.form.addHeaderBtn': 'Añadir encabezado',
   'upstreamsForm.form.visibilityLabel': 'Visibilidad de clientes',
@@ -307,8 +308,8 @@ export const esUpstreamsForm: UpstreamsFormMessages = {
   'upstreamsForm.sheet.discardConfirmBtn': 'Descartar',
   'upstreamsForm.sheet.deleteTitle': 'Eliminar {name}',
   'upstreamsForm.sheet.deleteDesc':
-    'Se detendrán las instancias activas y la configuración anterior se respaldará automáticamente.',
-  'upstreamsForm.sheet.deleteConfirmBtn': 'Eliminar',
+    'Detiene instancias y elimina este servicio y sus ajustes (la configuración anterior se respalda).',
+  'upstreamsForm.sheet.deleteConfirmBtn': 'Eliminar servicio',
   'upstreamsForm.sheet.deletingBtn': 'Eliminando…',
 
   'upstreamsForm.actions.preflightPassedToast': 'Comprobación previa correcta',

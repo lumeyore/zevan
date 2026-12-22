@@ -18,14 +18,13 @@ export const frImport: ImportMessages = {
   'import.apply.duplicateTargets':
     'Doublon « portée / nom de service » détecté ; renommez ou décochez avant d’importer',
 
-  'import.card.scanTitle': 'Analyser les configurations locales',
+  'import.card.scanTitle': 'Analyser les configurations MCP locales',
   'import.card.includeUserAria': 'Inclure les fichiers de configuration utilisateur',
   'import.card.includeUserLabel': 'Inclure les configs utilisateur',
   'import.card.scanning': 'Analyse',
   'import.card.scanBtn': "Lancer l'analyse",
   'import.card.extraDirs': 'Répertoires de projet supplémentaires',
   'import.card.extraDirsPlaceholder': 'Un chemin de projet par ligne, ex. D:/Projects/my-app',
-  'import.card.supportedClients': 'Configurations clients détectées automatiquement',
   'import.card.supportedClientsSummary':
     'Détecte automatiquement {count} clients, dont Claude Code, Cursor et Codex',
 
@@ -95,4 +94,6 @@ export const frImport: ImportMessages = {
   'import.helper.normalizedTip': 'Nom normalisé : {raw} → {suggested}',
   'import.helper.versionedPathWarn':
     "Le chemin varie selon la version de l'application ; test conseillé avant import",
+  'import.localSkillsHint': 'Vous souhaitez importer des skills locaux ?',
+  'import.goToLocalSkills': 'Aller dans Skills → Skills locaux',
 };

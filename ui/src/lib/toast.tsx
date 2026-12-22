@@ -9,7 +9,9 @@ import { formatRecheckOfflineFeedback } from '@/lib/format';
 import { translate } from '@/lib/locale-store';
 
 type ToastListener = (input: ToastInput) => void;
+type DismissListener = (id: string) => void;
 const listeners = new Set<ToastListener>();
+const dismissListeners = new Set<DismissListener>();
 
 function emitToast(input: ToastInput) {
   listeners.forEach((fn) => {
@@ -18,6 +20,14 @@ function emitToast(input: ToastInput) {
 }
 
 export const appToast = {
+  show(input: ToastInput) {
+    emitToast(input);
+  },
+  dismiss(id: string) {
+    dismissListeners.forEach((fn) => {
+      fn(id);
+    });
+  },
   success(title: string, description?: string) {
     emitToast({ title, description, status: 'success', duration: 1800 });
   },
@@ -32,6 +42,9 @@ export const appToast = {
   },
   error(title: string, description?: string) {
     emitToast({ title, description, status: 'error', duration: 3200 });
+  },
+  warning(title: string, description?: string) {
+    emitToast({ title, description, status: 'warning', duration: 2800 });
   },
   info(title: string, description?: string) {
     emitToast({ title, description, status: 'info', duration: 1800 });
@@ -121,11 +134,16 @@ export function ToastHost() {
     const handler: ToastListener = (input) => {
       stack.showToast(input);
     };
+    const dismissHandler: DismissListener = (id) => {
+      stack.dismissToast(id);
+    };
     listeners.add(handler);
+    dismissListeners.add(dismissHandler);
     return () => {
       listeners.delete(handler);
+      dismissListeners.delete(dismissHandler);
     };
-  }, [stack.showToast]);
+  }, [stack.showToast, stack.dismissToast]);
 
   return (
     <AnimatedToastStack
@@ -133,15 +151,9 @@ export function ToastHost() {
       onDismiss={stack.dismissToast}
       onPause={stack.pause}
       onResume={stack.resume}
-      position="top-center"
+      position="bottom-center"
       fixed
-      className="top-2"
-      classNames={{
-        surface:
-          'rounded-[10px] bg-popover text-popover-foreground ring-1 ring-border-strong/70 shadow-[0_8px_24px_-10px_rgba(15,23,42,0.16)] dark:shadow-[0_10px_28px_-10px_rgba(0,0,0,0.45)]',
-        title: 'text-[0.78125rem] font-medium',
-        description: 'text-[0.71875rem] text-muted-foreground',
-      }}
+      className="mb-[var(--zv-batch-card-offset,0px)] flex-col-reverse items-center gap-2"
     />
   );
 }

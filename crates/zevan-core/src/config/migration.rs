@@ -73,6 +73,39 @@ pub(super) fn migrate_config_v2_to_v3(raw: &mut Value) {
     obj.insert("onDemandToolThreshold".to_string(), json!(8usize));
 }
 
+/// Migrates a v3 `config.json` document to v4 in place by adding default `skills` preferences
+/// while preserving all existing gateway settings.
+pub(super) fn migrate_config_v3_to_v4(raw: &mut Value) {
+    let Some(obj) = raw.as_object_mut() else {
+        return;
+    };
+    let skills_entry = obj.entry("skills").or_insert_with(|| {
+        json!({
+            "defaultInstallMode": "link",
+            "gitExclude": true
+        })
+    });
+    if let Some(skills_obj) = skills_entry.as_object_mut() {
+        skills_obj
+            .entry("defaultInstallMode")
+            .or_insert_with(|| Value::String("link".to_string()));
+        skills_obj.entry("gitExclude").or_insert(Value::Bool(true));
+    }
+}
+
+/// Migrates a v4 `config.json` document to v5 in place by adding default `remoteBackup` settings.
+pub(super) fn migrate_config_v4_to_v5(raw: &mut Value) {
+    let Some(obj) = raw.as_object_mut() else {
+        return;
+    };
+    if !obj.contains_key("remoteBackup")
+        && let Ok(default_val) =
+            serde_json::to_value(crate::remote_backup::RemoteBackupConfig::default())
+    {
+        obj.insert("remoteBackup".to_string(), default_val);
+    }
+}
+
 /// Migrates a v1 `global.json` document to v2 in place by defaulting missing `projectScope` to `all`.
 pub(super) fn migrate_global_v1_to_v2(raw: &mut Value) {
     let Some(upstreams) = raw
@@ -823,7 +856,10 @@ mod tests {
         .unwrap();
 
         let snap = ConfigSnapshot::load_or_init(&paths).unwrap();
-        assert_eq!(snap.config.data.schema_version, 3);
+        assert_eq!(
+            snap.config.data.schema_version,
+            crate::config::CURRENT_CONFIG_SCHEMA_VERSION
+        );
         assert!(!snap.config.data.on_demand_tool_discovery);
         assert_eq!(snap.config.data.on_demand_tool_threshold, 8);
         assert_eq!(snap.global.data.schema_version, 2);
@@ -1166,11 +1202,17 @@ mod tests {
 
     #[test]
     fn migrate_config_v2_to_v3_table_covers_fresh_v2_v1_and_newer_schema_guard() {
-        // Case 1: Fresh default config starts at v3 with discovery OFF and threshold 8.
+        // Case 1: Fresh default config starts at v4 with discovery OFF, threshold 8, and default skills config.
         let fresh = AppConfig::generate_default();
-        assert_eq!(fresh.schema_version, 3);
+        assert_eq!(fresh.schema_version, CURRENT_CONFIG_SCHEMA_VERSION);
         assert!(!fresh.on_demand_tool_discovery);
         assert_eq!(fresh.on_demand_tool_threshold, 8);
+        assert_eq!(
+            fresh.skills.default_install_mode,
+            crate::config::SkillInstallMode::Link
+        );
+        assert!(fresh.skills.git_exclude);
+        assert_eq!(fresh.skills.store_dir, None);
 
         struct Case {
             label: &'static str,
@@ -1195,7 +1237,7 @@ mod tests {
                 expect_on_demand: false,
             },
             Case {
-                label: "v1 without onDemand field migrates v1->v2->v3 and defaults to false",
+                label: "v1 without onDemand field migrates v1->v2->v3->v4 and defaults to false",
                 schema_version: 1,
                 raw_on_demand: None,
                 raw_threshold: None,
@@ -1211,6 +1253,7 @@ mod tests {
             let mut raw_cfg = serde_json::to_value(AppConfig::generate_default()).unwrap();
             let obj = raw_cfg.as_object_mut().unwrap();
             obj.insert("schemaVersion".into(), json!(c.schema_version));
+            obj.remove("skills");
             match c.raw_on_demand {
                 Some(flag) => {
                     obj.insert("onDemandToolDiscovery".into(), json!(flag));
@@ -1243,7 +1286,11 @@ mod tests {
             .unwrap();
 
             let snap = ConfigSnapshot::load_or_init(&paths).unwrap();
-            assert_eq!(snap.config.data.schema_version, 3, "case `{}`", c.label);
+            assert_eq!(
+                snap.config.data.schema_version, CURRENT_CONFIG_SCHEMA_VERSION,
+                "case `{}`",
+                c.label
+            );
             assert_eq!(
                 snap.config.data.on_demand_tool_discovery, c.expect_on_demand,
                 "case `{}`",
@@ -1254,10 +1301,15 @@ mod tests {
                 "case `{}`",
                 c.label
             );
+            assert!(snap.config.data.skills.git_exclude);
 
             let disk_cfg: Value =
                 serde_json::from_str(&fs::read_to_string(&paths.config_file).unwrap()).unwrap();
-            assert_eq!(disk_cfg["schemaVersion"], 3, "case `{}`", c.label);
+            assert_eq!(
+                disk_cfg["schemaVersion"], CURRENT_CONFIG_SCHEMA_VERSION,
+                "case `{}`",
+                c.label
+            );
             assert_eq!(
                 disk_cfg["onDemandToolDiscovery"], c.expect_on_demand,
                 "case `{}`",
@@ -1266,24 +1318,85 @@ mod tests {
             assert_eq!(disk_cfg["onDemandToolThreshold"], 8, "case `{}`", c.label);
         }
 
-        // Newer schemaVersion (4) must remain untouched on disk and trigger read-only guard.
+        // Newer schemaVersion must remain untouched on disk and trigger read-only guard.
+        let newer_ver = CURRENT_CONFIG_SCHEMA_VERSION + 1;
         let dir = tempfile::tempdir().unwrap();
         let paths = DataPaths::from_root(dir.path().to_path_buf());
         paths.ensure_dirs().unwrap();
-        let mut v4_cfg = serde_json::to_value(AppConfig::generate_default()).unwrap();
-        v4_cfg["schemaVersion"] = json!(4);
-        v4_cfg["onDemandToolThreshold"] = json!(15);
-        let v4_bytes = serde_json::to_vec_pretty(&v4_cfg).unwrap();
-        fs::write(&paths.config_file, &v4_bytes).unwrap();
-        fs::write(&paths.global_file, br#"{"schemaVersion":2,"upstreams":{}}"#).unwrap();
+        let mut newer_cfg = serde_json::to_value(AppConfig::generate_default()).unwrap();
+        newer_cfg["schemaVersion"] = json!(newer_ver);
+        newer_cfg["onDemandToolThreshold"] = json!(15);
+        let newer_bytes = serde_json::to_vec_pretty(&newer_cfg).unwrap();
+        fs::write(&paths.config_file, &newer_bytes).unwrap();
+        fs::write(
+            &paths.global_file,
+            br#"{"schemaVersion":2,"upstreams":{"github":{"transport":"http","url":"http://127.0.0.1:9999/mcp"}}}"#,
+        )
+        .unwrap();
 
         let newer_snap = ConfigSnapshot::load_or_init(&paths).unwrap();
-        assert_eq!(newer_snap.config.data.schema_version, 4);
+        assert_eq!(newer_snap.config.data.schema_version, newer_ver);
         assert_eq!(newer_snap.config.data.on_demand_tool_threshold, 15);
         assert!(matches!(
             newer_snap.ensure_writable(),
             Err(ZevanError::ConfigNewerVersion(_))
         ));
-        assert_eq!(fs::read(&paths.config_file).unwrap(), v4_bytes);
+        assert_eq!(fs::read(&paths.config_file).unwrap(), newer_bytes);
+    }
+
+    #[test]
+    fn migrate_config_v3_to_v4_adds_skills_defaults_and_preserves_gateway_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let v3_cfg = json!({
+            "schemaVersion": 3,
+            "listen": "127.0.0.1:18999",
+            "adminToken": "zv_adm_v3_preserve_token_001",
+            "entryTokens": [{
+                "name": "codex",
+                "token": "zv_ent_v3_preserve_token_002",
+                "clientKind": "codex"
+            }],
+            "recordCallPayloads": false,
+            "closeToTray": false,
+            "autoCheckUpdates": false,
+            "freezeSessionTools": true,
+            "onDemandToolDiscovery": true,
+            "onDemandToolThreshold": 12,
+            "language": "zh-CN",
+            "pinnedTools": ["github__search_code"]
+        });
+        fs::write(
+            &paths.config_file,
+            serde_json::to_vec_pretty(&v3_cfg).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            &paths.global_file,
+            br#"{"schemaVersion":2,"upstreams":{"github":{"transport":"http","url":"http://127.0.0.1:9999/mcp"}}}"#,
+        )
+        .unwrap();
+
+        let snap = ConfigSnapshot::load_or_init(&paths).unwrap();
+        assert_eq!(
+            snap.config.data.schema_version,
+            CURRENT_CONFIG_SCHEMA_VERSION
+        );
+        assert_eq!(snap.config.data.listen, "127.0.0.1:18999");
+        assert_eq!(snap.config.data.entry_tokens.len(), 1);
+        assert!(!snap.config.data.record_call_payloads);
+        assert!(!snap.config.data.close_to_tray);
+        assert!(snap.config.data.freeze_session_tools);
+        assert!(snap.config.data.on_demand_tool_discovery);
+        assert_eq!(snap.config.data.on_demand_tool_threshold, 12);
+        assert_eq!(snap.config.data.pinned_tools, vec!["github__search_code"]);
+        assert_eq!(
+            snap.config.data.skills.default_install_mode,
+            crate::config::SkillInstallMode::Link
+        );
+        assert!(snap.config.data.skills.git_exclude);
+        assert_eq!(snap.config.data.skills.store_dir, None);
     }
 }

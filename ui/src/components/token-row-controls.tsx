@@ -11,7 +11,6 @@ import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 're
 import { createPortal } from 'react-dom';
 import { Tooltip } from '@/components/motion/tooltip';
 import { RouteColorPicker } from '@/components/route-color-picker';
-import { Button } from '@/components/ui/button';
 import { getPopoverMotionProps, resolvePopoverTransformOrigin } from '@/components/ui/overlays';
 import type { EntryTokenItem } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
@@ -125,13 +124,13 @@ export function InlineColorBadgePicker({
           aria-label={t('tokens.row.switchColorAria', { name: entry.name })}
           onClick={() => onOpenChange(!open)}
           className={cn(
-            "relative inline-grid size-5 shrink-0 place-items-center rounded-[6px] transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer select-none disabled:opacity-50 after:content-[''] after:absolute after:-inset-0.5",
-            open && 'bg-surface-hover ring-1 ring-border-strong',
+            "zv-ghost-icon-btn relative inline-grid size-5 shrink-0 place-items-center rounded-[5px] border-0 bg-transparent transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer select-none disabled:opacity-50 after:content-[''] after:absolute after:-inset-0.5",
+            open && 'bg-black/[0.06] dark:bg-white/[0.08]',
           )}
         >
           <span
             aria-hidden="true"
-            className="size-2.5 shrink-0 rounded-full ring-1 ring-black/10 dark:ring-white/15"
+            className="size-2 shrink-0 rounded-full ring-1 ring-black/10 dark:ring-white/15"
             style={{ backgroundColor: dotHex }}
           />
         </button>
@@ -202,18 +201,16 @@ export function TokenRowMoreMenu({
 
   return (
     <>
-      <Button
+      <button
         ref={triggerRef}
         type="button"
-        variant="outline"
-        size="icon"
         aria-label={t('tokens.row.moreActionsAria')}
         aria-expanded={open}
         onClick={() => onOpenChange(!open)}
-        className="size-7 rounded-[7px]"
+        className="zv-ghost-icon-btn grid h-6 w-6 shrink-0 place-items-center rounded-[5px] border-0 bg-transparent text-ink-3 transition-colors hover:bg-black/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 dark:hover:bg-white/[0.08] cursor-pointer"
       >
         <DotsThree weight="bold" className="size-4" />
-      </Button>
+      </button>
 
       {typeof document !== 'undefined' &&
         createPortal(

@@ -178,7 +178,7 @@ export function UpstreamFormSection({
             {isEdit && aliasFieldBlock}
 
             <KeyValueRowsField
-              label="HTTP Headers"
+              label={t('upstreamsForm.form.headersLabel')}
               tip={t('upstreamsForm.form.headersTip')}
               addButtonLabel={t('upstreamsForm.form.addHeaderBtn')}
               keyPlaceholder="Authorization"

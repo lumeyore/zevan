@@ -6,6 +6,9 @@ import {
   type FlightJobBase,
   type HubGeometry,
   type Point,
+  strokeTopologyWire,
+  type TopologyWireStyle,
+  wireEdgeKey,
 } from '@/lib/route-ripples';
 
 /** Prune expired flight tasks and return the remaining count */
@@ -28,6 +31,38 @@ export interface StyledDomTracker {
   groups: Set<HTMLElement>;
   groupWraps: Set<HTMLElement>;
   hub: boolean;
+}
+
+/** Apply hover highlight color to a topology port dot and register it for next-frame reset */
+export function highlightTopologyPort(
+  tracker: StyledDomTracker,
+  port: HTMLSpanElement | undefined,
+  col: string,
+): void {
+  if (!port) return;
+  port.style.borderColor = col;
+  port.style.background = col;
+  tracker.ports.add(port);
+}
+
+/** Draw resting topology wires immediately and defer highlighted wires until top-layer flush */
+export function createLayeredWireDrawer(
+  ctx: CanvasRenderingContext2D,
+  activeEdgeKeys: { has(key: string): boolean },
+) {
+  const deferred: Array<{ pts: Point[]; style: TopologyWireStyle }> = [];
+  return {
+    draw(pts: Point[] | null, style: TopologyWireStyle, isHighlight: boolean) {
+      if (!pts || pts.length < 2) return;
+      const edgeKey = wireEdgeKey(pts);
+      if (edgeKey && activeEdgeKeys.has(edgeKey)) return;
+      if (isHighlight) deferred.push({ pts, style });
+      else strokeTopologyWire(ctx, pts, style);
+    },
+    flush() {
+      for (const item of deferred) strokeTopologyWire(ctx, item.pts, item.style);
+    },
+  };
 }
 
 /** Create a tracking set for DOM elements modified with inline styles during a frame */

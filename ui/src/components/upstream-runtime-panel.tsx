@@ -212,7 +212,13 @@ export function UpstreamEndpointRuntimeBar({
   const isRunning =
     !isDisabled &&
     (detail.instances.length > 0 || detail.status === 'running' || detail.status === 'starting');
+  const sleepPolicy = def.sleepPolicy ?? 'on_demand';
+  const idleSleepSec = def.idleSleepSec ?? detail.lifecycle?.idleSleepSec ?? 600;
   const sleepLabel = formatSleepPolicyLabel(def.sleepPolicy, def.idleSleepSec);
+  const idleSleepTooltip =
+    sleepPolicy === 'on_demand' && idleSleepSec > 0
+      ? t('servers.idleSleepTooltip', { minutes: Math.max(1, Math.round(idleSleepSec / 60)) })
+      : null;
   const isUnbound = resolveUpstreamProjectScope(detail).mode === 'unassigned';
 
   return (
@@ -286,9 +292,17 @@ export function UpstreamEndpointRuntimeBar({
 
         {hasRuntimeControl && (
           <div className="flex shrink-0 items-center gap-1.5">
-            <span className="shrink-0 whitespace-nowrap rounded-[5px] bg-secondary px-1.5 py-[2px] text-[0.65625rem] font-medium text-ink-2">
-              {sleepLabel}
-            </span>
+            {idleSleepTooltip ? (
+              <Tooltip content={idleSleepTooltip} side="top" sideOffset={6}>
+                <span className="shrink-0 cursor-help whitespace-nowrap rounded-[5px] bg-secondary px-1.5 py-[2px] text-[0.65625rem] font-medium text-ink-2">
+                  {sleepLabel}
+                </span>
+              </Tooltip>
+            ) : (
+              <span className="shrink-0 whitespace-nowrap rounded-[5px] bg-secondary px-1.5 py-[2px] text-[0.65625rem] font-medium text-ink-2">
+                {sleepLabel}
+              </span>
+            )}
             {!isRunning ? (
               <button
                 type="button"
@@ -464,7 +478,7 @@ export function UpstreamInstancesList({
             >
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="size-[6px] shrink-0 rounded-full bg-status" />
+                  <span className="zv-dot-live" />
                   <span className="truncate font-semibold text-foreground">{display.headline}</span>
                   <span className="shrink-0 rounded-[5px] border border-border bg-card-subtle px-1.5 py-[1px] text-[0.625rem] font-medium text-ink-2">
                     {isManagedInst

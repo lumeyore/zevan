@@ -1,33 +1,90 @@
 //! Native system folder/file picker and directory path normalization.
 
 use std::{
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::Arc,
 };
 
 use crate::{DesktopState, locale::desktop_strings};
 
+fn desktop_home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(profile));
+        }
+        let drive = std::env::var_os("HOMEDRIVE")?;
+        let home_path = std::env::var_os("HOMEPATH")?;
+        let mut combined = PathBuf::from(drive);
+        combined.push(home_path);
+        Some(combined)
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    }
+}
+
+fn expand_tilde_picker_path(trimmed: &str, home_dir: Option<&Path>) -> Option<PathBuf> {
+    if trimmed == "~" {
+        return home_dir.map(Path::to_path_buf);
+    }
+    let rest = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix(r"~\"))?;
+    let home = home_dir?;
+    let b = rest.as_bytes();
+    if rest.starts_with('/')
+        || rest.starts_with('\\')
+        || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+    {
+        return None;
+    }
+    let mut joined = home.to_path_buf();
+    for comp in Path::new(rest).components() {
+        match comp {
+            Component::Normal(seg) => joined.push(seg),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(joined)
+}
+
 /// Resolves a valid starting directory for the native folder picker.
 pub(crate) fn resolve_initial_directory(raw: Option<&str>) -> Option<PathBuf> {
+    resolve_initial_directory_with_home(raw, desktop_home_dir().as_deref())
+}
+
+fn resolve_initial_directory_with_home(
+    raw: Option<&str>,
+    home_dir: Option<&Path>,
+) -> Option<PathBuf> {
     let trimmed = raw?.trim();
     if trimmed.is_empty() {
         return None;
     }
 
-    let cleaned = if let Some(unc) = trimmed.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{unc}")
-    } else if let Some(verbatim) = trimmed.strip_prefix(r"\\?\") {
-        verbatim.to_string()
+    let candidate = if trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with(r"~\") {
+        expand_tilde_picker_path(trimmed, home_dir)?
     } else {
-        trimmed.to_string()
+        let cleaned = if let Some(unc) = trimmed.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{unc}")
+        } else if let Some(verbatim) = trimmed.strip_prefix(r"\\?\") {
+            verbatim.to_string()
+        } else {
+            trimmed.to_string()
+        };
+
+        #[cfg(windows)]
+        let normalized = cleaned.replace('/', r"\");
+        #[cfg(not(windows))]
+        let normalized = cleaned;
+
+        PathBuf::from(normalized)
     };
-
-    #[cfg(windows)]
-    let normalized = cleaned.replace('/', r"\");
-    #[cfg(not(windows))]
-    let normalized = cleaned;
-
-    let candidate = PathBuf::from(normalized);
     if candidate.is_dir() {
         return Some(candidate);
     }
@@ -256,6 +313,57 @@ pub(crate) async fn pick_compose_files(
     }
 }
 
+/// Tauri command: opens a single `.zip` / `.skill` archive file picker dialog.
+#[tauri::command]
+pub(crate) async fn pick_skill_archive(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<DesktopState>>,
+    initial_dir: Option<String>,
+) -> Result<Option<String>, String> {
+    let title = desktop_strings(state.resolve_effective_language()).pick_skill_archive_title;
+    let dir = resolve_initial_directory_async(initial_dir).await;
+    let filter = ("Skill Archive (*.zip, *.skill)", &["zip", "skill"][..]);
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(
+            run_rfd_dialog(&window, title, Some(filter), dir, |d| d.pick_file())
+                .await?
+                .map(|handle| format_picked_directory(handle.path())),
+        )
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut paths = pick_with_gtk_dialog(
+            &window,
+            title,
+            gtk::FileChooserAction::Open,
+            false,
+            Some(filter),
+            dir,
+        )
+        .await?;
+        Ok(paths.pop().map(|p| format_picked_directory(&p)))
+    }
+}
+
+/// Tauri command: opens a skill or client directory directly in the OS file manager.
+#[tauri::command]
+pub(crate) async fn open_skill_path(path: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || zevan_core::open_directory_in_file_manager(&path))
+        .await
+        .map_err(|e| format!("failed to launch file manager worker: {e}"))?
+        .map_err(|e| e.to_string())
+}
+
+/// Tauri command alias: reveals any existing directory or its parent in the OS file manager.
+#[tauri::command]
+pub(crate) async fn reveal_directory(path: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || zevan_core::open_directory_in_file_manager(&path))
+        .await
+        .map_err(|e| format!("failed to launch file manager worker: {e}"))?
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,6 +397,22 @@ mod tests {
 
         let deeply_missing = tmp.path().join("no-such-parent").join("no-such-child");
         assert_eq!(resolve_initial_directory(deeply_missing.to_str()), None);
+
+        let home = tmp.path().join("fake-home");
+        let docs = home.join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        assert_eq!(
+            resolve_initial_directory_with_home(Some("~"), Some(&home)).as_deref(),
+            Some(home.as_path())
+        );
+        assert_eq!(
+            resolve_initial_directory_with_home(Some("~/docs"), Some(&home)).as_deref(),
+            Some(docs.as_path())
+        );
+        assert_eq!(
+            resolve_initial_directory_with_home(Some(r"~/C:\Windows"), Some(&home)),
+            None
+        );
     }
 
     /// Verifies picked directory normalization for separators, trailing slashes, and root preservation.

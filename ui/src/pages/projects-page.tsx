@@ -1,18 +1,14 @@
-import { Code, Copy, Folders, PencilSimple, Plus, Trash } from '@phosphor-icons/react';
+import { ListBullets, MagnifyingGlass, Plus, SquaresFour, X } from '@phosphor-icons/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ConfirmDialog } from '@/components/confirm-dialog';
+import { SegmentedIconSwitch } from '@/components/motion/tab-motion';
 import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuLabel,
-  ContextMenuSeparator,
-  ContextMenuTrigger,
-} from '@/components/motion/context-menu';
-import { ProjectDetailSection } from '@/components/project-detail-section';
+  ProjectDetailSection,
+  type ProjectExternalSkillPreview,
+} from '@/components/project-detail-section';
 import { AddProjectDialog, ProjectEditDialog } from '@/components/project-form-dialogs';
 import { ProjectIsolatedAccessDialog } from '@/components/project-isolated-access-dialog';
-import { Badge } from '@/components/ui/badge';
+import { resolveProjectCardSkillCountState, useProjectSkillsCounts } from '@/components/projects';
 import { Button } from '@/components/ui/button';
 import {
   deleteProject,
@@ -26,7 +22,6 @@ import { getErrorMessage } from '@/lib/format';
 import { useI18n } from '@/lib/i18n';
 import { translate } from '@/lib/locale-store';
 import { readPageCache, writePageCache } from '@/lib/page-cache';
-import { resolveProjectTagStyle } from '@/lib/palette';
 import {
   formatProjectServiceChipStatus,
   formatProjectToolsTabLabel,
@@ -38,8 +33,17 @@ import {
 } from '@/lib/project-helpers';
 import { useTheme } from '@/lib/theme';
 import { appToast, copyWithToast } from '@/lib/toast';
-import { getHealthDotClass, resolveUpstreamHealth } from '@/lib/upstream-health';
+import { useClientActivity } from '@/lib/use-client-activity';
 import { cn } from '@/lib/utils';
+import { ProjectBrowseCard } from '@/pages/projects/project-browse-card';
+import {
+  filterProjectsByQuery,
+  loadProjectsViewModePref,
+  type ProjectsViewMode,
+  saveProjectsViewModePref,
+} from '@/pages/projects/project-browse-helpers';
+import { ProjectBrowseRow } from '@/pages/projects/project-browse-row';
+import { SkillAddModal } from '@/pages/skills/library/SkillAddModal';
 
 export {
   formatProjectServiceChipStatus,
@@ -47,26 +51,49 @@ export {
   type ProjectDetailTab,
   type ProjectExclusiveServiceSnapshot,
   type ProjectExclusiveServicesSummary,
+  type ProjectExternalSkillPreview,
   summarizeProjectExclusiveServices,
 };
 
 export interface ProjectsPageProps {
+  streamReady?: boolean;
   selectedProjectId: string | null;
+  initialDetailTab?: ProjectDetailTab;
   onSelectProject: (id: string | null) => void;
+  onSelectProjectWithTab?: (id: string, tab: ProjectDetailTab) => void;
+  resetSignal?: number;
   refreshTrigger: number;
+  projectSkillVersion?: number;
   onSubscribeGatewayEvent?: (listener: (ev: GatewayEvent) => void) => () => void;
   onOpenUpstream?: (scope: string, name: string) => void;
+  onOpenLibrarySkill?: (skillId: string) => void;
+  onOpenExternalSkillPreview?: (preview: ProjectExternalSkillPreview) => void;
+  onOpenSkillsSettings?: () => void;
   onChanged?: () => void;
 }
 
+/** Projects browse page (3-col airy cards & L2 strips) and full-bleed project detail handoff */
 export function ProjectsPage({
+  streamReady = true,
   selectedProjectId,
+  initialDetailTab,
   onSelectProject,
+  onSelectProjectWithTab,
+  resetSignal = 0,
   refreshTrigger,
+  projectSkillVersion = refreshTrigger,
   onSubscribeGatewayEvent,
   onOpenUpstream,
+  onOpenLibrarySkill,
+  onOpenExternalSkillPreview,
+  onOpenSkillsSettings,
   onChanged,
 }: ProjectsPageProps) {
+  const activity = useClientActivity(
+    onSubscribeGatewayEvent,
+    streamReady,
+    selectedProjectId ?? 'list',
+  );
   const { t, plural } = useI18n();
   const { resolved } = useTheme();
   const isDark = resolved === 'dark';
@@ -78,13 +105,75 @@ export function ProjectsPage({
   const [upstreams, setUpstreams] = useState<UpstreamSummary[]>(() => cachedList?.upstreams ?? []);
   const [listLoaded, setListLoaded] = useState(() => cachedList !== undefined);
   const [listError, setListError] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [viewMode, setViewMode] = useState<ProjectsViewMode>(() => loadProjectsViewModePref());
+  const [openMenuProjectId, setOpenMenuProjectId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [quickSnippetProject, setQuickSnippetProject] = useState<ProjectSummary | null>(null);
   const [editingSummary, setEditingSummary] = useState<ProjectSummary | null>(null);
   const [deletingSummary, setDeletingSummary] = useState<ProjectSummary | null>(null);
   const [deletingListProject, setDeletingListProject] = useState(false);
+  const [pendingDetailTab, setPendingDetailTab] = useState<{
+    projectId: string;
+    tab: ProjectDetailTab;
+  } | null>(null);
   const listMountedRef = useRef(true);
   const listSeqRef = useRef(0);
+  const lastResetSignalRef = useRef(resetSignal);
+
+  const { counts: projectSkillsCounts, setProjectSkillCount } = useProjectSkillsCounts({
+    projects,
+    refreshTrigger: projectSkillVersion,
+    enabled: !selectedProjectId && listLoaded && projects.length > 0,
+  });
+
+  useEffect(() => {
+    if (selectedProjectId === null) {
+      setPendingDetailTab(null);
+    }
+  }, [selectedProjectId]);
+
+  useEffect(() => {
+    if (resetSignal === lastResetSignalRef.current) return;
+    lastResetSignalRef.current = resetSignal;
+    setCreateOpen(false);
+    setQuickSnippetProject(null);
+    setEditingSummary(null);
+    setDeletingSummary(null);
+    setOpenMenuProjectId(null);
+    setPendingDetailTab(null);
+    if (selectedProjectId !== null) {
+      onSelectProject(null);
+    }
+  }, [onSelectProject, resetSignal, selectedProjectId]);
+
+  const handleViewModeChange = useCallback((next: ProjectsViewMode) => {
+    setViewMode(next);
+    setOpenMenuProjectId(null);
+    saveProjectsViewModePref(next);
+  }, []);
+
+  const handleOpenProjectDefault = useCallback(
+    (id: string) => {
+      setOpenMenuProjectId(null);
+      setPendingDetailTab(null);
+      onSelectProject(id);
+    },
+    [onSelectProject],
+  );
+
+  const handleOpenProjectSkills = useCallback(
+    (id: string) => {
+      setOpenMenuProjectId(null);
+      if (onSelectProjectWithTab) {
+        onSelectProjectWithTab(id, 'skills');
+        return;
+      }
+      setPendingDetailTab({ projectId: id, tab: 'skills' });
+      onSelectProject(id);
+    },
+    [onSelectProject, onSelectProjectWithTab],
+  );
 
   useEffect(() => {
     listMountedRef.current = true;
@@ -137,6 +226,11 @@ export function ProjectsPage({
     return map;
   }, [upstreams]);
 
+  const filteredProjects = useMemo(
+    () => filterProjectsByQuery(projects, searchQuery),
+    [projects, searchQuery],
+  );
+
   useEffect(() => {
     void refreshTrigger;
     if (!selectedProjectId) {
@@ -145,14 +239,30 @@ export function ProjectsPage({
   }, [selectedProjectId, refreshTrigger, loadList]);
 
   if (selectedProjectId) {
+    const resolvedInitialTab =
+      initialDetailTab ??
+      (pendingDetailTab?.projectId === selectedProjectId ? pendingDetailTab.tab : undefined);
     return (
       <ProjectDetailSection
+        activity={activity}
         projectId={selectedProjectId}
-        onBack={() => onSelectProject(null)}
-        onRenamed={(nextId) => onSelectProject(nextId)}
+        initialTab={resolvedInitialTab}
+        onBack={() => {
+          setPendingDetailTab(null);
+          onSelectProject(null);
+        }}
+        onRenamed={(nextId) => {
+          setPendingDetailTab(null);
+          onSelectProject(nextId);
+        }}
         refreshTrigger={refreshTrigger}
         onSubscribeGatewayEvent={onSubscribeGatewayEvent}
         onOpenUpstream={onOpenUpstream}
+        onOpenLibrarySkill={onOpenLibrarySkill}
+        onOpenExternalSkillPreview={onOpenExternalSkillPreview}
+        onOpenSkillsSettings={onOpenSkillsSettings}
+        renderAddSkillModal={(modalProps) => <SkillAddModal {...modalProps} />}
+        onSkillsCountChange={setProjectSkillCount}
         onChanged={onChanged}
       />
     );
@@ -168,230 +278,250 @@ export function ProjectsPage({
       )
     : { bound: 0, willUnbind: 0 };
 
+  const handleCopyIsolatedUrl = (p: ProjectSummary) => {
+    void copyWithToast(p.entryUrl, t('projects.list.copiedIsolatedUrl', { id: p.id }));
+  };
+
   return (
-    <div className="min-w-0">
-      {listError && !listLoaded ? (
-        <section className="flex flex-col items-center justify-center gap-2.5 rounded-[11px] border border-border bg-card py-12 text-center">
-          <p className="text-[0.8125rem] font-medium text-foreground">
-            {t('projects.list.loadFailed')}
-          </p>
-          <p className="text-[0.75rem] text-ink-3">{listError}</p>
-          <Button size="sm" variant="outline" onClick={() => void loadList()}>
-            {t('common.retry')}
-          </Button>
-        </section>
-      ) : !listLoaded ? (
-        <div
-          data-testid="projects-list-skeleton"
-          role="status"
-          aria-busy="true"
-          aria-label={t('projects.list.loadingAria')}
-          className="grid grid-cols-1 gap-3 lg:grid-cols-2"
-        >
-          {[0, 1, 2, 3].map((idx) => (
+    <div className="flex h-full min-h-0 min-w-0 flex-col bg-[var(--zv-canvas)]">
+      {/* Scroll canvas hosting browse toolbar and project cards/rows */}
+      <div
+        data-projects-scroll="true"
+        className="zv-canvas-surface min-h-0 flex-1 overflow-y-auto bg-[var(--zv-canvas)] p-0"
+      >
+        {listLoaded && projects.length > 0 && (
+          <div
+            data-projects-toolbar-wrap="true"
+            className="bg-[var(--zv-canvas)] px-5 pt-2.5 pb-1.5"
+          >
             <div
-              key={idx}
-              className="flex h-[138px] flex-col justify-between rounded-[11px] border border-border bg-card p-4"
+              data-projects-toolbar="true"
+              className="flex flex-wrap items-center justify-between gap-2"
             >
-              <div className="space-y-2.5">
-                <div className="flex items-center gap-2">
-                  <div className="size-2.5 animate-pulse rounded-full bg-secondary" />
-                  <div className="h-4 w-32 animate-pulse rounded-[5px] bg-secondary" />
-                  <div className="h-3.5 w-16 animate-pulse rounded-[5px] bg-secondary/80" />
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                <div className="relative w-[224px] min-w-[180px] xl:w-[250px]">
+                  <MagnifyingGlass
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-ink-3"
+                  />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    data-projects-search="true"
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={t('upstreams.projectScope.searchPlaceholder')}
+                    aria-label={t('upstreams.projectScope.searchPlaceholder')}
+                    className="zv-search-input h-7.5"
+                  />
+                  {searchQuery ? (
+                    <button
+                      type="button"
+                      aria-label={t('settings.font.clearSearchAria')}
+                      onClick={() => setSearchQuery('')}
+                      className="zv-ghost-icon-btn absolute top-1/2 right-1.5 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-[5px] border-0 bg-transparent text-ink-3 hover:bg-surface-hover hover:text-foreground"
+                    >
+                      <X className="size-3" />
+                    </button>
+                  ) : null}
                 </div>
-                <div className="h-3.5 w-3/4 animate-pulse rounded-[5px] bg-secondary/75" />
+
+                <span className="text-xs tabular-nums text-ink-3 select-none">
+                  {plural(projects.length, {
+                    one: t('projects.list.countOne'),
+                    other: t('projects.list.countOther'),
+                  })}
+                </span>
               </div>
-              <div className="flex items-center justify-between pt-2">
-                <div className="h-5 w-24 animate-pulse rounded-[5px] bg-secondary/80" />
-                <div className="h-4 w-16 animate-pulse rounded-[5px] bg-secondary/70" />
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                <SegmentedIconSwitch
+                  value={viewMode}
+                  onChange={handleViewModeChange}
+                  ariaLabel={`${t('skills.library.viewGrid')} / ${t('skills.library.viewList')}`}
+                  groupAttrs={{ 'data-projects-view-toggle': 'true' }}
+                  options={[
+                    {
+                      value: 'card',
+                      label: t('skills.library.viewGrid'),
+                      icon: <SquaresFour className="size-3.5" aria-hidden="true" />,
+                      buttonAttrs: { 'data-projects-view-mode': 'card' },
+                    },
+                    {
+                      value: 'list',
+                      label: t('skills.library.viewList'),
+                      icon: <ListBullets className="size-3.5" aria-hidden="true" />,
+                      buttonAttrs: { 'data-projects-view-mode': 'list' },
+                    },
+                  ]}
+                />
+
+                <Button
+                  type="button"
+                  size="default"
+                  onClick={() => setCreateOpen(true)}
+                  className="h-8 rounded-lg px-3 text-[13px] font-medium"
+                >
+                  <Plus weight="bold" className="size-3.5" />
+                  <span>{t('projects.list.add')}</span>
+                </Button>
               </div>
             </div>
-          ))}
-        </div>
-      ) : projects.length === 0 ? (
-        <section className="flex flex-col items-center justify-center gap-3 rounded-[11px] border border-border bg-card-subtle/40 px-6 py-14 text-center">
-          <p className="text-[0.875rem] font-semibold text-foreground">
-            {t('projects.list.emptyTitle')}
-          </p>
-          <p className="max-w-[24rem] text-[0.75rem] leading-relaxed text-ink-3">
-            {t('projects.list.emptyDesc')}
-          </p>
-          <Button size="sm" onClick={() => setCreateOpen(true)}>
-            <Plus weight="bold" className="size-3.5" />
-            {t('projects.list.add')}
-          </Button>
-        </section>
-      ) : (
-        <>
-          <div className="mb-3 flex items-center justify-between gap-3">
-            <span className="text-[0.75rem] tabular-nums text-ink-3">
-              {plural(projects.length, {
-                one: t('projects.list.countOne'),
-                other: t('projects.list.countOther'),
-              })}
-            </span>
-            <Button
-              type="button"
-              size="xs"
-              onClick={() => setCreateOpen(true)}
-              className="h-7 rounded-[7px] px-2.5 text-[0.71875rem]"
-            >
-              <Plus weight="bold" className="size-3" />
-              {t('projects.list.add')}
-            </Button>
           </div>
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            {projects.map((p) => {
-              const tagStyle = resolveProjectTagStyle(p.color, isDark);
-              const trimmedNote = p.note?.trim() || '';
-              const exclusiveUpstreams = upstreamsByProject.get(p.id) || [];
+        )}
 
-              return (
-                <ContextMenu key={p.id}>
-                  <ContextMenuTrigger>
+        <div className={cn('px-5 pb-6', listLoaded && projects.length > 0 ? 'pt-2' : 'pt-3.5')}>
+          {listError && !listLoaded ? (
+            <section className="zv-panel flex flex-col items-center justify-center gap-2.5 rounded-[10px] py-12 text-center">
+              <p className="text-[0.8125rem] font-medium text-foreground">
+                {t('projects.list.loadFailed')}
+              </p>
+              <p className="text-[0.75rem] text-ink-3">{listError}</p>
+              <Button size="sm" variant="outline" onClick={() => void loadList()}>
+                {t('common.retry')}
+              </Button>
+            </section>
+          ) : !listLoaded ? (
+            viewMode === 'list' ? (
+              <div
+                data-testid="projects-list-skeleton"
+                role="status"
+                aria-busy="true"
+                aria-label={t('projects.list.loadingAria')}
+                className="flex flex-col gap-1.5"
+              >
+                {[0, 1, 2, 3].map((idx) => (
+                  <div key={idx} className="zv-panel h-[42px] animate-pulse rounded-[8px]" />
+                ))}
+              </div>
+            ) : (
+              <div className="@container">
+                <div
+                  data-testid="projects-list-skeleton"
+                  role="status"
+                  aria-busy="true"
+                  aria-label={t('projects.list.loadingAria')}
+                  className="grid grid-cols-1 gap-4 @[560px]:grid-cols-2 @[840px]:grid-cols-3"
+                >
+                  {[0, 1, 2, 3, 4, 5].map((idx) => (
                     <div
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => onSelectProject(p.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          onSelectProject(p.id);
-                        }
-                      }}
-                      className="flex h-full min-w-0 flex-col justify-between gap-3 rounded-[11px] border border-border bg-card p-4 text-left transition-colors hover:border-border-strong hover:bg-card-subtle/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 cursor-pointer"
+                      key={idx}
+                      className="zv-panel flex h-[120px] flex-col justify-between overflow-hidden rounded-[11px] px-3 py-2.5"
                     >
-                      <div className="min-w-0 space-y-1.5">
-                        {/* Title row: color dot + name + optional ID + active session indicator */}
-                        <div className="flex min-w-0 items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-2">
-                            <span
-                              className="size-2.5 shrink-0 rounded-full"
-                              style={{ backgroundColor: tagStyle.hex }}
-                            />
-                            <span className="truncate text-[0.875rem] font-semibold text-foreground">
-                              {p.name}
-                            </span>
-                            {p.name.trim().toLowerCase() !== p.id.trim().toLowerCase() && (
-                              <span
-                                className="shrink-0 rounded-[5px] border px-1.5 py-[1px] font-mono text-[0.65625rem] font-medium"
-                                style={{
-                                  backgroundColor: tagStyle.backgroundColor,
-                                  borderColor: tagStyle.borderColor,
-                                  color: tagStyle.color,
-                                }}
-                              >
-                                {p.id}
-                              </span>
-                            )}
-                          </div>
-                          {p.onlineSessions > 0 && (
-                            <Badge variant="success" dot className="shrink-0 tabular-nums">
-                              {plural(p.onlineSessions, {
-                                one: t('projects.list.activeSessionsOne'),
-                                other: t('projects.list.activeSessionsOther'),
-                              })}
-                            </Badge>
-                          )}
+                      <div className="space-y-2">
+                        <div className="flex items-center gap-2">
+                          <div className="size-2 animate-pulse rounded-full bg-secondary" />
+                          <div className="h-3.5 w-28 animate-pulse rounded-[5px] bg-secondary" />
                         </div>
-
-                        {/* Root directory path and optional note */}
-                        <div
-                          title={p.root}
-                          className="truncate font-mono text-[0.71875rem] text-ink-2"
-                        >
-                          {p.root}
-                        </div>
-                        {trimmedNote && (
-                          <div
-                            title={trimmedNote}
-                            className="truncate text-[0.71875rem] text-ink-3"
-                          >
-                            {trimmedNote}
-                          </div>
-                        )}
+                        <div className="h-3 w-3/4 animate-pulse rounded-[5px] bg-secondary/75" />
                       </div>
-
-                      {/* Dedicated service status chips or subtle empty hint */}
-                      <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2.5">
-                        {exclusiveUpstreams.length > 0 ? (
-                          exclusiveUpstreams.map((u) => {
-                            const uHealth = resolveUpstreamHealth(u);
-                            const statusLabel = formatProjectServiceChipStatus(u);
-                            return (
-                              <span
-                                key={u.name}
-                                className={cn(
-                                  'inline-flex items-center gap-1.5 rounded-[6px] border border-border bg-card-subtle px-2 py-[2px] text-[0.6875rem] font-medium tabular-nums text-ink-2',
-                                  !u.enabled && 'opacity-60',
-                                )}
-                              >
-                                <span
-                                  aria-hidden="true"
-                                  className={cn(
-                                    'size-[5.5px] shrink-0 rounded-full',
-                                    getHealthDotClass(uHealth),
-                                  )}
-                                />
-                                <span className="max-w-[9rem] truncate font-mono text-foreground/85">
-                                  {u.title || u.name}
-                                </span>
-                                <span className="text-ink-3">·</span>
-                                <span
-                                  className={cn(
-                                    uHealth === 'offline' && 'text-[#ea580c] dark:text-orange-400',
-                                  )}
-                                >
-                                  {statusLabel}
-                                </span>
-                              </span>
-                            );
-                          })
-                        ) : (
-                          <span className="text-[0.71875rem] text-ink-3">
-                            {t('projects.list.noServicesHint')}
-                          </span>
-                        )}
+                      <div className="flex items-center justify-between border-t border-border/50 pt-1.5">
+                        <div className="h-4.5 w-20 animate-pulse rounded-[5px] bg-secondary/80" />
+                        <div className="h-4 w-14 animate-pulse rounded-[5px] bg-secondary/70" />
                       </div>
                     </div>
-                  </ContextMenuTrigger>
-                  <ContextMenuContent>
-                    <ContextMenuLabel>{p.name}</ContextMenuLabel>
-                    <ContextMenuItem onSelect={() => onSelectProject(p.id)}>
-                      <Folders className="size-3.5" />
-                      {t('projects.list.menuOpenDetail')}
-                    </ContextMenuItem>
-                    <ContextMenuItem onSelect={() => setEditingSummary(p)}>
-                      <PencilSimple className="size-3.5" />
-                      {t('projects.list.menuEdit')}
-                    </ContextMenuItem>
-                    <ContextMenuItem onSelect={() => setQuickSnippetProject(p)}>
-                      <Code className="size-3.5" />
-                      {t('projects.list.menuIsolatedAccess')}
-                    </ContextMenuItem>
-                    <ContextMenuItem
-                      onSelect={() =>
-                        void copyWithToast(
-                          p.entryUrl,
-                          t('projects.list.copiedIsolatedUrl', { id: p.id }),
-                        )
-                      }
-                    >
-                      <Copy className="size-3.5" />
-                      {t('projects.list.menuCopyIsolatedUrl')}
-                    </ContextMenuItem>
-                    <ContextMenuSeparator />
-                    <ContextMenuItem tone="destructive" onSelect={() => setDeletingSummary(p)}>
-                      <Trash className="size-3.5" />
-                      {t('projects.list.menuDelete')}
-                    </ContextMenuItem>
-                  </ContextMenuContent>
-                </ContextMenu>
-              );
-            })}
-          </div>
-        </>
-      )}
+                  ))}
+                </div>
+              </div>
+            )
+          ) : projects.length === 0 ? (
+            <section className="zv-panel flex flex-col items-center justify-center gap-3 rounded-[10px] px-6 py-14 text-center">
+              <p className="text-[0.875rem] font-semibold text-foreground">
+                {t('projects.list.emptyTitle')}
+              </p>
+              <p className="max-w-[24rem] text-[0.75rem] leading-relaxed text-ink-3">
+                {t('projects.list.emptyDesc')}
+              </p>
+              <Button size="sm" onClick={() => setCreateOpen(true)}>
+                <Plus weight="bold" className="size-3.5" />
+                <span>{t('projects.list.add')}</span>
+              </Button>
+            </section>
+          ) : filteredProjects.length === 0 ? (
+            <section
+              data-projects-search-empty="true"
+              className="zv-panel flex flex-col items-center justify-center gap-2.5 rounded-[10px] px-6 py-12 text-center"
+            >
+              <p className="text-[0.8125rem] font-medium text-ink-2">
+                {t('upstreams.projectScope.noMatchingProjects')}
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() => setSearchQuery('')}
+                className="rounded-[7px] px-2.5"
+              >
+                {t('projects.tools.clearSearch')}
+              </Button>
+            </section>
+          ) : viewMode === 'card' ? (
+            <div key="card" className="zv-tab-enter @container">
+              <div
+                data-projects-card-grid="true"
+                className="grid grid-cols-1 gap-4 @[560px]:grid-cols-2 @[840px]:grid-cols-3"
+              >
+                {filteredProjects.map((p) => {
+                  const connected =
+                    activity.snapshot?.clients.filter((c) =>
+                      c.scopes.some((scope) => scope.projectId === p.id),
+                    ).length ?? 0;
+                  return (
+                    <ProjectBrowseCard
+                      key={p.id}
+                      project={p}
+                      exclusiveUpstreams={upstreamsByProject.get(p.id) || []}
+                      connectedCount={connected}
+                      activityPending={activity.pending}
+                      skillsCountState={resolveProjectCardSkillCountState(p, projectSkillsCounts)}
+                      isDark={isDark}
+                      menuOpen={openMenuProjectId === p.id}
+                      onMenuOpenChange={(next) => setOpenMenuProjectId(next ? p.id : null)}
+                      onOpenDetail={handleOpenProjectDefault}
+                      onOpenSkills={handleOpenProjectSkills}
+                      onEdit={setEditingSummary}
+                      onIsolatedAccess={setQuickSnippetProject}
+                      onCopyIsolatedUrl={handleCopyIsolatedUrl}
+                      onDelete={setDeletingSummary}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <div
+              key="list"
+              data-projects-l2-list="true"
+              className="zv-tab-enter flex flex-col gap-2"
+            >
+              {filteredProjects.map((p) => {
+                const connected =
+                  activity.snapshot?.clients.filter((c) =>
+                    c.scopes.some((scope) => scope.projectId === p.id),
+                  ).length ?? 0;
+                return (
+                  <ProjectBrowseRow
+                    key={p.id}
+                    project={p}
+                    exclusiveUpstreams={upstreamsByProject.get(p.id) || []}
+                    connectedCount={connected}
+                    activityPending={activity.pending}
+                    skillsCountState={resolveProjectCardSkillCountState(p, projectSkillsCounts)}
+                    isDark={isDark}
+                    menuOpen={openMenuProjectId === p.id}
+                    onMenuOpenChange={(next) => setOpenMenuProjectId(next ? p.id : null)}
+                    onOpenDetail={handleOpenProjectDefault}
+                    onOpenSkills={handleOpenProjectSkills}
+                    onEdit={setEditingSummary}
+                    onIsolatedAccess={setQuickSnippetProject}
+                    onCopyIsolatedUrl={handleCopyIsolatedUrl}
+                    onDelete={setDeletingSummary}
+                  />
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
 
       {/* Isolated project access config dialog */}
       <ProjectIsolatedAccessDialog
@@ -414,7 +544,7 @@ export function ProjectsPage({
         }}
       />
 
-      {/* List context-menu edit project dialog */}
+      {/* Edit project dialog */}
       <ProjectEditDialog
         open={Boolean(editingSummary)}
         onOpenChange={(o) => !o && setEditingSummary(null)}
@@ -430,7 +560,7 @@ export function ProjectsPage({
         }}
       />
 
-      {/* List context-menu delete project confirmation */}
+      {/* Delete project confirmation */}
       <ConfirmDialog
         open={Boolean(deletingSummary)}
         onOpenChange={(o) => {

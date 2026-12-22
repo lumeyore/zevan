@@ -101,12 +101,15 @@ function makeScopedDetail(projectScope: ProjectScope): UpstreamDetail {
 }
 
 describe('UpstreamSheet scope header deduplication, JSON tab parity, and delete pluralization', () => {
-  let teardownDom: (() => void) | null = null;
+  let teardownDom: (() => Promise<void>) | null = null;
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    teardownDom?.();
-    teardownDom = null;
+  afterEach(async () => {
+    try {
+      await teardownDom?.();
+    } finally {
+      teardownDom = null;
+      vi.restoreAllMocks();
+    }
   });
 
   it('shows single-project badge in header, singular zh-CN delete wording, and compact JSON tab with scope count', async () => {
@@ -122,13 +125,12 @@ describe('UpstreamSheet scope header deduplication, JSON tab parity, and delete 
     const container = env.doc.createElement('div');
     env.doc.body.appendChild(container);
     const root = createRoot(container as unknown as HTMLElement);
-    let mounted = true;
-    teardownDom = () => {
-      if (mounted) {
-        mounted = false;
-        act(() => root.unmount());
+    teardownDom = async () => {
+      try {
+        await act(async () => root.unmount());
+      } finally {
+        env.cleanup();
       }
-      env.cleanup();
     };
 
     const projects = [
@@ -168,7 +170,7 @@ describe('UpstreamSheet scope header deduplication, JSON tab parity, and delete 
     const jsonTab = container.findFirst(
       (el) => el.getAttribute('role') === 'tab' && el.textContent.includes('JSON 配置'),
     );
-    act(() => {
+    await act(async () => {
       jsonTab?.click();
     });
     expect(byTestId(container, 'json-project-scope-count')?.textContent.trim()).toBe('已选 1 项目');
@@ -179,7 +181,7 @@ describe('UpstreamSheet scope header deduplication, JSON tab parity, and delete 
     const deleteBtn = container.findFirst(
       (el) => el.tagName === 'BUTTON' && el.textContent.includes('删除服务'),
     );
-    act(() => {
+    await act(async () => {
       deleteBtn?.click();
     });
     const singleDesc = byTestId(container, 'mock-confirm-desc');
@@ -187,7 +189,7 @@ describe('UpstreamSheet scope header deduplication, JSON tab parity, and delete 
     expect(singleDesc?.textContent).toContain('从该项目中移除');
     expect(singleDesc?.textContent).not.toContain('从这些项目中移除');
 
-    act(() => {
+    await act(async () => {
       byTestId(container, 'mock-confirm-dialog')
         ?.findFirst((el) => el.tagName === 'BUTTON' && el.textContent.trim() === '取消')
         ?.click();
@@ -196,7 +198,7 @@ describe('UpstreamSheet scope header deduplication, JSON tab parity, and delete 
     // Multi-project edit omits duplicate header counter badge and uses plural delete copy
     await renderSheet(makeScopedDetail({ mode: 'selected', projects: ['alpha', 'beta'] }));
     expect(byTestId(container, 'sheet-header-project-badge')).toBeNull();
-    act(() => {
+    await act(async () => {
       container
         .findFirst((el) => el.tagName === 'BUTTON' && el.textContent.includes('删除服务'))
         ?.click();

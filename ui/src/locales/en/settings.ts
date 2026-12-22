@@ -1,7 +1,7 @@
 export const enSettings = {
   'settings.appearance.title': 'Appearance',
   'settings.appearance.resetDefault': 'Reset to default',
-  'settings.appearance.resetToast': 'Default appearance restored',
+  'settings.appearance.resetToast': 'Default font and size restored',
 
   'settings.language.label': 'Language',
   'settings.language.groupTitle': 'Language',
@@ -18,6 +18,11 @@ export const enSettings = {
   'settings.language.name.es': 'Spanish',
 
   'settings.theme.label': 'Theme',
+  'settings.palette.label': 'Color style',
+  'settings.palette.mono': 'Minimal Mono',
+  'settings.palette.teal': 'Teal',
+  'settings.palette.ocean': 'Ocean Blue',
+  'settings.palette.indigo': 'Indigo',
   'settings.fontSize.label': 'Font size',
   'settings.fontSize.decreaseAria': 'Decrease font size',
   'settings.fontSize.increaseAria': 'Increase font size',
@@ -27,9 +32,9 @@ export const enSettings = {
   'settings.font.systemDefault': 'System Default',
   'settings.font.defaultKeywords': 'system default auto sans',
   'settings.font.fallbackNoticeDesktop':
-    '"{font}" was not found among installed system fonts; the UI will fall back to the default system font stack.',
+    '"{font}" was not found on this device; falling back to the system default font.',
   'settings.font.fallbackNoticeBrowser':
-    '"{font}" was not detected in the browser font list; if not installed locally, the UI will fall back to the default system font stack.',
+    '"{font}" was not detected; if unavailable locally, the system default font will be used.',
 
   'connectionError.failed': 'Connection failed',
   'connectionError.http401': 'HTTP 401 Unauthorized',
@@ -100,7 +105,7 @@ export const enSettings = {
   'settings.backup.diff.overwrittenPrefix': 'Overwritten:',
   'settings.backup.diff.skippedPrefix': 'Skipped:',
 
-  'settings.runtime.title': 'Core Runtime',
+  'settings.runtime.title': 'MCP Gateway',
   'settings.runtime.listenLabel': 'Listen Address',
   'settings.runtime.listenTooltipAria': 'About listen address',
   'settings.runtime.listenTooltip':
@@ -110,7 +115,7 @@ export const enSettings = {
   'settings.runtime.retentionTooltipAria': 'About log retention',
   'settings.runtime.retentionTooltip':
     'Number of days to retain local call logs before older entries are pruned automatically.',
-  'settings.runtime.recordPayloadsLabel': 'Record call payloads (auto-redacted)',
+  'settings.runtime.recordPayloadsLabel': 'Record call arguments & results',
   'settings.runtime.recordPayloadsTooltipAria': 'About recording call payloads',
   'settings.runtime.recordPayloadsTooltip':
     'Automatically redacts and records tool request/response payloads (up to 32 KB per call); disable to store metadata only.',
@@ -121,7 +126,6 @@ export const enSettings = {
   'settings.runtime.syncCount': 'Sync ({count})',
 
   'settings.loadFailed': 'Failed to load settings',
-  'settings.desktop.title': 'Desktop & Startup',
   'settings.desktop.closeToTrayTitle': 'Minimize to system tray on window close',
   'settings.desktop.closeToTrayDesc': 'Keep the gateway running in the background; quit from tray',
   'settings.desktop.closeToTrayEnabledToast': 'Minimize to system tray enabled',
@@ -129,16 +133,22 @@ export const enSettings = {
   'settings.desktop.closeToTrayEnabledDesc': 'Closing the window keeps Zevan running in background',
   'settings.desktop.closeToTrayDisabledDesc': 'Closing the window exits Zevan directly',
   'settings.desktop.closeToTrayFailed': 'Failed to update minimize-to-tray setting',
-  'settings.desktop.autostartTitle': 'Launch at login (silent in tray)',
+  'settings.desktop.autostartTitle': 'Launch at login',
+  'settings.desktop.autostartDesc': 'Start silently in the system tray after login',
   'settings.desktop.autostartEnabledToast': 'Launch at login enabled',
   'settings.desktop.autostartDisabledToast': 'Launch at login disabled',
   'settings.desktop.autostartEnabledDesc':
     'Zevan will start silently in the system tray at sign-in',
   'settings.desktop.autostartFailed': 'Failed to update launch-at-login setting',
 
-  'settings.backup.title': 'Backup & Migration',
-  'settings.backup.exportTitle': 'Export services & projects (excludes gateway tokens)',
-  'settings.backup.redactLabel': 'Redact sensitive fields (env vars, headers, and URL credentials)',
+  'settings.backup.exportTitle': 'Export local backup',
+  'settings.backup.exportTooltipAria': 'About local backup export',
+  'settings.backup.exportTooltip':
+    'Exports services, projects, and skills configuration without client or admin tokens.',
+  'settings.backup.redactLabel': 'Redact sensitive fields',
+  'settings.backup.redactTooltipAria': 'About redacting sensitive fields',
+  'settings.backup.redactTooltip':
+    'Automatically redacts environment variables, headers, and URL credentials.',
   'settings.backup.exporting': 'Exporting…',
   'settings.backup.exportBtn': 'Export Bundle',
   'settings.backup.exportSuccess': 'Config bundle exported',
@@ -146,7 +156,8 @@ export const enSettings = {
   'settings.backup.exportDescPlain': '{file} (contains plaintext secrets; store safely)',
   'settings.backup.exportFailed': 'Failed to export config bundle',
   'settings.backup.importTitle': 'Import backup',
-  'settings.backup.importDesc': 'Import services and projects without clearing existing entries',
+  'settings.backup.importDesc':
+    'Import services, projects, and skills without clearing existing entries',
   'settings.backup.selectFileAria': 'Select config backup JSON file',
   'settings.backup.previewing': 'Checking…',
   'settings.backup.importBtn': 'Import Bundle',
@@ -157,12 +168,14 @@ export const enSettings = {
   'settings.backup.refreshPreviewFailed': 'Failed to refresh diff preview',
   'settings.backup.importComplete': 'Config bundle imported',
   'settings.backup.importCompleteDesc':
-    'Updated {services} services and {projects} projects (previous config backed up to {dir})',
+    'Updated {services} service(s) and {projects} project(s) (previous config backed up to {dir})',
+  'settings.backup.importCompleteDescWithSkills':
+    'Updated {services} service(s), {projects} project(s), and {skills} skill(s) (previous config backed up to {dir})',
   'settings.backup.importFailed': 'Failed to import config bundle',
-  'settings.backup.dialogTitle': 'Confirm Config Bundle Import',
+  'settings.backup.dialogTitle': 'Import Backup Bundle',
   'settings.backup.dialogDescPrefix': 'Parsed backup file',
   'settings.backup.dialogDescSuffix':
-    '; your current local configuration will be snapshotted automatically before import.',
+    '; your current local configuration will be backed up automatically before import.',
   'settings.backup.modeAria': 'Import merge mode',
   'settings.backup.modeMerge': 'Incremental merge (default)',
   'settings.backup.modeOverwrite': 'Overwrite matching items',
@@ -177,7 +190,7 @@ export const enSettings = {
   'settings.backup.groupProjects': 'Projects',
   'settings.backup.groupProjectUpstreams': 'Project Services',
   'settings.backup.importing': 'Importing…',
-  'settings.backup.confirmImport': 'Confirm Import',
+  'settings.backup.confirmImport': 'Import Bundle',
 
   'settings.about.title': 'About & Updates',
   'settings.about.browserMode': 'Browser mode',
@@ -195,7 +208,7 @@ export const enSettings = {
   'settings.about.availableLabel': 'Update available',
   'settings.about.publishedAt': 'Published {date}',
   'settings.about.unsignedHint':
-    'This build has no embedded signing public key; download the installer manually from Releases.',
+    'This build does not support auto-updates. Download manually from Releases.',
   'settings.about.downloadBtn': 'Download Update',
   'settings.about.downloadFromReleasesBtn': 'Download from Releases',
   'settings.about.viewReleaseNotesBtn': 'View Release Notes',
@@ -229,15 +242,38 @@ export const enSettings = {
   'settings.save.syncSuccess': 'Synced {count} active conversations',
   'settings.save.syncSuccessOne': 'Synced {count} active conversation',
   'settings.save.syncFailed': 'Failed to sync tool lists',
-  'settings.save.barSaved': 'Core runtime settings saved',
-  'settings.save.barSyncing': 'Saving core runtime settings',
-  'settings.save.discardBtn': 'Discard',
-  'settings.save.savingBtn': 'Saving',
+  'settings.save.barSaved': 'MCP Gateway settings saved',
+  'settings.save.barSyncing': 'Saving MCP Gateway settings…',
+  'settings.save.savingBtn': 'Saving…',
   'settings.save.savedBtn': 'Saved',
   'settings.save.saveErrorBtn': 'Save failed',
 
   'settings.basic.onDemandToolDiscovery': 'On-demand tool loading',
   'settings.basic.onDemandToolDiscoveryTooltipAria': 'On-demand tool loading info',
   'settings.basic.onDemandToolDiscoveryTooltip':
-    'When enabled, services with more than 8 tools fold into one entry and load parameter schemas on demand, while pinned tools and services with up to 8 tools stay directly available. Claude Code, Codex, Antigravity, Cursor, Qoder, pi, OpenCode, Kiro CLI, Kimi, and ZCode search tools natively and always receive all tools regardless of this switch; append ?tools=on-demand to force folding.',
+    'When enabled, services exceeding the configured threshold fold into a proxy entry and load parameter schemas on demand, while pinned tools and services within the threshold stay directly available. Claude Code, Codex, Antigravity, Cursor, Qoder, pi, OpenCode, Kiro CLI, Kimi, and ZCode search tools natively and always receive all tools regardless of this switch; append ?tools=on-demand to force folding.',
+  'settings.resetFontOnly': 'Default font',
+
+  'settings.skills.versions.groupTitle': 'Version History',
+  'settings.skills.versions.retentionLabel': 'Max versions per skill',
+  'settings.skills.versions.retentionTooltipAria': 'About per-skill version retention',
+  'settings.skills.versions.retentionTooltip':
+    'Older versions beyond this limit are pruned automatically on update and excluded from remote backups.',
+  'settings.skills.versions.retentionAria': 'Select max retained versions per skill',
+  'settings.skills.versions.retentionOption': '{count} versions',
+  'settings.skills.versions.usageLabel': 'History storage',
+  'settings.skills.versions.loading': 'Calculating usage…',
+  'settings.skills.versions.empty': 'No version history',
+  'settings.skills.versions.summary':
+    '{versions} version(s) across {skills} skill(s), using {size}',
+  'settings.skills.versions.orphanSummary': '{size} cached history data',
+  'settings.skills.versions.loadFailed': 'Failed to load version history usage',
+  'settings.skills.versions.clearBtn': 'Clear History',
+  'settings.skills.versions.clearDialogTitle': 'Clear all version history?',
+  'settings.skills.versions.clearDialogDesc':
+    'Permanently removes all version history and cache. Cannot be undone; current skill files will not be affected.',
+  'settings.skills.versions.clearConfirmBtn': 'Clear History',
+  'settings.skills.versions.clearingBtn': 'Clearing…',
+  'settings.skills.versions.clearedToast': 'Cleared {versions} history version(s), freed {size}',
+  'settings.skills.versions.clearFailed': 'Failed to clear version history',
 } as const;

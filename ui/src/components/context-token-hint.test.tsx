@@ -5,11 +5,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TooltipProvider } from '@/components/motion/tooltip';
 import { OverviewContextUsagePopover } from '@/components/overview-context-popover';
 import { ProjectToolsTab } from '@/components/project-tools-tab';
-import { UpstreamDetailHeader } from '@/components/upstream-detail-header';
-import type { PreviewToolItem, UpstreamDetail } from '@/lib/api';
+import type { PreviewToolItem } from '@/lib/api';
 import { resetCacheProtectionState, updateCacheProtectionState } from '@/lib/cache-protection';
 import { translateForLocale } from '@/lib/locale-store';
-import { makeLifecycle } from '@/test-utils/fixtures';
 import { installMiniDom, type MiniElement } from '@/test-utils/mini-dom';
 
 const Provider = TooltipProvider as ComponentType<{ delay?: number; children?: ReactNode }>;
@@ -83,45 +81,8 @@ describe('on-demand context token calculation hint', () => {
     }
   });
 
-  it('shows the on-demand calculation note in UpstreamDetailHeader and ProjectToolsTab only when enabled', () => {
+  it('shows the on-demand calculation note in ProjectToolsTab only when enabled', () => {
     const hint = translateForLocale('contextTokens.onDemandHint');
-    const detail: UpstreamDetail = {
-      serviceId: 'global/docs',
-      scope: 'global',
-      name: 'docs',
-      icon: null,
-      revision: 'rev-1',
-      status: 'running',
-      health: 'ready',
-      lifecycle: makeLifecycle(),
-      estimatedTokens: 1200,
-      originalEstimatedTokens: 1200,
-      failure: null,
-      projectScope: { mode: 'all', projects: [] },
-      definition: { transport: 'http', enabled: true, url: 'http://127.0.0.1:19999/mcp' },
-      redactedDefinition: { transport: 'http', enabled: true, url: 'http://127.0.0.1:19999/mcp' },
-      catalogFetchedAt: null,
-      instructions: null,
-      instances: [],
-      tools: [],
-      whereUsed: { scope: 'global', configuredProjects: [], visibleAgents: [], actualCalls7d: [] },
-      recentErrors: [],
-    };
-    const headerProps = {
-      detail,
-      projectItems: [],
-      isDark: false,
-      liveServiceTokens: 1200,
-      savingIcon: false,
-      testBtnState: 'idle' as const,
-      togglingEnabled: false,
-      onOpenIconPicker: () => {},
-      onSaveProjectScope: async () => true,
-      onSaveVisibility: async () => {},
-      onTest: () => {},
-      onEdit: () => {},
-      onToggleEnabled: () => {},
-    };
     const projectTabProps = {
       projectId: 'alpha',
       preview: {
@@ -180,16 +141,12 @@ describe('on-demand context token calculation hint', () => {
       onOpenAddUpstream: () => {},
     };
 
-    expect(renderToStaticMarkup(createElement(UpstreamDetailHeader, headerProps))).not.toContain(
-      hint,
-    );
     expect(renderToStaticMarkup(createElement(ProjectToolsTab, projectTabProps))).not.toContain(
       hint,
     );
 
     updateCacheProtectionState({ onDemandToolDiscovery: true });
 
-    expect(renderToStaticMarkup(createElement(UpstreamDetailHeader, headerProps))).toContain(hint);
     expect(renderToStaticMarkup(createElement(ProjectToolsTab, projectTabProps))).toContain(hint);
     expect(translateForLocale('contextTokens.onDemandHint', undefined, 'zh-CN')).toContain(
       '已置顶工具',
@@ -318,7 +275,7 @@ describe('on-demand context token calculation hint', () => {
     // Global-only pinned tool renders muted locked indicator instead of bright-emerald toggle
     expect(onHtml).toContain('data-pin-state="global-locked"');
     expect(onHtml).toContain('data-pin-state="pinned"');
-    expect(onHtml).toContain('已在全局置顶，可在设置或 MCP 服务中管理');
+    expect(onHtml).toContain('已在全局置顶，可在设置或 MCP 页中管理');
 
     // foldingActive: false (native-search client preview) keeps header PinToolsTrigger but hides row pins and onDemandHint
     const hint = translateForLocale('contextTokens.onDemandHint');

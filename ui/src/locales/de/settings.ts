@@ -3,7 +3,7 @@ import type { SettingsMessages } from '@/locales/types';
 export const deSettings: SettingsMessages = {
   'settings.appearance.title': 'Erscheinungsbild',
   'settings.appearance.resetDefault': 'Zurücksetzen',
-  'settings.appearance.resetToast': 'Standard-Erscheinungsbild wiederhergestellt',
+  'settings.appearance.resetToast': 'Standardschriftart und -größe wiederhergestellt',
 
   'settings.language.label': 'Sprache',
   'settings.language.groupTitle': 'Sprache',
@@ -20,6 +20,11 @@ export const deSettings: SettingsMessages = {
   'settings.language.name.es': 'Spanisch',
 
   'settings.theme.label': 'Design',
+  'settings.palette.label': 'Farbstil',
+  'settings.palette.mono': 'Schlichtes Mono',
+  'settings.palette.teal': 'Petrol',
+  'settings.palette.ocean': 'Ozeanblau',
+  'settings.palette.indigo': 'Indigo',
   'settings.fontSize.label': 'Schriftgröße',
   'settings.fontSize.decreaseAria': 'Schriftgröße verkleinern',
   'settings.fontSize.increaseAria': 'Schriftgröße vergrößern',
@@ -124,7 +129,6 @@ export const deSettings: SettingsMessages = {
   'settings.runtime.syncCount': 'Sync ({count})',
 
   'settings.loadFailed': 'Einstellungen konnten nicht geladen werden',
-  'settings.desktop.title': 'Desktop & Autostart',
   'settings.desktop.closeToTrayTitle': 'Beim Schließen in den Infobereich minimieren',
   'settings.desktop.closeToTrayDesc':
     'Gateway im Hintergrund weiterführen; über Infobereich beenden',
@@ -133,16 +137,21 @@ export const deSettings: SettingsMessages = {
   'settings.desktop.closeToTrayEnabledDesc': 'Schließen hält Zevan im Hintergrund aktiv',
   'settings.desktop.closeToTrayDisabledDesc': 'Schließen beendet Zevan direkt',
   'settings.desktop.closeToTrayFailed': 'Tray-Einstellung konnte nicht geändert werden',
-  'settings.desktop.autostartTitle': 'Bei Anmeldung starten (still im Infobereich)',
+  'settings.desktop.autostartTitle': 'Bei Anmeldung starten',
+  'settings.desktop.autostartDesc': 'Startet nach der Anmeldung still im Infobereich',
   'settings.desktop.autostartEnabledToast': 'Autostart aktiviert',
   'settings.desktop.autostartDisabledToast': 'Autostart deaktiviert',
   'settings.desktop.autostartEnabledDesc': 'Zevan startet bei Anmeldung still im Infobereich',
   'settings.desktop.autostartFailed': 'Autostart konnte nicht konfiguriert werden',
 
-  'settings.backup.title': 'Backup & Migration',
-  'settings.backup.exportTitle': 'Dienste & Projekte exportieren (ohne Gateway-Token)',
-  'settings.backup.redactLabel':
-    'Sensible Felder maskieren (Umgebungsvariablen, Header, URL-Zugangsdaten)',
+  'settings.backup.exportTitle': 'Lokales Backup exportieren',
+  'settings.backup.exportTooltipAria': 'Infos zum lokalen Backup-Export',
+  'settings.backup.exportTooltip':
+    'Exportiert Dienste, Projekte und Skills ohne Client- oder Admin-Token.',
+  'settings.backup.redactLabel': 'Sensible Felder maskieren',
+  'settings.backup.redactTooltipAria': 'Infos zum Maskieren sensibler Felder',
+  'settings.backup.redactTooltip':
+    'Maskiert automatisch Umgebungsvariablen, Header und URL-Zugangsdaten.',
   'settings.backup.exporting': 'Exportiere…',
   'settings.backup.exportBtn': 'Paket exportieren',
   'settings.backup.exportSuccess': 'Konfigurationspaket exportiert',
@@ -150,7 +159,8 @@ export const deSettings: SettingsMessages = {
   'settings.backup.exportDescPlain': '{file} (enthält Klartext-Zugangsdaten; sicher verwahren)',
   'settings.backup.exportFailed': 'Export des Konfigurationspakets fehlgeschlagen',
   'settings.backup.importTitle': 'Backup importieren',
-  'settings.backup.importDesc': 'Dienste und Projekte importieren, ohne bestehende zu löschen',
+  'settings.backup.importDesc':
+    'Dienste, Projekte und Skills importieren, ohne bestehende zu löschen',
   'settings.backup.selectFileAria': 'Backup-JSON-Datei auswählen',
   'settings.backup.previewing': 'Prüfe…',
   'settings.backup.importBtn': 'Paket importieren',
@@ -162,6 +172,8 @@ export const deSettings: SettingsMessages = {
   'settings.backup.importComplete': 'Konfigurationspaket importiert',
   'settings.backup.importCompleteDesc':
     '{services} Dienste und {projects} Projekte aktualisiert (Vorheriges gesichert in {dir})',
+  'settings.backup.importCompleteDescWithSkills':
+    '{services} Dienste, {projects} Projekte und {skills} Skills aktualisiert (Vorheriges gesichert in {dir})',
   'settings.backup.importFailed': 'Import des Konfigurationspakets fehlgeschlagen',
   'settings.backup.dialogTitle': 'Paket-Import bestätigen',
   'settings.backup.dialogDescPrefix': 'Backup-Datei',
@@ -198,7 +210,7 @@ export const deSettings: SettingsMessages = {
   'settings.about.availableLabel': 'Neues Update verfügbar',
   'settings.about.publishedAt': 'Veröffentlicht {date}',
   'settings.about.unsignedHint':
-    'Dieser Build enthält keinen Signaturschlüssel; bitte manuell über Releases aktualisieren.',
+    'Automatische Updates werden in diesem Build nicht unterstützt. Bitte manuell über Releases laden.',
   'settings.about.downloadBtn': 'Update laden',
   'settings.about.downloadFromReleasesBtn': 'Von Releases laden',
   'settings.about.viewReleaseNotesBtn': 'Release Notes ansehen',
@@ -233,9 +245,8 @@ export const deSettings: SettingsMessages = {
   'settings.save.syncSuccessOne': '{count} aktive Sitzung synchronisiert',
   'settings.save.syncFailed': 'Tool-Listen konnten nicht synchronisiert werden',
   'settings.save.barSaved': 'Basisbetrieb-Einstellungen gespeichert',
-  'settings.save.barSyncing': 'Basisbetrieb-Einstellungen werden gespeichert',
-  'settings.save.discardBtn': 'Verwerfen',
-  'settings.save.savingBtn': 'Speichere',
+  'settings.save.barSyncing': 'Basisbetrieb-Einstellungen werden gespeichert…',
+  'settings.save.savingBtn': 'Speichere…',
   'settings.save.savedBtn': 'Gespeichert',
   'settings.save.saveErrorBtn': 'Fehler',
 
@@ -243,4 +254,28 @@ export const deSettings: SettingsMessages = {
   'settings.basic.onDemandToolDiscoveryTooltipAria': 'Info zu „Tools bei Bedarf laden“',
   'settings.basic.onDemandToolDiscoveryTooltip':
     'Wenn aktiviert, werden Dienste mit mehr als 8 Tools zu einem Eintrag zusammengeklappt und Parameter-Schemas bei Bedarf geladen, während angeheftete Tools und Dienste mit bis zu 8 Tools direkt verfügbar bleiben. Claude Code, Codex, Antigravity, Cursor, Qoder, pi, OpenCode, Kiro CLI, Kimi und ZCode durchsuchen Tools nativ und erhalten unabhängig von diesem Schalter immer alle Tools; ?tools=on-demand anhängen, um das Zusammenklappen zu erzwingen.',
+  'settings.resetFontOnly': 'Standardschrift',
+
+  'settings.skills.versions.groupTitle': 'Versionsverlauf',
+  'settings.skills.versions.retentionLabel': 'Max. Versionen pro Skill',
+  'settings.skills.versions.retentionTooltipAria': 'Info zum Versionslimit pro Skill',
+  'settings.skills.versions.retentionTooltip':
+    'Ältere Versionen über diesem Limit werden beim Update automatisch bereinigt und von Remote-Backups ausgeschlossen.',
+  'settings.skills.versions.retentionAria': 'Max. Versionen pro Skill wählen',
+  'settings.skills.versions.retentionOption': '{count} Versionen',
+  'settings.skills.versions.usageLabel': 'Verlaufsspeicher',
+  'settings.skills.versions.loading': 'Speicher wird berechnet…',
+  'settings.skills.versions.empty': 'Kein Versionsverlauf',
+  'settings.skills.versions.summary': '{versions} Versionen ({skills} Skills), {size} belegt',
+  'settings.skills.versions.orphanSummary': '{size} Verlaufs-Cache',
+  'settings.skills.versions.loadFailed': 'Verlaufsspeicher konnte nicht geladen werden',
+  'settings.skills.versions.clearBtn': 'Verlauf leeren',
+  'settings.skills.versions.clearDialogTitle': 'Gesamten Versionsverlauf leeren?',
+  'settings.skills.versions.clearDialogDesc':
+    'Entfernt dauerhaft den gesamten Versionsverlauf und Cache (nicht rückgängig zu machen). Aktuelle Skill-Dateien bleiben unberührt.',
+  'settings.skills.versions.clearConfirmBtn': 'Verlauf leeren',
+  'settings.skills.versions.clearingBtn': 'Wird geleert…',
+  'settings.skills.versions.clearedToast':
+    '{versions} Verlaufsversionen geleert, {size} freigegeben',
+  'settings.skills.versions.clearFailed': 'Versionsverlauf konnte nicht geleert werden',
 };

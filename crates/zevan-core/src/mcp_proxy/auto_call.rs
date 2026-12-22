@@ -76,18 +76,7 @@ impl ZevanMcpHandler {
             Some(canonical.to_string())
         };
         if sess.project != target_project {
-            sess.view = self.switch_auto_session_project(
-                snap,
-                &sess.session_id,
-                &sess.agent,
-                &sess.raw_client_name,
-                sess.token_id.as_deref(),
-                sess.client_kind.as_deref(),
-                target_project.clone(),
-                sess.tools_override,
-                sess.view.auto_project_index.as_ref(),
-                peer,
-            );
+            sess.view = self.switch_auto_session_project(snap, sess, target_project.clone(), peer);
             sess.project = target_project;
         }
         None

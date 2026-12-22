@@ -3,7 +3,7 @@ import type { SettingsMessages } from '@/locales/types';
 export const jaSettings: SettingsMessages = {
   'settings.appearance.title': '外観設定',
   'settings.appearance.resetDefault': '既定に戻す',
-  'settings.appearance.resetToast': '既定の外観に戻しました',
+  'settings.appearance.resetToast': '既定のフォントと文字サイズに戻しました',
 
   'settings.language.label': '言語',
   'settings.language.groupTitle': '言語',
@@ -20,6 +20,11 @@ export const jaSettings: SettingsMessages = {
   'settings.language.name.es': 'スペイン語',
 
   'settings.theme.label': 'テーマ',
+  'settings.palette.label': '配色スタイル',
+  'settings.palette.mono': 'モノクロ',
+  'settings.palette.teal': 'ティール',
+  'settings.palette.ocean': 'オーシャンブルー',
+  'settings.palette.indigo': 'インディゴ',
   'settings.fontSize.label': '文字サイズ',
   'settings.fontSize.decreaseAria': '文字サイズを小さくする',
   'settings.fontSize.increaseAria': '文字サイズを大きくする',
@@ -123,7 +128,6 @@ export const jaSettings: SettingsMessages = {
   'settings.runtime.syncCount': '同期 ({count})',
 
   'settings.loadFailed': '設定の読み込みに失敗しました',
-  'settings.desktop.title': 'デスクトップと起動',
   'settings.desktop.closeToTrayTitle': 'ウィンドウを閉じる時にシステムトレイへ最小化',
   'settings.desktop.closeToTrayDesc': 'バックグラウンドでゲートウェイを維持し、トレイから終了可能',
   'settings.desktop.closeToTrayEnabledToast': 'トレイへの最小化を有効にしました',
@@ -131,15 +135,20 @@ export const jaSettings: SettingsMessages = {
   'settings.desktop.closeToTrayEnabledDesc': '閉じるボタンでバックグラウンド動作を継続します',
   'settings.desktop.closeToTrayDisabledDesc': '閉じるボタンで Zevan を終了します',
   'settings.desktop.closeToTrayFailed': 'トレイ最小化設定の変更に失敗しました',
-  'settings.desktop.autostartTitle': 'ログイン時に自動起動（トレイに常駐）',
+  'settings.desktop.autostartTitle': 'ログイン時に自動起動',
+  'settings.desktop.autostartDesc': 'ログイン後にシステムトレイへ静かに常駐します',
   'settings.desktop.autostartEnabledToast': '自動起動を有効にしました',
   'settings.desktop.autostartDisabledToast': '自動起動を無効にしました',
   'settings.desktop.autostartEnabledDesc': '次回ログイン時からシステムトレイで静かに起動します',
   'settings.desktop.autostartFailed': '自動起動の設定に失敗しました',
 
-  'settings.backup.title': '設定のバックアップと移行',
-  'settings.backup.exportTitle': 'サービスとプロジェクト設定をエクスポート（トークン除外）',
-  'settings.backup.redactLabel': '機密項目をマスク（環境変数・ヘッダー・URL 認証情報）',
+  'settings.backup.exportTitle': 'ローカルバックアップをエクスポート',
+  'settings.backup.exportTooltipAria': 'ローカルバックアップのエクスポートについて',
+  'settings.backup.exportTooltip':
+    'サービス・プロジェクト・スキル設定をエクスポートします（トークンは除外）。',
+  'settings.backup.redactLabel': '機密項目をマスク',
+  'settings.backup.redactTooltipAria': '機密項目のマスクについて',
+  'settings.backup.redactTooltip': '環境変数・ヘッダー・URL 認証情報を自動でマスクします。',
   'settings.backup.exporting': 'エクスポート中…',
   'settings.backup.exportBtn': '設定をエクスポート',
   'settings.backup.exportSuccess': '設定バンドルをエクスポートしました',
@@ -147,7 +156,7 @@ export const jaSettings: SettingsMessages = {
   'settings.backup.exportDescPlain': '{file}（平文の認証情報を含むため厳重に保管してください）',
   'settings.backup.exportFailed': '設定バンドルのエクスポートに失敗しました',
   'settings.backup.importTitle': 'バックアップをインポート',
-  'settings.backup.importDesc': '既存の項目を削除せずサービスとプロジェクトを取り込みます',
+  'settings.backup.importDesc': '既存の項目を削除せずサービス、プロジェクト、スキルを取り込みます',
   'settings.backup.selectFileAria': 'バックアップ JSON ファイルを選択',
   'settings.backup.previewing': '検証中…',
   'settings.backup.importBtn': '設定をインポート',
@@ -160,6 +169,8 @@ export const jaSettings: SettingsMessages = {
   'settings.backup.importComplete': '設定バンドルをインポートしました',
   'settings.backup.importCompleteDesc':
     'サービス {services} 件・プロジェクト {projects} 件を更新（旧設定は {dir} にバックアップ）',
+  'settings.backup.importCompleteDescWithSkills':
+    'サービス {services} 件・プロジェクト {projects} 件・スキル {skills} 件を更新（旧設定は {dir} にバックアップ）',
   'settings.backup.importFailed': '設定バンドルのインポートに失敗しました',
   'settings.backup.dialogTitle': '設定バンドルのインポート確認',
   'settings.backup.dialogDescPrefix': 'バックアップファイル',
@@ -196,7 +207,7 @@ export const jaSettings: SettingsMessages = {
   'settings.about.availableLabel': '利用可能な新バージョン',
   'settings.about.publishedAt': '公開日 {date}',
   'settings.about.unsignedHint':
-    'このビルドには署名公開鍵が含まれていません。Releases からインストーラーを手動取得してください。',
+    'このバージョンは自動更新に対応していません。Releases から手動ダウンロードしてください。',
   'settings.about.downloadBtn': '更新をダウンロード',
   'settings.about.downloadFromReleasesBtn': 'Releases からダウンロード',
   'settings.about.viewReleaseNotesBtn': 'リリースノートを見る',
@@ -231,9 +242,8 @@ export const jaSettings: SettingsMessages = {
   'settings.save.syncSuccessOne': '進行中の会話 {count} 件を同期しました',
   'settings.save.syncFailed': 'ツール一覧の同期に失敗しました',
   'settings.save.barSaved': '基本動作設定を保存しました',
-  'settings.save.barSyncing': '基本動作設定を保存中',
-  'settings.save.discardBtn': '破棄',
-  'settings.save.savingBtn': '保存中',
+  'settings.save.barSyncing': '基本動作設定を保存中…',
+  'settings.save.savingBtn': '保存中…',
   'settings.save.savedBtn': '保存済み',
   'settings.save.saveErrorBtn': '保存失敗',
 
@@ -241,4 +251,28 @@ export const jaSettings: SettingsMessages = {
   'settings.basic.onDemandToolDiscoveryTooltipAria': 'ツールのオンデマンド読み込みについて',
   'settings.basic.onDemandToolDiscoveryTooltip':
     '有効にすると、ツールが 8 件を超えるサービスは 1 つの入口に折りたたまれ、パラメータ定義をオンデマンドで読み込みます。固定済みツールと 8 件以下のサービスはそのまま直接利用できます。Claude Code、Codex、Antigravity、Cursor、Qoder、pi、OpenCode、Kiro CLI、Kimi、ZCode はネイティブのツール検索を備えており、この設定にかかわらず常に全ツールを受け取ります。強制的に折りたたむには URL に ?tools=on-demand を付けてください。',
+  'settings.resetFontOnly': 'デフォルトフォント',
+
+  'settings.skills.versions.groupTitle': 'バージョン履歴',
+  'settings.skills.versions.retentionLabel': 'スキルごとの保持上限',
+  'settings.skills.versions.retentionTooltipAria': 'スキルごとの保持上限について',
+  'settings.skills.versions.retentionTooltip':
+    'スキル更新時に上限を超えた古い履歴は自動削除されます。履歴はリモートバックアップには含まれません。',
+  'settings.skills.versions.retentionAria': 'スキルごとの保持バージョン上限を選択',
+  'settings.skills.versions.retentionOption': '{count} 件',
+  'settings.skills.versions.usageLabel': '履歴の保存容量',
+  'settings.skills.versions.loading': '使用量を集計中…',
+  'settings.skills.versions.empty': 'バージョン履歴はありません',
+  'settings.skills.versions.summary': '合計 {versions} 件の履歴（{skills} スキル）、使用量 {size}',
+  'settings.skills.versions.orphanSummary': '{size} の履歴キャッシュ',
+  'settings.skills.versions.loadFailed': '履歴使用量の取得に失敗しました',
+  'settings.skills.versions.clearBtn': '履歴を削除',
+  'settings.skills.versions.clearDialogTitle': 'すべてのバージョン履歴を削除しますか？',
+  'settings.skills.versions.clearDialogDesc':
+    'すべてのバージョン履歴とキャッシュを完全に削除します（元に戻せません）。現在のスキルファイルには影響しません。',
+  'settings.skills.versions.clearConfirmBtn': '履歴を削除',
+  'settings.skills.versions.clearingBtn': '削除中…',
+  'settings.skills.versions.clearedToast':
+    '{versions} 件のバージョン履歴を削除し、{size} を解放しました',
+  'settings.skills.versions.clearFailed': 'バージョン履歴の削除に失敗しました',
 };

@@ -1,6 +1,6 @@
 {
   "name": "zevan-ui",
-  "version": "0.2.4",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -24,8 +24,8 @@
     "@radix-ui/react-slot": "^1.2.3",
     "@radix-ui/react-switch": "^1.2.5",
     "@tanstack/react-virtual": "^3.14.28",
+    "chart.js": "^4.6.3",
     "class-variance-authority": "^0.7.1",
-    "clsx": "^2.1.1",
     "diff": "^9.0.0",
     "motion": "^14.14.0",
     "react": "^19.1.0",

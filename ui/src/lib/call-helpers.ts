@@ -61,7 +61,7 @@ export const STATUS_LABELS: Record<string, string> = {
 };
 
 export const STATUS_DOT_CLASSES: Record<string, string> = {
-  ok: 'bg-status',
+  ok: 'bg-[#19c5b1]',
   tool_error: 'bg-destructive',
   failed: 'bg-destructive',
   cancelled: 'bg-amber-500',

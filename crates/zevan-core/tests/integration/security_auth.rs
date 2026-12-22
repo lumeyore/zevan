@@ -792,7 +792,7 @@ async fn d2_ui_csp_headers_external_theme_boot_and_backup_body_limit() {
     let h = harness::TestGatewayHarness::start(GlobalManifest::default(), vec![]).await;
 
     // Verify headers on embedded static assets (/ui/.gitkeep exists even without building ui/dist)
-    let expected_csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+    let expected_csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://github.com https://avatars.githubusercontent.com; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
     let gitkeep_resp = h
         .http
         .get(format!("{}/ui/.gitkeep", h.base_url))

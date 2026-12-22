@@ -27,3 +27,24 @@ export function clearPageCache(prefix?: string): void {
     if (key.startsWith(prefix)) pageCache.delete(key);
   }
 }
+
+let session = 0;
+const sessionListeners = new Set<() => void>();
+
+/** Credentials changed; mounted consumers must drop any visible snapshots. */
+export function resetPageCacheSession(): void {
+  clearPageCache();
+  session++;
+  for (const listener of sessionListeners) listener();
+}
+
+export function readPageCacheSession(): number {
+  return session;
+}
+
+export function subscribePageCacheSession(listener: () => void): () => void {
+  sessionListeners.add(listener);
+  return () => {
+    sessionListeners.delete(listener);
+  };
+}

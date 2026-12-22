@@ -11,114 +11,156 @@ const publicDir = join(uiRoot, 'public');
 mkdirSync(iconsDir, { recursive: true });
 mkdirSync(publicDir, { recursive: true });
 
-// Three D1 refractive prism paths in 64x64 viewBox coordinates
-const PATH_STEM = 'M13 17C13 14.8 14.8 13 17 13H23.5V51H17C14.8 51 13 49.2 13 47V17Z';
-const PATH_UPPER_WING = 'M28 13H47C49.2 13 51 14.8 51 17V23.5L36.5 38H28V13Z';
-const PATH_LOWER_CORNER = 'M51 30.5V47C51 49.2 49.2 51 47 51H30.5L51 30.5Z';
+// H1 45-degree refracted lightning vector paths in 64x64 viewBox coordinates
+const PATH_TOP =
+  'M 34.4 7.4 L 18.2 23.6 C 17.6 24.2 18.0 25.0 18.8 25.0 H 24.4 C 28.0 25.0 30.0 22.8 30.6 19.4 C 31.2 22.8 33.2 25.0 36.8 25.0 H 38.6 C 37.2 23.8 36.5 22.2 36.5 20.0 V 8.6 C 36.5 6.4 35.4 6.4 34.4 7.4 Z';
+const PATH_MID_L =
+  'M 16.8 25.0 L 7.6 34.2 C 6.6 35.2 7.2 36.8 8.6 36.8 H 25.0 L 34.6 27.2 H 19.8 C 18.2 27.2 17.2 26.2 16.8 25.0 Z';
 
 const VIEWBOX_SIZE = 64;
 const BOX_HALF = VIEWBOX_SIZE / 2;
-const BOX_RADIUS = 14.5;
-const CORNER_RADIUS = 4;
-const CORNER_TANGENT = 2.2;
-const CORNER_LUT_STEPS = 1024;
 
-// Precompute cubic Bezier corner lookup table matching the C13 14.8 14.8 13 17 13 arc
-function buildCornerLut() {
-  const lut = new Float64Array(CORNER_LUT_STEPS + 1);
-  const evalA = (t) => {
-    const u = 1 - t;
-    return (
-      u * u * u * CORNER_RADIUS + 3 * u * u * t * CORNER_RADIUS + 3 * u * t * t * CORNER_TANGENT
-    );
-  };
-  const evalB = (t) => {
-    const u = 1 - t;
-    return (
-      3 * u * u * t * CORNER_TANGENT + 3 * u * t * t * CORNER_RADIUS + t * t * t * CORNER_RADIUS
-    );
-  };
+const COLOR_TEAL = [0x19, 0xc5, 0xb1];
+const COLOR_SLATE = [0x35, 0x40, 0x57];
+const COLOR_WHITE = [0xff, 0xff, 0xff];
 
-  for (let i = 0; i <= CORNER_LUT_STEPS; i += 1) {
-    const targetA = (i / CORNER_LUT_STEPS) * CORNER_RADIUS;
-    let lo = 0;
-    let hi = 1;
-    for (let iter = 0; iter < 40; iter += 1) {
-      const mid = (lo + hi) * 0.5;
-      if (evalA(mid) > targetA) {
-        lo = mid;
-      } else {
-        hi = mid;
-      }
+// Inset rounded white plate (x=3, y=3, w=58, h=58, rx=14) keeps corners clear of bitmap bounds
+const PLATE_INSET = 3;
+const PLATE_HALF = BOX_HALF - PLATE_INSET;
+const PLATE_RADIUS = 14;
+const LIGHTNING_SCALE = 0.78;
+
+// Flatten an absolute SVG path (M, L, H, V, C, Z) into a high-density closed polygon
+function flattenSvgPath(d, curveSteps = 32) {
+  const tokens = d.match(/[A-Za-z]|-?(?:\d+\.?\d*|\.\d+)/g) ?? [];
+  const points = [];
+  let idx = 0;
+  let cx = 0;
+  let cy = 0;
+  let sx = 0;
+  let sy = 0;
+  let cmd = '';
+
+  const nextNum = () => Number.parseFloat(tokens[idx++]);
+
+  while (idx < tokens.length) {
+    if (/^[A-Za-z]$/.test(tokens[idx])) {
+      cmd = tokens[idx++];
     }
-    lut[i] = evalB((lo + hi) * 0.5);
+    switch (cmd) {
+      case 'M': {
+        cx = nextNum();
+        cy = nextNum();
+        sx = cx;
+        sy = cy;
+        points.push([cx, cy]);
+        cmd = 'L';
+        break;
+      }
+      case 'L': {
+        cx = nextNum();
+        cy = nextNum();
+        points.push([cx, cy]);
+        break;
+      }
+      case 'H': {
+        cx = nextNum();
+        points.push([cx, cy]);
+        break;
+      }
+      case 'V': {
+        cy = nextNum();
+        points.push([cx, cy]);
+        break;
+      }
+      case 'C': {
+        const x1 = nextNum();
+        const y1 = nextNum();
+        const x2 = nextNum();
+        const y2 = nextNum();
+        const x3 = nextNum();
+        const y3 = nextNum();
+        const x0 = cx;
+        const y0 = cy;
+        for (let step = 1; step <= curveSteps; step += 1) {
+          const t = step / curveSteps;
+          const u = 1 - t;
+          const px = u * u * u * x0 + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * x3;
+          const py = u * u * u * y0 + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y3;
+          points.push([px, py]);
+        }
+        cx = x3;
+        cy = y3;
+        break;
+      }
+      case 'Z':
+      case 'z': {
+        cx = sx;
+        cy = sy;
+        break;
+      }
+      default:
+        throw new Error(`Unsupported SVG path command: ${cmd}`);
+    }
   }
-  return lut;
+  return points;
 }
 
-const CORNER_LUT = buildCornerLut();
+function rotatePolygon180(poly) {
+  return poly.map(([x, y]) => [VIEWBOX_SIZE - x, VIEWBOX_SIZE - y]);
+}
 
-function isInsideCorner(a, b) {
-  if (a <= 0 || b <= 0) {
-    return true;
+function buildPolygonData(poly) {
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const [x, y] of poly) {
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
   }
-  if (a >= CORNER_RADIUS || b >= CORNER_RADIUS) {
+  return { poly, minX, minY, maxX, maxY };
+}
+
+function pointInPolygon(x, y, polyData) {
+  if (x < polyData.minX || x > polyData.maxX || y < polyData.minY || y > polyData.maxY) {
     return false;
   }
-  const scaled = (a / CORNER_RADIUS) * CORNER_LUT_STEPS;
-  const idx = Math.floor(scaled);
-  const frac = scaled - idx;
-  const maxB =
-    idx >= CORNER_LUT_STEPS
-      ? CORNER_LUT[CORNER_LUT_STEPS]
-      : CORNER_LUT[idx] + frac * (CORNER_LUT[idx + 1] - CORNER_LUT[idx]);
-  return b <= maxB;
+  const { poly } = polyData;
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0];
+    const yi = poly[i][1];
+    const xj = poly[j][0];
+    const yj = poly[j][1];
+    const intersects = yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi;
+    if (intersects) inside = !inside;
+  }
+  return inside;
 }
 
-// Hit-test prism segments: 0 background, 1 primary white body, 2 lower-right silver corner
-function hitTestPrism(ux, uy) {
-  if (ux >= 13 && ux <= 23.5 && uy >= 13 && uy <= 51) {
-    if (ux < 17 && uy < 17) {
-      return isInsideCorner(17 - ux, 17 - uy) ? 1 : 0;
-    }
-    if (ux < 17 && uy > 47) {
-      return isInsideCorner(17 - ux, uy - 47) ? 1 : 0;
-    }
-    return 1;
+const POLY_TOP_RAW = flattenSvgPath(PATH_TOP, 36);
+const POLY_MID_L_RAW = flattenSvgPath(PATH_MID_L, 36);
+const WING_POLYGONS = [
+  buildPolygonData(POLY_TOP_RAW),
+  buildPolygonData(rotatePolygon180(POLY_TOP_RAW)),
+];
+const MID_POLYGONS = [
+  buildPolygonData(POLY_MID_L_RAW),
+  buildPolygonData(rotatePolygon180(POLY_MID_L_RAW)),
+];
+
+// Hit-test H1 lightning mark in local unscaled coordinates: 0 none, 1 wing, 2 mid bar
+function hitTestLightning(lx, ly) {
+  for (const wing of WING_POLYGONS) {
+    if (pointInPolygon(lx, ly, wing)) return 1;
   }
-  if (ux >= 28 && ux <= 51 && uy >= 13 && uy <= 38 && ux + uy <= 74.5) {
-    if (ux > 47 && uy < 17) {
-      return isInsideCorner(ux - 47, 17 - uy) ? 1 : 0;
-    }
-    return 1;
-  }
-  if (ux >= 30.5 && ux <= 51 && uy >= 30.5 && uy <= 51 && ux + uy >= 81.5) {
-    if (ux > 47 && uy > 47) {
-      return isInsideCorner(ux - 47, uy - 47) ? 2 : 0;
-    }
-    return 2;
+  for (const mid of MID_POLYGONS) {
+    if (pointInPolygon(lx, ly, mid)) return 2;
   }
   return 0;
-}
-
-function crc32(buf) {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i += 1) {
-    c ^= buf[i];
-    for (let k = 0; k < 8; k += 1) {
-      c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
-    }
-  }
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-function pngChunk(type, data) {
-  const len = Buffer.alloc(4);
-  len.writeUInt32BE(data.length, 0);
-  const t = Buffer.from(type, 'ascii');
-  const crc = Buffer.alloc(4);
-  crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
-  return Buffer.concat([len, t, data, crc]);
 }
 
 function sdRoundedBox(x, y, halfW, halfH, r) {
@@ -127,17 +169,12 @@ function sdRoundedBox(x, y, halfW, halfH, r) {
   return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
 }
 
-function renderZevanRgba(size, options = {}) {
-  const { smallCrisp = size <= 32 } = options;
+// Render light app icon with inset #FFFFFF plate, zero outer stroke, #19C5B1 wings, #354057 mid bar
+function renderAppIconRgba(size) {
   const ss = size <= 64 ? 8 : 4;
   const totalSamples = ss * ss;
   const rgba = Buffer.alloc(size * size * 4);
-
-  const borderPx = Math.max(1.0, size * (0.65 / VIEWBOX_SIZE));
-  const borderW = (borderPx / size) * VIEWBOX_SIZE;
-  const rimAlpha = smallCrisp ? 0.16 : 0.12;
-  const topHighlightAlpha = smallCrisp ? 0.22 : 0.18;
-  const topFalloffY = BOX_RADIUS * 1.15;
+  const invScale = 1 / LIGHTNING_SCALE;
 
   for (let y = 0; y < size; y += 1) {
     for (let x = 0; x < size; x += 1) {
@@ -154,41 +191,34 @@ function renderZevanRgba(size, options = {}) {
           const px = x + (sx + 0.5) / ss;
           const ux = (px / size) * VIEWBOX_SIZE;
 
-          const d = sdRoundedBox(ux - BOX_HALF, uy - BOX_HALF, BOX_HALF, BOX_HALF, BOX_RADIUS);
+          const d = sdRoundedBox(
+            ux - BOX_HALF,
+            uy - BOX_HALF,
+            PLATE_HALF,
+            PLATE_HALF,
+            PLATE_RADIUS,
+          );
           if (d > 0) {
             continue;
           }
 
           sumA += 1;
-          const hit = hitTestPrism(ux, uy);
-          if (hit === 1 || (hit === 2 && smallCrisp)) {
-            sumR += 255;
-            sumG += 255;
-            sumB += 255;
+          const lx = (ux - BOX_HALF) * invScale + BOX_HALF;
+          const ly = (uy - BOX_HALF) * invScale + BOX_HALF;
+          const hit = hitTestLightning(lx, ly);
+
+          if (hit === 1) {
+            sumR += COLOR_TEAL[0];
+            sumG += COLOR_TEAL[1];
+            sumB += COLOR_TEAL[2];
           } else if (hit === 2) {
-            // Lower-right split corner in cool silver `#d4d6dc`
-            sumR += 212;
-            sumG += 214;
-            sumB += 220;
+            sumR += COLOR_SLATE[0];
+            sumG += COLOR_SLATE[1];
+            sumB += COLOR_SLATE[2];
           } else {
-            // Dark porcelain vertical gradient `#27292e` -> `#111214`
-            const t = uy / VIEWBOX_SIZE;
-            let r = 39 + (17 - 39) * t;
-            let g = 41 + (18 - 41) * t;
-            let b = 46 + (20 - 46) * t;
-
-            if (d >= -borderW) {
-              const topRatio = uy < topFalloffY ? 1 - uy / topFalloffY : 0;
-              const topBoost = topHighlightAlpha * topRatio * topRatio;
-              const edgeAlpha = 1 - (1 - rimAlpha) * (1 - topBoost);
-              r = r * (1 - edgeAlpha) + 255 * edgeAlpha;
-              g = g * (1 - edgeAlpha) + 255 * edgeAlpha;
-              b = b * (1 - edgeAlpha) + 255 * edgeAlpha;
-            }
-
-            sumR += r;
-            sumG += g;
-            sumB += b;
+            sumR += COLOR_WHITE[0];
+            sumG += COLOR_WHITE[1];
+            sumB += COLOR_WHITE[2];
           }
         }
       }
@@ -211,6 +241,127 @@ function renderZevanRgba(size, options = {}) {
   return rgba;
 }
 
+// Render frameless monochrome silhouette tray icon (scale 0.94, macOS template mask)
+function renderTrayIconRgba(size) {
+  const ss = 8;
+  const totalSamples = ss * ss;
+  const rgba = Buffer.alloc(size * size * 4);
+  const invScale = 1 / 0.94;
+
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      let hits = 0;
+      for (let sy = 0; sy < ss; sy += 1) {
+        const py = y + (sy + 0.5) / ss;
+        const uy = (py / size) * VIEWBOX_SIZE;
+        const ly = (uy - BOX_HALF) * invScale + BOX_HALF;
+
+        for (let sx = 0; sx < ss; sx += 1) {
+          const px = x + (sx + 0.5) / ss;
+          const ux = (px / size) * VIEWBOX_SIZE;
+          const lx = (ux - BOX_HALF) * invScale + BOX_HALF;
+
+          if (hitTestLightning(lx, ly) !== 0) {
+            hits += 1;
+          }
+        }
+      }
+
+      const off = (y * size + x) * 4;
+      if (hits === 0) {
+        rgba[off] = 0;
+        rgba[off + 1] = 0;
+        rgba[off + 2] = 0;
+        rgba[off + 3] = 0;
+      } else {
+        rgba[off] = COLOR_WHITE[0];
+        rgba[off + 1] = COLOR_WHITE[1];
+        rgba[off + 2] = COLOR_WHITE[2];
+        rgba[off + 3] = Math.round((hits / totalSamples) * 255);
+      }
+    }
+  }
+
+  return rgba;
+}
+
+// Render frameless transparent-background colored H1 tray icon for Windows (#19C5B1 wings + polarity mid bar)
+function renderColorTrayIconRgba(size, midColor) {
+  const ss = 8;
+  const totalSamples = ss * ss;
+  const rgba = Buffer.alloc(size * size * 4);
+  const invScale = 1 / 0.94;
+
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+      let sumA = 0;
+
+      for (let sy = 0; sy < ss; sy += 1) {
+        const py = y + (sy + 0.5) / ss;
+        const uy = (py / size) * VIEWBOX_SIZE;
+        const ly = (uy - BOX_HALF) * invScale + BOX_HALF;
+
+        for (let sx = 0; sx < ss; sx += 1) {
+          const px = x + (sx + 0.5) / ss;
+          const ux = (px / size) * VIEWBOX_SIZE;
+          const lx = (ux - BOX_HALF) * invScale + BOX_HALF;
+
+          const hit = hitTestLightning(lx, ly);
+          if (hit === 1) {
+            sumR += COLOR_TEAL[0];
+            sumG += COLOR_TEAL[1];
+            sumB += COLOR_TEAL[2];
+            sumA += 1;
+          } else if (hit === 2) {
+            sumR += midColor[0];
+            sumG += midColor[1];
+            sumB += midColor[2];
+            sumA += 1;
+          }
+        }
+      }
+
+      const off = (y * size + x) * 4;
+      if (sumA === 0) {
+        rgba[off] = 0;
+        rgba[off + 1] = 0;
+        rgba[off + 2] = 0;
+        rgba[off + 3] = 0;
+      } else {
+        rgba[off] = Math.round(sumR / sumA);
+        rgba[off + 1] = Math.round(sumG / sumA);
+        rgba[off + 2] = Math.round(sumB / sumA);
+        rgba[off + 3] = Math.round((sumA / totalSamples) * 255);
+      }
+    }
+  }
+
+  return rgba;
+}
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k += 1) {
+      c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+    }
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const t = Buffer.from(type, 'ascii');
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+  return Buffer.concat([len, t, data, crc]);
+}
+
 function encodePng(size, rgba) {
   const raw = Buffer.alloc(size * (1 + size * 4));
   for (let y = 0; y < size; y += 1) {
@@ -231,43 +382,6 @@ function encodePng(size, rgba) {
     pngChunk('IDAT', deflateSync(raw, { level: 9 })),
     pngChunk('IEND', Buffer.alloc(0)),
   ]);
-}
-
-// Encode standard 32-bit BGRA Win32 DIB frame for Windows Shell, taskbar, and LoadIcon API
-function encodeIcoBmpDib(size, rgba) {
-  const xorSize = size * size * 4;
-  const andRowStride = Math.ceil(size / 32) * 4;
-  const andSize = andRowStride * size;
-
-  const header = Buffer.alloc(40);
-  header.writeUInt32LE(40, 0); // biSize
-  header.writeInt32LE(size, 4); // biWidth
-  header.writeInt32LE(size * 2, 8); // biHeight covers both XOR and AND masks
-  header.writeUInt16LE(1, 12); // biPlanes
-  header.writeUInt16LE(32, 14); // biBitCount
-  header.writeUInt32LE(0, 16); // BI_RGB
-  header.writeUInt32LE(xorSize + andSize, 20); // biSizeImage
-
-  const xorBuf = Buffer.alloc(xorSize);
-  const andBuf = Buffer.alloc(andSize);
-
-  for (let y = 0; y < size; y += 1) {
-    const srcY = size - 1 - y; // BMP rows are stored bottom-up
-    for (let x = 0; x < size; x += 1) {
-      const srcOff = (srcY * size + x) * 4;
-      const dstOff = (y * size + x) * 4;
-      xorBuf[dstOff] = rgba[srcOff + 2]; // B
-      xorBuf[dstOff + 1] = rgba[srcOff + 1]; // G
-      xorBuf[dstOff + 2] = rgba[srcOff]; // R
-      xorBuf[dstOff + 3] = rgba[srcOff + 3]; // A
-
-      if (rgba[srcOff + 3] < 128) {
-        andBuf[y * andRowStride + (x >> 3)] |= 0x80 >> (x & 7);
-      }
-    }
-  }
-
-  return Buffer.concat([header, xorBuf, andBuf]);
 }
 
 function buildMultiSizeIco(entries) {
@@ -310,56 +424,64 @@ function buildIcns(entries) {
   return Buffer.concat([fileHeader, ...chunks]);
 }
 
+// Encode all 7 ICO sizes as 32-bit RGBA PNG frames so Windows composites straight alpha without 1-bit masks
 const icoSizes = [16, 24, 32, 48, 64, 128, 256];
 const rendered = icoSizes.map((size) => {
-  const rgba = renderZevanRgba(size);
-  // Use PNG frame for 256x256 and 32-bit BGRA DIB frames for 16..128
-  const data = size >= 256 ? encodePng(size, rgba) : encodeIcoBmpDib(size, rgba);
+  const rgba = renderAppIconRgba(size);
+  const data = encodePng(size, rgba);
   return { size, rgba, data };
 });
 
 const renderedBySize = new Map(rendered.map((entry) => [entry.size, entry]));
-const png16 = encodePng(16, renderedBySize.get(16).rgba);
-const png64 = encodePng(64, renderedBySize.get(64).rgba);
-const png128 = encodePng(128, renderedBySize.get(128).rgba);
+const png16 = renderedBySize.get(16).data;
+const png32 = renderedBySize.get(32).data;
+const png64 = renderedBySize.get(64).data;
+const png128 = renderedBySize.get(128).data;
 const png256 = renderedBySize.get(256).data;
-const png512 = encodePng(512, renderZevanRgba(512, { smallCrisp: false }));
-const tray32 = encodePng(32, renderedBySize.get(32).rgba);
+const png512 = encodePng(512, renderAppIconRgba(512));
+const tray32 = encodePng(32, renderTrayIconRgba(32));
+const trayWinLight32 = encodePng(32, renderColorTrayIconRgba(32, COLOR_SLATE));
+const trayWinDark32 = encodePng(32, renderColorTrayIconRgba(32, COLOR_WHITE));
+
 const icns = buildIcns([
   { type: 'icp4', data: png16 },
-  { type: 'icp5', data: tray32 },
+  { type: 'icp5', data: png32 },
   { type: 'icp6', data: png64 },
   { type: 'ic07', data: png128 },
   { type: 'ic08', data: png256 },
   { type: 'ic09', data: png512 },
 ]);
 
-writeFileSync(join(iconsDir, '32x32.png'), tray32);
+writeFileSync(join(iconsDir, '32x32.png'), png32);
 writeFileSync(join(iconsDir, '128x128.png'), png128);
 writeFileSync(join(iconsDir, '128x128@2x.png'), png256);
 writeFileSync(join(iconsDir, 'icon.icns'), icns);
 writeFileSync(join(iconsDir, 'icon.png'), png512);
 writeFileSync(join(iconsDir, 'icon.ico'), buildMultiSizeIco(rendered));
 writeFileSync(join(iconsDir, 'tray.png'), tray32);
+writeFileSync(join(iconsDir, 'tray-win-light.png'), trayWinLight32);
+writeFileSync(join(iconsDir, 'tray-win-dark.png'), trayWinDark32);
 
-// Generate matching D1 refractive prism dark-porcelain favicon.svg
+// Generate light/dark adaptive H1 refracted lightning favicon.svg with matching inset plate
 const faviconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <defs>
-    <linearGradient id="zevan-bg" x1="32" y1="0" x2="32" y2="64" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#27292e" />
-      <stop offset="1" stop-color="#111214" />
-    </linearGradient>
-    <linearGradient id="zevan-rim" x1="32" y1="0.6" x2="32" y2="63.4" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0.28" />
-      <stop offset="0.22" stop-color="#ffffff" stop-opacity="0.12" />
-      <stop offset="1" stop-color="#ffffff" stop-opacity="0.12" />
-    </linearGradient>
-  </defs>
-  <rect width="64" height="64" rx="14.5" fill="url(#zevan-bg)" />
-  <rect x="0.6" y="0.6" width="62.8" height="62.8" rx="13.9" stroke="url(#zevan-rim)" stroke-width="1.2" />
-  <path d="${PATH_STEM}" fill="#ffffff" />
-  <path d="${PATH_UPPER_WING}" fill="#ffffff" />
-  <path d="${PATH_LOWER_CORNER}" fill="#d4d6dc" />
+  <style>
+    .zv-bg { fill: #FFFFFF; }
+    .zv-mid { fill: #354057; }
+    .zv-wing { fill: #19C5B1; }
+    @media (prefers-color-scheme: dark) {
+      .zv-bg { fill: #354057; }
+      .zv-mid { fill: #FFFFFF; }
+    }
+  </style>
+  <rect class="zv-bg" x="3" y="3" width="58" height="58" rx="14" />
+  <g transform="translate(32 32) scale(0.78) translate(-32 -32)">
+    <path class="zv-wing" d="${PATH_TOP}" />
+    <path class="zv-mid" d="${PATH_MID_L}" />
+    <g transform="rotate(180 32 32)">
+      <path class="zv-mid" d="${PATH_MID_L}" />
+      <path class="zv-wing" d="${PATH_TOP}" />
+    </g>
+  </g>
 </svg>
 `;
 writeFileSync(join(publicDir, 'favicon.svg'), faviconSvg, 'utf8');

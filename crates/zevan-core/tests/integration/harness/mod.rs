@@ -2,6 +2,7 @@
 
 mod builders;
 mod mocks;
+mod skills;
 
 use std::{
     fs,
@@ -37,6 +38,7 @@ use zevan_core::{
 
 pub(crate) use builders::*;
 pub(crate) use mocks::*;
+pub(crate) use skills::*;
 
 /// Binds an ephemeral local TCP listener on port 0 and returns the listener and bound address.
 pub(crate) async fn bind_ephemeral_listener() -> (TcpListener, SocketAddr) {

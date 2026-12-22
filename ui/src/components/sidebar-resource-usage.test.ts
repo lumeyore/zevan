@@ -237,14 +237,31 @@ describe('buildResourceUsageSummary', () => {
     expect(res.totalMemoryBytes).toBe(64 * 1024 * 1024);
   });
 
-  it('prefers live runtime memory snapshots over stale overview/upstream values', () => {
+  it('matches live runtime memory snapshots strictly by scope/name without cross-scope summing', () => {
     const overview = makeOverview({ selfMemoryBytes: 60 * 1024 * 1024 });
     const upstreams = [
       makeUpstream({ name: 'svc-a' }),
       makeUpstream({
-        scope: 'global',
+        scope: 'proj-alpha',
         name: 'svc-b',
         projectScope: { mode: 'selected', projects: ['proj-alpha'] },
+      }),
+      makeUpstream({
+        scope: 'global',
+        name: 'shared-name',
+        lifecycle: {
+          state: 'running',
+          managed: false,
+          sleepPolicy: 'on_demand',
+          idleSleepSec: 300,
+          pid: 303,
+          containerName: null,
+          memoryBytes: 12 * 1024 * 1024,
+          lastActiveAt: null,
+          startedAt: null,
+          restartCount: 0,
+          lastError: null,
+        },
       }),
     ];
     const res = buildResourceUsageSummary(overview, upstreams, {
@@ -252,18 +269,21 @@ describe('buildResourceUsageSummary', () => {
       services: [
         { scope: 'global', name: 'svc-a', memoryBytes: 30 * 1024 * 1024 },
         { scope: 'proj-alpha', name: 'svc-b', memoryBytes: 150 * 1024 * 1024 },
+        { scope: 'other-proj', name: 'shared-name', memoryBytes: 200 * 1024 * 1024 },
       ],
     });
     expect(res.selfMemoryBytes).toBe(95 * 1024 * 1024);
-    expect(res.children.map((c) => c.name)).toEqual(['svc-b', 'svc-a']);
+    expect(res.children.map((c) => c.name)).toEqual(['svc-b', 'svc-a', 'shared-name']);
     expect(res.children[0].projectName).toBe('Alpha 工程');
-    expect(res.totalMemoryBytes).toBe((95 + 150 + 30) * 1024 * 1024);
+    // Unmatched scope must NOT leak into global/shared-name; falls back to upstream lifecycle memory
+    expect(res.children[2].memoryBytes).toBe(12 * 1024 * 1024);
+    expect(res.totalMemoryBytes).toBe((95 + 150 + 30 + 12) * 1024 * 1024);
   });
 
-  it('maps memory usage levels to green, amber, rose and neutral tone classes', () => {
+  it('maps memory usage levels to palette-independent brand teal, amber, rose and neutral tone classes', () => {
     expect(getMemoryUsageToneClasses('normal')).toEqual({
-      textClass: 'text-emerald-600 dark:text-emerald-400',
-      dotClass: 'bg-emerald-500',
+      textClass: 'text-[#0e8a7c] dark:text-[#2de0ca]',
+      dotClass: 'bg-[#19c5b1]',
     });
     expect(getMemoryUsageToneClasses('warn')).toEqual({
       textClass: 'text-amber-600 dark:text-amber-400',
@@ -281,13 +301,17 @@ describe('buildResourceUsageSummary', () => {
 
   it('locks expanded resource popover inside sidebar bounds and pops right when collapsed', () => {
     const viewport = { width: 1280, height: 800 };
-    const expandedRect = { left: 8, top: 690, right: 232, bottom: 720, width: 224, height: 30 };
+    const expandedRect = { left: 8, top: 690, right: 208, bottom: 720, width: 200, height: 30 };
     const expanded = computeResourcePopoverLayout(expandedRect, viewport, false);
     expect(expanded.left).toBe(8);
-    expect(expanded.width).toBe(224);
+    expect(expanded.width).toBe(200);
     expect(expanded.left + expanded.width).toBe(expandedRect.right);
     expect(expanded.bottom).toBe(800 - 690 + 8);
     expect(expanded.transformOrigin).toBe('bottom left');
+
+    const oversizedRect = { left: 8, top: 690, right: 268, bottom: 720, width: 260, height: 30 };
+    const clampedExpanded = computeResourcePopoverLayout(oversizedRect, viewport, false);
+    expect(clampedExpanded.width).toBe(216);
 
     const collapsedRect = { left: 10, top: 690, right: 46, bottom: 722, width: 36, height: 32 };
     const collapsed = computeResourcePopoverLayout(collapsedRect, viewport, true);
@@ -495,5 +519,72 @@ describe('SidebarResourceUsage polling cadence and visibility lifecycle', () => 
       await vi.advanceTimersByTimeAsync(60_000);
     });
     expect(fetchSpy).toHaveBeenCalledTimes(6);
+  });
+
+  it('switches total (<256/256/512 MB) and per-process (<128/128/256 MB) colors independently of UI palette', async () => {
+    const env = installMiniDom({ rafMode: 'manual', canvasContext: false });
+    teardownDom = env.cleanup;
+    const container = env.doc.createElement('div');
+    env.doc.body.appendChild(container);
+    const root = createRoot(container as unknown as HTMLElement);
+    const base = makeUpstream().lifecycle;
+    const renderUsage = async (selfMb: number, childMb: number, collapsed = false) => {
+      await act(async () => {
+        const up = base
+          ? makeUpstream({ lifecycle: { ...base, memoryBytes: childMb * 1024 * 1024 } })
+          : makeUpstream();
+        const node = createElement(SidebarResourceUsage, {
+          overview: makeOverview({ selfMemoryBytes: selfMb * 1024 * 1024 }),
+          upstreams: [up],
+          collapsed,
+          onOpenUpstream: () => {},
+          onRefresh: () => {},
+          onRefreshUsage: () => {},
+        });
+        root.render(
+          createElement(ThemeProvider, null, createElement(Provider, { delay: 0 }, node)),
+        );
+        await Promise.resolve();
+      });
+    };
+    const findMem = (scope: typeof container | null, text: string, excludeBold = false) =>
+      scope?.findFirst(
+        (el) =>
+          el.className.includes('font-mono') &&
+          (!excludeBold || !el.className.includes('font-semibold')) &&
+          el.textContent === text,
+      )?.className;
+    try {
+      const cases: Array<[number, number, string, string]> = [
+        [127, 128, 'bg-[#19c5b1]', 'text-[#0e8a7c] dark:text-[#2de0ca]'],
+        [128, 128, 'bg-amber-500', 'text-amber-600 dark:text-amber-400'],
+        [256, 256, 'bg-rose-500', 'text-rose-600 dark:text-rose-400'],
+      ];
+      for (const [selfMb, childMb, dotCls, textCls] of cases) {
+        await renderUsage(selfMb, childMb, false);
+        const cls = findMem(container, `${selfMb + childMb} MB`);
+        expect(cls).toContain(textCls);
+        expect(cls).not.toContain('--zv-accent-text');
+        expect(container.findFirst((el) => el.className.includes(dotCls))).not.toBeNull();
+        await renderUsage(selfMb, childMb, true);
+        expect(container.findFirst((el) => el.className.includes(dotCls))).not.toBeNull();
+      }
+      await renderUsage(127, 128, false);
+      await act(async () => {
+        container.findFirst((el) => el.tagName === 'BUTTON')?.click();
+        await Promise.resolve();
+      });
+      const dlg = () => env.doc.body.findFirst((el) => el.getAttribute('role') === 'dialog');
+      expect(findMem(dlg(), '127 MB')).toContain('text-[#0e8a7c] dark:text-[#2de0ca]');
+      expect(findMem(dlg(), '128 MB')).toContain('text-amber-600 dark:text-amber-400');
+      await renderUsage(256, 0, false);
+      expect(findMem(container, '256 MB')).toContain('text-amber-600 dark:text-amber-400');
+      expect(findMem(dlg(), '256 MB', true)).toContain('text-rose-600 dark:text-rose-400');
+    } finally {
+      await act(async () => {
+        root.unmount();
+        await Promise.resolve();
+      });
+    }
   });
 });

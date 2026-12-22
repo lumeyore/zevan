@@ -26,6 +26,43 @@ use url::Url;
 
 use crate::redact::redact_error_text;
 
+/// The market uses a separate pool: catalog URLs and redirects are untrusted.
+/// Only the validated DNS answers reach the connector; never inherit system proxies.
+pub(crate) fn market_http_client() -> Result<&'static reqwest::Client, String> {
+    struct PublicResolver;
+    impl reqwest::dns::Resolve for PublicResolver {
+        fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+            Box::pin(async move {
+                let answers: Vec<_> = tokio::net::lookup_host((name.as_str(), 443))
+                    .await?
+                    .collect();
+                if answers.is_empty() || answers.iter().any(|a| !crate::api::market::public(a.ip()))
+                {
+                    return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
+                }
+                Ok(Box::new(answers.into_iter()) as reqwest::dns::Addrs)
+            })
+        }
+    }
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .https_only(true)
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .dns_resolver(Arc::new(PublicResolver))
+                .user_agent("Zevan/0.3")
+                .pool_idle_timeout(Duration::from_secs(30))
+                .pool_max_idle_per_host(4)
+                .connect_timeout(Duration::from_secs(10))
+                .build()
+                .map_err(|e| redact_error_text(&e.to_string()))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
 /// Returns the process-wide shared HTTP client reusing connection pools and TLS roots.
 pub(crate) fn shared_http_client() -> Result<&'static reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
@@ -316,8 +353,55 @@ fn resolve_same_origin_endpoint(sse_url: &Url, raw_endpoint: &str) -> Result<Url
     Ok(resolved)
 }
 
+pub(crate) async fn read_response_bytes_bounded(
+    resp: reqwest::Response,
+    max_bytes: usize,
+    label: &str,
+) -> crate::error::ZevanResult<Vec<u8>> {
+    let content_len = resp.content_length();
+    if let Some(declared) = content_len
+        && declared > max_bytes as u64
+    {
+        return Err(crate::error::ZevanError::Validation(format!(
+            "{label} exceeds {max_bytes} byte limit"
+        )));
+    }
+    let mut stream = resp.bytes_stream();
+    let initial_cap = content_len
+        .and_then(|n| usize::try_from(n).ok())
+        .map_or(0, |n| n.min(max_bytes).min(256 * 1024));
+    let mut out = Vec::with_capacity(initial_cap);
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res.map_err(|e| {
+            crate::error::ZevanError::Internal(format!("{label} stream read failed: {e}"))
+        })?;
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(crate::error::ZevanError::Validation(format!(
+                "{label} exceeds {max_bytes} byte limit"
+            )));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn bounded_body_rejects_stream_overflow() {
+        for size in [4, 5] {
+            let body = axum::body::Body::from_stream(futures::stream::iter([
+                Ok::<_, std::io::Error>(vec![0; 2]),
+                Ok(vec![1; size - 2]),
+            ]));
+            let response = reqwest::Response::from(axum::http::Response::new(
+                reqwest::Body::wrap_stream(body.into_data_stream()),
+            ));
+            let result = super::read_response_bytes_bounded(response, 4, "snapshot").await;
+            assert_eq!(result.is_ok(), size == 4);
+        }
+    }
+
     use super::*;
 
     /// Verifies same-origin relative/absolute endpoints are accepted while cross-origin and non-HTTP schemes are rejected.

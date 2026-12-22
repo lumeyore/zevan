@@ -16,7 +16,7 @@ use crate::{
     state::{
         ActiveSessionDto, GatewayActivityRecord, GatewayState, GatewayStreamRecord, build_client_id,
     },
-    store::{CallFilter, CallRecord, ClientLastSeenRow},
+    store::{CallFilter, CallRecord},
 };
 
 use super::{
@@ -27,32 +27,14 @@ use super::{
     },
     find_entry_token,
     overview_items::{
-        collect_overview_projects, collect_overview_servers, compute_overview_token_summary,
+        aggregate_client_last_seen, collect_overview_projects, collect_overview_servers,
+        compute_overview_token_summary,
     },
 };
 
 /// Normalizes a non-empty project identifier.
 fn non_empty_project(raw: &str) -> Option<&str> {
     (!raw.is_empty()).then_some(raw)
-}
-
-/// Aggregates last-seen timestamps by client identifier.
-fn aggregate_client_last_seen(rows: &[ClientLastSeenRow]) -> HashMap<String, i64> {
-    let mut map: HashMap<String, i64> = HashMap::new();
-    for row in rows {
-        let proj_opt = (!row.project.trim().is_empty()).then_some(row.project.as_str());
-        let scoped_cid = build_client_id(&row.agent, proj_opt);
-        map.entry(scoped_cid)
-            .and_modify(|prev| *prev = (*prev).max(row.last_ts))
-            .or_insert(row.last_ts);
-        if proj_opt.is_some() {
-            let global_cid = build_client_id(&row.agent, None);
-            map.entry(global_cid)
-                .and_modify(|prev| *prev = (*prev).max(row.last_ts))
-                .or_insert(row.last_ts);
-        }
-    }
-    map
 }
 
 /// Display metadata resolved from an entry token.
@@ -213,14 +195,14 @@ fn merge_client_scope(scopes: &mut Vec<OverviewClientScopeDto>, incoming: Overvi
 }
 
 /// Aggregates overview clients and online token references.
-fn collect_overview_clients(
+pub(super) fn collect_overview_clients(
     snap: &ConfigSnapshot,
     active_sessions: &[ActiveSessionDto],
     active_gateway_streams: &[GatewayStreamRecord],
     recent_calls: &[CallRecord],
     recent_gateway_activities: &[GatewayActivityRecord],
     latest_call_by_client: &HashMap<String, &CallRecord>,
-    historical_last_seen: &HashMap<String, i64>,
+    historical_last_seen: Option<&HashMap<String, i64>>,
 ) -> (Vec<OverviewClientDto>, HashSet<String>) {
     let fifteen_min_ago = Utc::now().timestamp() - 900;
     let mut clients_by_id: IndexMap<String, OverviewClientDto> = IndexMap::new();
@@ -411,6 +393,10 @@ fn collect_overview_clients(
             );
         }
     }
+
+    let Some(historical_last_seen) = historical_last_seen else {
+        return (clients_by_id.into_values().collect(), online_token_names);
+    };
 
     // Insert a recently active client
     let mut insert_recent = |agent: &str,
@@ -691,7 +677,7 @@ pub(super) async fn get_overview(
         &recent_calls,
         &recent_gateway_activities,
         &latest_call_by_client,
-        &historical_last_seen,
+        Some(&historical_last_seen),
     );
     let entry_token_summaries: Vec<OverviewEntryTokenSummary> = snap
         .config
@@ -775,6 +761,7 @@ pub(super) async fn get_overview(
 mod tests {
     use super::*;
     use crate::config::{EntryToken, GlobalManifest, ProjectManifest, UpstreamDef, VersionedDoc};
+    use crate::store::ClientLastSeenRow;
 
     #[test]
     fn collect_overview_clients_aggregates_multi_scope_sessions_per_client() {
@@ -932,7 +919,7 @@ mod tests {
             &recent_calls,
             &[],
             &latest_call_by_client,
-            &HashMap::new(),
+            Some(&HashMap::new()),
         );
         let online_clients: Vec<&OverviewClientDto> = clients.iter().filter(|c| c.online).collect();
         assert_eq!(online_clients.len(), 3);
@@ -1006,7 +993,7 @@ mod tests {
             &[],
             &[],
             &HashMap::new(),
-            &HashMap::new(),
+            Some(&HashMap::new()),
         );
         let qoder = auto_clients
             .iter()
