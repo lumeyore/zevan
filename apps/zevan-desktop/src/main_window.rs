@@ -114,6 +114,7 @@ pub(crate) enum ExistingWindowAction {
 pub(crate) struct MainWindowCoordinator {
     generation: u64,
     phase: MainWindowPhase,
+    pending_created_at: Option<Instant>,
 }
 
 impl MainWindowCoordinator {
@@ -130,6 +131,7 @@ impl MainWindowCoordinator {
         if !port_matches {
             self.generation += 1;
             self.phase = MainWindowPhase::Absent;
+            self.pending_created_at = None;
             return ExistingWindowAction::RecreateForPortMismatch;
         }
         if self.phase == MainWindowPhase::PendingFirstFrame {
@@ -137,6 +139,7 @@ impl MainWindowCoordinator {
         }
         self.generation += 1;
         self.phase = MainWindowPhase::Shown;
+        self.pending_created_at = None;
         ExistingWindowAction::FocusNow
     }
 
@@ -144,6 +147,7 @@ impl MainWindowCoordinator {
     pub(crate) fn begin_create_pending(&mut self) -> u64 {
         self.generation += 1;
         self.phase = MainWindowPhase::PendingFirstFrame;
+        self.pending_created_at = Some(Instant::now());
         self.generation
     }
 
@@ -152,6 +156,7 @@ impl MainWindowCoordinator {
         if self.generation == generation && self.phase == MainWindowPhase::PendingFirstFrame {
             self.generation += 1;
             self.phase = MainWindowPhase::Absent;
+            self.pending_created_at = None;
         }
     }
 
@@ -162,6 +167,17 @@ impl MainWindowCoordinator {
         }
         self.phase = MainWindowPhase::Shown;
         Some(self.generation)
+    }
+
+    /// Consumes the first-frame ready signal and returns `(generation, pending_elapsed_ms)`.
+    pub(crate) fn on_first_frame_ready_timed(&mut self, quitting: bool) -> Option<(u64, u64)> {
+        let generation = self.on_first_frame_ready(quitting)?;
+        let elapsed_ms = self
+            .pending_created_at
+            .take()
+            .map(|t| t.elapsed().as_millis() as u64)
+            .unwrap_or(0);
+        Some((generation, elapsed_ms))
     }
 
     /// Evaluates whether the fallback timeout should reveal a still-hidden window of the same generation.
@@ -179,12 +195,14 @@ impl MainWindowCoordinator {
             return false;
         }
         self.phase = MainWindowPhase::Shown;
+        self.pending_created_at = None;
         true
     }
 
     /// Records hiding the main window to the tray and returns `(generation, destroy_immediately)`
     pub(crate) fn on_hidden_to_tray(&mut self) -> (u64, bool) {
         self.generation += 1;
+        self.pending_created_at = None;
         if self.phase == MainWindowPhase::PendingFirstFrame {
             self.phase = MainWindowPhase::Absent;
             return (self.generation, true);
@@ -211,13 +229,15 @@ impl MainWindowCoordinator {
         }
         self.generation += 1;
         self.phase = MainWindowPhase::Absent;
+        self.pending_created_at = None;
         true
     }
 
-    /// Records main-window destruction and returns the new generation for idle working-set trimming.
+    /// Records main-window destruction and advances lifecycle generation.
     pub(crate) fn on_window_destroyed(&mut self) -> u64 {
         self.generation += 1;
         self.phase = MainWindowPhase::Absent;
+        self.pending_created_at = None;
         self.generation
     }
 }
@@ -328,10 +348,10 @@ pub(crate) fn is_authorized_main_window_caller(
 
 /// Reveals the hidden main window once the frontend signals its first painted frame.
 pub(crate) fn reveal_main_window_on_ready(app: &AppHandle, state: &Arc<DesktopState>) {
-    let Some(reveal_gen) = state
+    let Some((reveal_gen, first_frame_ms)) = state
         .main_window
         .lock()
-        .on_first_frame_ready(state.is_quitting())
+        .on_first_frame_ready_timed(state.is_quitting())
     else {
         return;
     };
@@ -344,7 +364,15 @@ pub(crate) fn reveal_main_window_on_ready(app: &AppHandle, state: &Arc<DesktopSt
             return;
         }
         if let Some(win) = app_handle.get_webview_window(MAIN_WIN_LABEL) {
+            let show_start = Instant::now();
             focus_existing_window(&win);
+            let show_ms = show_start.elapsed().as_millis() as u64;
+            tracing::info!(
+                generation = reveal_gen,
+                first_frame_ms,
+                show_ms,
+                "main window revealed on first frame"
+            );
         }
     });
 }
@@ -502,7 +530,7 @@ pub(crate) fn hide_main_window_to_tray_impl(
                     visible,
                 );
             if should_destroy && let Some(win) = win {
-                tracing::debug!(
+                tracing::info!(
                     generation,
                     grace_secs = HIDDEN_DESTROY_GRACE_PERIOD.as_secs(),
                     "destroying idle hidden main window to reclaim WebView memory"
@@ -539,7 +567,7 @@ pub(crate) fn show_or_recreate_main_window_impl(app: &AppHandle) {
             .on_existing_window_activate(port_matches)
         {
             ExistingWindowAction::WaitForFirstFrame => {
-                tracing::debug!(
+                tracing::info!(
                     mode = "wait_first_frame",
                     total_ms = wake_start.elapsed().as_millis() as u64,
                     "main window activation coalesced while awaiting first frame"
@@ -552,7 +580,7 @@ pub(crate) fn show_or_recreate_main_window_impl(app: &AppHandle) {
                 let resolved = resolve_tauri_theme(theme_mode, is_os_dark_mode());
                 apply_main_window_theme_appearance(&win, &state, resolved == Theme::Dark);
                 focus_existing_window(&win);
-                tracing::debug!(
+                tracing::info!(
                     mode = "focus_existing",
                     focus_ms = focus_start.elapsed().as_millis() as u64,
                     total_ms = wake_start.elapsed().as_millis() as u64,
@@ -627,7 +655,7 @@ pub(crate) fn show_or_recreate_main_window_impl(app: &AppHandle) {
         state.update_applied_immersive_dark(is_dark);
         let build_ms = build_start.elapsed().as_millis() as u64;
         schedule_first_frame_fallback(app.clone(), Arc::clone(&state), generation);
-        tracing::debug!(
+        tracing::info!(
             mode = "recreate_hidden",
             generation,
             icon_ms,
@@ -658,9 +686,12 @@ mod tests {
         );
         assert_eq!(coord.current_generation(), gen1);
 
-        // First-frame ready reveals once and subsequent signals are no-ops
-        assert_eq!(coord.on_first_frame_ready(false), Some(gen1));
+        // First-frame ready reveals once with elapsed timing and subsequent signals are no-ops
+        let revealed = coord.on_first_frame_ready_timed(false);
+        assert!(matches!(revealed, Some((g, _)) if g == gen1));
+        assert_eq!(coord.on_first_frame_ready_timed(false), None);
         assert_eq!(coord.on_first_frame_ready(false), None);
+        assert_eq!(HIDDEN_DESTROY_GRACE_PERIOD, Duration::from_secs(120));
 
         // Late fallback timeout for the already-shown generation must be ignored
         assert!(!coord.on_fallback_timeout(gen1, false, true));

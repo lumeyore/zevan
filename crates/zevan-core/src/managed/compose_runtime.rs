@@ -19,7 +19,7 @@ use url::Url;
 
 use super::{
     LaunchContext, LifecycleState, LogStreamKind, ManagedRuntimeManager, ManagedStopHandle,
-    ServiceLogStore, UnexpectedExitContext, check_local_port_available,
+    ServiceLogStore, StopBudget, UnexpectedExitContext, check_local_port_available,
     default_docker_container_name, docker_runtime::DockerLogCursor,
     local_process::wait_for_service_ready,
 };
@@ -374,10 +374,11 @@ async fn probe_endpoint_once(upstream_url: &str, ready_url: Option<&str>) -> boo
     false
 }
 
-/// Gracefully stops a Compose stack or subset of services via `docker compose stop` without removing containers or volumes.
-pub(super) async fn stop_compose_stack(
+/// Gracefully stops a Compose stack via `docker compose stop` using an explicit command timeout.
+pub(super) async fn stop_compose_stack_with_timeout(
     spec: &ComposeCommandSpec,
     stop_grace_sec: u64,
+    timeout: Duration,
     logs: &ServiceLogStore,
     scope: &str,
     name: &str,
@@ -392,7 +393,6 @@ pub(super) async fn stop_compose_stack(
     let args = build_compose_stop_args(spec, stop_grace_sec);
     let work_dir = resolve_compose_work_dir(spec);
     let mut cmd = build_docker_cli_command(&args, work_dir.as_deref(), &spec.env);
-    let timeout = Duration::from_secs(stop_grace_sec.clamp(1, 120).saturating_add(15));
     match tokio::time::timeout(timeout, cmd.output()).await {
         Ok(Ok(output)) => {
             record_cli_output_to_logs(logs, scope, name, &output.stdout, &output.stderr);
@@ -418,6 +418,24 @@ pub(super) async fn stop_compose_stack(
 }
 
 impl ManagedRuntimeManager {
+    /// Stops a Compose stack during startup rollback using app-exit budget when shutting down.
+    async fn stop_compose_rollback(
+        &self,
+        spec: &ComposeCommandSpec,
+        grace_sec: u64,
+        scope: &str,
+        name: &str,
+    ) {
+        let budget = if self.shutdown_ct.is_cancelled() {
+            StopBudget::AppExit
+        } else {
+            StopBudget::Normal
+        };
+        let eff = budget.effective_grace_sec(grace_sec);
+        let timeout = budget.compose_stop_timeout(eff);
+        stop_compose_stack_with_timeout(spec, eff, timeout, &self.logs, scope, name).await;
+    }
+
     /// Starts or idempotently adopts a Docker Compose stack and attaches Engine API monitoring and log collection.
     pub(super) async fn start_compose_stack_locked(
         self: &Arc<Self>,
@@ -505,7 +523,7 @@ impl ManagedRuntimeManager {
             };
             let Some(output_res) = cancelled_or_output else {
                 if existing_running_count == 0 {
-                    stop_compose_stack(&spec, managed.stop_grace_sec, &self.logs, scope, name)
+                    self.stop_compose_rollback(&spec, managed.stop_grace_sec, scope, name)
                         .await;
                 }
                 return Err("cancelled while waiting for managed service readiness".into());
@@ -543,7 +561,7 @@ impl ManagedRuntimeManager {
                 }
                 Err(_) => {
                     if existing_running_count == 0 {
-                        stop_compose_stack(&spec, managed.stop_grace_sec, &self.logs, scope, name)
+                        self.stop_compose_rollback(&spec, managed.stop_grace_sec, scope, name)
                             .await;
                     }
                     let msg = format!(
@@ -744,7 +762,8 @@ impl ManagedRuntimeManager {
             monitor_ct.cancel();
             let _ = self.take_generation_stop_handle(&key, generation);
             if started_by_zevan {
-                stop_compose_stack(&spec, managed.stop_grace_sec, &self.logs, scope, name).await;
+                self.stop_compose_rollback(&spec, managed.stop_grace_sec, scope, name)
+                    .await;
             }
             if !start_cancel.is_cancelled() {
                 self.mark_failed(scope, name, &err_msg);
@@ -756,7 +775,8 @@ impl ManagedRuntimeManager {
             monitor_ct.cancel();
             let _ = self.take_generation_stop_handle(&key, generation);
             if started_by_zevan {
-                stop_compose_stack(&spec, managed.stop_grace_sec, &self.logs, scope, name).await;
+                self.stop_compose_rollback(&spec, managed.stop_grace_sec, scope, name)
+                    .await;
             }
             return Err("cancelled while waiting for managed service readiness".into());
         }

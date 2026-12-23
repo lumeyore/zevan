@@ -3,18 +3,18 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::{
-    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 mod backdrop;
 mod cli_path;
 mod clipboard;
 mod directory_picker;
+mod exit_flow;
 mod fonts;
 mod icons;
 mod locale;
@@ -31,7 +31,6 @@ use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberI
 use zevan_core::{
     CancellationToken, DataPaths, GatewayEvent, GatewayState, ResolvedLanguage, RunningGateway,
     heal_autostart_if_needed, should_start_minimized, start_gateway,
-    trim_current_process_working_set,
 };
 
 use crate::{
@@ -41,6 +40,7 @@ use crate::{
     directory_picker::{
         open_skill_path, pick_compose_files, pick_directory, pick_skill_archive, reveal_directory,
     },
+    exit_flow::{SingleInstanceAction, resolve_single_instance_action},
     fonts::{SystemFontOption, list_system_fonts_cached},
     locale::read_configured_resolved_language,
     main_window::{
@@ -57,8 +57,8 @@ use crate::{
         read_configured_listen_target, serve_diagnostic_page, show_or_create_port_conflict_window,
     },
     tray::{
-        TRAY_ID, TrayMenuHandles, TrayRenderedState, setup_tray, spawn_sync_desktop_shell,
-        spawn_tray_status_watcher,
+        TRAY_ID, TrayMenuHandles, TrayRenderedState, ensure_tray_initialized, setup_tray,
+        spawn_sync_desktop_shell, spawn_tray_status_watcher,
     },
     updater::{
         PendingUpdate, UpdateCheckResult, check_app_update_impl, compile_time_updater_pubkey,
@@ -67,9 +67,12 @@ use crate::{
     updater_policy::open_web_url,
 };
 
+pub(crate) use crate::exit_flow::{
+    graceful_quit_app, recover_gateway_after_aborted_exit, shutdown_gateway_for_exit,
+};
+
 pub(crate) const MAIN_WIN_LABEL: &str = "main";
 pub(crate) const PORT_CONFLICT_WIN_LABEL: &str = "port-conflict";
-const IDLE_TRIM_DELAY: Duration = Duration::from_millis(500);
 
 /// Close-action decision for the main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,16 +115,6 @@ fn should_prevent_app_exit(
     has_running_gateway && tray_ready
 }
 
-/// Determines whether to trim the process working set when the idle delay elapses.
-fn should_trim_idle_working_set(
-    quitting: bool,
-    main_window_exists: bool,
-    expected_generation: u64,
-    current_generation: u64,
-) -> bool {
-    !quitting && !main_window_exists && expected_generation == current_generation
-}
-
 /// Verifies a main-window navigation or caller URL targets the bound local `/ui/` page.
 pub(crate) fn is_allowed_main_window_url(url: &url::Url, bound_port: u16) -> bool {
     url.scheme() == "http"
@@ -159,8 +152,9 @@ pub(crate) struct DesktopState {
     conflict_target: Mutex<(String, u16)>,
     port_conflict_probe_lock: tokio::sync::Mutex<()>,
     startup_lock: tokio::sync::Mutex<()>,
-    tray_initialized: AtomicBool,
+    pub(crate) tray_initialized: AtomicBool,
     pub(crate) quitting: AtomicBool,
+    pub(crate) relaunch_requested: AtomicBool,
     registered_capability_port: Mutex<Option<u16>>,
     pub(crate) main_window: Mutex<MainWindowCoordinator>,
     pub(crate) desktop_theme: Mutex<DesktopThemeState>,
@@ -187,6 +181,7 @@ impl DesktopState {
             startup_lock: tokio::sync::Mutex::new(()),
             tray_initialized: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
+            relaunch_requested: AtomicBool::new(false),
             registered_capability_port: Mutex::new(None),
             main_window: Mutex::new(MainWindowCoordinator::default()),
             desktop_theme: Mutex::new(DesktopThemeState::default()),
@@ -222,7 +217,7 @@ impl DesktopState {
         )
     }
 
-    fn new_conflicted(host: String, port: u16) -> Self {
+    pub(crate) fn new_conflicted(host: String, port: u16) -> Self {
         let fallback = FallbackEndpoints {
             admin_ui_url: String::new(),
             mcp_entry_url: format_gateway_entry_url(port),
@@ -231,8 +226,26 @@ impl DesktopState {
         Self::from_parts(None, fallback, (host, port))
     }
 
+    pub(crate) fn take_gateway(&self) -> Option<RunningGateway> {
+        self.gateway.lock().take()
+    }
+
     pub(crate) fn is_quitting(&self) -> bool {
         self.quitting.load(Ordering::SeqCst)
+    }
+
+    /// Captures a deferred relaunch request if shutdown is already in progress.
+    pub(crate) fn request_relaunch_if_quitting(&self) -> bool {
+        if !self.is_quitting() {
+            return false;
+        }
+        self.relaunch_requested.store(true, Ordering::SeqCst);
+        true
+    }
+
+    /// Consumes and clears any deferred relaunch request captured during shutdown.
+    pub(crate) fn take_relaunch_requested(&self) -> bool {
+        self.relaunch_requested.swap(false, Ordering::SeqCst)
     }
 
     /// Updates the last applied DWM dark-mode polarity and returns whether it changed
@@ -336,7 +349,7 @@ impl DesktopState {
     }
 
     /// Stores a newly started gateway instance and refreshes fallback URL and conflict state.
-    fn install_running_gateway(
+    pub(crate) fn install_running_gateway(
         &self,
         gw: RunningGateway,
         allow_recover_from_quitting: bool,
@@ -350,6 +363,7 @@ impl DesktopState {
         let mut gateway_guard = self.gateway.lock();
         if allow_recover_from_quitting {
             self.quitting.store(false, Ordering::SeqCst);
+            self.relaunch_requested.store(false, Ordering::SeqCst);
         } else if self.is_quitting() {
             return Err(gw);
         }
@@ -638,12 +652,7 @@ async fn finalize_gateway_activation_from_dialog(
     let state_for_ui = Arc::clone(state);
 
     if let Err(e) = app.run_on_main_thread(move || {
-        if !state_for_ui.tray_initialized.swap(true, Ordering::SeqCst)
-            && let Err(err) = setup_tray(&app_for_ui, &state_for_ui)
-        {
-            state_for_ui.tray_initialized.store(false, Ordering::SeqCst);
-            tracing::error!("failed to initialize system tray: {err}");
-        }
+        ensure_tray_initialized(&app_for_ui, &state_for_ui);
         spawn_sync_desktop_shell(app_for_ui.clone(), Arc::clone(&state_for_ui), true);
         show_or_recreate_main_window(&app_for_ui);
         if let Some(diag_win) = app_for_ui.get_webview_window(PORT_CONFLICT_WIN_LABEL) {
@@ -672,12 +681,25 @@ fn run_tauri_app() {
         .register_uri_scheme_protocol(DIAG_URI_SCHEME, |_ctx, _req| serve_diagnostic_page())
         .plugin(updater_builder.build())
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            // Keep resident on silent flag; focus main or port-conflict window on normal relaunch
-            if should_start_minimized(&args) {
-                return;
+            let quitting = app
+                .try_state::<Arc<DesktopState>>()
+                .is_some_and(|s| s.is_quitting());
+            match resolve_single_instance_action(quitting, &args) {
+                SingleInstanceAction::IgnoreSilent => {}
+                SingleInstanceAction::CaptureRelaunch => {
+                    if let Some(state) = app.try_state::<Arc<DesktopState>>()
+                        && state.request_relaunch_if_quitting()
+                    {
+                        tracing::info!(
+                            "single-instance relaunch requested while quitting; scheduling restart after shutdown"
+                        );
+                    }
+                }
+                SingleInstanceAction::ActivateWindow => {
+                    let handle = app.clone();
+                    let _ = app.run_on_main_thread(move || activate_active_window(&handle));
+                }
             }
-            let handle = app.clone();
-            let _ = app.run_on_main_thread(move || activate_active_window(&handle));
         }))
         .invoke_handler(tauri::generate_handler![
             get_desktop_admin_token,
@@ -743,7 +765,7 @@ fn run_tauri_app() {
                         0
                     };
                     let total_ms = setup_start.elapsed().as_millis() as u64;
-                    tracing::debug!(
+                    tracing::info!(
                         heal_autostart_ms,
                         start_gateway_ms,
                         setup_tray_ms,
@@ -825,12 +847,7 @@ fn run_tauri_app() {
                         .run_on_main_thread(move || show_or_recreate_main_window(&app_handle));
                     return;
                 }
-                let generation = state.main_window.lock().on_window_destroyed();
-                schedule_idle_working_set_trim(
-                    window.app_handle().clone(),
-                    Arc::clone(&state),
-                    generation,
-                );
+                let _ = state.main_window.lock().on_window_destroyed();
             }
             _ => {}
         })
@@ -866,89 +883,6 @@ fn run_tauri_app() {
     });
 }
 
-/// Stops the embedded gateway and all managed child processes.
-pub(crate) async fn shutdown_gateway_for_exit(app: &AppHandle, state: &DesktopState) -> bool {
-    if state
-        .quitting
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return false;
-    }
-
-    if let Some(win) = app.get_webview_window(MAIN_WIN_LABEL) {
-        let _ = win.hide();
-    }
-    if let Some(diag_win) = app.get_webview_window(PORT_CONFLICT_WIN_LABEL) {
-        let _ = diag_win.hide();
-    }
-
-    let maybe_gw = state.gateway.lock().take();
-    if let Some(gw) = maybe_gw {
-        gw.shutdown().await;
-    }
-    true
-}
-
-/// Restarts the embedded gateway and refreshes fallback URL, conflict target, and quitting flag.
-async fn restart_gateway_state(
-    state: &DesktopState,
-    data_dir: Option<PathBuf>,
-) -> Result<
-    (
-        tokio::sync::broadcast::Receiver<GatewayEvent>,
-        CancellationToken,
-    ),
-    String,
-> {
-    let gw = start_gateway(data_dir)
-        .await
-        .map_err(|e| format!("failed to restart embedded gateway: {e}"))?;
-    match state.install_running_gateway(gw, true) {
-        Ok(handles) => Ok(handles),
-        Err(gw) => {
-            gw.shutdown().await;
-            Err("failed to restart embedded gateway: unable to install gateway state".into())
-        }
-    }
-}
-
-/// Recovers the embedded gateway and tray watcher after an aborted exit.
-pub(crate) async fn recover_gateway_after_aborted_exit(
-    app: &AppHandle,
-    state: &Arc<DesktopState>,
-) -> Result<(), String> {
-    match restart_gateway_state(state, None).await {
-        Ok((event_rx, shutdown_ct)) => {
-            if let Some(bound_port) = state.current_bound_port() {
-                state.ensure_main_window_capability(app, bound_port);
-            }
-            spawn_tray_status_watcher(app.clone(), Arc::clone(state), event_rx, shutdown_ct);
-            spawn_sync_desktop_shell(app.clone(), Arc::clone(state), true);
-            Ok(())
-        }
-        Err(err) => {
-            state.quitting.store(false, Ordering::SeqCst);
-            Err(err)
-        }
-    }
-}
-
-/// Idempotently stops the gateway and exits the desktop process.
-pub(crate) fn graceful_quit_app(app: &AppHandle) {
-    let Some(state) = app.try_state::<Arc<DesktopState>>() else {
-        app.exit(0);
-        return;
-    };
-    let state_clone = Arc::clone(&state);
-    let app_clone = app.clone();
-    tauri::async_runtime::spawn(async move {
-        if shutdown_gateway_for_exit(&app_clone, &state_clone).await {
-            app_clone.exit(0);
-        }
-    });
-}
-
 pub(crate) fn focus_existing_window(win: &tauri::WebviewWindow) {
     if win.is_minimized().unwrap_or(false) {
         let _ = win.unminimize();
@@ -963,34 +897,19 @@ pub(crate) fn focus_existing_window(win: &tauri::WebviewWindow) {
     let _ = win.set_focus();
 }
 
-/// Schedules a delayed hint to reclaim idle physical pages after main window destruction.
-fn schedule_idle_working_set_trim(
-    app: AppHandle,
-    state: Arc<DesktopState>,
-    expected_generation: u64,
-) {
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(IDLE_TRIM_DELAY).await;
-        let current_generation = state.main_window.lock().current_generation();
-        let main_exists = app.get_webview_window(MAIN_WIN_LABEL).is_some();
-        if should_trim_idle_working_set(
-            state.is_quitting(),
-            main_exists,
-            expected_generation,
-            current_generation,
-        ) {
-            let _ = trim_current_process_working_set();
-        }
-    });
-}
-
-/// Focuses the currently active desktop window.
+/// Focuses the currently active desktop window or captures a relaunch request while quitting.
 fn activate_active_window(app: &AppHandle) {
-    if let Some(state) = app.try_state::<Arc<DesktopState>>()
-        && !state.has_running_gateway()
-    {
-        show_or_create_port_conflict_window(app);
-        return;
+    if let Some(state) = app.try_state::<Arc<DesktopState>>() {
+        if state.request_relaunch_if_quitting() {
+            tracing::info!(
+                "window activation requested while quitting; scheduling restart after shutdown"
+            );
+            return;
+        }
+        if !state.has_running_gateway() {
+            show_or_create_port_conflict_window(app);
+            return;
+        }
     }
     show_or_recreate_main_window(app);
 }
@@ -1079,6 +998,7 @@ mod tests {
         let gw = start_gateway(Some(dir.to_path_buf())).await.unwrap();
         let (state, _rx0, _ct0) = DesktopState::new_running(gw);
         state.quitting.store(true, Ordering::SeqCst);
+        assert!(state.request_relaunch_if_quitting());
 
         // Simulate gateway stop before installing an update
         let old_gw = state.gateway.lock().take();
@@ -1088,10 +1008,11 @@ mod tests {
         assert!(!state.has_running_gateway());
 
         // Simulate in-place gateway recovery after install failure and refresh fallback and conflict_target
-        let (_rx, ct) = restart_gateway_state(&state, Some(dir.to_path_buf()))
+        let (_rx, ct) = crate::exit_flow::restart_gateway_state(&state, Some(dir.to_path_buf()))
             .await
             .unwrap();
         assert!(!state.is_quitting());
+        assert!(!state.take_relaunch_requested());
         assert!(!ct.is_cancelled());
 
         let port = state
@@ -1338,9 +1259,9 @@ mod tests {
         assert_eq!(cap.permissions.len(), MAIN_WINDOW_RUNTIME_PERMISSIONS.len());
     }
 
-    /// Verifies tray close decisions, app exit prevention, and working-set trim generation races.
+    /// Verifies tray close decisions and app exit prevention guards.
     #[test]
-    fn tray_destroy_exit_guard_and_idle_trim_decisions() {
+    fn tray_close_and_app_exit_guard_decisions() {
         assert_eq!(
             resolve_main_window_close_action(false, true, true),
             MainWindowCloseAction::DestroyToTray
@@ -1363,10 +1284,5 @@ mod tests {
         assert!(!should_prevent_app_exit(false, false, true, None));
         assert!(!should_prevent_app_exit(false, true, false, None));
         assert!(!should_prevent_app_exit(false, true, true, Some(0)));
-
-        assert!(should_trim_idle_working_set(false, false, 3, 3));
-        assert!(!should_trim_idle_working_set(true, false, 3, 3));
-        assert!(!should_trim_idle_working_set(false, true, 3, 3));
-        assert!(!should_trim_idle_working_set(false, false, 3, 4));
     }
 }

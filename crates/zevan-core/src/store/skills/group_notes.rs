@@ -174,7 +174,7 @@ mod tests {
 
         let store = ZevanStore::open(&db_path).unwrap();
         assert_eq!(store.db_schema_version(), CURRENT_DB_VERSION as u32);
-        assert_eq!(store.db_schema_version(), 10);
+        assert_eq!(store.db_schema_version(), 11);
         assert!(!store.is_read_only());
         assert!(store.get_skill("sk_v9").unwrap().is_some());
         assert!(store.list_skill_group_notes().unwrap().is_empty());

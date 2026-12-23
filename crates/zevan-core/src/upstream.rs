@@ -574,6 +574,63 @@ fn handle_watched_instance_exit(
     }
 }
 
+type MemorySampleSnapshot = (Option<u64>, HashMap<(String, String), Option<u64>>);
+
+const MEMORY_SAMPLE_CACHE_TTL: Duration = Duration::from_millis(1500);
+
+/// Coalesces concurrent running-memory samples and reuses snapshots within a short TTL.
+struct MemorySampleCache {
+    ttl: Duration,
+    flight: AsyncMutex<()>,
+    state: Mutex<(u64, Option<(Instant, MemorySampleSnapshot)>)>,
+}
+
+impl MemorySampleCache {
+    fn new(ttl: Duration) -> Self {
+        Self {
+            ttl,
+            flight: AsyncMutex::new(()),
+            state: Mutex::new((0, None)),
+        }
+    }
+
+    fn get_fresh(&self) -> Option<MemorySampleSnapshot> {
+        let guard = self.state.lock();
+        guard
+            .1
+            .as_ref()
+            .filter(|(ts, _)| ts.elapsed() < self.ttl)
+            .map(|(_, snap)| snap.clone())
+    }
+
+    fn invalidate(&self) {
+        let mut guard = self.state.lock();
+        guard.0 = guard.0.wrapping_add(1);
+        guard.1 = None;
+    }
+
+    async fn get_or_sample<F, Fut>(&self, sample_fn: F) -> MemorySampleSnapshot
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = MemorySampleSnapshot>,
+    {
+        if let Some(snap) = self.get_fresh() {
+            return snap;
+        }
+        let _flight = self.flight.lock().await;
+        if let Some(snap) = self.get_fresh() {
+            return snap;
+        }
+        let gen_before = self.state.lock().0;
+        let snap = sample_fn().await;
+        let mut guard = self.state.lock();
+        if guard.0 == gen_before {
+            guard.1 = Some((Instant::now(), snap.clone()));
+        }
+        snap
+    }
+}
+
 /// Shared upstream instance pool supporting background watcher eviction and lifecycle control.
 pub struct SharedUpstreamPool {
     paths: DataPaths,
@@ -591,6 +648,8 @@ pub struct SharedUpstreamPool {
     sleeping_stdio: Mutex<HashSet<(String, String)>>,
     /// Callback broadcast when a service starts waking.
     waking_cb: Mutex<Option<UpstreamWakingCallback>>,
+    /// Short-TTL coalescing cache for running process and container memory snapshots.
+    memory_cache: MemorySampleCache,
 }
 
 impl SharedUpstreamPool {
@@ -632,6 +691,7 @@ impl SharedUpstreamPool {
             managed_runtime,
             sleeping_stdio: Mutex::new(HashSet::new()),
             waking_cb: Mutex::new(None),
+            memory_cache: MemorySampleCache::new(MEMORY_SAMPLE_CACHE_TTL),
         }
     }
 
@@ -696,6 +756,19 @@ impl SharedUpstreamPool {
         } else {
             project_root
         });
+        let fail = |info, inst, tail: Vec<String>, err: String| -> ProbeExecution {
+            if options.record_liveness {
+                self.record_failure(
+                    defined_in,
+                    upstream_name,
+                    "failed",
+                    &err,
+                    tail.clone(),
+                    Some(&catalog_fp),
+                );
+            }
+            failed_probe_execution(start, info, inst, tail, err)
+        };
         let service_data_dir_path = self.paths.service_data_dir(defined_in, upstream_name);
         if def.transport == TransportKind::Stdio
             && def.uses_service_data_dir()
@@ -705,17 +778,7 @@ impl SharedUpstreamPool {
                 "failed to create service data directory `{}`: {err}",
                 service_data_dir_path.display()
             ));
-            if options.record_liveness {
-                self.record_failure(
-                    defined_in,
-                    upstream_name,
-                    "failed",
-                    &err_msg,
-                    vec![],
-                    Some(&catalog_fp),
-                );
-            }
-            return failed_probe_execution(start, None, None, vec![], err_msg);
+            return fail(None, None, vec![], err_msg);
         }
         let service_data_dir = service_data_dir_path.to_string_lossy().replace('\\', "/");
         if def.is_managed() && options.timeout_cap.is_none() {
@@ -735,18 +798,7 @@ impl SharedUpstreamPool {
                 )
                 .await
             {
-                let safe = redact_error_text(&err_msg);
-                if options.record_liveness {
-                    self.record_failure(
-                        defined_in,
-                        upstream_name,
-                        "failed",
-                        &safe,
-                        vec![],
-                        Some(&catalog_fp),
-                    );
-                }
-                return failed_probe_execution(start, None, None, vec![], safe);
+                return fail(None, None, vec![], redact_error_text(&err_msg));
             }
         }
         let ctx = ExpandContext {
@@ -757,20 +809,7 @@ impl SharedUpstreamPool {
         };
         let expanded = match def.expand(&ctx) {
             Ok(ex) => ex,
-            Err(e) => {
-                let err_msg = redact_error_text(&e.to_string());
-                if options.record_liveness {
-                    self.record_failure(
-                        defined_in,
-                        upstream_name,
-                        "failed",
-                        &err_msg,
-                        vec![],
-                        Some(&catalog_fp),
-                    );
-                }
-                return failed_probe_execution(start, None, None, vec![], err_msg);
-            }
+            Err(e) => return fail(None, None, vec![], redact_error_text(&e.to_string())),
         };
 
         let base_timeout = Duration::from_secs(expanded.startup_timeout_sec);
@@ -822,19 +861,12 @@ impl SharedUpstreamPool {
         let (service, _pid, _process_tree) = match spawned {
             Ok(Ok(pair)) => pair,
             Ok(Err(err_msg)) => {
-                let err_msg = redact_error_text(&err_msg);
-                let tail = snapshot_tail(&stderr_tail);
-                if options.record_liveness {
-                    self.record_failure(
-                        defined_in,
-                        upstream_name,
-                        "failed",
-                        &err_msg,
-                        tail.clone(),
-                        Some(&catalog_fp),
-                    );
-                }
-                return failed_probe_execution(start, None, None, tail, err_msg);
+                return fail(
+                    None,
+                    None,
+                    snapshot_tail(&stderr_tail),
+                    redact_error_text(&err_msg),
+                );
             }
             Err(_) => {
                 let timeout_secs = effective_timeout.as_secs();
@@ -843,18 +875,7 @@ impl SharedUpstreamPool {
                     TransportKind::Http | TransportKind::Sse => "connection",
                 };
                 let msg = format!("{kind} and handshake timed out (>{timeout_secs}s)");
-                let tail = snapshot_tail(&stderr_tail);
-                if options.record_liveness {
-                    self.record_failure(
-                        defined_in,
-                        upstream_name,
-                        "failed",
-                        &msg,
-                        tail.clone(),
-                        Some(&catalog_fp),
-                    );
-                }
-                return failed_probe_execution(start, None, None, tail, msg);
+                return fail(None, None, snapshot_tail(&stderr_tail), msg);
             }
         };
 
@@ -941,36 +962,14 @@ impl SharedUpstreamPool {
             }
             Ok(Err(e)) => {
                 let msg = redact_error_text(&format!("failed to fetch tools/list: {e}"));
-                let tail = snapshot_tail(&stderr_tail);
-                if options.record_liveness {
-                    self.record_failure(
-                        defined_in,
-                        upstream_name,
-                        "failed",
-                        &msg,
-                        tail.clone(),
-                        Some(&catalog_fp),
-                    );
-                }
-                failed_probe_execution(start, server_info, instructions, tail, msg)
+                fail(server_info, instructions, snapshot_tail(&stderr_tail), msg)
             }
             Err(_) => {
                 let msg = format!(
                     "fetching tools/list timed out (>{}s)",
                     tools_timeout.as_secs().max(1)
                 );
-                let tail = snapshot_tail(&stderr_tail);
-                if options.record_liveness {
-                    self.record_failure(
-                        defined_in,
-                        upstream_name,
-                        "failed",
-                        &msg,
-                        tail.clone(),
-                        Some(&catalog_fp),
-                    );
-                }
-                failed_probe_execution(start, server_info, instructions, tail, msg)
+                fail(server_info, instructions, snapshot_tail(&stderr_tail), msg)
             }
         }
     }
@@ -1410,6 +1409,7 @@ impl SharedUpstreamPool {
             let mut map = self.shared.instances.lock();
             map.insert(key.clone(), managed.clone());
         }
+        self.memory_cache.invalidate();
 
         let watch_ctx = WatchExitContext {
             key: key.clone(),
@@ -1535,6 +1535,7 @@ impl SharedUpstreamPool {
                 Some(&inst.catalog_fingerprint),
             );
             inst.stop();
+            self.memory_cache.invalidate();
         }
     }
 
@@ -1548,22 +1549,32 @@ impl SharedUpstreamPool {
             .retain(|k, lock| !(should_remove(k) && Arc::strong_count(lock) == 1));
     }
 
-    pub fn stop_session_instances(&self, session_id: &str) {
+    /// Removes and stops pooled instances matching `should_stop`, invalidating the memory cache if any stopped.
+    fn drain_instances<F>(&self, mut should_stop: F) -> usize
+    where
+        F: FnMut(&InstanceKey, &Arc<ManagedInstance>) -> bool,
+    {
         let mut to_stop = Vec::new();
-        {
-            let mut map = self.shared.instances.lock();
-            map.retain(|k, v| {
-                if k.session_id() == Some(session_id) {
-                    to_stop.push(v.clone());
-                    false
-                } else {
-                    true
-                }
-            });
-        }
+        self.shared.instances.lock().retain(|k, inst| {
+            if should_stop(k, inst) {
+                to_stop.push(inst.clone());
+                false
+            } else {
+                true
+            }
+        });
+        let stopped = to_stop.len();
         for inst in to_stop {
             inst.stop();
         }
+        if stopped > 0 {
+            self.memory_cache.invalidate();
+        }
+        stopped
+    }
+
+    pub fn stop_session_instances(&self, session_id: &str) {
+        self.drain_instances(|k, _| k.session_id() == Some(session_id));
         self.prune_idle_flight_locks(|k| k.session_id() == Some(session_id));
     }
 
@@ -1575,6 +1586,7 @@ impl SharedUpstreamPool {
             let stopped_clients = self.stop_upstream_instances(scope, name);
             let stopped_managed = self.managed_runtime.sleep_service(scope, name, false).await;
             if stopped_managed || stopped_clients > 0 {
+                self.memory_cache.invalidate();
                 return Ok(());
             }
             return Err(ZevanError::NotFound(format!(
@@ -1596,6 +1608,7 @@ impl SharedUpstreamPool {
             )));
         };
         inst.stop();
+        self.memory_cache.invalidate();
         Ok(())
     }
 
@@ -1604,27 +1617,14 @@ impl SharedUpstreamPool {
     /// - Clears liveness for upstreams removed, disabled, or with changed `catalog_fingerprint`.
     ///   Preserves existing liveness when only tool filters or display names changed.
     pub fn reconcile_with_config(&self, valid_fps: &HashMap<(String, String), (String, String)>) {
-        let mut to_stop = Vec::new();
-        {
-            let mut map = self.shared.instances.lock();
-            map.retain(|k, inst| {
-                let lookup = (inst.defined_in.clone(), k.upstream_name().to_string());
-                match valid_fps.get(&lookup) {
-                    Some((runtime_fp, _))
-                        if runtime_fp == &inst.runtime_fingerprint && !inst.is_closed() =>
-                    {
-                        true
-                    }
-                    _ => {
-                        to_stop.push(inst.clone());
-                        false
-                    }
-                }
-            });
-        }
-        for inst in to_stop {
-            inst.stop();
-        }
+        self.drain_instances(|k, inst| {
+            let lookup = (inst.defined_in.clone(), k.upstream_name().to_string());
+            !matches!(
+                valid_fps.get(&lookup),
+                Some((runtime_fp, _))
+                    if runtime_fp == &inst.runtime_fingerprint && !inst.is_closed()
+            )
+        });
 
         self.shared
             .liveness
@@ -1649,23 +1649,9 @@ impl SharedUpstreamPool {
 
     /// Stops instances and clears liveness entries belonging to a renamed project ID.
     pub fn on_project_renamed(&self, old_project_id: &str) {
-        let mut to_stop = Vec::new();
-        {
-            let mut map = self.shared.instances.lock();
-            map.retain(|k, inst| {
-                let belongs_to_old =
-                    k.project_id() == Some(old_project_id) || inst.defined_in == old_project_id;
-                if belongs_to_old {
-                    to_stop.push(inst.clone());
-                    false
-                } else {
-                    true
-                }
-            });
-        }
-        for inst in to_stop {
-            inst.stop();
-        }
+        self.drain_instances(|k, inst| {
+            k.project_id() == Some(old_project_id) || inst.defined_in == old_project_id
+        });
         self.shared
             .liveness
             .lock()
@@ -1680,22 +1666,9 @@ impl SharedUpstreamPool {
 
     /// Stops all running client connection instances for `(defined_in, upstream)`.
     pub fn stop_upstream_instances(&self, defined_in: &str, upstream: &str) -> usize {
-        let mut to_stop = Vec::new();
-        {
-            let mut map = self.shared.instances.lock();
-            map.retain(|k, inst| {
-                if inst.defined_in == defined_in && k.upstream_name() == upstream {
-                    to_stop.push(inst.clone());
-                    false
-                } else {
-                    true
-                }
-            });
-        }
-        let stopped = to_stop.len();
-        for inst in to_stop {
-            inst.stop();
-        }
+        let stopped = self.drain_instances(|k, inst| {
+            inst.defined_in == defined_in && k.upstream_name() == upstream
+        });
         self.prune_idle_flight_locks(|k| k.upstream_name() == upstream);
         stopped
     }
@@ -1721,6 +1694,7 @@ impl SharedUpstreamPool {
                     self.emit_waking(&scope_cb, &name_cb);
                 })
                 .await?;
+            self.memory_cache.invalidate();
         }
         if def.effective_share() == ShareScope::Session
             && (def.is_managed() || def.transport == TransportKind::Stdio)
@@ -1773,6 +1747,9 @@ impl SharedUpstreamPool {
                 .managed_runtime
                 .sleep_service(scope, name, mark_stopped)
                 .await;
+            if was_running {
+                self.memory_cache.invalidate();
+            }
             return was_running || stopped_clients > 0;
         }
         if def.transport == TransportKind::Stdio {
@@ -1850,6 +1827,9 @@ impl SharedUpstreamPool {
                 }
             }
         }
+        if slept > 0 {
+            self.memory_cache.invalidate();
+        }
         slept
     }
 
@@ -1863,16 +1843,20 @@ impl SharedUpstreamPool {
     ) {
         let mut to_stop = Vec::new();
         {
-            let mut map = self.shared.instances.lock();
-            map.retain(|k, inst| {
-                if inst.is_closed() {
+            let mut queue_stop =
+                |k: &InstanceKey, inst: &Arc<ManagedInstance>, mark_sleep: bool| {
                     to_stop.push((
                         inst.defined_in.clone(),
                         k.upstream_name().to_string(),
                         inst.clone(),
-                        false,
+                        mark_sleep,
                     ));
-                    return false;
+                    false
+                };
+            let mut map = self.shared.instances.lock();
+            map.retain(|k, inst| {
+                if inst.is_closed() {
+                    return queue_stop(k, inst, false);
                 }
                 let def_opt = snap
                     .find_upstream(&inst.defined_in, k.upstream_name())
@@ -1889,67 +1873,49 @@ impl SharedUpstreamPool {
                             } else {
                                 Duration::from_secs(def.idle_sleep_sec)
                             };
-                            let idle_elapsed = inst.last_used_instant.lock().elapsed();
-                            if idle_elapsed < eff_idle {
+                            if inst.last_used_instant.lock().elapsed() < eff_idle {
                                 return true;
                             }
                             if def.transport == TransportKind::Stdio || def.is_managed() {
-                                to_stop.push((
-                                    inst.defined_in.clone(),
-                                    k.upstream_name().to_string(),
-                                    inst.clone(),
-                                    def.transport == TransportKind::Stdio,
-                                ));
-                                return false;
+                                return queue_stop(k, inst, def.transport == TransportKind::Stdio);
                             }
                         }
                     }
                 }
-                let idle_elapsed = inst.last_used_instant.lock().elapsed();
-                if idle_elapsed < default_idle_duration {
+                if inst.last_used_instant.lock().elapsed() < default_idle_duration {
                     return true;
                 }
                 match k {
                     InstanceKey::Global { .. } if total_online_sessions == 0 => {
-                        to_stop.push((
-                            inst.defined_in.clone(),
-                            k.upstream_name().to_string(),
-                            inst.clone(),
-                            false,
-                        ));
-                        false
+                        queue_stop(k, inst, false)
                     }
-                    InstanceKey::Project { project, .. } => {
-                        let proj_sessions = online_sessions_by_project
+                    InstanceKey::Project { project, .. }
+                        if online_sessions_by_project
                             .get(project)
                             .copied()
-                            .unwrap_or(0);
-                        if proj_sessions == 0 {
-                            to_stop.push((
-                                inst.defined_in.clone(),
-                                k.upstream_name().to_string(),
-                                inst.clone(),
-                                false,
-                            ));
-                            false
-                        } else {
-                            true
-                        }
+                            .unwrap_or(0)
+                            == 0 =>
+                    {
+                        queue_stop(k, inst, false)
                     }
                     _ => true,
                 }
             });
         }
+        let stopped_local = !to_stop.is_empty();
         for (scope, name, inst, mark_stdio_sleep) in to_stop {
             inst.stop();
             if mark_stdio_sleep {
                 self.sleeping_stdio.lock().insert((scope, name));
             }
         }
-        let _ = self
+        let reaped_managed = self
             .managed_runtime
             .reap_idle_services(snap, default_idle_duration)
             .await;
+        if stopped_local || reaped_managed > 0 {
+            self.memory_cache.invalidate();
+        }
     }
 
     /// Captures the unified lifecycle snapshot for a single service.
@@ -2071,9 +2037,14 @@ impl SharedUpstreamPool {
     }
 
     /// Asynchronously samples gateway self memory and all running managed/STDIO services in one snapshot.
-    pub(crate) async fn sample_running_memory_with_self(
-        &self,
-    ) -> (Option<u64>, HashMap<(String, String), Option<u64>>) {
+    pub(crate) async fn sample_running_memory_with_self(&self) -> MemorySampleSnapshot {
+        self.memory_cache
+            .get_or_sample(|| self.sample_running_memory_uncached())
+            .await
+    }
+
+    /// Executes an uncached memory sample across Docker containers, managed local services, and STDIO instances.
+    async fn sample_running_memory_uncached(&self) -> MemorySampleSnapshot {
         self.managed_runtime.refresh_docker_memory().await;
         let (docker_mem, managed_local) = self.managed_runtime.collect_running_memory_targets();
         let managed_keys: HashSet<(String, String)> = docker_mem
@@ -2192,16 +2163,7 @@ impl SharedUpstreamPool {
     }
 
     pub fn stop_all(&self) {
-        let all: Vec<Arc<ManagedInstance>> = self
-            .shared
-            .instances
-            .lock()
-            .drain()
-            .map(|(_, v)| v)
-            .collect();
-        for inst in all {
-            inst.stop();
-        }
+        self.drain_instances(|_, _| true);
     }
 
     pub fn list_instances(&self) -> Vec<InstanceInfoDto> {
@@ -2787,5 +2749,151 @@ mod tests {
             &fresh_canonical,
             &Some("changed".into())
         ));
+    }
+
+    #[tokio::test]
+    async fn memory_sample_cache_coalesces_concurrent_callers_and_reuses_within_ttl() {
+        let cache = Arc::new(MemorySampleCache::new(Duration::from_millis(120)));
+        let calls = Arc::new(AtomicU64::new(0));
+
+        let mut tasks = Vec::new();
+        for _ in 0..5 {
+            let cache_c = Arc::clone(&cache);
+            let calls_c = Arc::clone(&calls);
+            tasks.push(tokio::spawn(async move {
+                cache_c
+                    .get_or_sample(|| async move {
+                        let seq = calls_c.fetch_add(1, Ordering::SeqCst) + 1;
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        let mut map = HashMap::new();
+                        map.insert(("global".into(), "svc".into()), Some(seq * 1024));
+                        (Some(seq * 2048), map)
+                    })
+                    .await
+            }));
+        }
+        let mut results = Vec::new();
+        for task in tasks {
+            results.push(task.await.unwrap());
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        for (self_mem, map) in &results {
+            assert_eq!(*self_mem, Some(2048));
+            assert_eq!(
+                map.get(&("global".into(), "svc".into())).copied().flatten(),
+                Some(1024)
+            );
+        }
+
+        // Immediate follow-up reuses the cached snapshot without resampling
+        let cached = cache
+            .get_or_sample(|| async {
+                calls.fetch_add(1, Ordering::SeqCst);
+                (Some(9999), HashMap::new())
+            })
+            .await;
+        assert_eq!(cached.0, Some(2048));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // After TTL expires, next caller performs a fresh sample
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let refreshed = cache
+            .get_or_sample(|| async {
+                let seq = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                (Some(seq * 2048), HashMap::new())
+            })
+            .await;
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(refreshed.0, Some(4096));
+    }
+
+    #[tokio::test]
+    async fn memory_sample_cache_invalidate_prevents_stale_in_flight_overwrite() {
+        let cache = Arc::new(MemorySampleCache::new(Duration::from_secs(10)));
+        let started = Arc::new(Notify::new());
+        let proceed = Arc::new(Notify::new());
+
+        let cache_in_flight = Arc::clone(&cache);
+        let started_in_flight = Arc::clone(&started);
+        let proceed_in_flight = Arc::clone(&proceed);
+        let leader = tokio::spawn(async move {
+            cache_in_flight
+                .get_or_sample(|| async move {
+                    started_in_flight.notify_one();
+                    proceed_in_flight.notified().await;
+                    (Some(1111), HashMap::new())
+                })
+                .await
+        });
+
+        started.notified().await;
+        cache.invalidate();
+        proceed.notify_one();
+
+        let stale_snap = leader.await.unwrap();
+        assert_eq!(stale_snap.0, Some(1111));
+
+        // Cache remains empty after in-flight invalidation so the next caller resamples
+        let calls = Arc::new(AtomicU64::new(0));
+        let fresh = cache
+            .get_or_sample(|| {
+                let calls_c = Arc::clone(&calls);
+                async move {
+                    calls_c.fetch_add(1, Ordering::SeqCst);
+                    (Some(2222), HashMap::new())
+                }
+            })
+            .await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(fresh.0, Some(2222));
+    }
+
+    #[tokio::test]
+    async fn memory_sample_cache_recovers_when_leader_is_cancelled() {
+        let cache = Arc::new(MemorySampleCache::new(Duration::from_secs(5)));
+        let leader_started = Arc::new(Notify::new());
+        let cache_leader = Arc::clone(&cache);
+        let started_c = Arc::clone(&leader_started);
+        let leader = tokio::spawn(async move {
+            cache_leader
+                .get_or_sample(|| async move {
+                    started_c.notify_one();
+                    std::future::pending::<MemorySampleSnapshot>().await
+                })
+                .await
+        });
+
+        leader_started.notified().await;
+        let cache_follower = Arc::clone(&cache);
+        let follower = tokio::spawn(async move {
+            cache_follower
+                .get_or_sample(|| async { (Some(7777), HashMap::new()) })
+                .await
+        });
+
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        leader.abort();
+
+        let res = tokio::time::timeout(Duration::from_secs(2), follower)
+            .await
+            .expect("follower must not hang after leader cancellation")
+            .unwrap();
+        assert_eq!(res.0, Some(7777));
+    }
+
+    #[tokio::test]
+    async fn sample_running_memory_with_self_coalesces_concurrent_pool_calls() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().expect("ensure dirs");
+        let store = Arc::new(ZevanStore::open(&paths.db_file).expect("open store"));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let pool = Arc::new(SharedUpstreamPool::new(paths, store, tx));
+
+        let (a, b) = tokio::join!(
+            pool.sample_running_memory_with_self(),
+            pool.sample_running_memory_with_self()
+        );
+        assert_eq!(a, b);
     }
 }

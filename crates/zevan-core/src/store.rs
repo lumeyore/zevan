@@ -29,8 +29,8 @@ mod skills;
 mod stats_hourly;
 mod usage_daily;
 use calls::{
-    CallAuditQueue, CompiledCallWhere, collect_normalized_terms, map_call_record_row,
-    query_status_counts, resolve_total_from_status_counts,
+    CallAuditQueue, CompiledCallWhere, MIGRATION_V11, collect_normalized_terms,
+    map_call_record_row, query_status_counts, resolve_total_from_status_counts,
 };
 pub(crate) use calls::{CallFilter, CallPage, CallStatusCounts, OwnedCallRecord};
 pub(crate) use catalog_canon::*;
@@ -58,7 +58,7 @@ pub(crate) const DEFAULT_CALL_PAGE_SIZE: usize = 20;
 pub(crate) const MAX_CALL_PAGE_SIZE: usize = 100;
 /// Maximum total bind parameters permitted in a single call log query.
 pub(crate) const MAX_CALL_FILTER_BIND_PARAMS: usize = 500;
-pub(crate) const CURRENT_DB_VERSION: usize = 10;
+pub(crate) const CURRENT_DB_VERSION: usize = 11;
 pub(crate) const REJECTED_DETAIL_MAX_BYTES: usize = 128;
 pub(crate) const REJECTED_AGGREGATOR_MAX_KEYS: usize = 256;
 pub(crate) const REJECTED_OVERFLOW_DETAIL: &str = "other";
@@ -141,6 +141,7 @@ const DB_MIGRATIONS: &[M<'static>; CURRENT_DB_VERSION] = &[
     M::up(MIGRATION_V8),
     M::up(MIGRATION_V9),
     M::up(MIGRATION_V10),
+    M::up(MIGRATION_V11),
 ];
 
 type CatalogCacheKey = (String, String, String);
@@ -337,14 +338,25 @@ pub struct ClientLastSeenRow {
 }
 
 /// Applies standard SQLite connection pragmas.
-fn configure_connection(conn: &Connection, set_wal: bool) -> rusqlite::Result<()> {
+fn configure_connection(conn: &Connection, writable: bool) -> rusqlite::Result<()> {
     conn.pragma_update(None, "busy_timeout", 5000)?;
-    if set_wal {
+    if writable {
         conn.pragma_update(None, "journal_mode", "WAL")?;
+    } else {
+        conn.pragma_update(None, "query_only", "ON")?;
     }
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     Ok(())
+}
+
+impl Drop for ZevanStore {
+    fn drop(&mut self) {
+        if let Some(ref lock) = self.write_conn {
+            let conn = lock.lock();
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+        }
+    }
 }
 
 impl ZevanStore {
@@ -363,6 +375,7 @@ impl ZevanStore {
                 path,
                 OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )?;
+            probe_conn.pragma_update(None, "busy_timeout", 5000)?;
             let existing_ver: i64 =
                 probe_conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
             if existing_ver > CURRENT_DB_VERSION as i64 {
@@ -401,7 +414,7 @@ impl ZevanStore {
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        configure_connection(&read_conn, true)?;
+        configure_connection(&read_conn, false)?;
         Ok(Self {
             write_conn: Some(Mutex::new(write_conn)),
             read_conn: Mutex::new(read_conn),
@@ -661,33 +674,6 @@ impl ZevanStore {
             params![id, now, reason],
         )?;
         Ok(())
-    }
-
-    /// Queries latest activity timestamps per `(agent, project)` across `calls` and `sessions`.
-    pub fn latest_client_last_seen(&self) -> ZevanResult<Vec<ClientLastSeenRow>> {
-        self.flush_pending_calls_if_any();
-        let conn = self.read_conn.lock();
-        let mut stmt = conn.prepare(
-            "SELECT agent, project, MAX(last_ts) AS max_ts
-             FROM (
-                 SELECT agent, project, ts AS last_ts FROM calls
-                 UNION ALL
-                 SELECT agent, project, COALESCE(ended_at, started_at) AS last_ts FROM sessions
-             )
-             GROUP BY agent, project",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(ClientLastSeenRow {
-                agent: r.get(0)?,
-                project: r.get(1)?,
-                last_ts: r.get(2)?,
-            })
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
-        }
-        Ok(out)
     }
 
     pub fn list_recent_sessions(&self, limit: usize) -> ZevanResult<Vec<SessionRecord>> {
@@ -1265,6 +1251,10 @@ impl ZevanStore {
         let _ = self.prune_table_in_batches("rejected", cutoff);
         let _ = self.prune_old_usage_daily(USAGE_DAILY_RETENTION_DAYS);
         let _ = self.prune_old_hourly_stats(HOURLY_STATS_RETENTION_DAYS);
+        if let Some(ref lock) = self.write_conn {
+            let conn = lock.lock();
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+        }
         Ok(removed_calls)
     }
 
@@ -2051,9 +2041,9 @@ mod tests {
             );
         }
 
-        for (conn_name, conn_guard) in [
-            ("write_conn", store.write_conn.as_ref().unwrap().lock()),
-            ("read_conn", store.read_conn.lock()),
+        for (conn_name, conn_guard, expected_query_only) in [
+            ("write_conn", store.write_conn.as_ref().unwrap().lock(), 0),
+            ("read_conn", store.read_conn.lock(), 1),
         ] {
             let busy: i64 = conn_guard
                 .pragma_query_value(None, "busy_timeout", |r| r.get(0))
@@ -2067,6 +2057,9 @@ mod tests {
             let fk: i64 = conn_guard
                 .pragma_query_value(None, "foreign_keys", |r| r.get(0))
                 .unwrap();
+            let query_only: i64 = conn_guard
+                .pragma_query_value(None, "query_only", |r| r.get(0))
+                .unwrap();
             assert_eq!(busy, 5000, "{conn_name} busy_timeout must be 5000");
             assert!(
                 journal.eq_ignore_ascii_case("wal"),
@@ -2074,6 +2067,10 @@ mod tests {
             );
             assert_eq!(sync, 1, "{conn_name} synchronous must be NORMAL (1)");
             assert_eq!(fk, 1, "{conn_name} foreign_keys must be ON (1)");
+            assert_eq!(
+                query_only, expected_query_only,
+                "{conn_name} query_only must be {expected_query_only}"
+            );
         }
 
         for (label, filter, expected_index) in cases {

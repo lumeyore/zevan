@@ -27,8 +27,9 @@ use url::Url;
 
 use super::{
     LOG_TRUNCATED_SUFFIX, LaunchContext, LifecycleState, LogStreamKind, MAX_LOG_LINE_BYTES,
-    ManagedRuntimeManager, ManagedStopHandle, ServiceLogStore, UnexpectedExitContext,
-    check_local_port_available, compose_runtime::stop_compose_stack, read_bounded_line,
+    ManagedRuntimeManager, ManagedStopHandle, ServiceLogStore, StopBudget, UnexpectedExitContext,
+    check_local_port_available, compose_runtime::stop_compose_stack_with_timeout,
+    read_bounded_line,
 };
 #[cfg(windows)]
 use crate::process_memory::JobMemoryObserver;
@@ -213,7 +214,12 @@ impl ManagedRuntimeManager {
         .await
         {
             if let Some(handle) = self.take_generation_stop_handle(&key, generation) {
-                execute_stop_handle(handle).await;
+                let budget = if self.shutdown_ct.is_cancelled() {
+                    StopBudget::AppExit
+                } else {
+                    StopBudget::Normal
+                };
+                execute_stop_handle_with_budget(handle, budget).await;
             }
             if !start_cancel.is_cancelled() {
                 self.mark_failed(scope, name, &err_msg);
@@ -223,7 +229,12 @@ impl ManagedRuntimeManager {
 
         if start_cancel.is_cancelled() {
             if let Some(handle) = self.take_generation_stop_handle(&key, generation) {
-                execute_stop_handle(handle).await;
+                let budget = if self.shutdown_ct.is_cancelled() {
+                    StopBudget::AppExit
+                } else {
+                    StopBudget::Normal
+                };
+                execute_stop_handle_with_budget(handle, budget).await;
             }
             return Err("cancelled while waiting for managed service readiness".into());
         }
@@ -383,16 +394,22 @@ async fn graceful_stop_child_tree(child: &mut Box<dyn ChildWrapper>, grace: Dura
     let _ = Pin::from(child.kill()).await;
 }
 
-/// Executes the stop action for a managed stop handle.
+/// Executes the stop action for a managed stop handle using normal grace budgets.
 pub(super) async fn execute_stop_handle(handle: ManagedStopHandle) {
+    execute_stop_handle_with_budget(handle, StopBudget::Normal).await;
+}
+
+/// Executes the stop action for a managed stop handle under the specified timeout budget.
+pub(super) async fn execute_stop_handle_with_budget(handle: ManagedStopHandle, budget: StopBudget) {
     match handle {
         ManagedStopHandle::LocalProcess {
             stop_tx,
             stop_grace_sec,
         } => {
+            let grace_sec = budget.effective_grace_sec(stop_grace_sec);
             let (done_tx, done_rx) = oneshot::channel();
-            if stop_tx.send((stop_grace_sec, done_tx)).is_ok() {
-                let wait_limit = Duration::from_secs(stop_grace_sec.saturating_add(5));
+            if stop_tx.send((grace_sec, done_tx)).is_ok() {
+                let wait_limit = budget.local_wait_timeout(grace_sec);
                 let _ = tokio::time::timeout(wait_limit, done_rx).await;
             }
         }
@@ -403,7 +420,26 @@ pub(super) async fn execute_stop_handle(handle: ManagedStopHandle) {
             monitor_ct,
         } => {
             monitor_ct.cancel();
-            if let Err(err) = client.stop_container(&container_name, stop_grace_sec).await {
+            let grace_sec = budget.effective_grace_sec(stop_grace_sec);
+            let stop_res = match budget {
+                StopBudget::Normal => client.stop_container(&container_name, grace_sec).await,
+                StopBudget::AppExit => {
+                    let wait_limit = budget.container_stop_timeout(grace_sec);
+                    match tokio::time::timeout(
+                        wait_limit,
+                        client.stop_container(&container_name, grace_sec),
+                    )
+                    .await
+                    {
+                        Ok(res) => res,
+                        Err(_) => Err(format!(
+                            "app-exit stop timeout exceeded (>{}s)",
+                            wait_limit.as_secs().max(1)
+                        )),
+                    }
+                }
+            };
+            if let Err(err) = stop_res {
                 tracing::warn!(
                     "failed or timed out stopping Docker container `{container_name}`: {err}"
                 );
@@ -418,7 +454,10 @@ pub(super) async fn execute_stop_handle(handle: ManagedStopHandle) {
             name,
         } => {
             monitor_ct.cancel();
-            stop_compose_stack(&spec, stop_grace_sec, &logs, &scope, &name).await;
+            let grace_sec = budget.effective_grace_sec(stop_grace_sec);
+            let wait_limit = budget.compose_stop_timeout(grace_sec);
+            stop_compose_stack_with_timeout(&spec, grace_sec, wait_limit, &logs, &scope, &name)
+                .await;
         }
     }
 }

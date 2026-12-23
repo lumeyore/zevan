@@ -1,6 +1,8 @@
 //! Call log filter compilation, LIKE escaping, status count aggregation, and bounded async write queue.
 
 mod activity;
+mod last_seen;
+pub(in crate::store) use last_seen::MIGRATION_V11;
 use std::{
     collections::VecDeque,
     sync::{

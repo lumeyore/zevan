@@ -406,6 +406,23 @@ pub(crate) fn setup_tray(app: &AppHandle, state: &Arc<DesktopState>) -> tauri::R
     Ok(())
 }
 
+/// Removes the system tray icon immediately and clears cached tray handles.
+pub(crate) fn remove_tray_icon(app: &AppHandle, state: &DesktopState) {
+    state.tray_initialized.store(false, Ordering::SeqCst);
+    state.tray_handles.lock().take();
+    let _ = app.remove_tray_by_id(TRAY_ID);
+}
+
+/// Idempotently initializes the system tray icon on the main thread when not already active.
+pub(crate) fn ensure_tray_initialized(app: &AppHandle, state: &Arc<DesktopState>) {
+    if !state.tray_initialized.swap(true, Ordering::SeqCst)
+        && let Err(err) = setup_tray(app, state)
+    {
+        state.tray_initialized.store(false, Ordering::SeqCst);
+        tracing::error!("failed to initialize system tray: {err}");
+    }
+}
+
 /// Subscribes to gateway events and polls periodically to keep tray status and locale in sync.
 pub(crate) fn spawn_tray_status_watcher(
     app: AppHandle,

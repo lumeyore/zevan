@@ -70,12 +70,6 @@ impl ProcessMemoryCache {
         );
         sampled
     }
-
-    /// Invalidates the cached memory entry for a specific PID.
-    #[cfg(windows)]
-    fn invalidate(&self, pid: u32) {
-        self.entries.lock().remove(&pid);
-    }
 }
 
 static MEMORY_CACHE: OnceLock<ProcessMemoryCache> = OnceLock::new();
@@ -350,20 +344,6 @@ fn sum_memory_for_pids(
     sampled_any.then_some(total)
 }
 
-/// Hints the OS to trim idle working-set pages for the current process.
-pub fn trim_current_process_working_set() -> bool {
-    #[cfg(windows)]
-    {
-        let ok = win_mem::empty_current_process_working_set();
-        global_memory_cache().invalidate(std::process::id());
-        ok
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
-}
-
 /// Performs breadth-first traversal to collect root and descendant PIDs.
 #[cfg(any(windows, target_os = "linux", test))]
 fn bfs_descendant_pids(
@@ -472,8 +452,8 @@ mod win_mem {
                 JobObjectBasicProcessIdList, QueryInformationJobObject,
             },
             ProcessStatus::{
-                K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
-                PROCESS_MEMORY_COUNTERS_EX, PROCESS_MEMORY_COUNTERS_EX2,
+                K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+                PROCESS_MEMORY_COUNTERS_EX2,
             },
             Threading::{GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
         },
@@ -686,12 +666,6 @@ mod win_mem {
         sampled
     }
 
-    /// Hints Windows to trim idle working-set pages for the current process.
-    pub(super) fn empty_current_process_working_set() -> bool {
-        // SAFETY: `GetCurrentProcess` returns a valid pseudo-handle accepted by `K32EmptyWorkingSet`.
-        unsafe { K32EmptyWorkingSet(GetCurrentProcess()).as_bool() }
-    }
-
     #[cfg(test)]
     pub(super) fn sample_current_total_working_set() -> Option<u64> {
         let cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
@@ -713,8 +687,6 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    #[cfg(windows)]
-    use super::trim_current_process_working_set;
     use super::{
         ProcessMemoryCache, bfs_descendant_pids, parse_linux_status_memory_bytes,
         sample_process_memory_bytes, sample_process_memory_bytes_uncached, sum_memory_for_pids,
@@ -755,8 +727,6 @@ mod tests {
                 child_mem.is_some_and(|b| b > 0),
                 "expected positive memory sample for child process, got {child_mem:?}"
             );
-
-            assert!(trim_current_process_working_set());
         }
     }
 
