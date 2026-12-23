@@ -107,7 +107,7 @@ async fn req053_migrations_library_workbench_versions_and_security() {
     fs::create_dir_all(&home).unwrap();
     h.gw.state.set_skills_home_dir(home.clone());
 
-    assert_eq!(h.gw.state.store.db_schema_version(), 10);
+    assert_eq!(h.gw.state.store.db_schema_version(), 11);
     let db = rusqlite::Connection::open_with_flags(
         &paths.db_file,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,

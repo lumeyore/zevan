@@ -107,7 +107,11 @@ pub(crate) fn apply_hwnd_immersive_dark_mode(
     unsafe_code,
     reason = "Win32 DwmSetWindowAttribute configures rounded corners and dark mode on an opaque HWND"
 )]
-pub(crate) fn apply_hwnd_opaque_chrome(hwnd: windows::Win32::Foundation::HWND, dark: bool) {
+pub(crate) fn apply_hwnd_opaque_chrome(
+    hwnd: windows::Win32::Foundation::HWND,
+    dark: bool,
+    flush: bool,
+) {
     use std::{ffi::c_void, mem::size_of};
     use windows::Win32::Graphics::Dwm::{
         DWM_WINDOW_CORNER_PREFERENCE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmFlush,
@@ -124,7 +128,9 @@ pub(crate) fn apply_hwnd_opaque_chrome(hwnd: windows::Win32::Foundation::HWND, d
             (&raw const corner_pref).cast::<c_void>(),
             size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
         );
-        let _ = DwmFlush();
+        if flush {
+            let _ = DwmFlush();
+        }
     }
 }
 
@@ -136,14 +142,15 @@ pub(crate) fn apply_window_opaque_chrome(window: &tauri::WebviewWindow, dark: bo
     let Ok(raw_hwnd) = window.hwnd() else {
         return;
     };
-    apply_hwnd_opaque_chrome(HWND(raw_hwnd.0), dark);
+    let flush = window.is_visible().unwrap_or(false);
+    apply_hwnd_opaque_chrome(HWND(raw_hwnd.0), dark, flush);
 }
 
 /// No-op on non-Windows hosts where Tauri theme sync handles appearance natively
 #[cfg(not(windows))]
 pub(crate) fn apply_window_opaque_chrome(_window: &tauri::WebviewWindow, _dark: bool) {}
 
-/// Synchronizes `DWMWA_USE_IMMERSIVE_DARK_MODE` on Windows and flushes DWM so native border polarity latches immediately
+/// Synchronizes `DWMWA_USE_IMMERSIVE_DARK_MODE` on Windows and flushes DWM only when the window is visible
 #[cfg(windows)]
 #[expect(
     unsafe_code,
@@ -155,7 +162,9 @@ pub(crate) fn apply_window_immersive_dark_mode(window: &tauri::WebviewWindow, da
     let Ok(raw_hwnd) = window.hwnd() else {
         return;
     };
-    if apply_hwnd_immersive_dark_mode(HWND(raw_hwnd.0), dark) {
+    if apply_hwnd_immersive_dark_mode(HWND(raw_hwnd.0), dark)
+        && window.is_visible().unwrap_or(false)
+    {
         // SAFETY: DwmFlush synchronizes with the next DWM composition frame without pointer arguments
         unsafe {
             let _ = DwmFlush();
@@ -234,7 +243,7 @@ mod tests {
         .expect("create hidden Win32 test window");
         let win = HiddenTestWindow(hwnd);
 
-        apply_hwnd_opaque_chrome(win.0, false);
+        apply_hwnd_opaque_chrome(win.0, false, false);
 
         let read_dark = |target: HWND| -> bool {
             let mut val = BOOL::from(false);

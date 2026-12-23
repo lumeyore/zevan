@@ -31,7 +31,12 @@ pub(crate) mod upstream;
 pub(crate) mod upstream_log;
 pub(crate) mod upstream_transport;
 
-use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    net::SocketAddr,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use tokio::net::TcpListener;
 pub use tokio_util::sync::CancellationToken;
@@ -53,7 +58,6 @@ pub use crate::error::{ErrorCode, ZevanError, ZevanResult};
 pub use crate::i18n::{ResolvedLanguage, UiLanguage, detect_system_locale, normalize_locale};
 pub use crate::managed::{LifecycleState, ManagedRuntimeManager, ServiceLogStore};
 pub use crate::naming::{SessionView, build_session_view_for_context};
-pub use crate::process_memory::trim_current_process_working_set;
 pub use crate::remote_backup::types::RemoteBackupConfig;
 pub use crate::secret::SecretToken;
 pub use crate::skills::open_directory_in_file_manager;
@@ -109,33 +113,56 @@ pub struct RunningGateway {
 }
 
 /// Maximum wait duration for graceful HTTP server shutdown.
-const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 
 impl RunningGateway {
     pub async fn shutdown(self) {
+        let total_start = Instant::now();
         self.shutdown_ct.cancel();
+
+        let upstreams_start = Instant::now();
         self.state.upstream_pool.stop_all_graceful().await;
+        let stop_upstreams_ms = upstreams_start.elapsed().as_millis() as u64;
+
+        let bg_start = Instant::now();
         if let Some(probe_handle) = self.startup_probe_handle {
             let _ = probe_handle.await;
         }
         if let Some(recheck_handle) = self.offline_recheck_handle {
             let _ = recheck_handle.await;
         }
+        let background_tasks_ms = bg_start.elapsed().as_millis() as u64;
+
+        let http_start = Instant::now();
         let mut join_handle = self.join_handle;
-        if tokio::time::timeout(GRACEFUL_SHUTDOWN_TIMEOUT, &mut join_handle)
+        let http_timed_out = tokio::time::timeout(GRACEFUL_SHUTDOWN_TIMEOUT, &mut join_handle)
             .await
-            .is_err()
-        {
+            .is_err();
+        if http_timed_out {
             tracing::warn!("HTTP server graceful shutdown timed out; aborting listener task");
             join_handle.abort();
             let _ = join_handle.await;
         }
+        let http_server_ms = http_start.elapsed().as_millis() as u64;
+
+        let flush_start = Instant::now();
         if let Err(err) = self.state.store.flush_call_audit() {
             tracing::warn!("failed to flush call audit queue on shutdown: {err}");
         }
         if let Err(err) = self.state.store.flush_rejected() {
             tracing::warn!("failed to flush rejected request counters on shutdown: {err}");
         }
+        let flush_store_ms = flush_start.elapsed().as_millis() as u64;
+        let total_ms = total_start.elapsed().as_millis() as u64;
+        tracing::info!(
+            stop_upstreams_ms,
+            background_tasks_ms,
+            http_server_ms,
+            http_timed_out,
+            flush_store_ms,
+            total_ms,
+            "gateway shutdown timings"
+        );
     }
 
     pub fn shutdown_token(&self) -> CancellationToken {

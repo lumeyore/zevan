@@ -16,7 +16,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use super::{
     LaunchContext, LifecycleState, LogStreamKind, ManagedRuntimeManager, ManagedStopHandle,
-    ServiceLogStore, UnexpectedExitContext, can_sample_host_pid_for_runtime,
+    ServiceLogStore, StopBudget, UnexpectedExitContext, can_sample_host_pid_for_runtime,
     check_local_port_available, compose_runtime::filter_compose_containers,
     default_docker_container_name, local_process::wait_for_service_ready,
 };
@@ -632,14 +632,32 @@ impl ManagedRuntimeManager {
             let _ = self.take_generation_stop_handle(&key, generation);
             // Never stop an external container adopted via attach mode if readiness probing fails
             let should_stop = docker_mode == DockerManagedMode::Managed || started_by_zevan;
-            if should_stop
-                && let Err(stop_err) = client
-                    .stop_container(&container_name, managed.stop_grace_sec)
-                    .await
-            {
-                tracing::warn!(
-                    "failed to stop Docker container `{container_name}` after startup failure: {stop_err}"
-                );
+            if should_stop {
+                let budget = if self.shutdown_ct.is_cancelled() {
+                    StopBudget::AppExit
+                } else {
+                    StopBudget::Normal
+                };
+                let grace = budget.effective_grace_sec(managed.stop_grace_sec);
+                let stop_res = match budget {
+                    StopBudget::Normal => client.stop_container(&container_name, grace).await,
+                    StopBudget::AppExit => {
+                        let limit = budget.container_stop_timeout(grace);
+                        tokio::time::timeout(limit, client.stop_container(&container_name, grace))
+                            .await
+                            .unwrap_or_else(|_| {
+                                Err(format!(
+                                    "app-exit stop timeout exceeded (>{}s)",
+                                    limit.as_secs().max(1)
+                                ))
+                            })
+                    }
+                };
+                if let Err(stop_err) = stop_res {
+                    tracing::warn!(
+                        "failed to stop Docker container `{container_name}` after startup failure: {stop_err}"
+                    );
+                }
             }
             if !start_cancel.is_cancelled() {
                 self.mark_failed(scope, name, &err_msg);
@@ -651,9 +669,17 @@ impl ManagedRuntimeManager {
             monitor_ct.cancel();
             let _ = self.take_generation_stop_handle(&key, generation);
             if docker_mode == DockerManagedMode::Managed || started_by_zevan {
-                let _ = client
-                    .stop_container(&container_name, managed.stop_grace_sec)
-                    .await;
+                let budget = if self.shutdown_ct.is_cancelled() {
+                    StopBudget::AppExit
+                } else {
+                    StopBudget::Normal
+                };
+                let grace = budget.effective_grace_sec(managed.stop_grace_sec);
+                let _ = tokio::time::timeout(
+                    budget.container_stop_timeout(grace),
+                    client.stop_container(&container_name, grace),
+                )
+                .await;
             }
             return Err("cancelled while waiting for managed service readiness".into());
         }

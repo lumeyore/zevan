@@ -52,6 +52,53 @@ use crate::{
 };
 
 const DEFAULT_RESTART_RESET_WINDOW: Duration = Duration::from_secs(300);
+pub(super) const APP_EXIT_FLIGHT_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const APP_EXIT_MAX_STOP_GRACE_SEC: u64 = 5;
+pub(super) const APP_EXIT_STOP_TIMEOUT_CAP: Duration = Duration::from_secs(10);
+
+/// Stop timeout policy distinguishing normal sleep/reconcile from bounded app-exit shutdown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StopBudget {
+    Normal,
+    AppExit,
+}
+
+impl StopBudget {
+    /// Computes effective stop grace seconds under this budget.
+    pub(super) fn effective_grace_sec(self, configured_sec: u64) -> u64 {
+        match self {
+            Self::Normal => configured_sec.clamp(1, 120),
+            Self::AppExit => configured_sec.clamp(1, APP_EXIT_MAX_STOP_GRACE_SEC),
+        }
+    }
+
+    /// Computes wait timeout for stopping a local managed process.
+    pub(super) fn local_wait_timeout(self, effective_grace_sec: u64) -> Duration {
+        match self {
+            Self::Normal => Duration::from_secs(effective_grace_sec.saturating_add(5)),
+            Self::AppExit => Duration::from_secs(effective_grace_sec.saturating_add(2))
+                .min(APP_EXIT_STOP_TIMEOUT_CAP),
+        }
+    }
+
+    /// Computes Docker Engine wait timeout for stopping a single container.
+    pub(super) fn container_stop_timeout(self, effective_grace_sec: u64) -> Duration {
+        match self {
+            Self::Normal => Duration::from_secs(effective_grace_sec.saturating_add(10)),
+            Self::AppExit => Duration::from_secs(effective_grace_sec.saturating_add(4))
+                .min(APP_EXIT_STOP_TIMEOUT_CAP),
+        }
+    }
+
+    /// Computes CLI wait timeout for stopping a Docker Compose stack.
+    pub(super) fn compose_stop_timeout(self, effective_grace_sec: u64) -> Duration {
+        match self {
+            Self::Normal => Duration::from_secs(effective_grace_sec.saturating_add(15)),
+            Self::AppExit => Duration::from_secs(effective_grace_sec.saturating_add(5))
+                .min(APP_EXIT_STOP_TIMEOUT_CAP),
+        }
+    }
+}
 
 /// Unified service lifecycle state machine.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -755,5 +802,117 @@ mod tests {
         assert!(can_sample_host_pid_for_runtime(ManagedRuntimeKind::Binary));
         assert!(can_sample_host_pid_for_runtime(ManagedRuntimeKind::Node));
         assert!(can_sample_host_pid_for_runtime(ManagedRuntimeKind::Python));
+    }
+
+    #[test]
+    fn stop_budget_caps_app_exit_while_preserving_normal_grace() {
+        assert_eq!(StopBudget::Normal.effective_grace_sec(0), 1);
+        assert_eq!(StopBudget::Normal.effective_grace_sec(30), 30);
+        assert_eq!(StopBudget::Normal.effective_grace_sec(999), 120);
+        assert_eq!(
+            StopBudget::Normal.local_wait_timeout(30),
+            Duration::from_secs(35)
+        );
+        assert_eq!(
+            StopBudget::Normal.container_stop_timeout(30),
+            Duration::from_secs(40)
+        );
+        assert_eq!(
+            StopBudget::Normal.compose_stop_timeout(30),
+            Duration::from_secs(45)
+        );
+
+        assert_eq!(StopBudget::AppExit.effective_grace_sec(0), 1);
+        assert_eq!(StopBudget::AppExit.effective_grace_sec(2), 2);
+        assert_eq!(
+            StopBudget::AppExit.effective_grace_sec(30),
+            APP_EXIT_MAX_STOP_GRACE_SEC
+        );
+        assert!(
+            StopBudget::AppExit.local_wait_timeout(APP_EXIT_MAX_STOP_GRACE_SEC)
+                <= APP_EXIT_STOP_TIMEOUT_CAP
+        );
+        assert!(
+            StopBudget::AppExit.container_stop_timeout(APP_EXIT_MAX_STOP_GRACE_SEC)
+                <= APP_EXIT_STOP_TIMEOUT_CAP
+        );
+        assert!(
+            StopBudget::AppExit.compose_stop_timeout(APP_EXIT_MAX_STOP_GRACE_SEC)
+                <= APP_EXIT_STOP_TIMEOUT_CAP
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_all_async_caps_grace_and_stops_handles_concurrently_while_sleep_preserves_full_grace()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DataPaths::from_root(dir.path().to_path_buf());
+        let logs = Arc::new(ServiceLogStore::new(50));
+        let mgr = ManagedRuntimeManager::new(paths, logs, CancellationToken::new());
+
+        // Daily sleep_service preserves full configured stop_grace_sec
+        let (sleep_tx, sleep_rx) = oneshot::channel::<(u64, oneshot::Sender<()>)>();
+        {
+            let mut records = mgr.records.lock();
+            records.insert(
+                ("global".into(), "daily-sleep".into()),
+                ManagedRuntimeRecord {
+                    state: LifecycleState::Running,
+                    stop_handle: Some(ManagedStopHandle::LocalProcess {
+                        stop_tx: sleep_tx,
+                        stop_grace_sec: 30,
+                    }),
+                    ..Default::default()
+                },
+            );
+        }
+        let sleep_observer = tokio::spawn(async move {
+            let (grace, done_tx) = sleep_rx.await.unwrap();
+            let _ = done_tx.send(());
+            grace
+        });
+        assert!(mgr.sleep_service("global", "daily-sleep", false).await);
+        assert_eq!(sleep_observer.await.unwrap(), 30);
+
+        // App-exit stop_all_async caps stop_grace_sec and runs stops concurrently
+        let (tx1, rx1) = oneshot::channel::<(u64, oneshot::Sender<()>)>();
+        let (tx2, rx2) = oneshot::channel::<(u64, oneshot::Sender<()>)>();
+        {
+            let mut records = mgr.records.lock();
+            for (name, tx) in [("svc-a", tx1), ("svc-b", tx2)] {
+                records.insert(
+                    ("global".into(), name.into()),
+                    ManagedRuntimeRecord {
+                        state: LifecycleState::Running,
+                        stop_handle: Some(ManagedStopHandle::LocalProcess {
+                            stop_tx: tx,
+                            stop_grace_sec: 30,
+                        }),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        let h1 = tokio::spawn(async move {
+            let (grace, done_tx) = rx1.await.unwrap();
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            let _ = done_tx.send(());
+            grace
+        });
+        let h2 = tokio::spawn(async move {
+            let (grace, done_tx) = rx2.await.unwrap();
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            let _ = done_tx.send(());
+            grace
+        });
+        let t0 = Instant::now();
+        mgr.stop_all_async().await;
+        let elapsed = t0.elapsed();
+        assert_eq!(h1.await.unwrap(), APP_EXIT_MAX_STOP_GRACE_SEC);
+        assert_eq!(h2.await.unwrap(), APP_EXIT_MAX_STOP_GRACE_SEC);
+        assert!(
+            elapsed < Duration::from_millis(220),
+            "expected concurrent stop_all_async, took {elapsed:?}"
+        );
     }
 }

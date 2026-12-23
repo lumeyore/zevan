@@ -14,9 +14,10 @@ use chrono::Utc;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::{
-    LaunchContext, LifecycleState, LogStreamKind, ManagedRuntimeManager, ManagedRuntimeRecord,
-    ManagedStopHandle, StartCancelGuard, UnexpectedExitContext, assemble_managed_command,
-    local_process::execute_stop_handle,
+    APP_EXIT_FLIGHT_DRAIN_TIMEOUT, LaunchContext, LifecycleState, LogStreamKind,
+    ManagedRuntimeManager, ManagedRuntimeRecord, ManagedStopHandle, StartCancelGuard, StopBudget,
+    UnexpectedExitContext, assemble_managed_command,
+    local_process::{execute_stop_handle, execute_stop_handle_with_budget},
 };
 use crate::{
     config::{
@@ -615,8 +616,9 @@ impl ManagedRuntimeManager {
         }
     }
 
-    /// Cancels global shutdown token, drains in-flight locks within a timeout, and stops all managed runtimes.
+    /// Cancels global shutdown token, drains in-flight locks within a bounded timeout, and stops all managed runtimes concurrently.
     pub async fn stop_all_async(&self) {
+        let total_start = Instant::now();
         self.shutdown_ct.cancel();
         {
             let cancels = self.start_cancels.lock();
@@ -625,17 +627,19 @@ impl ManagedRuntimeManager {
             }
         }
 
-        // Concurrently drain all in-flight singleflight locks to prevent spawn/record races leaving orphan processes
+        // Concurrently drain all in-flight singleflight locks within the app-exit drain budget
+        let drain_start = Instant::now();
         let locks: Vec<Arc<AsyncMutex<()>>> = self.flight_locks.lock().values().cloned().collect();
         if !locks.is_empty() {
             let mut drain_set = tokio::task::JoinSet::new();
             for lock in locks {
                 drain_set.spawn(async move {
-                    let _ = tokio::time::timeout(Duration::from_secs(5), lock.lock()).await;
+                    let _ = tokio::time::timeout(APP_EXIT_FLIGHT_DRAIN_TIMEOUT, lock.lock()).await;
                 });
             }
             while drain_set.join_next().await.is_some() {}
         }
+        let drain_ms = drain_start.elapsed().as_millis() as u64;
 
         let handles: Vec<ManagedStopHandle> = {
             let mut map = self.records.lock();
@@ -652,11 +656,22 @@ impl ManagedRuntimeManager {
             }
             out
         };
+        let service_count = handles.len();
         self.docker_memory_cache.clear();
+        let stop_start = Instant::now();
         let mut join_set = tokio::task::JoinSet::new();
         for handle in handles {
-            join_set.spawn(execute_stop_handle(handle));
+            join_set.spawn(execute_stop_handle_with_budget(handle, StopBudget::AppExit));
         }
         while join_set.join_next().await.is_some() {}
+        let stop_ms = stop_start.elapsed().as_millis() as u64;
+        let total_ms = total_start.elapsed().as_millis() as u64;
+        tracing::info!(
+            service_count,
+            drain_ms,
+            stop_ms,
+            total_ms,
+            "managed runtime shutdown timings"
+        );
     }
 }
