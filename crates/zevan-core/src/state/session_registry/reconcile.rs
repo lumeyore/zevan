@@ -236,6 +236,10 @@ pub(super) async fn recompute_views(
     store: Arc<ZevanStore>,
     force_sync: bool,
 ) -> ReconcileOutcome {
+    // A cycle reads each session's previous view and later writes the diff against it. Overlapping cycles
+    // would diff against views the other cycle already replaced and re-flag synced sessions as pending
+    // (or make a forced sync skip a session), so cycles run one at a time.
+    let _gate = reg.recompute_gate.lock().await;
     // Allocate the causal epoch before reading the snapshot so newer reloads always receive higher epochs
     let recompute_epoch = reg.next_view_epoch();
     let snap = snap_fn();
@@ -846,5 +850,119 @@ mod tests {
                 "{sid} instructions must sync when tools are unchanged"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn overlapping_forced_sync_and_frozen_recompute_leave_session_synced_and_not_pending() {
+        use crate::{
+            config::{TransportKind, UpstreamDef},
+            store::CatalogEntry,
+        };
+        use rmcp::model::Tool;
+        use serde_json::Map;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(ZevanStore::open(&tmp.path().join("zevan.db")).unwrap());
+        let reg = SessionRegistry::new();
+
+        let make_snap = |deny: Vec<&str>| {
+            let mut cfg = AppConfig::generate_default();
+            cfg.freeze_session_tools = true;
+            let mut up = UpstreamDef {
+                transport: TransportKind::Http,
+                url: Some("http://127.0.0.1:18999/mcp".into()),
+                enabled: true,
+                ..Default::default()
+            };
+            up.tools.deny = deny.into_iter().map(String::from).collect();
+            let mut ups = IndexMap::new();
+            ups.insert("glob-svc".into(), up);
+            Arc::new(ConfigSnapshot {
+                config: VersionedDoc {
+                    data: cfg,
+                    revision: "rc".into(),
+                },
+                global: VersionedDoc {
+                    data: GlobalManifest {
+                        upstreams: ups,
+                        ..Default::default()
+                    },
+                    revision: "rg".into(),
+                },
+                projects: IndexMap::new(),
+                reload_errors: vec![],
+                derived_cache: Default::default(),
+            })
+        };
+
+        let snap_initial = make_snap(vec![]);
+        let snap_denied = make_snap(vec!["pong"]);
+        let def = snap_initial.global.data.upstreams.get("glob-svc").unwrap();
+        let fp = snap_initial
+            .catalog_fingerprint_for("global", "glob-svc", def, None)
+            .into_owned();
+        let empty_schema = Arc::new(Map::new());
+        store
+            .upsert_catalog(&CatalogEntry {
+                fingerprint: fp,
+                upstream: "glob-svc".into(),
+                project: String::new(),
+                fetched_at: 100,
+                server_info: None,
+                instructions: None,
+                tools: vec![
+                    Tool::new("ping", "Ping", empty_schema.clone()),
+                    Tool::new("pong", "Pong", empty_schema),
+                ],
+            })
+            .unwrap();
+
+        let view_before = crate::naming::build_session_view_for_context(
+            &snap_initial,
+            &store,
+            None,
+            "claude-code",
+            true,
+        );
+        reg.register_persistent(
+            SessionRegistration::new(
+                "sess-overlap".into(),
+                SessionContext::new(
+                    None,
+                    true,
+                    "claude-code".into(),
+                    None,
+                    Some("claude-code".into()),
+                ),
+                "claude-code".into(),
+                "1.0".into(),
+            ),
+            None,
+            view_before,
+        );
+
+        // Drift under freeze mode: the session turns pending and keeps its frozen view
+        let drift =
+            recompute_views(&reg, || Arc::clone(&snap_denied), Arc::clone(&store), false).await;
+        assert!(drift.pending_changed);
+
+        // `join!` polls the first future up to its blocking view build, then the second one. Without
+        // serialization the frozen recompute would collect its inputs before the manual sync applied
+        // and then either overwrite the cleared pending flag or make the sync skip the session.
+        let (sync, _frozen) = tokio::join!(
+            recompute_views(&reg, || Arc::clone(&snap_denied), Arc::clone(&store), true),
+            recompute_views(&reg, || Arc::clone(&snap_denied), Arc::clone(&store), false),
+        );
+        assert_eq!(sync.synced_count, 1);
+        let (pending, has_pong) = reg
+            .with_session("sess-overlap", |s| {
+                (
+                    s.has_pending_tool_update,
+                    s.view.tools.iter().any(|t| t.name.ends_with("pong")),
+                )
+            })
+            .expect("session present");
+        assert!(!pending, "a synced session must not be left pending");
+        assert!(!has_pong, "the synced view must drop the denied tool");
     }
 }

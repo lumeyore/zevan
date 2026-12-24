@@ -21,7 +21,7 @@
     "crates/zevan-core/src/state/probe_scheduler/mod.rs": 248,
     "crates/zevan-core/src/state/probe_scheduler/runner.rs": 596,
     "crates/zevan-core/src/state/probe_scheduler/tracker.rs": 334,
-    "crates/zevan-core/src/state/session_registry/mod.rs": 462,
+    "crates/zevan-core/src/state/session_registry/mod.rs": 460,
     "crates/zevan-core/src/state/session_registry/sessions.rs": 473,
     "crates/zevan-core/src/state/session_registry/streams.rs": 279,
     "crates/zevan-core/src/state/session_registry/view.rs": 219,

@@ -228,22 +228,20 @@ impl SessionRegistry {
 }
 
 /// Registry of active sessions, gateway streams, and recent activity holding at most one lock per method.
+#[derive(Default)]
 pub(crate) struct SessionRegistry {
     pub(super) sessions: RwLock<HashMap<String, ActiveSession>>,
     pub(super) gateway_streams: RwLock<HashMap<String, GatewayStreamRecord>>,
     pub(super) recent_gateway_activity: RwLock<HashMap<String, GatewayActivityRecord>>,
     view_epoch: AtomicU64,
+    /// Held for a whole view recomputation cycle and always taken before the `sessions` lock.
+    recompute_gate: tokio::sync::Mutex<()>,
 }
 
 impl SessionRegistry {
     /// Constructs an empty session registry.
     pub(crate) fn new() -> Self {
-        Self {
-            sessions: RwLock::new(HashMap::new()),
-            gateway_streams: RwLock::new(HashMap::new()),
-            recent_gateway_activity: RwLock::new(HashMap::new()),
-            view_epoch: AtomicU64::new(0),
-        }
+        Self::default()
     }
 
     /// Increments and returns the next causal session view epoch.

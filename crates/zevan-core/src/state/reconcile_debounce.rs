@@ -151,7 +151,9 @@ mod tests {
 
     use super::*;
 
-    #[tokio::test]
+    // Runs on tokio's paused clock: virtual time only advances once every task is idle, so the
+    // ordering of the timers below never depends on real scheduler latency (e.g. a loaded CI host).
+    #[tokio::test(start_paused = true)]
     async fn debouncer_batches_rapid_triggers_and_supports_flush_and_cancel() {
         let ct = CancellationToken::new();
         let calls = Arc::new(AtomicUsize::new(0));
@@ -178,14 +180,20 @@ mod tests {
         debouncer.schedule();
         assert_eq!(calls.load(Ordering::SeqCst), 0);
 
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        // The earlier deadlines (80ms, 100ms) have passed, but the last schedule still holds it back
+        tokio::time::sleep(Duration::from_millis(70)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         // Calling flush under a long delay completes immediately without waiting
         debouncer.set_delay(Duration::from_secs(30));
+        let flush_started = tokio::time::Instant::now();
         debouncer.schedule();
         debouncer.flush().await;
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(flush_started.elapsed() < Duration::from_secs(30));
 
         // Cancelled pending schedules do not fire
         debouncer.set_delay(Duration::from_millis(30));
