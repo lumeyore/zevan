@@ -2,59 +2,43 @@
 
 # <img src="../apps/zevan-desktop/icons/128x128.png" alt="Zevan" width="32" height="32" align="absmiddle" />&nbsp; Zevan
 
-**Pasarela MCP local y biblioteca de habilidades para clientes de IA.**
-
-Comparte servidores MCP y habilidades entre Claude Code, Cursor y Codex. Elige qué herramientas puede usar cada proyecto.
+**El centro local de capacidades para clientes de IA**
 
 <p>
-  <img src="https://img.shields.io/badge/version-v0.3.0-4d6bfe" alt="version">
+  <a href="https://github.com/lumeyore/zevan/releases"><img src="https://img.shields.io/badge/version-v0.3.0-4d6bfe" alt="version"></a>
   <a href="../LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="license"></a>
-  <a href="#seguridad-y-compatibilidad"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4d6bfe" alt="platform"></a>
-  <a href="#seguridad-y-compatibilidad"><img src="https://img.shields.io/badge/MCP-2025--03--26%20%7C%202026--07--28-339933" alt="MCP"></a>
+  <a href="#clientes-y-plataformas"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4d6bfe" alt="platform"></a>
+  <a href="#cómo-funciona"><img src="https://img.shields.io/badge/MCP-2025--03--26%20%7C%202026--07--28-339933" alt="MCP"></a>
   <a href="https://linux.do/"><img src="https://img.shields.io/badge/LINUX-DO-FFB003.svg" alt="LINUX DO"></a>
 </p>
 
 [English](../README.md) · [简体中文](./README.zh-CN.md) · [繁體中文](./README.zh-TW.md) · [日本語](./README.ja.md) · [한국어](./README.ko.md) · [Deutsch](./README.de.md) · [Français](./README.fr.md) · **Español**
 
-<a href="#inicio-rápido">Inicio rápido</a> · <a href="#capacidades-clave">Capacidades clave</a> · <a href="#vista-previa">Vista previa</a> · <a href="#clientes-compatibles">Clientes compatibles</a> · <a href="#seguridad-y-compatibilidad">Seguridad y compatibilidad</a>
+Zevan es una aplicación de escritorio que gestiona en un solo lugar los servicios MCP y los skills que usan Claude Code, Cursor, Codex y otros clientes. Cada servicio se configura una sola vez, de cada skill se guarda una sola copia y ambos pueden asignarse por proyecto. Los procesos locales y los contenedores Docker arrancan al usarse y se liberan tras quedar inactivos.
 
-<img src="./images/en/overview-light.png" width="880" alt="Resumen · Enrutamiento en vivo y estado gestionado" />
+<p><img src="./images/en/overview-light.png" alt="Resumen de Zevan con el enrutamiento en vivo entre clientes, pasarela y servicios MCP" width="880" /></p>
 
 </div>
 
----
+## Por qué Zevan
 
-## ¿Qué problema resuelve Zevan?
-
-Al trabajar a la vez con varios clientes de IA como Claude Code, Cursor y Codex, suelen surgir tres problemas:
-
-- **Configuración dispersa**: cada cliente utiliza rutas, formatos y estructuras distintos; cada cambio en un servicio upstream requiere sincronizar varios archivos, y las carpetas locales de habilidades se desincronizan con facilidad.
-- **Interferencia de servicios ajenos al proyecto**: la mayoría de los clientes cargan la misma lista MCP de usuario en todas las sesiones, exponiendo bases de datos, documentos o herramientas internas de un proyecto en otros espacios de trabajo.
-- **Inflación de herramientas y procesos residentes**: al sumar servicios upstream, las definiciones completas de parámetros se cargan en el contexto en cada turno, mientras que los subprocesos locales `stdio` y contenedores Docker permanecen consumiendo memoria incluso sin actividad.
-
-Zevan coloca una pasarela MCP local y una biblioteca central de habilidades entre los clientes y los recursos upstream, separando acceso, configuración y ciclo de vida de los procesos.
-
-## Visión general de la arquitectura
-
-El núcleo de Zevan está escrito en Rust y la aplicación de escritorio se basa en Tauri 2. Por defecto expone un punto de entrada MCP sobre HTTP en la dirección loopback local `http://127.0.0.1:18765/gateway`. Cada cliente de IA solo conserva una entrada hacia Zevan, mientras todos los servicios upstream se administran centralmente y surten efecto al guardar. Las habilidades se guardan en una biblioteca central y se instalan en clientes, en el directorio compartido (`~/.agents/skills`) o en proyectos mediante enlaces simbólicos o copias independientes.
-
-![Diagrama de arquitectura de Zevan](./images/en/architecture.png)
+| Ahora | Con Zevan |
+| --- | --- |
+| Cada cliente tiene su propia configuración MCP, con ruta y formato distintos; cambiar un servicio obliga a editar varios sitios | Una sola configuración y todos los clientes conectados al mismo punto de entrada |
+| El mismo skill está copiado en varias carpetas; al editar uno, el resto queda desactualizado | Una sola copia en la biblioteca de skills instalada mediante enlaces simbólicos en cada cliente; cualquier cambio se sincroniza al instante |
+| Las herramientas de base de datos del proyecto A también aparecen en las sesiones del proyecto B | Los servicios se vinculan a proyectos y la IA monta las herramientas del proyecto actual |
+| Los servicios locales y contenedores consumen memoria aunque nadie los llame | Zevan controla su arranque y parada: se inician al usarse y se liberan tras quedar inactivos |
 
 ## Inicio rápido
 
-### 1. Instalar e iniciar
+1. Descarga e inicia el instalador desde [GitHub Releases](https://github.com/lumeyore/zevan/releases). La pasarela escucha por defecto en `http://127.0.0.1:18765/gateway`.
+2. Escanea las configuraciones MCP y skills existentes en el equipo y elige qué elementos importar.
+3. Abre «Clientes», genera un token de entrada para el cliente y pulsa «Conexión 1 clic». Antes de escribir puedes revisar el diff; la configuración original se respalda en `~/.zevan/backups/client-configs/`.
 
-Descarga y ejecuta el paquete de tu plataforma desde [GitHub Releases](https://github.com/lumeyore/zevan/releases): instalador NSIS y ejecutable portátil único para Windows x64 / ARM64, `.dmg` Apple Silicon / Intel para macOS, y `.deb`, `.rpm` y `.AppImage` único para Linux x64 / ARM64. Al iniciarse, la pasarela escucha por defecto en `http://127.0.0.1:18765/gateway`.
+> [!NOTE]
+> Al importar un skill local individualmente, la carpeta original se sustituye por un enlace simbólico a la biblioteca de skills. En la importación por lotes, esta opción viene desmarcada por defecto.
 
-### 2. Escanear e importar configuraciones existentes
-
-Accede a «Servicios MCP → Detección local» y pulsa «Iniciar escaneo». Zevan lee en solo lectura las configuraciones de usuario y proyecto de los clientes locales compatibles sin modificar los archivos originales. Los servicios duplicados se combinan automáticamente señalando diferencias. Los clientes sin MCP externo o conectados solo a Zevan se agrupan bajo «N clientes más sin nada que importar».
-
-### 3. Generar token y conectar clientes
-
-Accede a «Acceso de clientes», genera un token de entrada independiente y pulsa «Conexión 1 clic». Antes de escribir, Zevan muestra el diff completo, combina la entrada `zevan` en el formato nativo del cliente y respalda el original en `~/.zevan/backups/client-configs/`. Puedes comparar y revertir desde «Instantáneas».
-
-Si prefieres configurar manualmente, copia el fragmento desde «Acceso de clientes → Ver fragmento de configuración»; este es un ejemplo JSON estándar:
+También puedes configurarlo manualmente. La mayoría de los clientes usan este formato; el fragmento exacto de cada cliente se copia en «Clientes → Ver fragmento de configuración»:
 
 ```json
 {
@@ -62,153 +46,130 @@ Si prefieres configurar manualmente, copia el fragmento desde «Acceso de client
     "zevan": {
       "type": "http",
       "url": "http://127.0.0.1:18765/gateway",
-      "headers": {
-        "Authorization": "Bearer <tu-token-de-entrada>"
-      }
+      "headers": { "Authorization": "Bearer <tu token de entrada>" }
     }
   }
 }
 ```
 
-### 4. Importar e instalar habilidades
+### Línea de comandos
 
-Abre «Habilidades → Habilidades locales» para escanear carpetas existentes, agrupar copias duplicadas e importarlas a la biblioteca central, o explora el «Mercado de habilidades» para previsualizar archivos antes de importar. Desde «Habilidades → Biblioteca», instálalas en `~/.agents/skills`, en clientes concretos o en proyectos.
+El instalador incluye el comando `zevan`, que puedes añadir al `PATH` desde «Configuración → CLI e IA». Se conecta a la instancia de Zevan en ejecución y con `--json` devuelve salida en JSON para scripts y llamadas desde IA.
 
-### Compilar desde el código fuente y modo CLI
+```bash
+# Registrar un proyecto y añadir un servicio exclusivo para ese proyecto; --test prueba la conexión primero y cancela si falla
+zevan project add my-app --root /path/to/my-app
+zevan mcp add context7 --url https://mcp.context7.com/mcp --scope project:my-app --test
 
-Compilar desde el código fuente requiere Rust `1.98.1`, Node.js 22+ y pnpm 12. Compila los activos estáticos del frontend antes de iniciar la app de escritorio o la interfaz `/ui/`:
+# Cambiar el servicio a global para todos los proyectos y listar los servicios
+zevan mcp scope context7 global
+zevan mcp list
+```
+
+Consulta todos los comandos con `zevan guide`. Si quieres que la IA gestione servicios y skills directamente, instala el skill integrado `zevan-cli` en tu cliente.
+
+## Cómo funciona
+
+Los clientes solo se conectan a Zevan, que reenvía cada llamada al servicio MCP correspondiente. Un servicio puede ser global o vincularse a uno o varios proyectos; los que no tienen ninguna asignación quedan como «Sin vincular» y no se exponen a ningún cliente.
+
+**Enrutamiento por proyecto**. Las herramientas que ve la IA dependen del punto de entrada al que se conecte el cliente:
+
+| Punto de entrada | Herramientas disponibles | Caso de uso |
+| --- | --- | --- |
+| `/gateway` | Al inicio solo servicios globales. Cuando la IA llama a `zevan__use_project` según el directorio de trabajo, se suman los servicios de ese proyecto | Uso diario: una sola configuración para todos los proyectos |
+| `/gateway?project=<id>` | Solo los servicios de ese proyecto, sin servicios globales | Proyectos que requieren aislamiento estricto |
+
+El punto de entrada predeterminado reduce herramientas irrelevantes, pero no es un control de acceso: la IA puede montar cualquier proyecto registrado.
+
+**Ciclo de vida de procesos**. Los servicios `stdio` arrancan al usarse y todo su árbol de procesos se libera tras quedar inactivos. Los servicios HTTP/SSE locales también pueden ser gestionados por Zevan —ejecutables locales, Python, Node.js, imágenes Docker, contenedores existentes y Docker Compose— con el mismo arranque bajo demanda y suspensión por inactividad. El tiempo de inactividad por defecto es de 10 minutos.
+
+**Carga bajo demanda**. Cuando un servicio tiene demasiadas herramientas, esta opción agrupa los servicios con más de 8 herramientas en una sola herramienta proxy que la IA despliega cuando la necesita, y permite fijar las herramientas frecuentes. Viene desactivada por defecto.
+
+## Funciones principales
+
+### Gestión de servicios MCP
+
+Cada herramienta puede activarse, desactivarse, renombrarse o cambiar su descripción de forma independiente, y también puedes limitar qué clientes ven cada servicio. Las herramientas se pueden probar desde la interfaz y, si algo falla, consultar el `stderr` del servicio.
+
+<p align="center"><img src="./images/en/services-tools.png" alt="Lista de servicios MCP agrupada por Global, Proyecto y Sin vincular, con conteo de herramientas, estimación de contexto y uso de memoria" width="860" /></p>
+
+### Biblioteca de skills
+
+Escanea las carpetas de skills de cada cliente, detecta skills con el mismo nombre y distingue si apuntan a la misma carpeta, tienen contenido idéntico o contenido distinto. Cuando difieren, puedes comparar versiones antes de elegir cuál importar.
+
+Los skills se pueden instalar en el directorio compartido `~/.agents/skills`, en un cliente concreto o en un proyecto concreto. Al instalarlos en un proyecto, Zevan mantiene `.git/info/exclude` automáticamente sin afectar los skills ya rastreados por Git en el repositorio. Editar o actualizar un skill en Zevan conserva su historial de versiones para comparar y revertir.
+
+<p align="center"><img src="./images/en/skills-library.png" alt="Vista de tarjetas de la biblioteca de skills con grupos, etiquetas y estado de instalación por cliente" width="860" /></p>
+
+### Mercado en línea
+
+Incluye 9 fuentes integradas y permite añadir las tuyas:
+
+- **Skills**: ModelScope, SkillHub, ClawHub, CocoLoop, Skill0, Vercel, Cloudflare
+- **Servicios MCP**: MCP Registry, ModelScope
+
+Puedes previsualizar los archivos de un skill antes de importarlo. En los servicios MCP se rellenan automáticamente el transporte y los parámetros de arranque, señalando los campos obligatorios que falten.
+
+### Estadísticas, registros y copias de seguridad
+
+El Resumen contabiliza las llamadas en ventanas de 24 horas, 7 días y 30 días, muestra los servicios, herramientas y clientes más usados y estima el contexto que ocupa cada servicio. Cada llamada queda registrada para filtrarla, revisar argumentos y resultados censurados o repetirla en el acto.
+
+Las configuraciones y skills pueden respaldarse en WebDAV, almacenamiento compatible con S3 o un repositorio privado de GitHub, con cifrado local y sincronización automática.
+
+<p align="center"><img src="./images/en/overview-stats.png" alt="Página de estadísticas con volumen de llamadas, top 5 y distribución de contexto MCP" width="860" /></p>
+
+## Clientes y plataformas
+
+Los siguientes 16 clientes admiten conexión 1 clic, además de escaneo e importación de configuraciones a nivel de usuario y de proyecto:
+
+Claude Code · Codex · Cursor · Antigravity · VS Code · Windsurf · Trae / Trae CN · Gemini CLI · OpenCode · ZCode · Qoder · WorkBuddy · CodeBuddy · Kiro CLI · Kimi Code · Pi
+
+DeepSeek Harness, Cline y Zed ofrecen fragmentos de configuración para pegar manualmente; DeepSeek Harness además admite escaneo e importación de configuraciones a nivel de proyecto.
+
+| Plataforma | Arquitectura | Paquete | Requisitos |
+| --- | --- | --- | --- |
+| Windows | x64 / ARM64 | `-setup.exe`, `-portable.exe` | Runtime de WebView2 |
+| macOS | Apple Silicon / Intel | `.dmg` | Ninguno |
+| Linux | x64 / ARM64 | `.deb`, `.rpm`, `.AppImage` | WebKitGTK y bibliotecas de bandeja del sistema |
+
+<details>
+<summary><b>Parámetros de la pasarela y compatibilidad</b></summary>
+
+- **Protocolo**: la pasarela es compatible con MCP `2025-03-26` y `2026-07-28`, y conecta servicios `stdio`, Streamable HTTP y HTTP+SSE heredado.
+- **Carga bajo demanda**: añade `?tools=on-demand` al punto de entrada para forzar el plegado, o `?tools=all` para expandir todas las herramientas. Claude Code, Codex, Antigravity, Cursor, Qoder, Pi, OpenCode, Kiro CLI, Kimi Code y ZCode incorporan su propia búsqueda de herramientas y reciben siempre todas las herramientas salvo que se indique `?tools=on-demand` explícitamente.
+- **Cambios en sesión activa**: con «Protección de caché de prefijo» activada, los cambios en la lista de herramientas se aplican en nuevas sesiones o al pulsar «Sincronizar» manualmente.
+- **Directorio de datos**: `~/.zevan/` por defecto, modificable con `ZEVAN_HOME`. Las actualizaciones migran los datos automáticamente; una versión anterior abre datos más nuevos en solo lectura.
+- **Interfaces estables**: parámetros de `/gateway`, metaherramientas, campos de `config.json` y `global.json`, y argumentos de la CLI `zevan`. `/api/v1/*` es solo para la interfaz integrada y puede cambiar.
+
+</details>
+
+<details>
+<summary><b>Seguridad y privacidad</b></summary>
+
+- **Red**: la pasarela escucha únicamente en `127.0.0.1` y valida `Host` y `Origin` en cada solicitud. Al explorar el mercado, hacer copias remotas o llamar a servicios MCP remotos se accede a las direcciones externas correspondientes.
+- **Tokens**: un token de entrada solo accede a `/gateway`. La API de administración usa un token distinto enviado únicamente por cabecera HTTP, nunca en URLs ni registros.
+- **Aislamiento de proyectos**: `/gateway?project=<id>` rechaza IDs de proyecto no registrados. Además, en cada servicio se pueden limitar los clientes autorizados.
+- **Censura de datos**: los registros de llamadas, logs de ejecución y paquetes exportados por defecto ocultan automáticamente las credenciales.
+- **Cifrado de copias**: opcional con `Argon2id + AES-256-GCM`, cifrado en local antes de subir.
+- **Desinstalación**: restaura primero la configuración de los clientes desde «Instantáneas», revisa los enlaces simbólicos hacia la biblioteca de skills y los archivos que quieras conservar, y después elimina `~/.zevan/`.
+
+</details>
+
+## Desarrollo
+
+Zevan está desarrollado con Rust y Tauri 2. Para compilar desde el código fuente se requiere Rust `1.98.1`, Node.js 22+ y pnpm 12:
 
 ```bash
 pnpm --dir ui install
 pnpm --dir ui run build
 cargo run -p zevan-desktop
+
+# Ejecutar solo la pasarela, sin la interfaz de escritorio
+cargo run -p zevan-core --bin zevan-gateway -- --data-dir <directorio>
 ```
 
-Para ejecutar la pasarela sin interfaz gráfica, usa `cargo run -p zevan-core --bin zevan-gateway` (`-- --data-dir <directorio>` o `ZEVAN_HOME` opcional). La CLI ligera `zevan` se ejecuta con `cargo run -p zevan-cli -- --help` y puede registrarse en `PATH` desde «Configuración → CLI e IA» o el instalador de Windows. Consulta [CONTRIBUTING.md](./CONTRIBUTING.md) para más detalles.
+Antes de enviar código, lee [CONTRIBUTING.md](./CONTRIBUTING.md). Reporta errores y sugerencias en [GitHub Issues](https://github.com/lumeyore/zevan/issues), eliminando tokens y rutas locales antes de adjuntar registros o configuraciones. Para vulnerabilidades de seguridad, sigue el proceso privado de [SECURITY.md](../SECURITY.md). Los cambios por versión constan en [CHANGELOG.md](../CHANGELOG.md).
 
-## Capacidades clave
+## Licencia
 
-### Gestión centralizada y aislamiento por proyecto
-
-Todos los servicios upstream se mantienen en `~/.zevan/global.json`, sin duplicar copias por proyecto. Cada servicio admite un único ámbito: **Global**, **Proyectos seleccionados** o **Sin vincular**, y puede asociarse a varios proyectos compartiendo configuración e instancia. Quitar un servicio de un proyecto o eliminar un proyecto conserva el servicio; si pierde su último proyecto asociado, pasa automáticamente a «Sin vincular».
-
-La capa de acceso ofrece dos puntos de entrada: `/gateway` monta automáticamente los servicios del proyecto correspondiente al directorio de trabajo, mientras que `/gateway?project=<id>` aísla estrictamente un único proyecto, excluye servicios globales y bloquea ID no registrados.
-
-### Carga de herramientas bajo demanda
-
-En instalaciones nuevas, «Carga de herramientas bajo demanda» viene desactivada por defecto para exponer todas las herramientas nativas. Puedes activarla en «Configuración → Pasarela MCP» por servicio: los servicios con `8` herramientas o menos exponen sus herramientas nativas directamente, y los que superan `8` se pliegan en una herramienta proxy homónima que enumera los nombres y propósitos visibles; el esquema completo se carga solo al invocarlas.
-
-Los clientes con búsqueda integrada —Claude Code, Codex, Antigravity, Cursor, Qoder, pi, OpenCode, Kiro CLI, Kimi y ZCode— siempre reciben todas las herramientas nativas. El resto sigue el ajuste global; `?tools=on-demand` o `?tools=all` permite anularlo por cliente. También puedes fijar herramientas frecuentes según el uso de 30 días o fila por fila.
-
-### Gestión de habilidades
-
-- **Biblioteca central y escaneo local**: detecta carpetas existentes entre clientes locales, agrupa copias idénticas o divergentes e impórtalas al directorio compartido (`~/.agents/skills`).
-- **Enlaces simbólicos e instalación por proyecto**: comparte una única fuente por enlace simbólico o instala copias independientes con detección de cambios y sincronización manual. Las instalaciones gestionadas en proyectos mantienen `.git/info/exclude` automáticamente.
-- **Historial de versiones y edición segura**: editor integrado con detección de ediciones concurrentes, notas locales, etiquetas con color por hash, instantáneas por habilidad, diferencias y restauración.
-
-### Mercados MCP y de habilidades
-
-Explora 9 fuentes integradas —7 para habilidades (ModelScope, SkillHub, ClawHub, CocoLoop, Skill0, Vercel, Cloudflare) y 2 para servidores MCP (MCP Registry, ModelScope)— además de URLs de catálogo personalizadas. Las fuentes filtrables muestran categorías con iconos y estadísticas reales de descargas, estrellas o vistas. Las habilidades se previsualizan en solo lectura sin escribir en disco antes de importar, y los registros MCP normalizan comandos y solicitan claves obligatorias.
-
-### Estadísticas de llamadas y enrutamiento en vivo
-
-**Resumen** incluye dos pestañas: **Enrutamiento en vivo** muestra conexiones de clientes, estado de servicios y flujo de llamadas, mientras que **Estadísticas de llamadas** presenta gráficos de `24 h`, `7 d` y `30 d`, clasificaciones Top 5 por servicio, herramienta y cliente, y un gráfico de anillo de distribución del contexto MCP. **Registros de llamadas** permite filtrar, inspeccionar cargas con ocultación automática y repetir llamadas en el acto.
-
-### Gestión de procesos locales y Docker
-
-Para servicios locales `stdio`, Zevan inicia el subproceso en la primera llamada, admite reutilización global, por proyecto o por sesión y limpia todo el árbol de procesos tras inactividad o al cerrar la sesión.
-
-Para servicios HTTP/SSE locales, el modo «Gestionado» cubre binarios locales, Python, Node.js, imágenes Docker, contenedores existentes y pilas Docker Compose. Se reactivan en la primera llamada y reposan liberando memoria hasta `0 MB`. El panel lateral «Memoria» muestra el consumo en `MB` con suspensión individual o global.
-
-### CLI `zevan` y copia remota cifrada
-
-- **CLI `zevan` e integración en PATH**: gestiona la pasarela, los servicios MCP y las habilidades desde la terminal con la CLI `zevan` incluida, regístrala en `PATH` desde «Configuración → CLI e IA» o el instalador de Windows, e instala o sincroniza la habilidad integrada `zevan-cli`.
-- **Copia remota cifrada**: respalda servicios, proyectos y habilidades en WebDAV, almacenamiento compatible con S3 o repositorios privados de GitHub con cifrado de extremo a extremo opcional, respaldo automático tras cambios, programación periódica y límites de tamaño.
-
-### Controles habituales e interfaz
-
-- **Sondeo automático en la primera llamada**: los servicios añadidos o importados se sondean y almacenan en caché automáticamente en la primera solicitud.
-- **Protección de caché de prefijo**: suspender o reactivar servicios no altera la lista de herramientas; los cambios en mitad de una conversación esperan a una nueva sesión o se aplican con «Sincronizar».
-- **Personalización y prueba por herramienta**: activa o desactiva cada herramienta, desactiva las no usadas, sobrescribe alias y descripciones y prueba llamadas sin escribir en registros.
-- **Cuatro paletas e interfaz multilingüe**: cuatro estilos independientes de claro/oscuro (**Minimal Mono** por defecto, **Teal**, **Azul océano**, **Índigo**) y 8 idiomas más «Seguir al sistema».
-
-## Vista previa
-
-### Servicios MCP
-
-<p align="center"><img src="./images/en/services-tools.png" width="860" alt="Servicios MCP: agrupación por ámbito único, etiquetas de color multiproyecto, estimación de tokens y llamadas en 7 días por herramienta" /><br /><sub>Agrupación por ámbito único, etiquetas de color multiproyecto, estimación de tokens y llamadas en 7 días por herramienta</sub></p>
-
-### Proyectos
-
-<p align="center"><img src="./images/en/projects-detail.png" width="860" alt="Proyectos: aislamiento por espacio de trabajo y servicios compartidos entre varios proyectos" /><br /><sub>Aislamiento por espacio de trabajo y servicios compartidos entre varios proyectos</sub></p>
-
-### Acceso de clientes
-
-<p align="center"><img src="./images/en/clients-access.png" width="860" alt="Acceso de clientes: tokens independientes por cliente, colores de ruta, estado en línea y conexión con un clic" /><br /><sub>Tokens independientes por cliente, colores de ruta, estado en línea y conexión con un clic</sub></p>
-
-### Registros de llamadas
-
-<p align="center"><img src="./images/en/logs-list.png" width="860" alt="Registros de llamadas: registro con filtros multidimensionales que muestra las llamadas de carga bajo demanda integrada y la latencia de los servicios upstream" /><br /><sub>Registro con filtros multidimensionales que muestra las llamadas de carga bajo demanda integrada y la latencia de los servicios upstream</sub></p>
-
-### Configuración de ejecución
-
-<p align="center"><img src="./images/en/settings-runtime.png" width="860" alt="Configuración de ejecución: carga de herramientas bajo demanda, protección de caché de prefijo y ocultación automática de cargas de llamadas" /><br /><sub>Carga de herramientas bajo demanda, protección de caché de prefijo y ocultación automática de cargas de llamadas</sub></p>
-
-## Clientes compatibles
-
-La tabla cubre la configuración de MCP. Los destinos de instalación de habilidades dependen de las opciones de la biblioteca. Zevan incorpora adaptación para 19 clientes de IA, de los cuales 16 admiten conexión en un clic y escaneo e importación en solo lectura a nivel de usuario y de proyecto:
-
-| Cliente | Conexión 1 clic | Escaneo e importación |
-| --- | --- | --- |
-| Claude Code | ✓ | ✓ |
-| Codex | ✓ | ✓ |
-| Cursor | ✓ | ✓ |
-| Antigravity | ✓ | ✓ |
-| VS Code | ✓ | ✓ |
-| Windsurf | ✓ | ✓ |
-| Trae / Trae CN | ✓ | ✓ |
-| Gemini CLI | ✓ | ✓ |
-| OpenCode | ✓ | ✓ |
-| ZCode | ✓ | ✓ |
-| Qoder | ✓ | ✓ |
-| WorkBuddy | ✓ | ✓ |
-| CodeBuddy | ✓ | ✓ |
-| Kiro CLI | ✓ | ✓ |
-| Kimi Code | ✓ | ✓ |
-| Pi | ✓ | ✓ |
-| DeepSeek Harness | Solo fragmento de configuración | Solo nivel proyecto |
-| Cline | Solo fragmento de configuración | — |
-| Zed | Solo fragmento de configuración | — |
-
-Zevan adapta automáticamente las rutas, formatos y convenciones de cada cliente. «Acceso de clientes» incluye además un fragmento de regla global listo para copiar en `AGENTS.md` o `CLAUDE.md`.
-
-## Seguridad y compatibilidad
-
-### Límites de seguridad
-
-| Riesgo | Tratamiento |
-| --- | --- |
-| **Escalada de permisos de tokens** | Los tokens de entrada solo acceden a `/gateway`; la API de administración `/api/v1/*` exige un token de administración independiente que solo se envía por cabecera HTTP y nunca aparece en parámetros de URL ni en registros. |
-| **Solicitudes externas y cross-origin** | La pasarela solo enlaza en la dirección loopback local `127.0.0.1` y valida `Host` y `Origin` en todas las peticiones. |
-| **Acceso indebido entre proyectos y clientes** | `/gateway` monta herramientas del proyecto según el directorio de trabajo, `/gateway?project=<id>` aísla estrictamente un único proyecto y bloquea ID no registrados; cada upstream admite lista blanca de clientes. |
-| **Filtración de credenciales y contaminación visual** | Las cargas de llamadas, los registros y los paquetes exportados por defecto ocultan automáticamente las credenciales; campos puramente visuales nunca entran en respuestas MCP. |
-
-La configuración local, la base de datos SQLite `zevan.db`, las instantáneas, el historial de habilidades y los registros se guardan por defecto en `~/.zevan/`, configurable con `ZEVAN_HOME`. Antes de desinstalar, revierte la configuración de tus clientes, comprueba los enlaces simbólicos que apuntan a la biblioteca y respalda los archivos que quieras conservar antes de eliminar el directorio de datos.
-
-### Plataformas y protocolos
-
-| Plataforma | Arquitecturas | Formatos de distribución | Notas |
-| --- | --- | --- | --- |
-| Windows | x64 / ARM64 | Instalador NSIS (`-setup.exe`), portátil en archivo único (`-portable.exe`) | La app de escritorio depende del runtime del sistema WebView2 |
-| macOS | Apple Silicon / Intel | `.dmg` | WebKit nativo, con actualizaciones integradas verificadas por firma |
-| Linux | x64 / ARM64 | `.deb`, `.rpm`, `.AppImage` único | La app de escritorio depende de WebKitGTK y librerías de bandeja del sistema |
-
-La pasarela expone un punto de entrada MCP sobre HTTP compatible con MCP `2025-03-26` y `2026-07-28`; hacia los servicios upstream admite `stdio`, Streamable HTTP y HTTP+SSE heredado. Los parámetros de `/gateway`, la semántica de las metaherramientas integradas, los campos de `config.json` / `global.json` y los argumentos CLI de `zevan` son interfaces estables documentadas en [CHANGELOG.md](../CHANGELOG.md); `/api/v1/*` es de uso interno para la interfaz integrada.
-
-Zevan se ejecuta en local para una sola persona. El mercado consulta el catálogo elegido, el respaldo remoto sube instantáneas al destino configurado y los servidores remotos reciben las llamadas enviadas. La pasarela no acepta conexiones desde la red local ni desde Internet.
-
-## Contribuir
-
-Envía reportes de errores y propuestas en [GitHub Issues](https://github.com/lumeyore/zevan/issues) eliminando tokens y rutas locales antes de adjuntar registros o configuraciones; notifica vulnerabilidades de seguridad de forma privada siguiendo [SECURITY.md](../SECURITY.md). Para contribuir, consulta [CONTRIBUTING.md](./CONTRIBUTING.md), y revisa el historial en [CHANGELOG.md](../CHANGELOG.md).
-
-Este proyecto se distribuye bajo la licencia [MIT](../LICENSE); las licencias de componentes de terceros constan en [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+[MIT](../LICENSE). Las licencias de componentes de terceros figuran en [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
