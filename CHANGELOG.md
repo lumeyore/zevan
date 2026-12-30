@@ -4,7 +4,7 @@ All notable changes to Zevan are documented in this file. The format follows [Ke
 
 本文件记录 Zevan 的所有重要变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [0.3.0] - 2026-12-21
+## [0.3.0] - 2026-12-30
 
 ### Added
 
@@ -27,6 +27,8 @@ All notable changes to Zevan are documented in this file. The format follows [Ke
 - Protected Git-tracked skill copies during project installation and removal on Windows, including directory names differing only in letter case.
 - Restored skill files, installation records, and Git exclude entries when installation, uninstallation, project relocation, or project deletion failed so operations can be retried cleanly.
 - Rebuilt managed skill links after backup overwrite renamed a skill directory, rejected duplicate skill IDs differing only in letter case, and preserved recovery files when an import rollback could not finish.
+- Fixed slow reopening after exiting from the tray or hiding the window, prevented relaunch requests sent during exit from being dropped, and avoided initial-load stalls with large history data.
+- Fixed an issue where the UI could still report sessions pending sync after a manual sync had completed.
 
 ### 新增
 
@@ -49,6 +51,8 @@ All notable changes to Zevan are documented in this file. The format follows [Ke
 - 修复 Windows 项目技能安装与移除对 Git 已跟踪副本的保护，覆盖目录名仅字母大小写不同的情况。
 - 修复技能安装、卸载、项目目录迁移或项目删除失败后的状态恢复，还原技能文件、安装记录和 Git 忽略条目，使操作可以一致地重试。
 - 修复备份覆盖改变技能目录名后受管理链接失效的问题，拒绝仅字母大小写不同的重复技能 ID，并在导入回滚未能完成时保留恢复文件。
+- 修复从托盘退出或隐藏窗口后再次打开响应慢、退出期间重开请求可能丢失的问题，并避免大量历史数据下的首屏加载卡顿。
+- 修复手动同步完成后，界面仍可能提示有会话待同步的问题。
 
 ## [0.2.4] - 2026-12-11
 
